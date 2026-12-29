@@ -3,9 +3,9 @@
 
 import { spawnSync } from "node:child_process";
 
-import type { Result } from "../../horsies/src/wire/result.ts";
-import { TOOL_LIMITS } from "../public-api/tools.ts";
-import type { ToolFailed, ToolLimits } from "../public-api/tools.ts";
+import type { Result } from "./json.ts";
+import { TOOL_LIMITS } from "./tools.ts";
+import type { ToolFailed, ToolLimits } from "./tools.ts";
 
 /** A command that ran to its end: its exit code, stdout and stderr. */
 export type CommandExit = { readonly code: number; readonly stdout: string; readonly stderr: string };
@@ -28,7 +28,7 @@ export function runCommand(
     cwd,
     env: { ...process.env, ...environment },
     encoding: "utf8",
-    timeout: limits.time.total("milliseconds"),
+    timeout: limits.timeMilliseconds,
     maxBuffer: limits.outputBytes,
   });
 
@@ -39,7 +39,7 @@ export function runCommand(
     case "none":
       break;
     case "ETIMEDOUT":
-      return { ok: false, error: { kind: "TimedOut", tool, bound: limits.time } };
+      return { ok: false, error: { kind: "TimedOut", tool, boundMilliseconds: limits.timeMilliseconds } };
     case "ENOBUFS":
       return { ok: false, error: { kind: "OutputTooLarge", tool, limitBytes: limits.outputBytes } };
     default:

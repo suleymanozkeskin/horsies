@@ -1,15 +1,15 @@
-// The install check of the packed packages: a new project installs `horsies` from the local registry, as a user does,
-// and the installed package loads its addon and pings PostgreSQL. Run by the runtime of the installer:
+// The install check of the packed packages: a new project installs `perennial-engine` from the local registry, as a user does,
+// and the installed package loads its addon and runs a test runtime on PostgreSQL. Run by the runtime of the installer:
 //
 //   node tests/packages/consumer-check.ts --installer npm --registry <url> --version <version> --platform-package <name> --release <publish|hold>
 //   bun tests/packages/consumer-check.ts --installer bun ...
 //
-// A `publish` row installs `horsies` only: the package manager must choose the platform package from the optional
-// dependencies. A `hold` row is not listed there, so its platform package is installed by name beside `horsies`. A row
+// A `publish` row installs `perennial-engine` only: the package manager must choose the platform package from the optional
+// dependencies. A `hold` row is not listed there, so its platform package is installed by name beside `perennial-engine`. A row
 // with `--web-page run` also serves the monitoring page and its script from an app on a refused database URL
 // (`--web-page skip`: no page check). The check resolves each entry point of the exports map, requires the skill files
-// and the file of the `horsies` bin in the installed package, and pings PostgreSQL through `app.pingDatabase()` of the
-// public API. Needs `HORSIES_TEST_DATABASE_URL`. Exit status: 0 when every check passes; 1 when a check fails; 2 when
+// and the file of the `perennial-engine` bin in the installed package, and makes a test runtime on the database, which installs the schema through the
+// installed addon, and reads the database time through `app.ops.databaseTime()` of the public API. Needs `PERENNIAL_TEST_DATABASE_URL`. Exit status: 0 when every check passes; 1 when a check fails; 2 when
 // the arguments do not read or the install fails.
 
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -19,21 +19,19 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import type { ParsedJson } from "../public-api/package.ts";
-import { testDatabaseUrl } from "../runtime/native/manifest.ts";
-import { coreStateProblem, testOnlyExportsIn } from "./addon-exports.ts";
+import { isPlainObject, isString } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
+import { missingExportsIn, testOnlyExportsIn } from "./addon-exports.ts";
 import { commandFailedText, runCommand } from "./command.ts";
+import { databaseUrlOfCheck, DATABASE_URL_VARIABLE } from "./database-url.ts";
 import { entryPointSpecifiers, SKILL_FILES, SKILL_FOLDER } from "./content.ts";
 import type { Installer } from "./matrix.ts";
 import { pageProblems, scriptAssetOf, scriptProblems } from "./web-page.ts";
 
 /** The modules of the installed package that the check calls, typed by their source modules. */
-type LoadModule = typeof import("../../horsies/src/native/load.ts");
+type LoadModule = typeof import("../../perennial/src/native/load.ts");
 
-type ProcessCoreModule = typeof import("../../horsies/src/native/process-core/addon.ts");
-
-type PublicEntry = typeof import("../../horsies/src/index.ts");
+type PublicEntry = typeof import("../../perennial/src/index.ts");
 
 /** Whether the row serves the monitoring page in the check. */
 type WebPage = "run" | "skip";
@@ -99,9 +97,9 @@ function inputsOf(args: readonly string[]): Inputs | { readonly refused: string 
 
 /** Write the project in `folder` and install the packages; the failure text, or `installed`. Effects: writes and installs. */
 function install(inputs: Inputs, folder: string): "installed" | { readonly failed: string } {
-  const packages = [`horsies@${inputs.version}`, ...(inputs.release === "hold" ? [`${inputs.platformPackage}@${inputs.version}`] : [])];
+  const packages = [`perennial-engine@${inputs.version}`, ...(inputs.release === "hold" ? [`${inputs.platformPackage}@${inputs.version}`] : [])];
 
-  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "horsies-install-check", private: true, type: "module" })}\n`);
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "perennial-install-check", private: true, type: "module" })}\n`);
 
   let run: ReturnType<typeof runCommand>;
 
@@ -126,14 +124,14 @@ function install(inputs: Inputs, folder: string): "installed" | { readonly faile
 }
 
 /**
- * The selection check: a project that lists every platform package as an optional dependency (as the `horsies`
+ * The selection check: a project that lists every platform package as an optional dependency (as the `perennial-engine`
  * manifest of a release does) installs, and the installer keeps exactly the package of this host (`os`, `cpu` and
  * `libc` of each manifest). Effects: writes and installs in `folder`; prints the installed packages.
  */
 function selectionProblems(inputs: Inputs, folder: string): readonly string[] {
   const optional = Object.fromEntries(inputs.allPlatformPackages.map((name) => [name, inputs.version]));
 
-  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "horsies-selection-check", private: true, type: "module", optionalDependencies: optional })}\n`);
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "perennial-selection-check", private: true, type: "module", optionalDependencies: optional })}\n`);
 
   let run: ReturnType<typeof runCommand>;
 
@@ -159,37 +157,37 @@ function selectionProblems(inputs: Inputs, folder: string): readonly string[] {
   return installed.join(" ") === inputs.platformPackage ? [] : [`the selection installed [${installed.join(", ")}], not [${inputs.platformPackage}]`];
 }
 
-/** The script that imports `horsies` as a user's module does, and tries one deep import. */
+/** The script that imports `perennial-engine` as a user's module does, and tries one deep import. */
 const IMPORT_SCRIPT = `(async () => {
-  const entry = await import("horsies");
+  const entry = await import("perennial-engine");
   let deep = "imported";
-  try { await import("horsies/dist/native/load.js"); } catch (error) { deep = String(error && (error.code || error.name)); }
+  try { await import("perennial-engine/dist/native/load.js"); } catch (error) { deep = String(error && (error.code || error.name)); }
   console.log(JSON.stringify({ exports: Object.keys(entry).length, deep }));
 })().catch((error) => { console.log(JSON.stringify({ failed: String(error) })); });`;
 
-/** The problems of `import "horsies"` from the project: the entry has exports, a deep import is refused. Effects: runs the runtime. */
+/** The problems of `import "perennial-engine"` from the project: the entry has exports, a deep import is refused. Effects: runs the runtime. */
 function importProblems(folder: string): readonly string[] {
   const run = runCommand(process.execPath, ["-e", IMPORT_SCRIPT], folder);
 
   if (!run.ok || run.value.code !== 0) {
-    return [commandFailedText("import of horsies", run)];
+    return [commandFailedText("import of perennial", run)];
   }
 
   const line = run.value.stdout.trim();
 
-  console.log(`import of horsies from the project: ${line}`);
+  console.log(`import of perennial from the project: ${line}`);
 
   // SAFETY: the script writes one JSON object.
   const answer = JSON.parse(line) as { readonly exports?: number; readonly deep?: string; readonly failed?: string };
 
   return [
-    ...(answer.failed === undefined ? [] : [`import("horsies") failed: ${answer.failed}`]),
-    ...((answer.exports ?? 0) > 0 ? [] : ["import(\"horsies\") gives no export"]),
-    ...(answer.deep === "imported" ? ["the deep import horsies/dist/native/load.js resolved: the exports map must refuse it"] : []),
+    ...(answer.failed === undefined ? [] : [`import("perennial-engine") failed: ${answer.failed}`]),
+    ...((answer.exports ?? 0) > 0 ? [] : ["import(\"perennial-engine\") gives no export"]),
+    ...(answer.deep === "imported" ? ["the deep import perennial/dist/native/load.js resolved: the exports map must refuse it"] : []),
   ];
 }
 
-/** The platform packages that resolve from the installed `horsies`. Effects: resolves modules. */
+/** The platform packages that resolve from the installed `perennial-engine`. Effects: resolves modules. */
 function installedPlatformPackages(packageDir: string, candidates: readonly string[]): readonly string[] {
   const requireFromPackage = createRequire(join(packageDir, "package.json"));
 
@@ -204,12 +202,12 @@ function installedPlatformPackages(packageDir: string, candidates: readonly stri
   });
 }
 
-/** The installed `horsies` folder, by its real path. Effects: resolves the module. */
+/** The installed `perennial-engine` folder, by its real path. Effects: resolves the module. */
 function installedPackageDir(folder: string): string {
-  return dirname(realpathSync(createRequire(join(folder, "package.json")).resolve("horsies/package.json")));
+  return dirname(realpathSync(createRequire(join(folder, "package.json")).resolve("perennial-engine/package.json")));
 }
 
-/** The platform package names that the installed `horsies` lists, and the row's own. Effects: reads the manifest. */
+/** The platform package names that the installed `perennial-engine` lists, and the row's own. Effects: reads the manifest. */
 function candidatePackages(packageDir: string, platformPackage: string): readonly string[] {
   const manifest: unknown = createRequire(join(packageDir, "package.json"))("./package.json");
   const optional = isPlainObject(manifest) ? manifest["optionalDependencies"] : undefined;
@@ -223,53 +221,86 @@ function moduleUrl(packageDir: string, path: string): string {
   return pathToFileURL(join(packageDir, "dist", path)).href;
 }
 
-/** The problems of the page and the script that the monitoring handler of `app` serves. Effects: runs the handler. */
-async function webPageProblems(entry: PublicEntry): Promise<readonly string[]> {
-  const created = entry.Horsies.create({ database: { databaseUrl: { kind: "value", value: REFUSED_DATABASE_URL } }, tasks: [] });
+/** The `GET` request of a path for the web UI of an app: no header, no body. */
+function getRequest(path: string): { readonly method: string; readonly path: string; readonly headers: ReadonlyMap<string, string>; readonly body: Uint8Array } {
+  return { method: "GET", path, headers: new Map<string, string>(), body: new Uint8Array() };
+}
 
-  if (!created.ok) {
-    return [`Horsies.create refused the app of the page check: ${created.error.refusals.map((refusal) => refusal.message).join("; ")}`];
+/** An app that `Perennial.create` made, or the text of its refusal. */
+type CreatedApp =
+  | { readonly kind: "app"; readonly app: Extract<ReturnType<PublicEntry["Perennial"]["create"]>, { readonly kind: "OK" }>["value"] }
+  | { readonly kind: "refused"; readonly text: string };
+
+/** An app on an empty set of definitions and the database at `url`; the refusal of `Perennial.create` as text. Pure: connects to nothing. */
+function createApp(entry: PublicEntry, url: string, purpose: string): CreatedApp {
+  const created = entry.Perennial.create(entry.Definitions({}), { database: { url } });
+
+  return created.kind === "OK"
+    ? { kind: "app", app: created.value }
+    : { kind: "refused", text: `Perennial.create refused the app of the ${purpose}: ${JSON.stringify(created.error)}` };
+}
+
+/** The problems of the page and the script that the web UI of an app serves. Effects: runs the web UI handler. */
+async function webPageProblems(entry: PublicEntry): Promise<readonly string[]> {
+  const created = createApp(entry, REFUSED_DATABASE_URL, "page check");
+
+  if (created.kind === "refused") {
+    return [created.text];
   }
 
-  const handler = entry.createMonitoringHandler(created.value, { authorizationPolicy: entry.allowAll() });
+  const webUi = created.app.ops.webUi({ allowCommands: false });
 
   try {
-    const page = await handler(new Request("http://check/"));
-    const pageFacts = { status: page.status, text: await page.text() };
+    const page = await webUi.handle(getRequest("/"));
+    const pageFacts = { status: page.status, text: new TextDecoder().decode(page.body) };
     const asset = scriptAssetOf(pageFacts.text);
 
     if (asset.kind === "notNamed") {
       return pageProblems(pageFacts);
     }
 
-    const script = await handler(new Request(`http://check/${asset.path}`));
+    const script = await webUi.handle(getRequest(`/${asset.path}`));
 
     console.log(`page: status ${page.status}, script ${asset.path}: status ${script.status}`);
 
     return [...pageProblems(pageFacts), ...scriptProblems(asset.path, { status: script.status, text: "" })];
   } finally {
-    await handler.close();
+    await created.app.close();
   }
 }
 
-/** The problems of `app.pingDatabase()` of an app on the test database. Effects: loads the addon; connects to the database. */
+/**
+ * The problems of the test runtime of an app on the test database: the runtime installs its schema through the addon
+ * of the package, and the app reads the database time. Effects: loads the addon; connects to the database; makes and
+ * drops a test schema in it.
+ */
 async function pingProblems(entry: PublicEntry): Promise<readonly string[]> {
-  const created = entry.Horsies.create({ database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } }, tasks: [] });
+  const database = databaseUrlOfCheck();
 
-  if (!created.ok) {
-    return [`Horsies.create refused the app of the ping: ${created.error.refusals.map((refusal) => refusal.message).join("; ")}`];
+  if (database.kind === "notSet") {
+    return [`${DATABASE_URL_VARIABLE} is not set`];
   }
 
-  const ping = await created.value.pingDatabase();
+  const created = await entry.TestRuntime.create(entry.Definitions({}), { url: database.url });
 
-  console.log(`ping: ${ping.ok ? `${ping.value.latencyMs} ms` : JSON.stringify(ping.error)}`);
+  if (created.kind !== "OK") {
+    return [`TestRuntime.create refused the database: ${JSON.stringify(created.error)}`];
+  }
 
-  return ping.ok ? [] : [`the ping failed: ${JSON.stringify(ping.error)}`];
+  try {
+    const time = await created.value.app.ops.databaseTime();
+
+    console.log(`database time: ${time.kind === "FOUND" ? time.value.toDate().toISOString() : JSON.stringify(time)}`);
+
+    return time.kind === "FOUND" ? [] : [`the database time was not read: ${JSON.stringify(time)}`];
+  } finally {
+    await created.value.close();
+  }
 }
 
 /**
  * The problems of the files of the installed package: each entry point of the exports map resolves, the five skill
- * files are there, and the file of the `horsies` bin is there. Effects: resolves modules; reads the folder.
+ * files are there, and the file of the `perennial-engine` bin is there. Effects: resolves modules; reads the folder.
  */
 function installedFileProblems(packageDir: string): readonly string[] {
   const requireFromProject = createRequire(join(packageDir, "package.json"));
@@ -278,7 +309,7 @@ function installedFileProblems(packageDir: string): readonly string[] {
   // SAFETY: a member of a parsed JSON object is parsed JSON.
   const exportsMap = isPlainObject(manifest) ? (manifest["exports"] as ParsedJson | undefined) : undefined;
   const bin = isPlainObject(manifest) ? manifest["bin"] : undefined;
-  const binTarget = isPlainObject(bin) ? bin["horsies"] : undefined;
+  const binTarget = isPlainObject(bin) ? bin["perennial"] : undefined;
 
   const unresolved = entryPointSpecifiers(exportsMap).filter((specifier) => {
     try {
@@ -293,14 +324,14 @@ function installedFileProblems(packageDir: string): readonly string[] {
   return [
     ...unresolved.map((specifier) => `the entry point ${specifier} does not resolve`),
     ...SKILL_FILES.filter((name) => !existsSync(join(packageDir, SKILL_FOLDER, name))).map((name) => `the installed package has no skill file ${name}`),
-    ...(isString(binTarget) && existsSync(join(packageDir, binTarget)) ? [] : ["the installed package has no file for the bin horsies"]),
+    ...(isString(binTarget) && existsSync(join(packageDir, binTarget)) ? [] : ["the installed package has no file for the bin perennial"]),
   ];
 }
 
 /**
  * The problems of the installed package: exactly the row's platform package is installed, the package loader loads it,
- * it has no test-only export, the core has not started, the entry points and files are there, the public API pings the
- * database, and, for a row that runs it, the monitoring page is served. Effects: loads the addon; connects to the
+ * it has every required export and no test-only export, the entry points and files are there, the test runtime installs its
+ * schema and the public API reads the database time, and, for a row that runs it, the monitoring page is served. Effects: loads the addon; connects to the
  * database.
  */
 async function packageProblems(packageDir: string, platformPackage: string, webPage: WebPage): Promise<readonly string[]> {
@@ -313,8 +344,6 @@ async function packageProblems(packageDir: string, platformPackage: string, webP
   // SAFETY: each module is the build of the source module that names its type.
   const load = (await import(moduleUrl(packageDir, "native/load.js"))) as LoadModule;
   // SAFETY: as above.
-  const processCore = (await import(moduleUrl(packageDir, "native/process-core/addon.js"))) as ProcessCoreModule;
-  // SAFETY: as above.
   const entry = (await import(moduleUrl(packageDir, "index.js"))) as PublicEntry;
   const loaded = load.loadAddon();
 
@@ -326,7 +355,6 @@ async function packageProblems(packageDir: string, platformPackage: string, webP
     return [`the package loader loaded ${JSON.stringify(loaded.source)}, not ${platformPackage}`];
   }
 
-  const state = coreStateProblem(processCore.processCoreView(loaded.exports).coreState());
   const ping = await pingProblems(entry);
   const page = webPage === "run" ? await webPageProblems(entry) : [];
 
@@ -334,7 +362,7 @@ async function packageProblems(packageDir: string, platformPackage: string, webP
 
   return [
     ...testOnlyExportsIn(loaded.exports).map((name) => `the addon exports the test-only ${name}`),
-    ...(state === "none" ? [] : [state]),
+    ...missingExportsIn(loaded.exports).map((name) => `the addon lacks the export ${name}`),
     ...installedFileProblems(packageDir),
     ...ping,
     ...page,
@@ -354,7 +382,7 @@ async function main(args: readonly string[]): Promise<number> {
     return 2;
   }
 
-  const folder = mkdtempSync(join(tmpdir(), "horsies-install-check-"));
+  const folder = mkdtempSync(join(tmpdir(), "perennial-install-check-"));
 
   try {
     const installed = install(inputs, folder);
@@ -366,7 +394,7 @@ async function main(args: readonly string[]): Promise<number> {
     }
 
     const problems = [...importProblems(folder), ...(await packageProblems(installedPackageDir(folder), inputs.platformPackage, inputs.webPage))];
-    const selectionFolder = mkdtempSync(join(tmpdir(), "horsies-selection-check-"));
+    const selectionFolder = mkdtempSync(join(tmpdir(), "perennial-selection-check-"));
 
     try {
       problems.push(...selectionProblems(inputs, selectionFolder));

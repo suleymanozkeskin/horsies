@@ -1,237 +1,228 @@
 ---
 title: Monitoring Queries
-summary: Read task, workflow and schedule state with the functions of horsies::monitoring, cancel a task, and run the workflow actions as the web routes answer them.
-related: [health-reads, web-ui-mount, ../../monitoring/action-semantics, ../../monitoring/web-ui-overview]
-tags: [rust, monitoring, task_status_counts, list_tasks, get_task_detail, get_workflow_run, RunTimingInfo, NodeTimingInfo, AttemptPhasesInfo, cancel_task, MonitoringQueryError]
+summary: Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs.
+related: [health-reads, event-handlers, ../tasks/retrieving-results, ../tasks/sending-tasks, ../../monitoring/broker-methods]
+tags: [rust, monitoring, runs, RunFilter, PageRequest, Feed, queues, limits, CommandOutcome]
 ---
 
 # Monitoring Queries
 
-`horsies::monitoring` holds the reads and the actions that the monitoring web UI serves, as functions over the app. Each function connects the app's handle (in a worker child, the child's producer handle) and runs the core's function of the same name. No function installs the schema. The health reads (pings, worker states, stale tasks) are methods of the app: see [Health Reads](/horsies/rust/monitoring/health-reads/).
+Every read and command gives its outcome as a value. A read gives `Result<value, reason>`; `?` passes a failure on and
+never an answer. A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`,
+`NotApplied(reason)` or `MaybeApplied(maybe)`. No call panics. Only a defect of the program panics, with a
+`PerennialDefect` payload.
 
-## Read Tasks
-
-```rust
-use horsies::monitoring::{
-    list_tasks, resolve_monitoring_window, task_status_counts, SortDirection, TaskFilters, TaskListQuery,
-    TaskSortField, TaskStatusCountsQuery,
-};
-use horsies::{Horsies, TaskStatus};
-
-async fn failed_tasks_of_last_day(app: &Horsies) -> Result<(), Box<dyn std::error::Error>> {
-    let window = resolve_monitoring_window(None, None, None)?;
-    for count in task_status_counts(app, &TaskStatusCountsQuery::new(window)).await? {
-        println!("{}: {}", count.status, count.count);
-    }
-    let filters = TaskFilters { statuses: vec![TaskStatus::Failed], ..TaskFilters::default() };
-    let query = TaskListQuery::new(window)
-        .with_filters(filters)
-        .with_sort(TaskSortField::FailedAt, SortDirection::Descending)
-        .with_pagination(0, 50)?;
-    let page = list_tasks(app, &query).await?;
-    for task in &page.rows {
-        println!("{} {} {:?}", task.task_id, task.task_name, task.error_code);
-    }
-    Ok(())
-}
-```
-
-## Reads
-
-| Function | Returns (`MonitoringResult<_>`) |
-|----------|---------------------------------|
-| `task_status_counts(&app, &TaskStatusCountsQuery)` | `Vec<StatusCount>` (`status`, `count`): each of the seven task statuses in a fixed order, over the live table and the history window |
-| `task_facets(&app, &TaskFacetsQuery)` | `Facets`: `workers`, `task_names`, `queues` and `error_codes` with counts, and `error_category_totals` |
-| `task_breakdown(&app, &TaskBreakdownQuery)` | `Breakdown`: the counts per group, highest total first, with the total and the number of groups |
-| `list_tasks(&app, &TaskListQuery)` | `TaskListPage`: `rows: Vec<TaskSummary>` and `total` |
-| `get_task_detail(&app, task_id)` | `TaskDetailRead`: `Found(Box<TaskDetail>)` or `NotFound(TaskDetailNotFound { task_id, reason })` |
-| `list_workflow_names(&app)` | `Vec<String>`: the distinct names of the root runs, at most `LIST_ROW_BOUND` (10,000) |
-| `list_workflow_runs(&app, &WorkflowRunsQuery)` | `Vec<WorkflowRunSummary>`: the newest root runs |
-| `get_workflow_run(&app, workflow_id)` | `Option<WorkflowRunDetail>`: the run with its nodes, edges and phase timing; `None` when no run has the id |
-| `get_workflow_node(&app, workflow_id, node_index)` | `Option<WorkflowNodeDetail>`: the node with its task and the task's attempts; `None` when the run has no such node |
-| `list_schedules(&app)` | `Vec<ScheduleStateInfo>`: every schedule state, soonest next run first, at most `LIST_ROW_BOUND` (10,000) |
-
-- `TaskListPage.total` is exact when any filter is set. With no filter it is the live estimate plus the planner's estimate of the history window.
-- A detail read looks in the live table and in the history, so a task that ended still answers. `TaskDetailNotFound.reason` is a `TaskAbsenceReason`: see [Retrieving Results](/horsies/rust/tasks/retrieving-results/#readerror).
-- `TaskDetail` has the task's `task_row` (status, times, retry counts, worker, deadline, execution class), its name, queue and priority, its error category, its `attempts`, and its workflow and node index when it is a workflow task.
-- Each `TaskAttemptDetail` has `phases`, the phase record of the attempt row (`AttemptPhasesInfo`).
-- `WorkflowRunDetail` has `timing` (`RunTimingInfo`), and each `WorkflowNodeSummary` has `timing` (`NodeTimingInfo`). See [Phase Timing](#phase-timing).
-
-## Phase Timing
-
-The lifecycle record keeps the phase times of each attempt and the events of each workflow run. `get_workflow_run` composes the timing of the run and of each node from them, in the core, from the rows of one statement. No statement runs per node or per task. Each model holds times, not durations: subtract the two times of a segment.
-
-### Attempt Phases
-
-`TaskAttemptDetail.phases` is an `AttemptPhasesInfo`:
-
-| Variant | Fields |
-|---------|--------|
-| `NotCaptured` | The attempt row was written before the lifecycle record (migration 1001), or the history row holds a version-1 attempt archive |
-| `Captured` | `enqueued_at` (the due time), `claimed_at` (the claim that ran the attempt), `claims` (`Counted { count, first_claimed_at }` or `NotCounted`), `finalizing` (`Marked { finalizing_at }` or `NotMarked`), `recorded_by` (`Worker { placement }` with `Placed { placed_at }` or `NotObserved`; `Recovery { last_seen_at }`; or `Cancel`) |
-
-A count above 1 holds lost leases and released claims. `placed_at` is the claim time plus the slot wait that the worker measured. `Recovery` means that stale RUNNING recovery wrote the attempt row; `last_seen_at` is the last time the attempt was known alive. `Cancel` means that the cancel of a RUNNING task wrote the attempt row, with the outcome `Cancelled`; its `finished_at` is the time of the cancel.
-
-### Node Timing
-
-`WorkflowNodeSummary.timing` is a `NodeTimingInfo`. Its variant is the coverage label of the node:
-
-| Variant | Fields | When |
-|---------|--------|------|
-| `Exact` | `segments`, `endpoint` | Every boundary is a recorded time, and no segment is `Unknown` |
-| `Partial` | `reasons`, `segments`, `endpoint` | At least one segment is `Unknown`. `reasons` holds each `UnknownReason` once, in name order |
-| `Unavailable` | `reason` | The record cannot show the timing of the run (`UnavailableReason`). No segment |
-| `Inconsistent` | `conflict` | The record of the node contradicts itself (`TimingConflictInfo`). No segment |
-
-Each `TimingSegmentInfo` has `phase`, `started_at`, `end` (`Closed { at }` or `Open`) and `source` (`Node`; `Task { generation, task_id }`; or `Attempt { generation, task_id, attempt }`). `generation` counts the tasks of the node from 1: a pause abandon or a resume gives a node a new task.
-
-| `SegmentPhaseInfo` | Meaning |
-|--------------------|---------|
-| `Pending` | The node waits for its dependencies |
-| `Ready` | The dependencies are met and nothing is dispatched (a root at the start, a pause gate, an abandon, a refused child start) |
-| `Enqueued` | The attempt is due and waits for a claim; a sub-workflow node waits for its child start |
-| `RetryWait` | The retry delay of the attempt has not passed |
-| `Claimed { claim }` | A worker holds a claim and the task code did not start. `claim` is `Earlier { count }` (the claims before the claim that holds the attempt), `Recorded { placement }` (the claim of the attempt row) or `NotRecorded` (the attempt has no row yet, or a cancel, an expiry or a pause abandon ended it) |
-| `Running` | The task code runs; for a sub-workflow node, the child run runs |
-| `Finalizing` | The task body ended and the attempt is not recorded yet |
-| `Advancing` | The task is in history (or the child run ended) and the workflow has not applied the node yet |
-| `Unknown { reason }` | A known interval whose phase the record cannot show |
-
-`endpoint` is `Terminal { status, at }` (`status` is a `TerminalNodeStatus`: `Completed`, `Failed` or `Skipped`; `at` is the completion time of the node) or `NotTerminal`. The endpoint is a marker, not a segment. A node that a workflow cancel, a failure or the recovery limit ended while its task went on keeps the segments of that task, so the endpoint can come before the end of the segments.
-
-| `UnknownReason` | The segment |
-|-----------------|-------------|
-| `AttemptNotCaptured` | Is an attempt row with no phase record |
-| `ClaimsNotCounted` | Is the queue wait of an attempt whose claims were not counted; earlier claims can hide in it |
-| `HistoryPruned` | Runs to the time the task moved to history; retention removed its history row |
-| `WorkerLost` | Runs from the last sign of life of a recovered attempt to its recovery |
-
-`TimingConflictInfo` is `ClockOrder { earlier, earlier_at, later, later_at }` (two `TimingBoundary` values in the wrong order: `earlier` comes first in the record, and its time is after the time of `later`; a step of the database clock can cause it), `MissingRecord { record }` (the state of the node needs a record that is not there) or `UnexpectedEvent { event_id, event }` (an event that the state of the node or the run does not allow). The composer does not reorder times and does not guess a duration.
-
-### Run Timing
-
-`WorkflowRunDetail.timing` is a `RunTimingInfo`:
-
-- `Unavailable { as_of, captured_since, reason }`: the run began before `captured_since` (`RunBeforeCapture`), or it has more than 100,000 events (`TimingBoundExceeded`). Every node is `Unavailable` with the same reason.
-- `Composed { as_of, captured_since, coverage, range_started_at, range_ended_at, open_segments, pauses }`:
-  - `as_of` is the database time of the read. An open segment ends there for drawing.
-  - `captured_since` is the start of the lifecycle record: the install time of migration 1001.
-  - `coverage` is `Exact`, `Partial { reasons }` or `Inconsistent { conflicts }`. Each `RunConflictInfo` is `Node { node_index }` or `Pause { conflict }`.
-  - `range_started_at` is the creation of the run. `range_ended_at` is the latest segment end (an open segment at `as_of`), endpoint, pause end and run end. A task that runs on after a workflow cancel makes the range longer than the run.
-  - `open_segments` is true when a segment or a pause is open.
-  - `pauses` holds one `PauseIntervalInfo { started_at, end }` per pause. `end` is `Resumed { at }`, `RunEnded { at }` (a cancel or a paused expiry ended the run) or `Open`.
-
-The events of a run and its nodes are deleted with the run. A history class shorter than the workflow retention removes task rows first: the node then shows `Partial` with `HistoryPruned`.
-
-## Queries
-
-The list and aggregate reads take a query built on a `MonitoringWindow`: the history rows of tasks that ended in the window, and every live row.
-
-| Query | Builders | Defaults |
-|-------|----------|----------|
-| `TaskStatusCountsQuery::new(window)` | `.with_filters(filters)`: the `statuses` filter is dropped, because the read counts every status | – |
-| `TaskFacetsQuery::new(window)` | `.with_filters(filters)`, `.with_statuses(statuses)`, `.with_error_categories(categories)`, `.retried_only(bool)` | – |
-| `TaskBreakdownQuery::new(window, group_by)` | `.with_filters(filters)`, `.with_limit(limit)` | 50 groups |
-| `TaskListQuery::new(window)` | `.with_filters(filters)`, `.with_sort(TaskSortField, SortDirection)`, `.with_pagination(offset, limit)` | `EnqueuedAt`, `Descending`, offset 0, limit 50 |
-| `WorkflowRunsQuery::new()` | `.with_workflow_name(Option<String>)`, `.with_status(Option<String>)`, `.with_limit(limit)` | 30 runs |
-
-The bounded builders return `Result<_, PageRefused>`:
-
-| Builder | Accepts |
-|---------|---------|
-| `TaskBreakdownQuery::with_limit` | 1 to `MAX_BREAKDOWN_LIMIT` (500) |
-| `TaskListQuery::with_pagination` | `offset` 0 or more; `limit` 1 to `MAX_TASK_PAGE_LIMIT` (200); `offset + limit` at most `MAX_TASK_PAGE_REACH` (500) |
-| `WorkflowRunsQuery::with_limit` | 1 to `MAX_WORKFLOW_RUNS_LIMIT` (200) |
-
-| Type | Values |
-|------|--------|
-| `TaskFilters` | `statuses: Vec<TaskStatus>`, `task_names`, `queues`, `workers`, `error_codes: Vec<String>`, `error_categories: Vec<ErrorCategory>`, `retried_only: bool`. `TaskFilters::default()` filters nothing |
-| `TaskSortField` | `EnqueuedAt`, `StartedAt`, `CompletedAt`, `FailedAt`, `Status`, `TaskName`, `Queue`, `Priority`, `RetryCount`, `QueueSeconds`, `ExecutionSeconds` |
-| `SortDirection` | `Ascending`, `Descending` |
-| `TaskGroupBy` | `Worker`, `TaskName`, `Queue` |
-| `ErrorCategory` | `Operational`, `Contract`, `Retrieval`, `Outcome`, `Custom` |
-
-### The Window
-
-`resolve_monitoring_window(since, until, now)` returns `Result<MonitoringWindow, WindowRefused>`. Each argument is an `Option<DateTime<Utc>>`:
-
-- `now` defaults to the current time, `until` to `now`, and `since` to `until` minus `MONITORING_WINDOW_DEFAULT` (24 hours).
-- `since` at or after `until` is refused.
-- A window longer than `MONITORING_WINDOW_MAX` (30 days) is refused.
-
-`MonitoringWindow` is `Copy`; one window can build several queries.
-
-## MonitoringQueryError
-
-Every read returns `MonitoringResult<T>`: `Result<T, MonitoringQueryError>`. `MonitoringQueryError` is an enum with one variant per state; each variant has `message` and `cause`. The methods `code()`, `message()`, `retryable()`, `error_source()` and `failure_cause()` read them.
-
-| Variant | `code()` | When |
-|---------|----------|------|
-| `DatabaseOperationFailed { retryable, .. }` | `DatabaseOperationFailed` | The connect or the statement failed. No statement ran after a failed connect. `retryable` is the classification of the cause |
-| `HistoryContractViolation` | `HistoryContractViolation` | A stored history row does not decode (`task_status_counts`, `task_facets`, `task_breakdown`, `list_tasks`, `get_task_detail`, `get_workflow_run`, `get_workflow_node`); `cause` is a `HistoryContractSource` that holds the error. Not retryable: a repeat gives the same result until the row changes |
-
-## Cancel a Task
+## Read One Run
 
 ```rust
-use horsies::monitoring::{cancel_task, CancelPolicy, TaskActionError};
-use horsies::Horsies;
-use uuid::Uuid;
+use perennial::Reason;
+use perennial::{Client, TaskRunQueue, TaskRunRef};
 
-async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
-    match cancel_task(app, task_id, CancelPolicy::PendingOrClaimedOnly).await {
-        Ok(_cancelled) => Ok(true),
-        Err(TaskActionError::NotCancellable { .. } | TaskActionError::NotFound { .. }) => Ok(false),
-        Err(
-            error @ (TaskActionError::IsWorkflowTask { .. }
-            | TaskActionError::DatabaseOperationFailed { .. }
-            | TaskActionError::OutcomeUnknown { .. }
-            | TaskActionError::StoredDataInvalid { .. }),
-        ) => Err(error.message().to_owned()),
+pub async fn describe(app: &Client, run: &TaskRunRef<String, (), perennial::NoError>) -> String {
+    match app.state(run).await {
+        Ok(state) => {
+            let queue = match &state.queue {
+                TaskRunQueue::OnQueue(on_queue) => on_queue.name.clone(),
+                TaskRunQueue::InlineStepRun => "an inline step".to_owned(),
+                TaskRunQueue::DatabaseStepRun => "a database step".to_owned(),
+            };
+            format!("{} {} on {} sent {}", state.task_name, state.state, queue, state.sent_at.to_rfc3339())
+        }
+        Err(reason) => format!("not read: {} (retry: {})", reason.code(), reason.retry()),
     }
 }
 ```
 
-`cancel_task(&app, task_id, policy)` moves a task that is not a workflow task to CANCELLED. It returns `TaskActionResult<TaskCancelled>`: `Result<TaskCancelled, TaskActionError>`. `TaskCancelled` has `task_id` and `was_status`.
+| Call | Gives |
+|---|---|
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, idempotency key, limit place and trace id. A task state adds the start bound, the queue, the operation key and the priority. A workflow state adds the deadline, `allowed_commands`, version, form and pending version move. |
+| `app.input(&run)` | `Ok(input)`, typed from the run ref. |
+| `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
+| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `KeptRunning`. |
+| `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. A step of another definition, or of none, gives `InvalidCall` with the code `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
+| `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
+| `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
+| `app.end_hooks(&workflow_run)` | `EndHooksReadAnswer::Found(runs)` or `SubjectNotEnded`. |
+| `app.step_end_hooks(&workflow_run, step)` | The runs that the end hooks of one step or one node started. `step` is a 1-based step number or a node id. |
+| `app.published(&run, VALUE)` | `PublishedReadAnswer::Published(value)` or `NotPublishedYet`. |
+| `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: a workflow ref from its id alone. |
+| `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
 
-- `policy` is a `CancelPolicy`: `PendingOrClaimedOnly` or `IncludeRunning`. The web body is `{"policy": "INCLUDE_RUNNING"}` or `{"policy": "PENDING_OR_CLAIMED_ONLY"}`; a body with no `policy` key cancels with `PendingOrClaimedOnly`.
-- PENDING and CLAIMED tasks are cancelled. A RUNNING task is cancelled only with `CancelPolicy::IncludeRunning`: the row becomes CANCELLED with an attempt of outcome `Cancelled`, and the worker gives the cancel to the task code (`TaskRuntime::cancelled()`, `is_cancelled()` and `cancel_state()`; Python `asyncio.CancelledError` and `runtime.cancel_state()`). The code stops when it reads the cancel. An `isolated` task with `cancel_grace_ms` is killed when it has not stopped `cancel_grace_ms` later.
-- A workflow task is refused: use `WorkflowHandle::cancel`, `pause` and `resume`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#workflowhandle).
+States: a task run is `TaskRunState::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`,
+`Claimed`, `Running` or `Cancelling`, or `TaskRunState::Ended(RunEnded { end })`. A workflow run is
+`WorkflowRunState::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
+`RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such
+as `OPEN RUNNING` or `ENDED COMPLETED`.
 
-The rules are on [Action Semantics](/horsies/monitoring/action-semantics/#task-cancel).
+Waits that read changes are on [Retrieving Results](/perennial/rust/tasks/retrieving-results/#wait-for-other-changes): `wait`,
+`wait_change`, `wait_change_after`, `wait_published`, `wait_published_after`, `wait_reply` and `wait_output`.
+`Duration::ZERO` reads the current answer once. A pause never ends a wait.
 
-`TaskActionError` is an enum with one variant per state; each variant has `message` and `task_id`. The methods `code()`, `message()`, `retryable()`, `task_id()` and `failure_cause()` read them.
+## List Runs
 
-| Variant | `code()` | When |
-|---------|----------|------|
-| `NotFound` | `TaskNotFound` | No live or history row has the id. Nothing changed |
-| `NotCancellable { current_status, .. }` | `TaskNotCancellable` | The task is terminal, or RUNNING with `CancelPolicy::PendingOrClaimedOnly`; `current_status` is the status that the cancel found. Nothing changed |
-| `IsWorkflowTask { current_status, .. }` | `TaskIsWorkflowTask` | The task belongs to a workflow. Nothing changed |
-| `DatabaseOperationFailed { retryable, cause, .. }` | `DatabaseOperationFailed` | The connect failed, or the statement was not sent or the server refused it; `cause` is the `Box<BrokerError>`. Nothing changed |
-| `OutcomeUnknown { retryable, cause, .. }` | `OutcomeUnknown` | The statement was sent and its reply was lost; `cause` is the `Box<BrokerError>`. The cancel may have committed. A cancel again tells which: a committed cancel answers `NotCancellable` with `Cancelled`, and a cancel that did not commit cancels the task |
-| `StoredDataInvalid { cause, .. }` | `StoredDataInvalid` | Stored data does not parse; `cause` is the `OutcomeDecodeError`. Nothing changed. Not retryable |
+```rust
+use perennial::Reason;
+use perennial::{Client, NOT_COMPLETED_ENDS, PageRequest, RunFilter, RunSummary};
 
-## Actions as the Web Routes Answer
+const PAGE_SIZE: u32 = 100;
+const MAX_PAGES: usize = 100;
 
-These functions write, and return the `ActionOutcome` that the web route returns:
+pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String> {
+    let mut found = Vec::new();
+    let mut request = PageRequest::first(PAGE_SIZE);
+    for _ in 0..MAX_PAGES {
+        let page = match app.ops().list_runs(RunFilter::ended_task_runs().ends(NOT_COMPLETED_ENDS), request.clone()).await {
+            Ok(page) => page,
+            Err(reason) => return Err(format!("not read: {} (retry: {})", reason.code(), reason.retry())),
+        };
+        found.extend(page.items);
+        match page.next_page {
+            Some(cursor) => request = PageRequest::after(cursor, PAGE_SIZE),
+            None => return Ok(found),
+        }
+    }
+    Err(format!("more than {MAX_PAGES} pages"))
+}
+```
 
-| Function | Web route |
-|----------|-----------|
-| `cancel_task_action(&app, task_id, policy)` | `POST /api/tasks/{id}/cancel` |
-| `pause_workflow_action(&app, workflow_id)` | `POST /api/workflows/{id}/pause` |
-| `resume_workflow_action(&app, workflow_id)` | `POST /api/workflows/{id}/resume` |
-| `cancel_workflow_action(&app, workflow_id)` | `POST /api/workflows/{id}/cancel` |
+- Filters: `RunFilter::open_task_runs()`, `ended_task_runs()` (without the runs of steps), `open_workflow_runs()` (active, paused and ending), `ended_workflow_runs(ChildRuns)`, `quarantined_workflow_runs()`, `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
+- Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
+- `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
+- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
+- `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
+- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run_id)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
-- `ActionOutcome::status_code()` is the HTTP status; `body()` and `into_body()` return the `ActionBody`.
-- `ActionBody` is `Success(ActionResponse)` (`outcome`, `was_status`, `warning`), `Conflict { code, current_status }`, `Code { code }`, `Detail { detail }` or `InternalServerError`.
-- A database failure, and a failed connect, answer with the cause: 503 when the cause may clear (`retryable`), 500 when it stays (for example SQLSTATE 23514, a CHECK constraint, or a connection setting that the core refuses). The rule is on [Action Semantics](/horsies/monitoring/action-semantics/#conflict-handling).
-- `resume_workflow_action` builds the sub-workflow children that the resume owes from the workflow definitions registered on `app`. A resume that committed and whose recovery pass failed answers success with the warning `RESUME_RECOVERY_WARNING`.
+## Event Feed
 
-The rules of each action are on [Action Semantics](/horsies/monitoring/action-semantics/).
+The feed is a sequenced, durable stream of events: task run sent and ended, workflow run started, ended, state changed,
+quarantined, signals, step records, schedule fire refusals, refused held calls and child process incidents. A registered reader keeps its
+unread events for `max_lag` (at least 1 minute). The position passed as `acknowledge_to`
+acknowledges every event up to it, and retention may drop those events.
 
-## Things to Avoid
+```rust
+use std::time::Duration;
 
-**Do not read an unfiltered `TaskListPage.total` as an exact count.** It is an estimate.
+use perennial::Reason;
+use perennial::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
 
-**Do not cancel a RUNNING task to undo its side effects.** The cancel stops the task code when the code reads it; the effects that the code made before then stay. Code that does not read the cancel runs on until it returns, or until a kill.
+pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
+    let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
+    let start = match registered {
+        FeedRegisterOutcome::ReaderRegistered { position } | FeedRegisterOutcome::ReaderAlreadyRegistered { position } => position,
+        FeedRegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
+        FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
+    };
+    let current = after.unwrap_or(start);
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
+        FeedReadOutcome::FeedWindow { events, last_position } => {
+            for item in &events {
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {
+                    println!("{} {} {:?}", item.at.to_rfc3339(), run_id, end);
+                }
+            }
+            Ok(last_position)
+        }
+        FeedReadOutcome::FeedEmpty { position } => Ok(position),
+        FeedReadOutcome::NotRead(reason) => Err(format!("feed read failed: {}", reason.code())),
+        FeedReadOutcome::MaybeAcknowledged(maybe) => Err(format!("feed read not confirmed, read again: {}", maybe.reason)),
+    }
+}
+```
 
-**Do not build the reads of a monitoring tool on an app that installs the schema.** Build it with `Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)`: see [App Config](/horsies/rust/configuration/app-config/#schema-modes).
+- `acknowledge_and_read` gives at most 1,000 events. Every event has its own `position`. `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
+- A feed write (`register`, `unregister`, `acknowledge_and_read`) has a `Maybe` outcome that the same call again repairs.
+- `app.ops().on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery. See [Event Handlers](/perennial/rust/monitoring/event-handlers/).
+
+## Queues, Limits and Schedules
+
+- `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on; `resume` reverses it. A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
+- `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000) and gives `LimitSetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
+- `app.limits().list_runs("name", LimitKey::All, Some(LimitRole::WaitsForPlace), PageRequest::first(n))` lists runs that hold or wait for a place.
+- `app.schedules().state("name")`, `pause`, `resume`, `fire` and `fires(name, from, to, page)` work on schedules. See [Schedule Config](/perennial/rust/scheduling/schedule-config/).
+
+## Commands, Cancel and Rerun
+
+A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. The `reason` of a command, a rerun and a schedule write is 1 to 1,024 bytes. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
+
+```rust
+use std::time::Duration;
+
+use perennial::Reason;
+use perennial::{CancelScope, Client, CommandOutcome, RerunOutcome, WaitAnswer, WaitError};
+
+pub async fn cancel_then_rerun(
+    app: &Client,
+    run: &perennial::TaskRunRef<String, (), perennial::NoError>,
+) -> String {
+    match app.cancel(run, CancelScope::StopIfRunning, "customer cancelled").await {
+        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
+        CommandOutcome::NotApplied(reason) => return format!("not cancelled: {}", reason.code()),
+        CommandOutcome::MaybeApplied(maybe) => return format!("cancel not confirmed: {}", maybe.reason),
+    }
+    match app.wait(run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::StillOpen(open)) => return format!("not rerun, the run is still open: {}", open.state),
+        Err(WaitError::NotRead(reason)) => return format!("not rerun, the end was not read: {}", reason.code()),
+        Ok(WaitAnswer::Completed(())) | Err(WaitError::NotCompleted(_)) => {}
+    }
+    match app.rerun(run, "operator retry").await {
+        RerunOutcome::Rerun(rerun) => rerun.run.id().to_string(),
+        RerunOutcome::NotRerun(reason) => format!("not rerun: {}", reason.code()),
+        RerunOutcome::MaybeRerun(maybe) => format!("rerun not confirmed: {}", maybe.reason),
+    }
+}
+```
+
+- `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
+- `Applied` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NotRerun` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
+- `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
+- Workflow commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel: a `fail` or a `resume` gives `NotApplied` with `COMMAND_NOT_ALLOWED_IN_STATE`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
+
+## Quarantine
+
+The engine quarantines a workflow run when a replay differs from the record, a body panicked, a step input changed or
+a wake-up crashed too many times. A quarantined run is not failed. It waits for an operator. Read the reason, fix the
+cause, then command the run.
+
+```rust
+use perennial::Reason;
+use perennial::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunState};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub n: i64,
+}
+
+pub async fn repair_if_quarantined(
+    app: &Client,
+    run: &DurableRunRef<Job, i64, perennial::NoError>,
+) -> String {
+    let state = match app.state(run).await {
+        Ok(state) => state,
+        Err(reason) => return format!("not read: {}", reason.code()),
+    };
+    let quarantine = match state.state {
+        WorkflowRunState::Quarantined(quarantined) => quarantined.quarantine,
+        WorkflowRunState::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
+        WorkflowRunState::Open(_) | WorkflowRunState::Paused(_) | WorkflowRunState::Ended(_) => {
+            return "not quarantined".to_owned();
+        }
+    };
+    match quarantine.reason {
+        QuarantineReason::WorkflowCodeRaised => match app.unblock(run, &quarantine.id, "code fixed in the new deploy").await {
+            CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => "unblocked".to_owned(),
+            CommandOutcome::NotApplied(reason) => format!("not unblocked: {}", reason.code()),
+            CommandOutcome::MaybeApplied(maybe) => format!("unblock not confirmed, call it again: {}", maybe.reason),
+        },
+        other => format!("left alone: {other:?} ({})", quarantine.detail),
+    }
+}
+```
+
+- `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
+- A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
+- A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
+- Find quarantined runs with `RunFilter::quarantined_workflow_runs().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
+
+The health reads are on [Health Reads](/perennial/rust/monitoring/health-reads/). The web UI handle is on
+[Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).

@@ -1,56 +1,70 @@
 // The docs check of a set of pages: the blocks of each page, their program files, and one compile of all the files with
-// each compiler of the two lanes (`../types/lanes.ts`). The files compile in the consumer project of the public API
-// gate (`../types/consumer/tsconfig.json`), against the built package, as the code of a user's project.
+// each compiler of the two lanes: `tsc` of TypeScript 7 (the tests workspace) and `tsc` of TypeScript 6.0 (the floor
+// compiler in `ci/typescript-floor/`). The files compile as the code of a user's project: against the client's source
+// (`paths` of `tests/tsconfig.json`), with the client's compiler options, and with the packages that a block can import.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import type { Result } from "../../horsies/src/wire/result.ts";
-import { type BuildFailed, buildPackage, type BuiltPackage, manifestRefusedText } from "../public-api/package.ts";
-import { TESTS_DIR, toolFailedText, WORKSPACE_DIR } from "../public-api/tools.ts";
-import type { Diagnostic, Lane } from "../types/cases.ts";
-import { compile, type CompileFailed, COMPILERS, type LaneCompiler } from "../types/lanes.ts";
-import { type ExtractError, readBlocks, type SkipKind } from "./extract.ts";
+import type { Result } from "../packages/json.ts";
+import { type ExtractError, readBlocks, SKIP_KINDS, type SkipKind } from "./extract.ts";
 import type { Page } from "./pages.ts";
-import { type BlockProblem, fileProblems, type ProgramFile, programFiles } from "./program.ts";
+import { type BlockProblem, pageLineOf, type ProgramFile, programFiles } from "./program.ts";
 
-/** The project whose compiler options the blocks compile with: the consumer project of the public API gate. */
-const CONSUMER_PROJECT = `${TESTS_DIR}types/consumer/tsconfig.json`;
+/** The `clients/typescript/` folder. */
+const WORKSPACE_DIR: string = fileURLToPath(new URL("../../", import.meta.url));
 
-/**
- * The types that the blocks see besides the package's own: Node's and Bun's. A block is the code of a user's project on
- * Node 26 or Bun 1.4 (a block can call `Bun.serve`), and the package itself uses the Node API only
- * (`horsies/tsconfig.json`).
- */
+/** The tests folder, whose `tsconfig.json` maps `perennial` to the client's source. */
+const TESTS_DIR = `${WORKSPACE_DIR}tests/`;
+
+/** The project whose compiler options the blocks compile with. */
+const BASE_PROJECT = `${TESTS_DIR}tsconfig.json`;
+
+/** The types that the blocks see: a block is the code of a user's project on Node or Bun (it can call `Bun.serve`). */
 const BLOCK_TYPES: readonly string[] = ["node", "bun"];
 
 /**
- * The packages that a block can import besides `horsies`: the optional peers of the package (the versions of the
- * tests workspace), the OpenTelemetry SDK packages that a tracing setup block imports, and the types of `pg`, of Node
- * and of Bun. Each one is its folder name in `node_modules` and its folder.
+ * The packages that a block can import besides `perennial`: the optional peers of the package, the OpenTelemetry packages
+ * that a tracing setup imports, and the types of `pg`, Node and Bun. Each is its folder name in `node_modules`; it is
+ * looked up in the tests workspace first, then in the workspace root.
  */
-const BLOCK_PACKAGES: readonly (readonly [string, string])[] = [
-  ["zod", `${TESTS_DIR}node_modules/zod`],
-  ["pg", `${TESTS_DIR}node_modules/pg`],
-  ["postgres", `${TESTS_DIR}node_modules/postgres`],
-  ["@opentelemetry/api", `${TESTS_DIR}node_modules/@opentelemetry/api`],
-  ["@opentelemetry/context-async-hooks", `${TESTS_DIR}node_modules/@opentelemetry/context-async-hooks`],
-  ["@opentelemetry/core", `${TESTS_DIR}node_modules/@opentelemetry/core`],
-  ["@opentelemetry/sdk-trace", `${TESTS_DIR}node_modules/@opentelemetry/sdk-trace`],
-  ["@types/pg", `${TESTS_DIR}node_modules/@types/pg`],
-  ["@types/node", `${WORKSPACE_DIR}node_modules/@types/node`],
-  ["@types/bun", `${WORKSPACE_DIR}node_modules/@types/bun`],
+const BLOCK_PACKAGES: readonly string[] = [
+  "pg",
+  "postgres",
+  "@opentelemetry/api",
+  "@opentelemetry/context-async-hooks",
+  "@opentelemetry/core",
+  "@opentelemetry/sdk-trace",
+  "@types/pg",
+  "@types/node",
+  "@types/bun",
+];
+
+/** The time that one compile may take, in milliseconds: the project of a full docs site is a few hundred files. */
+export const COMPILE_TIMEOUT_MS = 900_000;
+
+/** The bytes of compiler output that one run may give: the site has a few thousand findings of under 1 KiB each. */
+export const COMPILE_OUTPUT_BOUND_BYTES = 256 * 1024 * 1024;
+
+/** A compiler lane: its name and the command that starts it. */
+export type LaneCompiler = { readonly name: string; readonly command: string; readonly arguments: readonly string[] };
+
+/** The compilers of the two lanes. */
+export const COMPILERS: readonly LaneCompiler[] = [
+  { name: "tsc 7", command: `${TESTS_DIR}node_modules/.bin/tsc`, arguments: [] },
+  { name: "tsc 6.0", command: "node", arguments: [`${WORKSPACE_DIR}ci/typescript-floor/node_modules/typescript/lib/tsc.js`] },
 ];
 
 /** A block that does not compile: its page, its fence line, its kind and its reason. */
 export type SkippedBlock = { readonly page: string; readonly fenceLine: number; readonly skip: SkipKind; readonly reason: string };
 
-/** The blocks of the pages: the program files, the counts of compiled blocks, and the skipped blocks. */
+/** The blocks of the pages: the program files, the count of compiled blocks, and the skipped blocks. */
 export type ExtractedPages = {
   readonly files: readonly ProgramFile[];
   readonly checkedBlocks: number;
-  readonly mustFailBlocks: number;
   readonly skipped: readonly SkippedBlock[];
 };
 
@@ -63,7 +77,6 @@ export function extractPages(pages: readonly Page[]): Result<ExtractedPages, rea
   const files: ProgramFile[] = [];
   const skipped: SkippedBlock[] = [];
   let checkedBlocks = 0;
-  let mustFailBlocks = 0;
 
   for (const [pageIndex, page] of pages.entries()) {
     const blocks = readBlocks(page.kind, page.text);
@@ -81,9 +94,6 @@ export function extractPages(pages: readonly Page[]): Result<ExtractedPages, rea
         case "alone":
           checkedBlocks += 1;
           break;
-        case "mustFail":
-          mustFailBlocks += 1;
-          break;
         case "skipped":
           skipped.push({ page: page.path, fenceLine: block.fenceLine, skip: block.mode.skip, reason: block.mode.reason });
           break;
@@ -91,8 +101,14 @@ export function extractPages(pages: readonly Page[]): Result<ExtractedPages, rea
     }
   }
 
-  return errors.length === 0 ? { ok: true, value: { files, checkedBlocks, mustFailBlocks, skipped } } : { ok: false, error: errors };
+  return errors.length === 0 ? { ok: true, value: { files, checkedBlocks, skipped } } : { ok: false, error: errors };
 }
+
+/** Why a compile did not give findings. */
+export type CompileFailed =
+  | { readonly kind: "NotStarted"; readonly cause: string }
+  | { readonly kind: "TimedOut"; readonly milliseconds: number }
+  | { readonly kind: "OutputNotRead"; readonly status: number | "signal"; readonly head: string };
 
 /** The outcome of one compiler: the problems of the files, or the failure of the compile. */
 export type CompilerRun =
@@ -100,114 +116,128 @@ export type CompilerRun =
   | { readonly state: "notCompiled"; readonly compiler: LaneCompiler; readonly failure: CompileFailed };
 
 /** Why the files were not compiled. */
-export type CompileSetupFailed =
-  | { readonly kind: "PackageNotBuilt"; readonly failure: BuildFailed }
-  | { readonly kind: "WorkFolderNotWritten"; readonly cause: string };
+export type CompileSetupFailed = { readonly kind: "WorkFolderNotWritten"; readonly cause: string } | { readonly kind: "PackageMissing"; readonly name: string };
+
+/** The folder of the package `name`, in the tests workspace or the workspace root; `none` when neither has it. */
+function packageFolder(name: string): string | "none" {
+  return [`${TESTS_DIR}node_modules/${name}`, `${WORKSPACE_DIR}node_modules/${name}`].find((folder) => existsSync(folder)) ?? "none";
+}
 
 /** Writes the project of `files` into `workFolder`; returns the path of its `tsconfig.json`. */
-function writeProject(workFolder: string, builtPackage: BuiltPackage, files: readonly ProgramFile[]): Result<string, CompileSetupFailed> {
-  const blocksFolder = join(workFolder, "blocks");
-  const project = join(workFolder, "tsconfig.json");
-
-  const config = {
-    extends: CONSUMER_PROJECT,
-    compilerOptions: { types: BLOCK_TYPES },
-    files: files.map((file) => join(blocksFolder, file.name)),
-    include: [],
-  };
-
+function writeProject(workFolder: string, files: readonly ProgramFile[]): Result<string, CompileSetupFailed> {
   try {
-    writeFileSync(join(workFolder, "package.json"), JSON.stringify({ private: true, type: "module" }));
-    mkdirSync(join(workFolder, "node_modules"));
-    symlinkSync(builtPackage.folder, join(workFolder, "node_modules", "horsies"), "dir");
+    for (const name of BLOCK_PACKAGES) {
+      const folder = packageFolder(name);
 
-    for (const [name, folder] of BLOCK_PACKAGES) {
+      if (folder === "none") {
+        return { ok: false, error: { kind: "PackageMissing", name } };
+      }
+
       const link = join(workFolder, "node_modules", name);
 
       mkdirSync(dirname(link), { recursive: true });
-      symlinkSync(folder, link, "dir");
+      symlinkSync(folder, link);
     }
 
-    mkdirSync(blocksFolder);
+    const blocksFolder = join(workFolder, "blocks");
+
+    writeFileSync(join(workFolder, "package.json"), JSON.stringify({ private: true, type: "module" }));
 
     for (const file of files) {
-      writeFileSync(join(blocksFolder, file.name), file.text);
+      const path = join(blocksFolder, file.name);
+
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, file.text);
     }
 
-    writeFileSync(project, JSON.stringify(config, null, 2));
+    const project = join(workFolder, "tsconfig.json");
+
+    writeFileSync(
+      project,
+      JSON.stringify({
+        extends: BASE_PROJECT,
+        compilerOptions: { types: BLOCK_TYPES, allowImportingTsExtensions: true, isolatedDeclarations: false, declaration: false, noEmit: true },
+        files: files.map((file) => join(blocksFolder, file.name)),
+        include: [],
+      }),
+    );
+
+    return { ok: true, value: project };
   } catch (error) {
     return { ok: false, error: { kind: "WorkFolderNotWritten", cause: String(error) } };
   }
-
-  return { ok: true, value: project };
 }
 
-/** The problems of one compile: those of each file, and each diagnostic in no file of the blocks. */
-function runProblems(files: readonly ProgramFile[], blocksFolder: string, lane: Lane, diagnostics: readonly Diagnostic[]): readonly BlockProblem[] {
-  const filePaths = new Set(files.map((file) => join(blocksFolder, file.name)));
+/** A line of compiler output: `path(line,column): error TSnnnn: message`. */
+const DIAGNOSTIC_LINE = /^(.+?)\((\d+),\d+\): error (TS\d+): (.*)$/;
 
-  const outside = diagnostics
-    .filter((diagnostic) => !filePaths.has(diagnostic.file))
-    .map((diagnostic): BlockProblem => ({ kind: "OutsideBlocks", file: diagnostic.file, line: diagnostic.line, code: diagnostic.code }));
+/** The problems of the compiler output `text`, each at its page line. Pure. */
+export function problemsOf(text: string, blocksFolder: string, files: readonly ProgramFile[]): readonly BlockProblem[] {
+  const problems: BlockProblem[] = [];
 
-  const inFiles = files.flatMap((file) => {
-    const path = join(blocksFolder, file.name);
+  for (const outputLine of text.split(/\r?\n/)) {
+    const [, path, lineText, code, message] = DIAGNOSTIC_LINE.exec(outputLine) ?? [];
 
-    return fileProblems(file, lane, diagnostics.filter((diagnostic) => diagnostic.file === path));
+    if (path === undefined || lineText === undefined || code === undefined || message === undefined) {
+      continue;
+    }
+
+    const absolute = path.startsWith("/") ? path : join(blocksFolder, "..", path);
+    const file = files.find((candidate) => join(blocksFolder, candidate.name) === absolute);
+    const line = Number(lineText);
+    const pageLine = file === undefined ? "none" : pageLineOf(file.segments, line);
+
+    problems.push(
+      file !== undefined && pageLine !== "none"
+        ? { kind: "Diagnostic", page: file.page, line: pageLine, code, message }
+        : { kind: "OutsideBlocks", file: path, line, code, message },
+    );
+  }
+
+  return problems;
+}
+
+/** Compiles the project with one compiler. */
+function compileWith(compiler: LaneCompiler, project: string, workFolder: string, files: readonly ProgramFile[]): CompilerRun {
+  const run = spawnSync(compiler.command, [...compiler.arguments, "-p", project, "--pretty", "false"], {
+    encoding: "utf8",
+    cwd: workFolder,
+    timeout: COMPILE_TIMEOUT_MS,
+    maxBuffer: COMPILE_OUTPUT_BOUND_BYTES,
   });
 
-  return [...outside, ...inFiles];
+  if (run.error !== undefined) {
+    const timedOut = "code" in run.error && run.error.code === "ETIMEDOUT";
+
+    return {
+      state: "notCompiled",
+      compiler,
+      failure: timedOut ? { kind: "TimedOut", milliseconds: COMPILE_TIMEOUT_MS } : { kind: "NotStarted", cause: String(run.error) },
+    };
+  }
+
+  const problems = problemsOf(run.stdout, join(workFolder, "blocks"), files);
+
+  if (run.status !== 0 && problems.length === 0) {
+    return { state: "notCompiled", compiler, failure: { kind: "OutputNotRead", status: run.status ?? "signal", head: run.stdout.slice(0, 500) } };
+  }
+
+  return { state: "compiled", compiler, problems };
 }
 
-/**
- * Builds the package into `workFolder` (an empty folder that the caller owns and removes), writes the project of
- * `files` there, and compiles it with each compiler of the two lanes.
- */
-export function compileFiles(files: readonly ProgramFile[], workFolder: string): Result<readonly CompilerRun[], CompileSetupFailed> {
-  const packageFolder = join(workFolder, "package");
+/** The report of a check. */
+export type CheckReport = { readonly extracted: ExtractedPages } & (
+  | { readonly state: "nothingToCompile" }
+  | { readonly state: "compiled"; readonly runs: readonly CompilerRun[] }
+);
 
-  try {
-    mkdirSync(packageFolder);
-  } catch (error) {
-    return { ok: false, error: { kind: "WorkFolderNotWritten", cause: String(error) } };
-  }
+/** Why a check stopped before it had a report. */
+export type CheckFailed =
+  | { readonly kind: "PagesRefused"; readonly errors: readonly PageError[] }
+  | CompileSetupFailed;
 
-  const builtPackage = buildPackage(packageFolder);
-
-  if (!builtPackage.ok) {
-    return { ok: false, error: { kind: "PackageNotBuilt", failure: builtPackage.error } };
-  }
-
-  const project = writeProject(workFolder, builtPackage.value, files);
-
-  if (!project.ok) {
-    return project;
-  }
-
-  const runs = COMPILERS.map((compiler): CompilerRun => {
-    const compiled = compile(compiler.name, project.value, WORKSPACE_DIR);
-
-    return compiled.ok
-      ? { state: "compiled", compiler, problems: runProblems(files, join(workFolder, "blocks"), compiler.lane, compiled.value) }
-      : { state: "notCompiled", compiler, failure: compiled.error };
-  });
-
-  return { ok: true, value: runs };
-}
-
-/** The report of a check: no program file (every block skipped, or no block), or the run of each compiler. */
-export type CheckReport =
-  | { readonly state: "nothingToCompile"; readonly extracted: ExtractedPages }
-  | { readonly state: "compiled"; readonly extracted: ExtractedPages; readonly runs: readonly CompilerRun[] };
-
-/** Why a check stopped before a compile. */
-export type CheckStopped = { readonly kind: "PagesRefused"; readonly errors: readonly PageError[] } | CompileSetupFailed;
-
-/**
- * The docs check of `pages`. The work files are in a new folder of the system's temporary folder, removed at the end.
- * Effects: the compilers' runs and the work folder only.
- */
-export function checkPages(pages: readonly Page[]): Result<CheckReport, CheckStopped> {
+/** Reads the blocks of `pages` and compiles all their files with each compiler of `COMPILERS`. */
+export function checkPages(pages: readonly Page[], compilers: readonly LaneCompiler[] = COMPILERS): Result<CheckReport, CheckFailed> {
   const extracted = extractPages(pages);
 
   if (!extracted.ok) {
@@ -215,44 +245,47 @@ export function checkPages(pages: readonly Page[]): Result<CheckReport, CheckSto
   }
 
   if (extracted.value.files.length === 0) {
-    return { ok: true, value: { state: "nothingToCompile", extracted: extracted.value } };
+    return { ok: true, value: { extracted: extracted.value, state: "nothingToCompile" } };
   }
 
-  let workFolder: string;
+  const workFolder = realpathSync(mkdtempSync(join(tmpdir(), "perennial-docs-check-")));
+  const project = writeProject(workFolder, extracted.value.files);
 
-  try {
-    workFolder = realpathSync(mkdtempSync(join(tmpdir(), "horsies-docs-check-")));
-  } catch (error) {
-    return { ok: false, error: { kind: "WorkFolderNotWritten", cause: String(error) } };
+  if (!project.ok) {
+    rmSync(workFolder, { recursive: true, force: true });
+
+    return project;
   }
 
   try {
-    const runs = compileFiles(extracted.value.files, workFolder);
+    const runs = compilers.map((compiler) => compileWith(compiler, project.value, workFolder, extracted.value.files));
 
-    return runs.ok ? { ok: true, value: { state: "compiled", extracted: extracted.value, runs: runs.value } } : runs;
+    return { ok: true, value: { extracted: extracted.value, state: "compiled", runs } };
   } finally {
     rmSync(workFolder, { recursive: true, force: true });
   }
 }
 
-/** The text of a failed build of the package, for a message. */
-function buildFailedText(failure: BuildFailed): string {
+/** The text of a compile failure, for a message. */
+export function compileFailedText(compiler: string, failure: CompileFailed): string {
   switch (failure.kind) {
-    case "CompilerNotRun":
-      return toolFailedText(failure.failure);
-    case "CompilerErrors":
-      return `the TypeScript 7 compiler refused the package source:\n${failure.output}`;
-    case "ManifestRefused":
-      return manifestRefusedText(failure.refusal);
+    case "NotStarted":
+      return `${compiler}: did not start: ${failure.cause}`;
+    case "TimedOut":
+      return `${compiler}: no result after ${failure.milliseconds} ms`;
+    case "OutputNotRead":
+      return `${compiler}: exit status ${failure.status} with no finding that can be read: ${failure.head}`;
   }
 }
 
-/** The text of a failed compile setup, for a message. */
+/** The text of a setup failure, for a message. */
 export function compileSetupFailedText(failure: CompileSetupFailed): string {
   switch (failure.kind) {
-    case "PackageNotBuilt":
-      return `the package declarations were not built: ${buildFailedText(failure.failure)}`;
     case "WorkFolderNotWritten":
       return `the work folder was not written: ${failure.cause}`;
+    case "PackageMissing":
+      return `the package ${failure.name} is not installed (run bun install --frozen-lockfile in clients/typescript)`;
   }
 }
+
+export { SKIP_KINDS };

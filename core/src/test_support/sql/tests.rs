@@ -10,9 +10,9 @@ use uuid::Uuid;
 use super::*;
 use crate::test_support::TestDatabase;
 
-/// A pool on a new copy of the test template.
+/// A pool on a new empty test database.
 async fn pool_on_new_database() -> (TestDatabase, TestPool) {
-    let database = TestDatabase::create().await;
+    let database = TestDatabase::create_empty().await;
     let pool = TestPool::connect(database.url())
         .await
         .expect("connect the test pool");
@@ -255,7 +255,7 @@ async fn a_nested_transaction_is_a_savepoint() {
 /// A checkout waits for a free session at most for the pool's bound.
 #[tokio::test]
 async fn a_checkout_waits_at_most_the_pool_bound() {
-    let database = TestDatabase::create().await;
+    let database = TestDatabase::create_empty().await;
     let pool = TestPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_millis(100))
@@ -306,7 +306,7 @@ async fn a_close_waits_for_the_checked_out_sessions() {
 /// A new session of a pool runs the pool's session setup first.
 #[tokio::test]
 async fn a_new_session_runs_the_session_setup() {
-    let database = TestDatabase::create().await;
+    let database = TestDatabase::create_empty().await;
     let pool = TestPoolOptions::new()
         .session_setup("SET TIME ZONE 'Asia/Tokyo'")
         .connect(database.url())

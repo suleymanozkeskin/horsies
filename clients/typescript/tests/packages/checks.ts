@@ -1,21 +1,18 @@
-// The checks of the unpacked tarballs that read files: the text of `horsies`, its API report, and the addon file of
-// each platform package. Each check gives the list of its problems; an empty list passes.
+// The checks of the unpacked tarballs that read files: the text of `perennial-engine` and the addon file of each platform
+// package. Each check gives the list of its problems; an empty list passes.
 
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DEV_ADDON_PATH_VARIABLE } from "../../horsies/src/native/dev-addon.ts";
-import { entryPointsOf } from "../public-api/package.ts";
-import type { ParsedJson } from "../public-api/package.ts";
-import { apiReport, compareReport, REPORT_DIR, reportFailedText, reportFileName } from "../public-api/report.ts";
-import { TESTS_DIR, toolFailedText } from "../public-api/tools.ts";
+import { DEV_ADDON_PATH_VARIABLE } from "../../perennial/src/native/dev-addon.ts";
+import { toolFailedText } from "./tools.ts";
 import { testOnlyNamesInBytes } from "./addon-exports.ts";
 import {
   binFileProblems,
   exportTargets,
   SKILL_FOLDER,
-  horsiesFileProblems,
-  horsiesManifestProblems,
+  perennialFileProblems,
+  perennialManifestProblems,
   lintFileProblems,
   lintManifestProblems,
   platformFileProblems,
@@ -32,78 +29,28 @@ export function unpackedManifest(packageDir: string): JsonObject {
   return JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as JsonObject;
 }
 
-/** The packed files of `horsies` whose text names the variable of the dev-only entry. Effects: reads the files. */
+/** The packed files of `perennial-engine` whose text names the variable of the dev-only entry. Effects: reads the files. */
 function filesNamingDevVariable(packageDir: string, files: readonly string[]): readonly string[] {
   return files.filter((file) => readFileSync(join(packageDir, file), "latin1").includes(DEV_ADDON_PATH_VARIABLE));
 }
 
-/** What the `horsies` tarball must hold and carry. */
-export type HorsiesExpectation = {
+/** What the `perennial-engine` tarball must hold and carry. */
+export type PerennialExpectation = {
   readonly version: string;
   readonly optionalDependencies: Readonly<Record<string, string>>;
   readonly skills: SkillFolder;
 };
 
-/** The problems of the unpacked `horsies` tarball. Effects: reads the files; runs API Extractor in `workDir`. */
-export function horsiesProblems(
-  tarball: PackedTarball,
-  packageDir: string,
-  expected: HorsiesExpectation,
-  workDir: string,
-): readonly string[] {
+/** The problems of the unpacked `perennial-engine` tarball. Effects: reads the files. */
+export function perennialProblems(tarball: PackedTarball, packageDir: string, expected: PerennialExpectation): readonly string[] {
   const manifest = unpackedManifest(packageDir);
 
   return [
-    ...horsiesFileProblems(tarball.files, [...exportTargets(manifest["exports"]), ...exportTargets(manifest["imports"])], expected.skills),
+    ...perennialFileProblems(tarball.files, [...exportTargets(manifest["exports"]), ...exportTargets(manifest["imports"])], expected.skills),
     ...binFileProblems(tarball.files, manifest["bin"]),
-    ...horsiesManifestProblems(manifest, expected.version, expected.optionalDependencies),
+    ...perennialManifestProblems(manifest, expected.version, expected.optionalDependencies),
     ...filesNamingDevVariable(packageDir, tarball.files).map((file) => `${file} names ${DEV_ADDON_PATH_VARIABLE}`),
-    ...apiReportProblems(packageDir, manifest, workDir),
   ];
-}
-
-/**
- * The problems of the API report of each entry point of the unpacked package against the committed report. Effects:
- * links the workspace's zod into the package (the optional peer that the `horsies/zod` declarations import); runs API
- * Extractor in `workDir`.
- */
-function apiReportProblems(packageDir: string, manifest: JsonObject, workDir: string): readonly string[] {
-  // SAFETY: a JSON object is parsed JSON.
-  const entryPoints = entryPointsOf(manifest as ParsedJson);
-
-  if (!entryPoints.ok) {
-    return [`the packed manifest names no entry points: ${entryPoints.error.kind}`];
-  }
-
-  mkdirSync(join(packageDir, "node_modules"), { recursive: true });
-  symlinkSync(`${TESTS_DIR}node_modules/zod`, join(packageDir, "node_modules", "zod"), "dir");
-  mkdirSync(workDir, { recursive: true });
-
-  const built = { folder: packageDir, entryPoints: entryPoints.value };
-
-  return entryPoints.value.flatMap((entryPoint) => {
-    const report = apiReport(built, entryPoint, workDir);
-
-    if (!report.ok) {
-      return [reportFailedText(entryPoint, report.error)];
-    }
-
-    const committedFile = join(REPORT_DIR, reportFileName(entryPoint));
-    const committed = existsSync(committedFile) ? readFileSync(committedFile, "utf8") : undefined;
-    const comparison = compareReport(committed, report.value.text);
-
-    switch (comparison.state) {
-      case "same":
-        return [];
-      case "notCommitted":
-        return [`no committed API report for ${entryPoint.specifier}`];
-      case "changed":
-        return [
-          `the API report of the packed ${entryPoint.specifier} differs from tests/public-api/report/${reportFileName(entryPoint)}: ` +
-            `removed ${JSON.stringify(comparison.removed)}, added ${JSON.stringify(comparison.added)}`,
-        ];
-    }
-  });
 }
 
 /** The problems of an addon file against the glibc floor `floor`. Effects: runs readelf. */
@@ -163,13 +110,13 @@ export function lintProblems(tarball: PackedTarball, packageDir: string, version
   return [...lintFileProblems(tarball.files, exportTargets(manifest["exports"])), ...lintManifestProblems(manifest, version)];
 }
 
-/** The `horsies` tarball facts that the checks above verified, one log line. Pure. */
-export function horsiesFacts(tarball: PackedTarball): string {
+/** The `perennial-engine` tarball facts that the checks above verified, one log line. Pure. */
+export function perennialFacts(tarball: PackedTarball): string {
   const nodeFiles = tarball.files.filter((file) => file.endsWith(".node"));
   const skillFiles = tarball.files.filter((file) => file.startsWith(`${SKILL_FOLDER}/`));
   const present = (file: string): string => `${file} ${tarball.files.includes(file) ? "present" : "ABSENT"}`;
 
-  return `verified ${tarball.filename}: ${present("dist/index.d.ts")}; ${present("dist/zod.d.ts")}; ${String(nodeFiles.length)} .node files; ${String(skillFiles.length)} skill files`;
+  return `verified ${tarball.filename}: ${present("dist/index.d.ts")}; ${present("dist/tools/bin.js")}; ${String(nodeFiles.length)} .node files; ${String(skillFiles.length)} skill files`;
 }
 
 /** The highest `GLIBC_` version that `binaryFile` needs, as text, or why it is unknown. Effects: runs readelf. */

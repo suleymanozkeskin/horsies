@@ -1,155 +1,96 @@
 ---
 title: Database Config
-section: shared
-summary: The PostgreSQL connection settings of the app - the database fields, the URL format, PgBouncer transaction pooling, JIT, pool sizing and schema initialization.
-related: [broker-connections, ../rust/configuration/app-config, remote-postgres, ../troubleshooting/pgbouncer]
-tags: [configuration, PostgresConfig, database]
+section: python
+summary: The Database value of an app - the URL, the pool, the time settings, the session URL for a transaction pooler - what create refuses, and how the schema is installed.
+related: [app-config, broker-connections, remote-postgres, ../troubleshooting/pgbouncer]
+tags: [configuration, database, url, pool, pgbouncer]
 ---
 
-The database config is the `database` field of the app config: the PostgreSQL URLs, the connection pool and the TCP settings.
+# Database Config
 
-The API is on the client pages: [Broker Connections](/horsies/configuration/broker-connections/) (Python: `PostgresConfig`, field types and refusals, psycopg and libpq, event loops and the connection ceiling) and [PostgresConfig](/horsies/rust/configuration/app-config/#postgresconfig) (Rust), and [Database](/horsies/typescript/configuration/app-config/#database) (TypeScript).
+`Database` names the Perennial database and the settings of its connections. It is the `database=` argument of `AsyncPerennial.create`.
 
-## Fields
+```python
+from datetime import timedelta
+from perennial import Database
 
-| Field | Default | Range | Description |
-|-------|---------|-------|-------------|
-| `database_url` | required | – | PostgreSQL connection URL; see [Connection URL Format](#connection-url-format) |
-| `session_database` | same as `database_url` | – | Where schema setup and LISTEN/NOTIFY connect: `database_url`, or a separate direct/session-capable URL |
-| `pgbouncer_transaction_mode` | off | – | Disable prepared statements for transaction-pooled PgBouncer |
-| `pool_size` | 5 | 1 to 10,000 | Connection pool size (raise for high-throughput producers) |
-| `max_overflow` | 10 | 0 to 10,000 | Additional connections beyond pool_size |
-| `pool_timeout_seconds` | 30 | 0 to 4,294,967,295; `0`: a checkout does not wait | Seconds to wait for connection |
-| `pool_pre_ping` | on | – | Ping a pooled connection at checkout when it waited in the pool for more than 1 s, in every pool but the one of the worker process; see [Remote PostgreSQL](/horsies/configuration/remote-postgres/) |
-| `worker_pool_pre_ping` | off | – | Ping a pooled connection of the worker process at checkout when it waited in the pool for more than 1 s. Off: the worker sends a one-statement write in one round trip, and a dead pooled connection fails its first statement with a connection error that the worker retries; see [Remote PostgreSQL](/horsies/configuration/remote-postgres/#health-checks-at-high-rtt) |
-| `tcp_keepalives` | on | – | TCP keepalives on every connection of the core: the broker pools, the child-process pools and the listener. Off, or on with the three values below; see [Remote PostgreSQL](/horsies/configuration/remote-postgres/) |
-| `tcp_keepalives.idle_seconds` | 30 | 1 to 32,767 | Idle seconds before the first keepalive probe (as libpq `keepalives_idle`) |
-| `tcp_keepalives.interval_seconds` | 10 | 1 to 32,767 | Seconds between keepalive probes (as libpq `keepalives_interval`) |
-| `tcp_keepalives.probes` | 3 | 1 to 127 | Unacknowledged probes before the connection is dropped (as libpq `keepalives_count`) |
-| `tcp_user_timeout` | after 30000 ms | `milliseconds` 1 to 2,147,483,647 | How long sent data may stay unacknowledged before the connection is closed (as libpq `tcp_user_timeout`), or the operating system default; see [Remote PostgreSQL](/horsies/configuration/remote-postgres/) |
-| `retain_rerun_input_default` | off | – | App-level default for rerun-input retention at enqueue; a per-task value overrides it |
-| `echo` | off | – | Log each SQL statement at INFO on the logger `horsies.sql` (Rust: the `tracing` target `horsies.sql`): the SQL text as the message, the statement name as the field `statement`. Bound values are not shown. Python: a broker built with `echo=True` sets `horsies.sql` to INFO and, when that logger has no handler, adds one stdout handler per process |
-| `pool_recycle` | after 1800 s | `seconds` 0 to 4,294,967,295, or never | Recycle a connection after `seconds`, or never |
-
-A value outside its range is refused when the config is built (Rust: by `Horsies::new`).
-
-The pools of a worker are not broker fields. Each child kind has its own `pool` and `task_send_pool` in the worker profile, and the worker process has the `pool` of the profile. See [Connection Pools and the Default Executor](/horsies/workers/worker-profiles/#connection-pools-and-the-default-executor) (Python).
-
-## Connection URL Format
-
-```
-postgresql://user:password@host:port/database
+database = Database(
+    url="postgresql://perennial:secret@db.example.com:5432/perennial",
+    pool_size=15,
+    acquire_timeout=timedelta(seconds=30),
+    recycle_after=timedelta(minutes=30),
+    tcp_user_timeout=timedelta(seconds=30),
+    pooler_session_url=None,
+)
 ```
 
-Components:
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `url` | required | The PostgreSQL URL of the Perennial database. It starts with `postgresql://` or `postgres://`. Perennial never logs it. |
+| `pool_size` | 15 | The most connections of the pool for the calls of your own code: 1 or more. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
+| `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquire_timeout` when that is longer. |
+| `recycle_after` | 30 min | The age after which the pool replaces a connection. |
+| `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
+| `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
+| `log_statements` | `False` | Each SQL statement as one INFO record on the logger `perennial.sql`, with its name and its SQL text, never its bound values. |
 
-- `postgresql` - Scheme; `postgres` is accepted too. The URL names no driver. A URL that names a driver, such as `postgresql+psycopg://`, is refused, and the error names the fix
-- `user:password` - Credentials
-- `host:port` - Server location (default port: 5432)
-- `database` - Database name
+## The URL
 
-## PgBouncer / Transaction Pooling
+- The scheme is `postgresql://` or `postgres://`. A driver suffix such as `postgresql+psycopg://` is refused with `DATABASE_URL_MALFORMED`.
+- Percent-encode special characters of the password.
+- Read the URL from the environment. Do not write the password in code.
+- Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
-Use a split configuration when the main SQL URL points to PgBouncer transaction
-pooling. `database_url` is used for ordinary SQL work. A separate `session_database` is
-used for schema setup, partition maintenance, and PostgreSQL `LISTEN`/`NOTIFY`.
-These operations need persistent session semantics.
+```python
+import os
+from perennial import Database
 
-Some managed providers, including PlanetScale Postgres, expose separate pooled
-and direct connection strings. Treat provider-specific ports and hostnames as an
-example, not a Horsies requirement. Check your provider dashboard or current
-provider docs and copy the pooled transaction URL into `database_url` and the
-direct/session-capable URL into the separate `session_database`.
-
-Rules:
-
-- Workers require a separate `session_database` when `pgbouncer_transaction_mode` is on.
-- The two URLs must be different in transaction-pool mode.
-- Worker startup checks session behavior before partition maintenance starts.
-- The web UI event stream listens on the session URL for real-time updates.
-- PgBouncer-only worker deployment is unsupported.
-- Horsies does not infer PgBouncer mode from port numbers.
-
-## JIT
-
-Horsies runs `SET jit = off` once on each new broker connection that keeps
-session settings. Some partition-maintenance statements have cost estimates
-above the default `jit_above_cost`, so a JIT-enabled server would compile
-them on every call.
-
-- Direct connections and the session database pool always run without JIT.
-- With `pgbouncer_transaction_mode` on, the `database_url` pool keeps the
-  server's JIT setting, because server sessions are shared between clients.
-  To disable JIT there too, set it for the role:
-  `ALTER ROLE <horsies_role> SET jit = off;`
-- Your `database_url` options are not changed.
-
-## Connection Pooling
-
-`pool_size` and `max_overflow` bound the connections of each broker pool: `pool_size` persistent connections, and up to `max_overflow` more under load. `pool_timeout_seconds` is how long a checkout waits when all connections are busy, and `pool_recycle` closes and recreates a connection after that many seconds.
-
-### Sizing Guidelines
-
-`pool_size` and `max_overflow` size the general broker used by producers,
-web processes, schedulers, and app-level APIs. They do not size the pools of a
-worker: the worker process opens `WorkerProfile.pool`, and task code in a worker
-child opens the `task_send_pool` of its child kind.
-
-| Deployment | pool_size | max_overflow |
-|------------|-----------|--------------|
-| Development | 2-5 | 5 |
-| Small production | 5-10 | 10-20 |
-| High traffic | 10-20 | 20-40 |
-
-For direct PostgreSQL connections, budget a worker roughly as:
-
-```
-pool max_size (the pool of the worker process)
-  + pool max_size again, when the session database URL differs from database_url (the session pool)
-  + 1 listener connection
-  + 1 runner heartbeat connection
-  + 1 liveness lock connection
-  + isolated children * isolated.pool max_size
-  + shared async children * shared_async.pool max_size
-  + shared thread children * shared_thread.pool max_size
-  + task code that sends: children * task_send_pool of their kind, per event loop
+database = Database(url=os.environ["DATABASE_URL"])
 ```
 
-Each `max_size` is the resolved value: a `PoolSize`, or the size that
-`PoolSizeFromSeats()` derives from the seats; see
-[Connections](/horsies/workers/worker-profiles/#connections). With the defaults
-and a profile of 8 isolated children, the framework ceiling is about
-`5 + 1 + 1 + 1 + 8 * 1 = 16` direct connections, and `8 * 2 = 16` more when
-every child sends from one event loop. One listener connection carries every
-`LISTEN` of the worker process, and one connection holds its
-[liveness lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock).
-Idle child processes keep no database connection by default because the
-`min_size` of each pool is 0; connections are opened lazily when task
-lifecycle work starts. An isolated child uses one connection at a time, for the
-RUNNING update and the finalizing mark: the worker process writes the runner
-heartbeats over its own connection. So the default
-`IsolatedPool(max_size=PoolSize(connections=1))` is enough for the own work of
-an isolated child. The seats of a shared child share the pool of their child;
-see [Connections](/horsies/workers/shared-thread-tasks/#connections) for its
-size.
+## Behind a Transaction Pooler
 
-When using PgBouncer transaction pooling, those client-side pool slots are
-multiplexed onto fewer server backends. Connections are still not safe to share
-between OS processes; Horsies creates child pools inside each child process, and
-a child inherits no database socket from the worker.
+A transaction pooler (PgBouncer in transaction mode, or a managed pooled endpoint) gives a connection per transaction. Some work needs one session for a longer time: `LISTEN`, the schema installation and partition maintenance. Give such a deployment two URLs:
 
-## Health Checks
+```python
+Database(
+    url=os.environ["POOLED_DATABASE_URL"],
+    pooler_session_url=os.environ["DIRECT_DATABASE_URL"],
+)
+```
 
-Connection health comes from `pool_pre_ping`, `worker_pool_pre_ping`, the TCP keepalives and `tcp_user_timeout` in the [field table](#fields). How to tune them for a remote database is on [Remote PostgreSQL](/horsies/configuration/remote-postgres/).
+- `url` is the pooled URL for the ordinary statements.
+- `pooler_session_url` is the direct URL of the same database.
+- The two URLs must differ: `POOLER_SESSION_URL_EQUALS_DATABASE_URL`.
+- A session URL that does not keep session state, or that names another database than the main URL, is refused at the start (`SESSION_URL_KEEPS_NO_SESSION_STATE`). The worker checks the URL before it installs the schema, so a refused start writes nothing. An app that runs no worker checks the URL at its first call, with one short extra connection, and its calls answer the same code. When the session URL cannot be reached at that time, the app logs a warning and goes on: its calls work, and its waits poll. The check has three steps of at most 2 seconds each: the `LISTEN`, the `NOTIFY` and the wait for the notice. So a session URL that gives no answer at all, for example behind a firewall that drops packets, delays that first call by at most three times 2 seconds.
 
-## Schema Initialization
+See [PgBouncer](/perennial/troubleshooting/pgbouncer/) for the pooler settings.
 
-The broker installs the schema at its first initialization. A fresh install takes the schema advisory lock on a direct connection to the session URL. The steps, the tables and the refusals are on [Schema Creation](/horsies/internals/database-schema/#schema-creation).
+## What `create` Refuses
 
-`Horsies(config, schema_mode=...)` sets what the broker of the app does with the schema:
+`AsyncPerennial.create` parses the settings and refuses a bad URL at once, with no connection:
 
-| `SchemaMode` | Behavior |
-|--------------|----------|
-| `MIGRATE_AND_VALIDATE` (default) | The first operation applies the migrations and checks the schema version |
-| `OBSERVE_ONLY` | The broker runs no schema statement (monitoring reads). `horsies web --database-url` uses it |
-| `ASSUME_INITIALIZED` | The broker runs no schema statement and has no listener: an operation that needs the listener answers `LISTENER_DISABLED` |
+```text
+DATABASE_URL_MALFORMED: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'
+```
+
+## Schema Installation
+
+A database needs no preparation, and its other tables stay untouched: the schema of Perennial is the PostgreSQL schema `perennial`. The first worker that starts installs the schema into it, under a lock, and registers its definitions. A producer installs nothing. A send to a database with no schema gives `NotSent` with the `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`: `the database holds no schema perennial, or an empty one: it was never installed; a worker installs it`. `perennial check app:app --live` reports a database with no schema as `DATABASE_SCHEMA_OBJECT_MISSING`.
+
+Supported PostgreSQL: 16 to 18. A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
+
+A schema that serves only newer builds refuses a worker of an older build with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, at its start and while it runs. The command `perennial worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`).
+
+### Rights of the Database Role
+
+- The first worker creates the schema `perennial`. Its role needs the right `CREATE` on the database. Or an administrator creates an empty schema `perennial` in which this role can create objects. The worker then installs into that schema.
+- A worker creates, attaches, detaches and drops partitions while it runs. PostgreSQL gives these rights to the owner of a table. So connect all workers with the role that installed the schema.
+- A statement that the server refuses for a missing right gives a `DeployError` with the code `DATABASE_PERMISSION_DENIED`.
+- An error with the statement name `create_and_attach_period_leaf` or `create_and_attach_class_partition` comes from the creation of a partition. The rest of the error names the cause that the server gave, for example a missing right.
+
+## Next Steps
+
+- [App Configuration](/perennial/configuration/app-config/)
+- [Database Connections](/perennial/configuration/broker-connections/)
+- [Remote PostgreSQL](/perennial/configuration/remote-postgres/)

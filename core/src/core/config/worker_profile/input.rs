@@ -1,7 +1,7 @@
 //! A worker profile as `AppConfig.worker_profiles` holds it: every count,
 //! size and task limit is a plain number, and the drain timeout is a
 //! `Duration` (Python `WorkerProfile`,
-//! `clients/python/horsies/core/models/worker_profile.py`).
+//! `clients/python/perennial/core/models/worker_profile.py`).
 //!
 //! A Rust app writes a profile with these types:
 //! `WorkerProfile { isolated: IsolatedChildren::new(2).into(), ..WorkerProfile::default() }`.
@@ -16,22 +16,23 @@
 //! worker manifest and of the worker.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    profile_error, profile_path, ChildPreload, DrainTimeout, DrainTimeoutRefused,
-    ExecutorThreadCount, IsolatedChildCount, MemoryMb, ParentCpu, PoolConnectionCount, PoolMinSize,
-    PoolSizeKind, SharedAsyncChildCount, SharedAsyncSeats, SharedThreadChildCount,
-    SharedThreadSeats, TaskCount, DEFAULT_DRAIN_TIMEOUT, DEFAULT_RECYCLE_AFTER_TASKS,
-    DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT, MAX_DRAIN_TIMEOUT,
+    profile_error, profile_path, ChildPreload, DatabaseStepConnectionCount, DrainTimeout,
+    DrainTimeoutRefused, ExecutorThreadCount, IsolatedChildCount, MemoryBytes, ParentCpu,
+    PoolConnectionCount, PoolMinSize, PoolSizeKind, SharedAsyncChildCount, SharedAsyncSeats,
+    SharedThreadChildCount, SharedThreadSeats, TaskCount, DEFAULT_DRAIN_TIMEOUT,
+    DEFAULT_RECYCLE_AFTER_TASKS, MAX_DRAIN_TIMEOUT,
 };
-use crate::core::config::bounded::{BoundedU32, OutOfBounds};
+use crate::core::config::bounded::{BoundedU32, BoundedU64, OutOfBounds, OutOfBoundsU64};
 use crate::core::config::child_sizing::{
-    DEFAULT_ISOLATED_POOL_CONNECTIONS, DEFAULT_TASK_SEND_POOL_CONNECTIONS,
+    DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
 };
-use crate::core::error::HorsiesError;
+use crate::core::error::PerennialError;
 
 /// Connections that a pool keeps open when the profile does not say: none.
 const NO_OPEN_CONNECTIONS: u32 = 0;
@@ -51,8 +52,8 @@ pub enum TaskLimitSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryLimitSetting {
-    /// A limit of `mb` MB of RSS: 1 to [`super::MAX_MEMORY_LIMIT_MB`].
-    MemoryLimit { mb: u32 },
+    /// A limit of `bytes` bytes of RSS: 1 to [`super::MAX_MEMORY_LIMIT_BYTES`].
+    MemoryLimit { bytes: u64 },
     /// No limit on the RSS of a child.
     NoMemoryLimit {},
 }
@@ -178,13 +179,13 @@ impl Default for IsolatedRecycle {
     }
 }
 
-/// When the worker replaces a shared child: after `after_per_seat.tasks ×
-/// seats` completed tasks, or when its own RSS reaches `above`.
+/// When the worker replaces a shared child: after `after` completed tasks
+/// in the child process, or when its own RSS reaches `above` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycle {
-    #[serde(default = "default_recycle_after_per_seat")]
-    pub after_per_seat: TaskLimitSetting,
+    #[serde(default = "default_recycle_after")]
+    pub after: TaskLimitSetting,
     #[serde(default = "no_memory_limit")]
     pub above: MemoryLimitSetting,
 }
@@ -192,7 +193,7 @@ pub struct SharedRecycle {
 impl Default for SharedRecycle {
     fn default() -> Self {
         Self {
-            after_per_seat: default_recycle_after_per_seat(),
+            after: default_recycle_after(),
             above: no_memory_limit(),
         }
     }
@@ -200,8 +201,6 @@ impl Default for SharedRecycle {
 
 /// `count` isolated children (1 to [`super::MAX_ISOLATED_CHILDREN`]): each
 /// runs one task at a time in its own process and opens the pool `pool`.
-/// Task code that sends opens a pool of up to `task_send_pool` connections
-/// in its child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedChildren {
@@ -210,8 +209,6 @@ pub struct IsolatedChildren {
     pub recycle: IsolatedRecycle,
     #[serde(default)]
     pub pool: IsolatedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
 }
 
 impl IsolatedChildren {
@@ -221,7 +218,6 @@ impl IsolatedChildren {
             count,
             recycle: IsolatedRecycle::default(),
             pool: IsolatedPool::default(),
-            task_send_pool: default_task_send_pool(),
         }
     }
 }
@@ -242,21 +238,24 @@ pub struct SharedAsyncChildren {
     pub pool: SharedPool,
     #[serde(default = "executor_threads_from_seats")]
     pub executor: ExecutorThreadsSetting,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drain_time_micros: Option<u64>,
+    #[serde(default = "default_database_step_connections")]
+    pub database_step_connections: u32,
 }
 
 impl SharedAsyncChildren {
-    /// `count` children of `seats` seats with the default recycle, pools and
-    /// executor.
-    pub fn new(count: u32, seats: u32) -> Self {
+    /// `count` children of `seats` seats that drain for at most
+    /// `max_drain_time_micros`, with the default recycle, pools and executor.
+    pub fn new(count: u32, seats: u32, max_drain_time_micros: u64) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
-            task_send_pool: default_task_send_pool(),
+            max_drain_time_micros: Some(max_drain_time_micros),
+            database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
 }
@@ -274,19 +273,23 @@ pub struct SharedThreadChildren {
     pub recycle: SharedRecycle,
     #[serde(default)]
     pub pool: SharedPool,
-    #[serde(default = "default_task_send_pool")]
-    pub task_send_pool: PoolSize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drain_time_micros: Option<u64>,
+    #[serde(default = "default_database_step_connections")]
+    pub database_step_connections: u32,
 }
 
 impl SharedThreadChildren {
-    /// `count` children of `seats` seats with the default recycle and pools.
-    pub fn new(count: u32, seats: u32) -> Self {
+    /// `count` children of `seats` seats that drain for at most
+    /// `max_drain_time_micros`, with the default recycle and pools.
+    pub fn new(count: u32, seats: u32, max_drain_time_micros: u64) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
-            task_send_pool: default_task_send_pool(),
+            max_drain_time_micros: Some(max_drain_time_micros),
+            database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
 }
@@ -428,8 +431,8 @@ fn default_isolated_pool_size() -> PoolSize {
     PoolSize::new(DEFAULT_ISOLATED_POOL_CONNECTIONS)
 }
 
-fn default_task_send_pool() -> PoolSize {
-    PoolSize::new(DEFAULT_TASK_SEND_POOL_CONNECTIONS)
+fn default_database_step_connections() -> u32 {
+    DEFAULT_DATABASE_STEP_CONNECTIONS
 }
 
 fn pool_size_from_seats() -> PoolSizeSetting {
@@ -447,12 +450,6 @@ fn no_task_limit() -> TaskLimitSetting {
 fn default_recycle_after() -> TaskLimitSetting {
     TaskLimitSetting::TaskLimit {
         tasks: DEFAULT_RECYCLE_AFTER_TASKS,
-    }
-}
-
-fn default_recycle_after_per_seat() -> TaskLimitSetting {
-    TaskLimitSetting::TaskLimit {
-        tasks: DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT,
     }
 }
 
@@ -492,12 +489,23 @@ pub enum ProfileValueRefused {
         field: String,
         refused: OutOfBounds,
     },
+    /// A 64-bit value outside its bounds.
+    OutOfBoundsU64 {
+        profile: String,
+        field: String,
+        refused: OutOfBoundsU64,
+    },
     /// A drain timeout of 0, or above [`MAX_DRAIN_TIMEOUT`]. The field is
     /// [`DRAIN_TIMEOUT_FIELD`].
     DrainTimeout {
         profile: String,
         refused: DrainTimeoutRefused,
     },
+    /// A shared-child `max_drain_time_micros` of 0.
+    MaxDrainTimeZero { profile: String, field: String },
+    /// A shared-child group with no `max_drain_time_micros`: the value is
+    /// required, with no built-in value.
+    MaxDrainTimeMissing { profile: String, field: String },
 }
 
 /// The field of a profile that holds the drain timeout.
@@ -507,27 +515,49 @@ impl ProfileValueRefused {
     /// The field path of the refused value in the config. Pure.
     pub fn path(&self) -> String {
         match self {
-            Self::OutOfBounds { profile, field, .. } => {
+            Self::OutOfBounds { profile, field, .. }
+            | Self::OutOfBoundsU64 { profile, field, .. } => {
                 format!("{}.{field}", profile_path(profile))
             }
             Self::DrainTimeout { profile, .. } => {
                 format!("{}.{DRAIN_TIMEOUT_FIELD}", profile_path(profile))
+            }
+            Self::MaxDrainTimeZero { profile, field }
+            | Self::MaxDrainTimeMissing { profile, field } => {
+                format!("{}.{field}", profile_path(profile))
             }
         }
     }
 
     /// The config refusal: `CONFIG_INVALID_WORKER_PROFILE`, with the path
     /// and the bound of the value in the message and the bound in the help.
-    pub fn to_horsies_error(&self) -> HorsiesError {
+    pub(crate) fn to_perennial_error(&self) -> PerennialError {
         let help = match self {
             Self::OutOfBounds { refused, .. } => {
+                format!("set a value from {} to {}", refused.min, refused.max)
+            }
+            Self::OutOfBoundsU64 { refused, .. } => {
                 format!("set a value from {} to {}", refused.min, refused.max)
             }
             Self::DrainTimeout { .. } => {
                 format!("set a drain timeout above 0 and at most {MAX_DRAIN_TIMEOUT:?}")
             }
+            Self::MaxDrainTimeZero { .. } => {
+                "set max_drain_time_micros to at least 1 ms".to_owned()
+            }
+            Self::MaxDrainTimeMissing { .. } => {
+                "set max_drain_time_micros: the most time a draining shared child process runs \
+                 before it is killed"
+                    .to_owned()
+            }
         };
-        profile_error(self.to_string(), &[], help)
+        match self {
+            Self::OutOfBounds { .. }
+            | Self::OutOfBoundsU64 { .. }
+            | Self::DrainTimeout { .. }
+            | Self::MaxDrainTimeZero { .. }
+            | Self::MaxDrainTimeMissing { .. } => profile_error(self.to_string(), &[], help),
+        }
     }
 }
 
@@ -536,6 +566,11 @@ impl fmt::Display for ProfileValueRefused {
         let path = self.path();
         match self {
             Self::OutOfBounds { refused, .. } => write!(
+                formatter,
+                "{path}: {} is outside the bounds {} to {}",
+                refused.value, refused.min, refused.max,
+            ),
+            Self::OutOfBoundsU64 { refused, .. } => write!(
                 formatter,
                 "{path}: {} is outside the bounds {} to {}",
                 refused.value, refused.min, refused.max,
@@ -553,6 +588,13 @@ impl fmt::Display for ProfileValueRefused {
             } => write!(
                 formatter,
                 "{path}: {timeout:?} is above the maximum of {MAX_DRAIN_TIMEOUT:?}"
+            ),
+            Self::MaxDrainTimeZero { .. } => {
+                write!(formatter, "{path}: max_drain_time_micros must be > 0")
+            }
+            Self::MaxDrainTimeMissing { .. } => write!(
+                formatter,
+                "{path}: max_drain_time_micros is required for shared child processes"
             ),
         }
     }
@@ -663,6 +705,25 @@ impl ProfileCheck {
         }
     }
 
+    /// `value` as a bounded 64-bit number, or `None` after its refusal is kept.
+    fn bounded_u64<const MIN: u64, const MAX: u64>(
+        &mut self,
+        field: &str,
+        value: u64,
+    ) -> Option<BoundedU64<MIN, MAX>> {
+        match BoundedU64::<MIN, MAX>::try_from(value) {
+            Ok(bounded) => Some(bounded),
+            Err(refused) => {
+                self.refusals.push(ProfileValueRefused::OutOfBoundsU64 {
+                    profile: self.profile.clone(),
+                    field: field.to_owned(),
+                    refused,
+                });
+                None
+            }
+        }
+    }
+
     /// `value` as a drain timeout, or `None` after its refusal is kept.
     fn drain_timeout(&mut self, value: Duration) -> Option<DrainTimeout> {
         match DrainTimeout::try_from(value) {
@@ -675,6 +736,24 @@ impl ProfileCheck {
                 None
             }
         }
+    }
+
+    /// The required shared-child `max_drain_time_micros` (`> 0`): a value that
+    /// is missing or 0 is refused.
+    fn max_drain_time_micros(&mut self, field: &str, value: Option<u64>) -> Option<NonZeroU64> {
+        let refusal = match value.map(NonZeroU64::new) {
+            Some(Some(ms)) => return Some(ms),
+            Some(None) => ProfileValueRefused::MaxDrainTimeZero {
+                profile: self.profile.clone(),
+                field: field.to_owned(),
+            },
+            None => ProfileValueRefused::MaxDrainTimeMissing {
+                profile: self.profile.clone(),
+                field: field.to_owned(),
+            },
+        };
+        self.refusals.push(refusal);
+        None
     }
 }
 
@@ -698,9 +777,9 @@ fn memory_limit(
     setting: MemoryLimitSetting,
 ) -> Option<super::MemoryLimitSetting> {
     match setting {
-        MemoryLimitSetting::MemoryLimit { mb } => {
-            let mb: Option<MemoryMb> = check.bounded(&format!("{field}.mb"), mb);
-            mb.map(|mb| super::MemoryLimitSetting::MemoryLimit { mb })
+        MemoryLimitSetting::MemoryLimit { bytes } => {
+            let bytes: Option<MemoryBytes> = check.bounded_u64(&format!("{field}.bytes"), bytes);
+            bytes.map(|bytes| super::MemoryLimitSetting::MemoryLimit { bytes })
         }
         MemoryLimitSetting::NoMemoryLimit {} => Some(super::MemoryLimitSetting::NoMemoryLimit {}),
     }
@@ -749,19 +828,12 @@ fn shared_recycle(
     field: &str,
     recycle: SharedRecycle,
 ) -> Option<super::SharedRecycle> {
-    let after_per_seat = task_limit(
-        check,
-        &format!("{field}.after_per_seat"),
-        recycle.after_per_seat,
-    );
+    let after = task_limit(check, &format!("{field}.after"), recycle.after);
     let above = memory_limit(check, &format!("{field}.above"), recycle.above);
-    let (Some(after_per_seat), Some(above)) = (after_per_seat, above) else {
+    let (Some(after), Some(above)) = (after, above) else {
         return None;
     };
-    Some(super::SharedRecycle {
-        after_per_seat,
-        above,
-    })
+    Some(super::SharedRecycle { after, above })
 }
 
 fn shared_pool(
@@ -791,15 +863,8 @@ fn isolated_children(
     let min_size: Option<PoolMinSize> =
         check.bounded("isolated.pool.min_size", children.pool.min_size);
     let max_size = pool_size(check, "isolated.pool.max_size", children.pool.max_size);
-    let task_send_pool = pool_size(check, "isolated.task_send_pool", children.task_send_pool);
-    let (
-        Some(count),
-        Some(after),
-        Some(above),
-        Some(min_size),
-        Some(max_size),
-        Some(task_send_pool),
-    ) = (count, after, above, min_size, max_size, task_send_pool)
+    let (Some(count), Some(after), Some(above), Some(min_size), Some(max_size)) =
+        (count, after, above, min_size, max_size)
     else {
         return None;
     };
@@ -811,7 +876,6 @@ fn isolated_children(
             max_size,
             pre_ping: children.pool.pre_ping,
         },
-        task_send_pool,
     })
 }
 
@@ -824,13 +888,31 @@ fn shared_async_children(
     let recycle = shared_recycle(check, "shared_async.recycle", children.recycle);
     let pool = shared_pool(check, "shared_async.pool", children.pool);
     let executor = executor_threads(check, "shared_async.executor", children.executor);
-    let task_send_pool = pool_size(
-        check,
-        "shared_async.task_send_pool",
-        children.task_send_pool,
+    let max_drain_time_micros = check.max_drain_time_micros(
+        "shared_async.max_drain_time_micros",
+        children.max_drain_time_micros,
     );
-    let (Some(count), Some(seats), Some(recycle), Some(pool), Some(executor), Some(task_send_pool)) =
-        (count, seats, recycle, pool, executor, task_send_pool)
+    let database_step_connections: Option<DatabaseStepConnectionCount> = check.bounded(
+        "shared_async.database_step_connections",
+        children.database_step_connections,
+    );
+    let (
+        Some(count),
+        Some(seats),
+        Some(recycle),
+        Some(pool),
+        Some(executor),
+        Some(max_drain_time_micros),
+        Some(database_step_connections),
+    ) = (
+        count,
+        seats,
+        recycle,
+        pool,
+        executor,
+        max_drain_time_micros,
+        database_step_connections,
+    )
     else {
         return None;
     };
@@ -840,7 +922,8 @@ fn shared_async_children(
         recycle,
         pool,
         executor,
-        task_send_pool,
+        max_drain_time_micros,
+        database_step_connections,
     })
 }
 
@@ -853,13 +936,29 @@ fn shared_thread_children(
     let seats: Option<SharedThreadSeats> = check.bounded("shared_thread.seats", children.seats);
     let recycle = shared_recycle(check, "shared_thread.recycle", children.recycle);
     let pool = shared_pool(check, "shared_thread.pool", children.pool);
-    let task_send_pool = pool_size(
-        check,
-        "shared_thread.task_send_pool",
-        children.task_send_pool,
+    let max_drain_time_micros = check.max_drain_time_micros(
+        "shared_thread.max_drain_time_micros",
+        children.max_drain_time_micros,
     );
-    let (Some(count), Some(seats), Some(recycle), Some(pool), Some(task_send_pool)) =
-        (count, seats, recycle, pool, task_send_pool)
+    let database_step_connections: Option<DatabaseStepConnectionCount> = check.bounded(
+        "shared_thread.database_step_connections",
+        children.database_step_connections,
+    );
+    let (
+        Some(count),
+        Some(seats),
+        Some(recycle),
+        Some(pool),
+        Some(max_drain_time_micros),
+        Some(database_step_connections),
+    ) = (
+        count,
+        seats,
+        recycle,
+        pool,
+        max_drain_time_micros,
+        database_step_connections,
+    )
     else {
         return None;
     };
@@ -868,7 +967,8 @@ fn shared_thread_children(
         seats,
         recycle,
         pool,
-        task_send_pool,
+        max_drain_time_micros,
+        database_step_connections,
     })
 }
 
@@ -929,7 +1029,9 @@ impl From<super::TaskLimitSetting> for TaskLimitSetting {
 impl From<super::MemoryLimitSetting> for MemoryLimitSetting {
     fn from(setting: super::MemoryLimitSetting) -> Self {
         match setting {
-            super::MemoryLimitSetting::MemoryLimit { mb } => Self::MemoryLimit { mb: mb.get() },
+            super::MemoryLimitSetting::MemoryLimit { bytes } => {
+                Self::MemoryLimit { bytes: bytes.get() }
+            }
             super::MemoryLimitSetting::NoMemoryLimit {} => Self::NoMemoryLimit {},
         }
     }
@@ -968,7 +1070,7 @@ impl From<super::PoolSize> for PoolSize {
 impl From<super::SharedRecycle> for SharedRecycle {
     fn from(recycle: super::SharedRecycle) -> Self {
         Self {
-            after_per_seat: recycle.after_per_seat.into(),
+            after: recycle.after.into(),
             above: recycle.above.into(),
         }
     }
@@ -997,7 +1099,6 @@ impl From<super::IsolatedChildren> for IsolatedChildren {
                 max_size: children.pool.max_size.into(),
                 pre_ping: children.pool.pre_ping,
             },
-            task_send_pool: children.task_send_pool.into(),
         }
     }
 }
@@ -1010,7 +1111,8 @@ impl From<super::SharedAsyncChildren> for SharedAsyncChildren {
             recycle: children.recycle.into(),
             pool: children.pool.into(),
             executor: children.executor.into(),
-            task_send_pool: children.task_send_pool.into(),
+            max_drain_time_micros: Some(children.max_drain_time_micros.get()),
+            database_step_connections: children.database_step_connections.get(),
         }
     }
 }
@@ -1022,7 +1124,8 @@ impl From<super::SharedThreadChildren> for SharedThreadChildren {
             seats: children.seats.get(),
             recycle: children.recycle.into(),
             pool: children.pool.into(),
-            task_send_pool: children.task_send_pool.into(),
+            max_drain_time_micros: Some(children.max_drain_time_micros.get()),
+            database_step_connections: children.database_step_connections.get(),
         }
     }
 }

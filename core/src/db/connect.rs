@@ -4,6 +4,14 @@
 //! files (named, or libpq's defaults under `~/.postgresql/`), `~/.pgpass`
 //! when the password comes from it, and the process user name when the URL
 //! names no user. [`open_connection`] then only connects.
+//!
+//! The plan of a process that writes ([`ConnectPurpose::Writes`]: every
+//! library handle, every worker, scheduler and child, and the writing tools)
+//! connects only to a server that takes writes when its URL does not set
+//! `target_session_attrs`; the monitoring commands
+//! ([`ConnectPurpose::MonitoringReads`]: `perennial web`, `perennial metrics`)
+//! connect to the first host that answers. A value in the URL is kept, but a
+//! plan that writes refuses `read-only` ([`target_session_attrs`]).
 
 use std::fmt;
 use std::time::Duration;
@@ -20,12 +28,15 @@ use super::environment::{
     EnvironmentPassword, HomeDirectory, PasswordFileEntry, PasswordFileError, PasswordFileMatch,
     PasswordFileRead, PasswordLookup,
 };
-use super::failure::{ConnectError, ConnectFailure, PlainRetry};
+use super::failure::{ConfiguredPassword, ConnectError, ConnectFailure, PlainRetry};
+use super::pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 use super::tls::{load_tls, TlsLoadError, TlsNegotiation, TlsPolicy};
 use super::url::{
     ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword, Endpoint,
-    HostAddress, HostOrder, MaskedUrl, TargetSession, UrlPassword, UserName,
+    HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
+    UserName, MAX_HOSTS,
 };
+use crate::core::length::duration_millis_rounded_up;
 
 /// Idle time before the first TCP keepalive probe (Python's default).
 pub const DEFAULT_KEEPALIVES_IDLE: Duration = Duration::from_secs(30);
@@ -106,6 +117,22 @@ enum ConnectAttempts {
     },
 }
 
+/// What the connections of a plan are for: the input that decides the
+/// server a URL with no `target_session_attrs` asks for. The client sets it;
+/// no config field does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectPurpose {
+    /// The connections write, or run `LISTEN` for a process that writes:
+    /// every library handle whatever its schema mode (an observe-only handle
+    /// still sends), every worker, scheduler and child, and the writing tools
+    /// (`installation reset`, `check --live`).
+    Writes,
+    /// The connections of the monitoring commands (`perennial web`,
+    /// `perennial metrics`): reads, and the actions of the web page. A read
+    /// replica, or a primary that a read-only role reaches, serves them.
+    MonitoringReads,
+}
+
 /// Everything needed to open connections to one URL. Built once by
 /// [`ConnectPlan::load`]; opening a connection reads no file.
 pub struct ConnectPlan {
@@ -113,6 +140,7 @@ pub struct ConnectPlan {
     tls: MakeRustlsConnect,
     masked_url: MaskedUrl,
     attempt_bound: Duration,
+    purpose: ConnectPurpose,
 }
 
 impl fmt::Debug for ConnectPlan {
@@ -139,6 +167,16 @@ pub enum ConnectPlanError {
          {masked_url}; one URL connects with one password"
     )]
     PasswordDiffersPerHost { masked_url: MaskedUrl },
+    /// The URL of a plan that writes asks for a server that takes no writes
+    /// (`target_session_attrs=read-only`): every write would meet
+    /// `read_only_sql_transaction` (25006), which is transient, so the
+    /// process would retry without an end. Not retryable: the URL is read
+    /// once, when the plan loads.
+    #[error(
+        "{masked_url} sets target_session_attrs=read-only, and this process writes: remove the \
+         parameter, or set read-write or any"
+    )]
+    ReadOnlyTargetForWrites { masked_url: MaskedUrl },
 }
 
 /// The password a plan connects with.
@@ -149,16 +187,26 @@ enum ResolvedPassword {
 }
 
 impl ConnectPlan {
-    /// Builds the plan of one URL.
+    /// Builds the plan of one URL for connections of `purpose`.
     ///
     /// Reads (blocking): the TLS files the URL names; `~/.pgpass` when neither
     /// the URL nor `PGPASSWORD` gives a password; the process user name when
     /// the URL names no user. Connects to nothing.
+    ///
+    /// Errors: [`ConnectPlanError`]; among them
+    /// [`ConnectPlanError::ReadOnlyTargetForWrites`] for a plan that writes
+    /// whose URL sets `target_session_attrs=read-only`.
     pub fn load(
         settings: &ConnectionSettings,
         environment: &ConnectionEnvironment,
         socket: &SocketSettings,
+        purpose: ConnectPurpose,
     ) -> Result<ConnectPlan, ConnectPlanError> {
+        let target = target_session_attrs(settings.target_session(), purpose).map_err(
+            |ReadOnlyTargetForWrites| ConnectPlanError::ReadOnlyTargetForWrites {
+                masked_url: settings.masked_url().clone(),
+            },
+        )?;
         let user = resolve_user(settings.user())?;
         let database = match settings.database() {
             DatabaseName::Named(name) => name.clone(),
@@ -167,7 +215,7 @@ impl ConnectPlan {
         let password = resolve_password(settings, environment, &user, &database)?;
         let loaded = load_tls(settings.tls(), environment.home())
             .map_err(|error| ConnectPlanError::Tls(Box::new(error)))?;
-        let base = base_config(settings, &user, &database, &password, socket);
+        let base = base_config(settings, &user, &database, &password, socket, target);
         let attempts = match &loaded.policy {
             TlsPolicy::Disabled => {
                 ConnectAttempts::Single(with_ssl_mode(&base, DriverSslMode::Disable))
@@ -184,13 +232,26 @@ impl ConnectPlan {
                 ConnectAttempts::Single(with_ssl_mode(&base, DriverSslMode::Require))
             }
         };
-        let host_count = u32::try_from(settings.endpoints().len()).unwrap_or(u32::MAX);
+        let hosts = settings.endpoints().len();
+        // The URL parser admits at most `MAX_HOSTS` hosts, so the count fits.
+        let host_count = u32::try_from(hosts).unwrap_or_else(|_| {
+            panic!(
+                "ConnectPlan::load: the URL holds {hosts} hosts and the parser admits at most \
+                 {MAX_HOSTS}"
+            )
+        });
         Ok(ConnectPlan {
             attempts,
             tls: loaded.connector,
             masked_url: settings.masked_url().clone(),
             attempt_bound: settings.connect_timeout().saturating_mul(host_count),
+            purpose,
         })
+    }
+
+    /// What the connections of the plan are for.
+    pub fn purpose(&self) -> ConnectPurpose {
+        self.purpose
     }
 
     /// The URL of the plan, with the password masked.
@@ -202,6 +263,15 @@ impl ConnectPlan {
     /// startup and authentication, over every host of the URL.
     pub fn attempt_bound(&self) -> Duration {
         self.attempt_bound
+    }
+
+    /// The bound of a checkout that opens the first connection of a pool on this
+    /// plan: [`Self::attempt_bound`], so a host that drops packets leaves time for
+    /// each host after it, then the longest step on the host that answers, the
+    /// statement-pooling check ([`STATEMENT_POOLING_CHECK_BOUND`]).
+    pub(crate) fn first_checkout_bound(&self) -> Duration {
+        self.attempt_bound
+            .saturating_add(STATEMENT_POOLING_CHECK_BOUND)
     }
 
     /// The TLS connector, also used for cancel requests.
@@ -255,13 +325,40 @@ pub async fn open_connection(
     }
 }
 
+/// The connections that this process opened, for the tests that count the
+/// connections of a child process.
+#[cfg(test)]
+static CONNECTIONS_OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many database connections this process has opened since it started.
+#[cfg(test)]
+pub(crate) fn connections_opened_in_this_process() -> u64 {
+    CONNECTIONS_OPENED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Whether `config` holds a password. Pure.
+fn configured_password(config: &Config) -> ConfiguredPassword {
+    match config.get_password() {
+        Some(_) => ConfiguredPassword::Present,
+        None => ConfiguredPassword::Absent,
+    }
+}
+
 async fn connect_once(
     plan: &ConnectPlan,
     config: &Config,
 ) -> Result<(Client, DriverConnection), ConnectError> {
     match tokio::time::timeout(plan.attempt_bound, config.connect(plan.tls.clone())).await {
-        Ok(Ok(pair)) => Ok(pair),
-        Ok(Err(error)) => Err(ConnectError::from_driver(plan.masked_url.clone(), error)),
+        Ok(Ok(pair)) => {
+            #[cfg(test)]
+            CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(pair)
+        }
+        Ok(Err(error)) => Err(ConnectError::from_driver(
+            plan.masked_url.clone(),
+            configured_password(config),
+            error,
+        )),
         Err(_elapsed) => Err(ConnectError {
             masked_url: plan.masked_url.clone(),
             cause: ConnectFailure::TimedOut {
@@ -366,6 +463,7 @@ fn base_config(
     database: &str,
     password: &ResolvedPassword,
     socket: &SocketSettings,
+    target: TargetSessionAttrs,
 ) -> Config {
     let mut config = Config::new();
     for endpoint in settings.endpoints() {
@@ -388,11 +486,7 @@ fn base_config(
     }
     config.connect_timeout(settings.connect_timeout());
     apply_socket_settings(&mut config, socket);
-    config.target_session_attrs(match settings.target_session() {
-        TargetSession::Any => TargetSessionAttrs::Any,
-        TargetSession::ReadWrite => TargetSessionAttrs::ReadWrite,
-        TargetSession::ReadOnly => TargetSessionAttrs::ReadOnly,
-    });
+    config.target_session_attrs(target);
     config.channel_binding(match settings.channel_binding() {
         ChannelBindingPolicy::Disable => ChannelBinding::Disable,
         ChannelBindingPolicy::Prefer => ChannelBinding::Prefer,
@@ -407,6 +501,50 @@ fn base_config(
         TlsNegotiation::Direct => SslNegotiation::Direct,
     });
     config
+}
+
+/// A plan that writes whose URL sets `target_session_attrs=read-only`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReadOnlyTargetForWrites;
+
+/// The server that a connection of `purpose` asks for, with the
+/// `target_session_attrs` of its URL. Pure.
+///
+/// - Not given, [`ConnectPurpose::Writes`]: `read-write`. A server that takes
+///   no writes (a standby, or a primary whose transactions are read-only, as
+///   an old primary that a failover fenced) is refused at connect, with a
+///   transient connect failure, and the next host of the URL is tried. The
+///   driver reads `SHOW transaction_read_only` once per connection.
+/// - Not given, [`ConnectPurpose::MonitoringReads`]: `any`, the first host
+///   that answers: a read replica, or a primary that a read-only role
+///   reaches.
+/// - Given: the value of the URL, as libpq. `any` connects to the first
+///   host that answers, also through a proxy that does not answer that
+///   `SHOW`; a server that takes no writes is then found at the first write
+///   (`read_only_sql_transaction`, 25006), which discards the pooled
+///   connection.
+///
+/// Errors: [`ReadOnlyTargetForWrites`] for `read-only` on a plan that
+/// writes.
+fn target_session_attrs(
+    parameter: TargetSessionParameter,
+    purpose: ConnectPurpose,
+) -> Result<TargetSessionAttrs, ReadOnlyTargetForWrites> {
+    match (parameter, purpose) {
+        (TargetSessionParameter::NotGiven, ConnectPurpose::Writes)
+        | (TargetSessionParameter::Given(TargetSession::ReadWrite), _) => {
+            Ok(TargetSessionAttrs::ReadWrite)
+        }
+        (TargetSessionParameter::NotGiven, ConnectPurpose::MonitoringReads)
+        | (TargetSessionParameter::Given(TargetSession::Any), _) => Ok(TargetSessionAttrs::Any),
+        (
+            TargetSessionParameter::Given(TargetSession::ReadOnly),
+            ConnectPurpose::MonitoringReads,
+        ) => Ok(TargetSessionAttrs::ReadOnly),
+        (TargetSessionParameter::Given(TargetSession::ReadOnly), ConnectPurpose::Writes) => {
+            Err(ReadOnlyTargetForWrites)
+        }
+    }
 }
 
 fn apply_socket_settings(config: &mut Config, socket: &SocketSettings) {
@@ -428,7 +566,10 @@ fn apply_socket_settings(config: &mut Config, socket: &SocketSettings) {
     match socket.tcp_user_timeout {
         TcpUserTimeout::SystemDefault => {}
         TcpUserTimeout::After(timeout) => {
-            config.tcp_user_timeout(timeout);
+            // The socket option takes whole milliseconds: the length rounds
+            // UP, so a part below one millisecond never becomes 0 (the
+            // system default).
+            config.tcp_user_timeout(Duration::from_millis(duration_millis_rounded_up(timeout)));
         }
     }
 }
@@ -449,12 +590,16 @@ mod tests {
     }
 
     fn plan(text: &str) -> ConnectPlan {
+        plan_for(text, ConnectPurpose::Writes).expect("plan loads")
+    }
+
+    fn plan_for(text: &str, purpose: ConnectPurpose) -> Result<ConnectPlan, ConnectPlanError> {
         ConnectPlan::load(
             &settings(text),
             &ConnectionEnvironment::isolated(),
             &DEFAULT_SOCKET_SETTINGS,
+            purpose,
         )
-        .expect("plan loads")
     }
 
     /// The configuration of the first attempt.
@@ -487,6 +632,67 @@ mod tests {
         );
         assert_eq!(config.get_ssl_mode(), DriverSslMode::Prefer);
         assert_eq!(plan.attempt_bound(), Duration::from_secs(20));
+    }
+
+    /// The server that each value of `target_session_attrs` asks for, for
+    /// each purpose: one case per arm of the match.
+    #[test]
+    fn each_target_and_purpose_asks_for_its_server() {
+        let cases = [
+            ("", ConnectPurpose::Writes, TargetSessionAttrs::ReadWrite),
+            ("", ConnectPurpose::MonitoringReads, TargetSessionAttrs::Any),
+            (
+                "?target_session_attrs=read-write",
+                ConnectPurpose::Writes,
+                TargetSessionAttrs::ReadWrite,
+            ),
+            (
+                "?target_session_attrs=read-write",
+                ConnectPurpose::MonitoringReads,
+                TargetSessionAttrs::ReadWrite,
+            ),
+            (
+                "?target_session_attrs=any",
+                ConnectPurpose::Writes,
+                TargetSessionAttrs::Any,
+            ),
+            (
+                "?target_session_attrs=any",
+                ConnectPurpose::MonitoringReads,
+                TargetSessionAttrs::Any,
+            ),
+            (
+                "?target_session_attrs=read-only",
+                ConnectPurpose::MonitoringReads,
+                TargetSessionAttrs::ReadOnly,
+            ),
+        ];
+        for (query, purpose, expected) in cases {
+            let plan = plan_for(&format!("postgresql://u@h/d{query}"), purpose)
+                .unwrap_or_else(|refused| panic!("{query:?} {purpose:?}: {refused}"));
+            assert_eq!(plan.purpose(), purpose, "{query:?}");
+            assert_eq!(
+                single_config(&plan).get_target_session_attrs(),
+                expected,
+                "{query:?} {purpose:?}"
+            );
+        }
+    }
+
+    /// A plan that writes refuses a URL that asks for a server that takes no
+    /// writes: its every write would be retried without an end.
+    #[test]
+    fn a_plan_that_writes_refuses_a_read_only_target() {
+        let refused = plan_for(
+            "postgresql://u:secret@h/d?target_session_attrs=read-only",
+            ConnectPurpose::Writes,
+        );
+        match refused {
+            Err(ConnectPlanError::ReadOnlyTargetForWrites { masked_url }) => {
+                assert!(!masked_url.to_string().contains("secret"), "{masked_url}");
+            }
+            other => panic!("expected ReadOnlyTargetForWrites, got {other:?}"),
+        }
     }
 
     #[test]
@@ -545,6 +751,7 @@ mod tests {
             &settings("postgresql://u@h/d"),
             &environment,
             &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         )
         .expect("plan loads");
         assert_eq!(single_config(&plan).get_password(), Some(&b"from-env"[..]));
@@ -561,6 +768,7 @@ mod tests {
             &settings("postgresql://u:from-url@h/d"),
             &environment,
             &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         )
         .expect("plan loads");
         assert_eq!(single_config(&plan).get_password(), Some(&b"from-url"[..]));
@@ -585,11 +793,13 @@ mod tests {
             &settings("postgresql://u@a,b/d"),
             &environment,
             &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
         let single = ConnectPlan::load(
             &settings("postgresql://u@b/d"),
             &environment,
             &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
         let _removed = std::fs::remove_dir_all(&home);
         assert!(matches!(
@@ -598,6 +808,35 @@ mod tests {
         ));
         let single = single.expect("one host loads");
         assert_eq!(single_config(&single).get_password(), Some(&b"two"[..]));
+    }
+
+    /// The socket option takes whole milliseconds: a TCP user timeout with a
+    /// part below one millisecond reaches the driver rounded UP, and never as
+    /// 0, which the kernel reads as the system default.
+    #[test]
+    fn a_tcp_user_timeout_with_a_part_below_one_millisecond_is_rounded_up() {
+        for (timeout, expected) in [
+            (Duration::from_micros(1), Duration::from_millis(1)),
+            (Duration::from_micros(1_500), Duration::from_millis(2)),
+            (Duration::from_millis(30), Duration::from_millis(30)),
+        ] {
+            let socket = SocketSettings {
+                keepalives: Keepalives::Off,
+                tcp_user_timeout: TcpUserTimeout::After(timeout),
+            };
+            let plan = ConnectPlan::load(
+                &settings("postgresql://u@h/d"),
+                &ConnectionEnvironment::isolated(),
+                &socket,
+                ConnectPurpose::Writes,
+            )
+            .expect("plan loads");
+            assert_eq!(
+                single_config(&plan).get_tcp_user_timeout(),
+                Some(&expected),
+                "{timeout:?}"
+            );
+        }
     }
 
     #[test]
@@ -610,6 +849,7 @@ mod tests {
             &settings("postgresql://u@h/d"),
             &ConnectionEnvironment::isolated(),
             &socket,
+            ConnectPurpose::Writes,
         )
         .expect("plan loads");
         let config = single_config(&plan);

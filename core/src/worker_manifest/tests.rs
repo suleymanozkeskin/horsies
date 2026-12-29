@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::child_sizing::parent_pool_connections;
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::error::{EngineErrorCode, PerennialError};
 
 /// A profile with every setting of every kind of child.
 pub(crate) fn full_profile() -> Value {
@@ -17,22 +17,22 @@ pub(crate) fn full_profile() -> Value {
             "count": 2,
             "recycle": {
                 "after": {"kind": "TASKS", "tasks": 50},
-                "above": {"kind": "MEGABYTES", "mb": 512}
+                "above": {"kind": "BYTES", "bytes": 536870912}
             },
-            "pool": {"min_size": 0, "max_size": 3, "pre_ping": true},
-            "task_send_pool": 2
+            "pool": {"min_size": 0, "max_size": 3, "pre_ping": true}
         },
         "shared_async": {
             "kind": "CHILDREN",
             "count": 1,
             "seats": 20,
             "recycle": {
-                "after_per_seat": {"kind": "NO_LIMIT"},
+                "after": {"kind": "NO_LIMIT"},
                 "above": {"kind": "NO_LIMIT"}
             },
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 4},
-            "task_send_pool": 3
+            "max_drain_time_micros": 15_000_000,
+            "database_step_connections": 0
         },
         "shared_thread": {"kind": "NO_CHILDREN"},
         "pool": {"max_size": {"kind": "FROM_SEATS"}},
@@ -40,7 +40,7 @@ pub(crate) fn full_profile() -> Value {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 5},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 1500,
+        "drain_timeout_micros": 1_500_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
@@ -49,7 +49,7 @@ pub(crate) fn full_profile() -> Value {
 /// A profile of `count` isolated children. Its per-pass claim limit is
 /// `count` tasks: the claim check refuses a limit above the capacity of the
 /// worker (Python `profile_claim_errors`,
-/// `clients/python/horsies/core/models/worker_profile.py:1012-1039`), and the 5 tasks of
+/// `clients/python/perennial/core/models/worker_profile.py:1012-1039`), and the 5 tasks of
 /// [`full_profile`] are above a capacity of fewer than 5 seats.
 fn isolated_profile(count: u32) -> Value {
     let mut profile = full_profile();
@@ -65,11 +65,10 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         "database": {
             "database_url": "postgresql://user:secret@localhost:5432/db",
             "session_database": {"kind": "SAME_AS_DATABASE_URL"},
-            "pgbouncer_transaction_mode": false,
             "pool_pre_ping": true,
             "worker_pool_pre_ping": false,
-            "pool_timeout_seconds": 30,
-            "pool_recycle": {"kind": "AFTER_SECONDS", "seconds": 1800},
+            "pool_timeout_micros": 30_000_000,
+            "pool_recycle": {"kind": "AFTER_MICROSECONDS", "microseconds": 1_800_000_000},
             "echo": false,
             "tcp_keepalives": {
                 "kind": "ON",
@@ -77,11 +76,10 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "interval_seconds": 10,
                 "probes": 3
             },
-            "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
+            "tcp_user_timeout": {"kind": "AFTER", "microseconds": 30000000}
         },
         "send": {
-            "retain_rerun_input_default": true,
-            "idempotency_reservation_window": 60_000_000
+            "retain_rerun_input_default": true
         },
         "profiles": profiles,
         "profile": request,
@@ -90,47 +88,34 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "queues": {
                 "kind": "CUSTOM",
                 "queues": [
-                    {"name": "high", "priority": 1, "max_concurrency": {"kind": "TASKS", "tasks": 0}},
+                    {"name": "high", "priority": 1, "max_concurrency": {"kind": "TASKS", "tasks": 3}},
                     {"name": "low", "priority": 100, "max_concurrency": {"kind": "NO_LIMIT"}}
                 ]
             },
             "prefetch_buffer": 0,
             "claim_lease": {"kind": "WORKER_DEFAULT"},
-            "max_claim_renew_age_ms": 180_000,
+            "max_claim_renew_age_micros": 180_000_000,
             "cluster_wide_cap": {"kind": "TASKS", "tasks": 20}
         },
         "recovery": recovery_section(),
         "retention": retention_section(),
-        "resilience": {
-            "database_retry_initial_ms": 250,
-            "database_retry_max_ms": 20_000,
-            "database_retry_max_attempts": {"kind": "ATTEMPTS", "attempts": 7},
-            "notify_poll_interval_ms": 4_000
-        },
         "payload": {
             "warn_bytes": {"kind": "BYTES", "bytes": 1_048_576},
             "reject_bytes": {"kind": "NO_LIMIT"}
         },
-        "tasks": {
-            "app.tasks.add": {"execution": "ISOLATED", "error_codes": []},
-            "app.tasks.fetch": {
-                "execution": "SHARED_ASYNC",
-                "error_codes": ["RATE_LIMITED", "NOT_FOUND"]
-            },
-            "app.tasks.resize": {"execution": "SHARED_THREAD", "error_codes": []}
-        },
+        "idempotency_key_horizon": 86_400_000_000_u64,
         "handlers": {"kind": "NO_HANDLERS"},
-        "worker_ended_spans": "NO_SPANS",
+        "worker_ended_spans": {"kind": "NO_SPANS"},
         "child_launch": {
             "command": {
                 "program": "/usr/bin/python3",
-                "args": ["-X", "dev", "-m", "horsies.core.worker.child_main"]
+                "args": ["-X", "dev", "-m", "perennial.core.worker.child_main"]
             },
             "preload": {
                 "kind": "COMMAND",
                 "command": {
                     "program": "/usr/bin/python3",
-                    "args": ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+                    "args": ["-X", "dev", "-m", "perennial.core.worker.preload_main"]
                 }
             },
             "program": {
@@ -139,41 +124,39 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "imports": ["app.tasks"],
                 "sys_path_roots": ["/srv/app"],
                 "parent_sys_path": ["/srv/app", "/usr/lib/python3.13"],
-                "parent_argv": ["horsies", "worker", "app.main:app", "--profile", "batch"]
+                "parent_argv": ["perennial", "worker", "app.main:app", "--profile", "batch"]
             },
-            "log_level": "INFO"
-        }
+            "log_level": "INFO",
+            "start_hook": {"kind": "NO_START_HOOK"}
+        },
+        "app_databases": {},
+        "scheduler": {"kind": "NO_SCHEDULER"}
     })
 }
 
 /// A recovery section with a value of its own in every field.
 fn recovery_section() -> Value {
     json!({
-        "requeue_stale_claimed": true,
-        "claimed_stale_threshold_ms": 120_000,
-        "terminate_orphaned_workflow_tasks": false,
-        "fail_stale_running": true,
-        "running_stale_threshold_ms": 300_000,
-        "finalizing_stale_threshold_ms": 400_000,
-        "crashed_worker_recovery_grace_ms": 0,
-        "finalization_quarantine_after_attempts": 25,
-        "workflow_recovery_failure_limit": 30,
-        "check_interval_ms": 30_000,
-        "orphan_task_audit_interval_ms": 60_000,
-        "runner_heartbeat_interval_ms": 20_000,
-        "claimer_heartbeat_interval_ms": 25_000,
-        "worker_state_snapshot_interval_ms": 15_000
+        "beat_interval_micros": 20_000_000,
+        "self_stop_after_micros": 120_000_000,
+        "liveness_margin_micros": 30_000_000,
+        "claim_lease_micros": 60_000_000,
+        "shutdown_wait_limit_micros": 300_000_000,
+        "wake_up_crash_limit": {"kind": "LIMIT", "limit": 5},
+        "wake_up_time_limit_micros": 60_000_000,
+        "wake_up_time_slice_micros": 10_000_000,
+        "wake_up_linger_micros": 2_000_000,
+        "check_interval_micros": 30_000_000,
+        "worker_state_snapshot_interval_micros": 15_000_000
     })
 }
 
 /// A retention section with a value of its own in every field.
 fn retention_section() -> Value {
     json!({
-        "worker_state_retention": {"kind": "HOURS", "hours": 168},
-        "terminal_record_retention": {"kind": "NO_PRUNING"},
-        "paused_workflow_cancel_after": {"kind": "AFTER", "micros": 86_400_000_001_u64},
-        "history_leaf_horizon_days": 3,
-        "heartbeat_leaf_horizon_hours": 6,
+        "worker_snapshot_days": 7,
+        "incident_record_days": 30,
+        "request_record_days": 1,
         "retention_periods": [7, 90],
         "queue_retention": {
             "high": {"kind": "DAYS", "days": 14},
@@ -217,11 +200,6 @@ fn a_complete_manifest_parses() {
             name: "batch".to_owned()
         }
     );
-    let fetch = &manifest.tasks["app.tasks.fetch"];
-    assert_eq!(fetch.execution, Execution::SharedAsync);
-    let codes: Vec<&str> = fetch.error_codes.iter().map(|code| code.as_str()).collect();
-    assert_eq!(codes, ["NOT_FOUND", "RATE_LIMITED"]);
-    assert!(manifest.tasks["app.tasks.add"].error_codes.is_empty());
     assert_eq!(manifest.child_launch.log_level, WorkerLogLevel::Info);
     match &manifest.claim.queues {
         Queues::Custom { queues } => {
@@ -245,20 +223,21 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             count: bounded(2),
             recycle: IsolatedRecycle {
                 after: TaskLimitSetting::TaskLimit { tasks: bounded(50) },
-                above: MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
+                above: MemoryLimitSetting::MemoryLimit {
+                    bytes: MemoryBytes::try_from(536_870_912).unwrap(),
+                },
             },
             pool: IsolatedPool {
                 min_size: bounded(0),
                 max_size: PoolSize::new(bounded(3)),
                 pre_ping: true,
             },
-            task_send_pool: PoolSize::new(bounded(2)),
         }),
         shared_async: SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
             count: bounded(1),
             seats: bounded(20),
             recycle: SharedRecycle {
-                after_per_seat: TaskLimitSetting::NoTaskLimit {},
+                after: TaskLimitSetting::NoTaskLimit {},
                 above: MemoryLimitSetting::NoMemoryLimit {},
             },
             pool: SharedPool {
@@ -269,7 +248,8 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             executor: ExecutorThreadsSetting::ExecutorThreads {
                 threads: bounded(4),
             },
-            task_send_pool: PoolSize::new(bounded(3)),
+            max_drain_time_micros: std::num::NonZeroU64::new(15_000_000).expect("15 s"),
+            database_step_connections: bounded(0),
         }),
         shared_thread: SharedThreadSetting::NoSharedThreadChildren {},
         pool: ParentPool {
@@ -288,13 +268,13 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
 }
 
 #[test]
-fn a_drain_timeout_is_whole_milliseconds_from_one_to_a_day() {
-    for (milliseconds, duration) in [
-        (1, Duration::from_millis(1)),
-        (MAX_DRAIN_TIMEOUT_MS, MAX_DRAIN_TIMEOUT),
+fn a_drain_timeout_is_whole_microseconds_from_one_to_a_day() {
+    for (micros, duration) in [
+        (1, Duration::from_micros(1)),
+        (MAX_DRAIN_TIMEOUT_MICROS, MAX_DRAIN_TIMEOUT),
     ] {
         let mut profile = full_profile();
-        profile["drain_timeout_ms"] = json!(milliseconds);
+        profile["drain_timeout_micros"] = json!(micros);
         let manifest = parsed(&manifest(&json!({"batch": profile}), &named("batch")));
         assert_eq!(
             manifest.profiles["batch"].to_profile().drain_timeout.get(),
@@ -303,15 +283,15 @@ fn a_drain_timeout_is_whole_milliseconds_from_one_to_a_day() {
     }
     for outside in [
         json!(0),
-        json!(MAX_DRAIN_TIMEOUT_MS + 1),
+        json!(MAX_DRAIN_TIMEOUT_MICROS + 1),
         json!(1.5),
         json!({"secs": 1, "nanos": 0}),
     ] {
         let mut profile = full_profile();
-        profile["drain_timeout_ms"] = outside;
+        profile["drain_timeout_micros"] = outside;
         assert_eq!(
             refused_path(&manifest(&json!({"batch": profile}), &named("batch"))),
-            "profiles.batch.drain_timeout_ms"
+            "profiles.batch.drain_timeout_micros"
         );
     }
 }
@@ -336,28 +316,24 @@ fn an_unknown_field_or_a_missing_one_is_refused_with_its_path() {
     );
 }
 
-/// The parser applies the rules of a declared set
-/// (`DeclaredErrorCodes::parse`) and names the field of the task.
+/// Reads `{"kind": tag}` as `T`, then the same object with one more member.
+fn reads_alone_and_refuses_a_member<T: serde::de::DeserializeOwned>(tag: &str) {
+    let alone = serde_json::from_value::<T>(json!({ "kind": tag }));
+    assert!(alone.is_ok(), "{tag}: {:?}", alone.err());
+    let refused = match serde_json::from_value::<T>(json!({ "kind": tag, "count": 3 })) {
+        Ok(_) => panic!("{tag}: the member after the tag was dropped"),
+        Err(refused) => refused.to_string(),
+    };
+    assert!(refused.contains("count"), "{tag}: {refused}");
+}
+
 #[test]
-fn a_bad_set_of_declared_codes_is_refused_at_the_task_field() {
-    for codes in [
-        json!(["RATE_LIMITED", "RATE_LIMITED"]),
-        json!(["rate_limited"]),
-        json!(["TimeoutError"]),
-        json!([""]),
-        json!(["TASK_TIMEOUT"]),
-        json!(["WORKFLOW_STOPPED"]),
-        json!([7]),
-        json!("RATE_LIMITED"),
-    ] {
-        let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-        document["tasks"]["app.tasks.fetch"]["error_codes"] = codes.clone();
-        let path = refused_path(&document);
-        assert!(
-            path.starts_with("tasks.app.tasks.fetch.error_codes"),
-            "{codes}: {path}"
-        );
-    }
+fn a_member_after_the_tag_of_a_choice_with_no_fields_is_refused_and_not_dropped() {
+    reads_alone_and_refuses_a_member::<TaskLimit>("NO_LIMIT");
+    reads_alone_and_refuses_a_member::<MemoryLimit>("NO_LIMIT");
+    reads_alone_and_refuses_a_member::<QueueConcurrency>("NO_LIMIT");
+    reads_alone_and_refuses_a_member::<ClaimLease>("WORKER_DEFAULT");
+    reads_alone_and_refuses_a_member::<crate::manifest::SessionDatabase>("SAME_AS_DATABASE_URL");
 }
 
 /// The metrics endpoint is an address with a host and a port in 1 to
@@ -425,18 +401,13 @@ fn a_metrics_endpoint_is_an_address_in_bounds_or_none() {
     assert!(parse_worker_manifest(&document.to_string()).is_err());
 }
 
-/// A task record holds both facts and nothing else.
+/// The manifest has no `tasks` section: the definitions of the app give
+/// the tasks, so a manifest that carries one is refused.
 #[test]
-fn a_task_record_without_its_codes_or_with_another_field_is_refused() {
+fn a_manifest_with_a_tasks_section_is_refused() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"] = json!({"execution": "ISOLATED"});
-    assert!(refused_path(&document).starts_with("tasks."));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"] = json!("ISOLATED");
-    assert!(refused_path(&document).starts_with("tasks."));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["tasks"]["app.tasks.add"]["queue"] = json!("default");
-    assert!(refused_path(&document).starts_with("tasks."));
+    document["tasks"] = json!({"app.tasks.add": {"execution": "ISOLATED", "error_codes": []}});
+    assert!(refused_path(&document).starts_with("tasks"));
 }
 
 /// The handlers of the app parse with their names and types, in order;
@@ -447,11 +418,12 @@ fn the_handlers_and_the_span_switch_parse() {
     document["handlers"] = json!({
         "kind": "HANDLERS",
         "handlers": [
-            {"name": "app.hooks.on_end", "event_type": "AttemptEnded"},
-            {"name": "app.hooks.on_claim", "event_type": "TaskClaimed"}
+            {"name": "app.hooks.on_end", "event_type": "FeedNotice"},
+            {"name": "app.hooks.on_claim", "event_type": "FeedNotice"}
         ]
     });
-    document["worker_ended_spans"] = json!("MAKE_SPANS");
+    document["worker_ended_spans"] =
+        json!({"kind": "MAKE_SPANS", "endpoint": "http://collector:4318/v1/traces"});
 
     let manifest = parsed(&document);
 
@@ -466,11 +438,19 @@ fn the_handlers_and_the_span_switch_parse() {
     assert_eq!(
         parsed_handlers,
         [
-            ("app.hooks.on_end", EventTypeName::AttemptEnded),
-            ("app.hooks.on_claim", EventTypeName::TaskClaimed),
+            ("app.hooks.on_end", EventTypeName::FeedNotice),
+            ("app.hooks.on_claim", EventTypeName::FeedNotice),
         ]
     );
-    assert_eq!(manifest.worker_ended_spans, WorkerEndedSpans::MakeSpans);
+    assert_eq!(
+        manifest.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans {
+            endpoint: crate::client::OtlpEndpointText::new(
+                "http://collector:4318/v1/traces".to_owned()
+            )
+            .expect("valid endpoint"),
+        }
+    );
     let complete = parsed(&manifest_with_no_handler());
     assert_eq!(complete.handlers, EventHandlers::NoHandlers);
     assert_eq!(complete.worker_ended_spans, WorkerEndedSpans::NoSpans);
@@ -487,7 +467,7 @@ fn manifest_with_no_handler() -> Value {
 fn a_bad_handler_list_is_refused_at_the_handlers_field() {
     let handler = |name: &str, event_type: &str| json!({"name": name, "event_type": event_type});
     let too_many: Vec<Value> = (0..=MAX_EVENT_HANDLERS)
-        .map(|index| handler(&format!("app.hooks.h{index}"), "TaskClaimed"))
+        .map(|index| handler(&format!("app.hooks.h{index}"), "FeedNotice"))
         .collect();
     let longest = "h".repeat(MAX_HANDLER_NAME_CHARS);
     let too_long = "h".repeat(MAX_HANDLER_NAME_CHARS + 1);
@@ -495,16 +475,16 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
         json!([]),
         Value::Array(too_many),
         json!([
-            handler("app.hooks.a", "TaskClaimed"),
-            handler("app.hooks.a", "AttemptEnded")
+            handler("app.hooks.a", "FeedNotice"),
+            handler("app.hooks.a", "FeedNotice")
         ]),
-        json!([handler("", "TaskClaimed")]),
-        json!([handler("(unknown)", "TaskClaimed")]),
-        json!([handler(&too_long, "TaskClaimed")]),
+        json!([handler("", "FeedNotice")]),
+        json!([handler("(unknown)", "FeedNotice")]),
+        json!([handler(&too_long, "FeedNotice")]),
         json!([handler("app.hooks.a", "TaskStarted")]),
         json!([handler("app.hooks.a", "task_claimed")]),
         json!([{"name": "app.hooks.a"}]),
-        json!([{"name": "app.hooks.a", "event_type": "TaskClaimed", "queue": "default"}]),
+        json!([{"name": "app.hooks.a", "event_type": "FeedNotice", "queue": "default"}]),
     ] {
         let mut document = manifest_with_no_handler();
         document["handlers"] = json!({"kind": "HANDLERS", "handlers": handlers.clone()});
@@ -512,7 +492,8 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
         assert!(path.starts_with("handlers"), "{handlers}: {path}");
     }
     let mut document = manifest_with_no_handler();
-    document["handlers"] = json!({"kind": "HANDLERS", "handlers": [handler(&longest, "SlotDown")]});
+    document["handlers"] =
+        json!({"kind": "HANDLERS", "handlers": [handler(&longest, "FeedNotice")]});
     assert!(matches!(
         parsed(&document).handlers,
         EventHandlers::Handlers { .. }
@@ -523,7 +504,13 @@ fn a_bad_handler_list_is_refused_at_the_handlers_field() {
 #[test]
 fn the_handler_fields_are_required_and_closed() {
     let mut document = manifest_with_no_handler();
-    document["worker_ended_spans"] = json!("SPANS");
+    document["worker_ended_spans"] = json!({"kind": "SPANS"});
+    assert!(refused_path(&document).starts_with("worker_ended_spans"));
+    let mut document = manifest_with_no_handler();
+    document["worker_ended_spans"] = json!({"kind": "MAKE_SPANS", "endpoint": ""});
+    assert!(refused_path(&document).starts_with("worker_ended_spans"));
+    let mut document = manifest_with_no_handler();
+    document["worker_ended_spans"] = json!({"kind": "NO_SPANS", "endpoint": "http://x"});
     assert!(refused_path(&document).starts_with("worker_ended_spans"));
     let mut document = manifest_with_no_handler();
     document["handlers"] = json!({"kind": "NO_HANDLERS", "handlers": []});
@@ -540,25 +527,6 @@ fn the_handler_fields_are_required_and_closed() {
             "a manifest without {field} is refused"
         );
     }
-}
-
-/// The declared codes of a parsed task give the label of each error code.
-#[test]
-fn the_declared_codes_of_a_task_give_its_error_code_labels() {
-    use crate::core::task::{
-        error_code_label, CustomCode, ErrorCodeLabel, OperationalCode, TaskErrorCode,
-    };
-    let manifest = parsed(&manifest(
-        &json!({"batch": full_profile()}),
-        &named("batch"),
-    ));
-    let fetch = &manifest.tasks["app.tasks.fetch"].error_codes;
-    let declared = TaskErrorCode::Custom(CustomCode::parse("RATE_LIMITED").expect("a custom code"));
-    let other = TaskErrorCode::Custom(CustomCode::parse("GONE").expect("a custom code"));
-    let built_in = TaskErrorCode::from(OperationalCode::DatabaseError);
-    assert_eq!(error_code_label(fetch, &declared).value(), "RATE_LIMITED");
-    assert_eq!(error_code_label(fetch, &other), ErrorCodeLabel::Undeclared);
-    assert_eq!(error_code_label(fetch, &built_in).value(), "DATABASE_ERROR");
 }
 
 #[test]
@@ -607,9 +575,9 @@ fn no_name_and_an_unknown_name_are_refused_with_the_defined_names() {
         panic!("expected NotGiven, got {not_given:?}");
     };
     assert_eq!(defined, &["batch", "small"]);
-    let [error]: [HorsiesError; 1] = not_given.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = not_given.errors().try_into().expect("one error");
     assert_eq!(error.message, "--profile is required");
-    assert_eq!(error.code, Some(HorsiesErrorCode::CliInvalidArgs));
+    assert_eq!(error.code, Some(EngineErrorCode::CliInvalidArgs));
     assert_eq!(
         error.notes,
         [
@@ -620,13 +588,13 @@ fn no_name_and_an_unknown_name_are_refused_with_the_defined_names() {
     );
     assert_eq!(
         error.help_text.as_deref(),
-        Some("start the worker with: horsies worker <app> --profile batch")
+        Some("start the worker with: perennial worker <app> --profile batch")
     );
 
     let unknown = parsed(&manifest(&profiles, &named("large")))
         .selected_profile()
         .expect_err("large is not a profile of the set");
-    let [error]: [HorsiesError; 1] = unknown.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = unknown.errors().try_into().expect("one error");
     assert_eq!(error.message, "unknown worker profile 'large'");
     assert_eq!(error.notes, ["defined profiles: batch, small"]);
 }
@@ -636,7 +604,7 @@ fn an_app_with_no_profiles_is_told_how_to_add_one() {
     let refused = parsed(&manifest(&json!({}), &named("default")))
         .selected_profile()
         .expect_err("the set is empty");
-    let [error]: [HorsiesError; 1] = refused.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = refused.errors().try_into().expect("one error");
     assert_eq!(
         error.notes,
         ["the app defines no worker profiles: AppConfig.worker_profiles is empty"]
@@ -646,7 +614,7 @@ fn an_app_with_no_profiles_is_told_how_to_add_one() {
         Some(
             "add a profile to the app config, for example:\n  AppConfig(..., worker_profiles={\n      \
              'default': WorkerProfile(isolated=IsolatedChildren(count=4)),\n  })\nthen start the \
-             worker with: horsies worker <app> --profile default"
+             worker with: perennial worker <app> --profile default"
         )
     );
 }
@@ -782,7 +750,7 @@ fn each_choice_parses_from_its_wire_name() {
         assert_eq!(manifest.profiles["batch"].to_profile().preload, preload);
     }
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["claim"]["claim_lease"] = json!({"kind": "MILLISECONDS", "ms": 30_000});
+    document["claim"]["claim_lease"] = json!({"kind": "MICROSECONDS", "micros": 30_000_000});
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["child_launch"]["program"] = json!({"kind": "HOST"});
     let manifest = parsed(&document);
@@ -790,7 +758,7 @@ fn each_choice_parses_from_its_wire_name() {
     assert_eq!(manifest.child_launch.program, ChildProgram::Host);
     assert!(matches!(
         manifest.claim.claim_lease,
-        ClaimLease::Milliseconds { ms } if ms.0.get() == 30_000
+        ClaimLease::Microseconds { micros } if micros.0.get() == 30_000_000
     ));
 }
 
@@ -820,25 +788,21 @@ fn the_recovery_section_maps_to_the_config_field_by_field() {
         &named("batch"),
     ));
     let config = manifest.recovery.to_config();
-    assert!(config.requeue_stale_claimed);
-    assert_eq!(config.claimed_stale_threshold_ms, 120_000);
-    assert!(!config.terminate_orphaned_workflow_tasks);
-    assert!(config.fail_stale_running);
-    assert_eq!(config.running_stale_threshold_ms, 300_000);
-    assert_eq!(config.finalizing_stale_threshold_ms, 400_000);
-    assert_eq!(config.crashed_worker_recovery_grace_ms, 0);
-    assert_eq!(config.finalization_quarantine_after_attempts, 25);
-    assert_eq!(config.workflow_recovery_failure_limit, 30);
-    assert_eq!(config.check_interval_ms, 30_000);
-    assert_eq!(config.orphan_task_audit_interval_ms, 60_000);
-    assert_eq!(config.runner_heartbeat_interval_ms, 20_000);
-    assert_eq!(config.claimer_heartbeat_interval_ms, 25_000);
-    assert_eq!(config.worker_state_snapshot_interval_ms, 15_000);
+    assert_eq!(config.beat_interval_micros, 20_000_000);
+    assert_eq!(config.self_stop_after_micros, 120_000_000);
+    assert_eq!(config.liveness_margin_micros, 30_000_000);
+    assert_eq!(config.claim_lease_micros, 60_000_000);
+    assert_eq!(config.shutdown_wait_limit_micros, 300_000_000);
+    assert_eq!(config.wake_up_crash_limit, Some(5));
+    assert_eq!(config.wake_up_time_limit_micros, 60_000_000);
+    assert_eq!(config.wake_up_time_slice_micros, 10_000_000);
+    assert_eq!(config.wake_up_linger_micros, 2_000_000);
+    assert_eq!(config.check_interval_micros, 30_000_000);
+    assert_eq!(config.worker_state_snapshot_interval_micros, 15_000_000);
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 
-/// Every field of the retention section reaches the config type; a period
-/// is whole days and the paused age is exact to the microsecond.
+/// Every field of the retention section reaches the config type.
 #[test]
 fn the_retention_section_maps_to_the_config_field_by_field() {
     let manifest = parsed(&manifest(
@@ -846,16 +810,9 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
         &named("batch"),
     ));
     let config = manifest.retention.to_config();
-    assert_eq!(config.worker_state_retention_hours, Some(168));
-    assert_eq!(config.terminal_record_retention_hours, None);
-    assert_eq!(
-        config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
-        Some(86_400_000_001)
-    );
-    assert_eq!(config.history_leaf_horizon_days, 3);
-    assert_eq!(config.heartbeat_leaf_horizon_hours, 6);
+    assert_eq!(config.worker_snapshot_days, 7);
+    assert_eq!(config.incident_record_days, 30);
+    assert_eq!(config.request_record_days, 1);
     assert_eq!(
         config.retention_periods,
         [chrono::Duration::days(7), chrono::Duration::days(90)]
@@ -872,22 +829,27 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 
-/// The other variant of each retention choice.
+/// Optional wake-up crash limit maps `NOT_SET` to `None` and refuses out-of-range limits.
 #[test]
-fn a_retention_rule_that_is_off_maps_to_none() {
+fn wake_up_crash_limit_not_set_and_bounds() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["worker_state_retention"] = json!({"kind": "NO_PRUNING"});
-    document["retention"]["terminal_record_retention"] = json!({"kind": "HOURS", "hours": 43_800});
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "NO_EXPIRY"});
-    let config = parsed(&document).retention.to_config();
-    assert_eq!(config.worker_state_retention_hours, None);
-    assert_eq!(config.terminal_record_retention_hours, Some(43_800));
-    assert_eq!(config.paused_workflow_cancel_after, None);
+    document["recovery"]["wake_up_crash_limit"] = json!({"kind": "NOT_SET"});
+    assert_eq!(
+        parsed(&document).recovery.to_config().wake_up_crash_limit,
+        None
+    );
+
+    for bad in [0_u32, 1_001] {
+        document["recovery"]["wake_up_crash_limit"] = json!({"kind": "LIMIT", "limit": bad});
+        assert!(
+            refused_path(&document).starts_with("recovery.wake_up_crash_limit"),
+            "{bad}"
+        );
+    }
 }
 
-/// A period outside 1 to 1825 days, a paused age of 0 and a paused age
-/// above the bound of the retention config are refused; the bound itself
-/// reaches the config.
+/// A retention period outside 1 to 18,250 days or a cluster window outside 1
+/// to 1,825 days is refused.
 #[test]
 fn a_retention_value_outside_its_bounds_is_refused() {
     for days in [
@@ -901,46 +863,20 @@ fn a_retention_value_outside_its_bounds_is_refused() {
             "{days}"
         );
     }
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] = json!({"kind": "AFTER", "micros": 0});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
-        json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS + 1});
-    assert!(refused_path(&document).starts_with("retention.paused_workflow_cancel_after"));
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["retention"]["paused_workflow_cancel_after"] =
-        json!({"kind": "AFTER", "micros": MAX_PAUSED_AGE_MICROS});
-    let config = parsed(&document).retention.to_config();
-    assert_eq!(
-        config
-            .paused_workflow_cancel_after
-            .map(crate::core::config::PausedWorkflowAge::micros),
-        Some(crate::core::config::PausedWorkflowAge::MAX_MICROS)
-    );
-}
-
-/// The resilience section reaches the config type; no attempt limit is the
-/// config's 0.
-#[test]
-fn the_resilience_section_maps_to_the_config_and_no_limit_is_zero() {
-    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    let config = parsed(&document).resilience.to_config();
-    assert_eq!(config.database_retry_initial_ms, 250);
-    assert_eq!(config.database_retry_max_ms, 20_000);
-    assert_eq!(config.database_retry_max_attempts, 7);
-    assert_eq!(config.notify_poll_interval_ms, 4_000);
-    document["resilience"]["database_retry_max_attempts"] = json!({"kind": "NO_LIMIT"});
-    assert_eq!(
-        parsed(&document)
-            .resilience
-            .to_config()
-            .database_retry_max_attempts,
-        0
-    );
-    document["resilience"]["database_retry_max_attempts"] =
-        json!({"kind": "ATTEMPTS", "attempts": 0});
-    assert!(refused_path(&document).starts_with("resilience.database_retry_max_attempts"));
+    for field in [
+        "worker_snapshot_days",
+        "incident_record_days",
+        "request_record_days",
+    ] {
+        for days in [0_u32, 1_826] {
+            let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+            document["retention"][field] = json!(days);
+            assert!(
+                refused_path(&document).starts_with(&format!("retention.{field}")),
+                "{field} = {days}"
+            );
+        }
+    }
 }
 
 /// Each payload threshold maps to the config's `Option`; a threshold of 0
@@ -965,7 +901,12 @@ fn the_payload_section_maps_to_the_config_and_refuses_zero_bytes() {
 /// A missing section is refused with its name: no section has a default.
 #[test]
 fn a_missing_section_is_refused() {
-    for section in ["recovery", "retention", "resilience", "payload"] {
+    for section in [
+        "recovery",
+        "retention",
+        "payload",
+        "idempotency_key_horizon",
+    ] {
         let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
         let removed = document
             .as_object_mut()
@@ -990,7 +931,7 @@ fn the_preload_launch_parses_in_both_forms() {
             assert_eq!(command.program, "/usr/bin/python3");
             assert_eq!(
                 command.args,
-                ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+                ["-X", "dev", "-m", "perennial.core.worker.preload_main"]
             );
         }
         PreloadLaunch::NoPreloadProgram => panic!("the fixture has a preload command"),
@@ -1040,4 +981,97 @@ fn a_profile_set_with_an_unknown_field_is_refused() {
         .expect_err("an unknown field is refused");
 
     assert!(refused.field_path.starts_with("small"), "{refused}");
+}
+
+/// `self_stop_after_micros` maps from 2 seconds to one hour; values outside the
+/// bound are refused with their path.
+#[test]
+fn self_stop_after_maps_inside_its_bounds_and_refuses_outside() {
+    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    for micros in [2_000_000_u64, 3_600_000_000] {
+        document["recovery"]["self_stop_after_micros"] = json!(micros);
+        assert_eq!(
+            parsed(&document)
+                .recovery
+                .to_config()
+                .self_stop_after_micros,
+            micros
+        );
+    }
+    for micros in [1_999_999_u64, 3_600_000_001] {
+        document["recovery"]["self_stop_after_micros"] = json!(micros);
+        let path = refused_path(&document);
+        assert!(
+            path.starts_with("recovery.self_stop_after_micros"),
+            "{path}"
+        );
+    }
+}
+
+/// The app's key horizon reaches the worker's config, and a horizon outside
+/// 1 microsecond to 1825 days is refused with its path.
+#[test]
+fn the_key_horizon_maps_to_the_config_and_refuses_each_bound() {
+    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    assert_eq!(
+        parsed(&document).idempotency_key_horizon,
+        crate::KeyHorizon::from_days(1).expect("one day is a horizon"),
+    );
+    for refused in [0_u64, crate::KEY_HORIZON_MAX_MICROS + 1] {
+        document["idempotency_key_horizon"] = json!(refused);
+        assert_eq!(
+            refused_path(&document),
+            "idempotency_key_horizon",
+            "{refused}"
+        );
+    }
+}
+
+/// The retired profile field `held_results_budget` is an unknown field: a
+/// profile that sets it is refused at its path. The held end store of the
+/// worker has the library's own bounds.
+#[test]
+fn a_profile_that_sets_the_retired_held_results_budget_is_refused() {
+    for choice in [
+        json!({"kind": "BUDGET", "bytes": 67_108_864}),
+        json!({"kind": "NO_OVERRIDE"}),
+    ] {
+        let mut profile = full_profile();
+        profile["held_results_budget"] = choice;
+        let document = manifest(&json!({"batch": profile}), &named("batch"));
+        let refusal = parse_worker_manifest(&document.to_string())
+            .expect_err("an unknown profile field is refused");
+        assert!(
+            refusal.field_path.starts_with("profiles.batch"),
+            "{refusal}"
+        );
+    }
+}
+
+/// The retired sections `resilience` and `outage_tolerance` are unknown
+/// fields: a manifest that sets either is refused, and the same manifest
+/// without it parses. The worker start retries by the library's own rule,
+/// and the held end store has the library's own bounds.
+#[test]
+fn a_manifest_that_sets_a_retired_resilience_or_outage_tolerance_section_is_refused() {
+    for (section, value) in [
+        (
+            "resilience",
+            json!({
+                "database_retry_initial_micros": 500_000,
+                "database_retry_max_micros": 30_000_000,
+                "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+                "notify_poll_interval_micros": 5_000_000
+            }),
+        ),
+        ("outage_tolerance", json!({"kind": "NO_TOLERANCE"})),
+    ] {
+        let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+        let _ = parsed(&document);
+        document[section] = value;
+        assert!(
+            parse_worker_manifest(&document.to_string()).is_err(),
+            "a manifest that sets {section} is refused"
+        );
+    }
 }

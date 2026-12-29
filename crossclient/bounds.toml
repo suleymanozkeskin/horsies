@@ -1,0 +1,1861 @@
+# The registry of bounds and defaults of Perennial.
+#
+# One [[bound]] per quantity (one name, one value, one reason). `uses` lists every place that holds the quantity:
+# `language` is core, rust, python, typescript, python-generated or typescript-generated; `file` is a path from the
+# repository root; `name` is the constant; `expr` is the exact text of its initializer (for core and rust: the text
+# that stands next to the name on one line); `unit` is set when the place holds another unit than `unit` of the bound.
+#
+# Checks:
+# - clients/python/tests/unit/test_bounds_registry.py   (Python library code, the registry itself)
+# - clients/typescript/tests/unit/bounds_registry.test.ts   (TypeScript library code)
+# - the core and the Rust client: listed here and in crossclient/bounds_core_inventory.tsv; no automatic check yet.
+#
+# status = "reasoned": `reason` states the constraint and `reason_source` names where it is written.
+# status = "open": `question` states what the quantity limits and what happens at the limit; the maintainers decide.
+# A bound that two places hold with two values has `conflict`: the places and their values.
+# [[structural]] lists the numbers of the library code that are not bounds: unit factors, bit layouts, codes of closed
+# sets, positions. Each has a reason.
+#
+# A `value` above the largest TOML integer is written as a decimal string.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Defaults that the caller can change
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "DEFAULT_RETENTION_DAYS"
+value = 7
+unit = "days"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
+reason_source = "spec/model/definitions.toml (decision: retention default 7 days on Definitions)"
+uses = [
+  { language = "core", file = "core/src/check/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
+  { language = "python", file = "clients/python/perennial/_generated_defaults.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/generated_defaults.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "rust", file = "clients/rust/perennial/src/generated_defaults.rs", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+]
+
+[[bound]]
+name = "DEFAULT_QUEUE_PRIORITY"
+value = 50
+unit = "priority"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The priority of the `default` queue of a definition that names none: the middle of the range 1 to 100."
+reason_source = "spec/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
+uses = [
+  { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
+  { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "CLIENT_DEFAULTS", expr = "CLIENT_DEFAULTS.queue.priority" },
+]
+
+[[bound]]
+name = "DEFAULT_CANCEL_GRACE_SECONDS"
+value = 5
+unit = "seconds"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The cancel grace of a task with a seat to cancel that names none."
+reason_source = "spec/model/definitions.toml (decision: cancel_grace default 5 s)"
+uses = [
+  { language = "python", file = "clients/python/perennial/_definitions.py", name = "DEFAULT_CANCEL_GRACE", expr = "timedelta(seconds=5)" },
+  { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "DEFAULT_CANCEL_GRACE", expr = "Duration::from_secs(5)" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "DEFAULT_CANCEL_GRACE_MICROS", expr = "5_000_000", unit = "microseconds" },
+]
+
+[[bound]]
+name = "DEFAULT_MAX_STEPS_PER_SEGMENT"
+value = 1000
+unit = "count"
+kind = "DEFAULT"
+status = "open"
+question = "Limits the steps that one wake-up of a durable function runs before it stops and continues in a new segment. At the limit the segment ends and the run continues in the next one. No reason for 1,000 is written in the design files; the wake-up time limit already bounds time. Give a reason (measurement) or mark it `chosen; no constraint`."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
+  { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
+]
+
+[[bound]]
+name = "RETRY_INTERVAL_MINIMUM_MICROSECONDS"
+value = 1000000
+unit = "microseconds"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The shortest retry delay: it guards the database against a busy retry loop."
+reason_source = "roadmap bounds-classification.md D4 (retry delay floor, 1 s); core/src/core/task/options.rs doc (`RECLAIM_FLOOR`)"
+uses = [
+  { language = "core", file = "core/src/core/task/options.rs", name = "MIN_RETRY_INTERVAL_MICROS", expr = "1_000_000" },
+]
+
+[[bound]]
+name = "RELAY_POLL_EVERY_MINIMUM_MICROSECONDS"
+value = 100000
+unit = "microseconds"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The shortest poll interval of the relay of a separate app database: a poll of every worker does not keep the app database busy. A poll relay names its interval (`RelayWake.poll(every)`); no client writes a default."
+reason_source = "spec/python/perennial/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
+uses = [
+  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Limits of values and of the code that the client reads
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "USER_VALUE_NESTING_MAXIMUM"
+value = 200
+unit = "levels"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: a value nested deeper is refused (`CodecError` in Python, a refusal of the walk in the bridge)."
+question = "Limits the nesting of arrays and objects in a value that user code builds (the outermost level is 1). Above it the value is refused. The core states it as a copy of the 0.8 Python client `MAX_TYPED_JSON_DEPTH`; the stored text allows more (`STORED_JSON_NESTING_MAXIMUM`, 300, which holds 200 user levels and 16 engine levels). The recursion of the walk is the real limit: state its stack depth, or lift the cap and bound the walk."
+uses = [
+  { language = "core", file = "core/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+]
+
+[[bound]]
+name = "STORED_INTEGER_DIGITS_MAXIMUM"
+value = 4300
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The most digits of an integer of a stored JSON text, the sign not counted: the default of Python's `sys.get_int_max_str_digits()`, which the core takes."
+reason_source = "core/src/core/codec/strict_read.rs (MAX_INT_DIGITS)"
+uses = [
+  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_INT_DIGITS", expr = "4300" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/json_text.ts", name = "MAX_STORED_INTEGER_DIGITS", expr = "4300" },
+]
+
+[[bound]]
+name = "STORED_JSON_NESTING_MAXIMUM"
+value = 300
+unit = "levels"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The nesting that the boundary accepts in a stored JSON text: the user value (200 levels) plus the levels that the engine puts around it (at most 16: result envelope, error object, sub-workflow summary, `args_from` wrap, workflow context, kwargs object)."
+reason_source = "core/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the assert that 200 + 16 <= 300)"
+uses = [
+  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/json_text.ts", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
+]
+
+[[bound]]
+name = "WRITTEN_ARGUMENT_MAXIMUM"
+value = 80
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The characters of an argument that the detail of a check problem shows. A larger number makes the line of the report longer; the place of the problem names the call in any case."
+reason_source = "clients/python/perennial/core/client_checks/written_calls.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/client_checks/written_calls.py", name = "_WRITTEN_ARGUMENT_MAXIMUM", expr = "80" },
+]
+
+[[bound]]
+name = "TYPE_ALIAS_LAYERS_MAXIMUM"
+value = 100
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The aliases, new types and annotations around one declared type that the Python codec reads, and the wrappers (`Option`, a struct with one unnamed member) around an input type that the Rust check reads. A program writes a few. The bound ends the read of an alias, or of a struct, that holds only itself; a larger value only makes that read longer."
+reason_source = "clients/python/perennial/core/codec.py and clients/rust/perennial/src/input_shape.rs (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "_ALIAS_LAYERS_MAXIMUM", expr = "100" },
+  { language = "rust", file = "clients/rust/perennial/src/input_shape.rs", name = "WRAPPER_LAYERS_MAXIMUM", expr = "100" },
+]
+
+[[bound]]
+name = "DECLARED_TYPE_LEVELS_MAXIMUM"
+value = 400
+unit = "levels"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The levels of one type expression of a Python program: two for each level that a value can nest (`USER_VALUE_NESTING_MAXIMUM`), one for a container or a record and one for a union around it. No value reaches a deeper level of its type. A type that holds itself with larger type arguments in each step reaches the bound: it is refused with its name, and the check ends."
+reason_source = "clients/python/perennial/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "TYPE_LEVELS_MAXIMUM", expr = "2 * MAX_ENCODE_DEPTH" },
+]
+
+[[bound]]
+name = "LOGGED_EXCEPTION_GROUP_LEVELS_MAXIMUM"
+value = 10
+unit = "levels"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The exception groups inside each other whose members the report of a raised body shows in the log. It is `max_group_depth` of `traceback.TracebackException` of the standard library, so the report is as deep as the traceback that Python prints. A deeper group is named with the count of its members."
+reason_source = "clients/python/perennial/core/exception_text.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/exception_text.py", name = "_MAX_GROUP_DEPTH", expr = "10" },
+]
+
+[[bound]]
+name = "DECLARED_TYPE_PARTS_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The parts of one type expression of a Python program with its type arguments in place. A program writes a few, and a few hundred in a large union. A type that doubles its type arguments in each step reaches this bound long before `DECLARED_TYPE_LEVELS_MAXIMUM`. It does not count the classes of a program or their fields: each one is an expression of its own."
+reason_source = "clients/python/perennial/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "TYPE_PARTS_MAXIMUM", expr = "10_000" },
+]
+
+[[bound]]
+name = "DECLARATION_SEARCH_CHARACTERS"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How far before the call that makes a definition the check of a TypeScript program looks for the name of its variable. A name that stands further away is `NOT_KNOWN`, and the scan compares the name of the definition, as for a source that it cannot read. The bound keeps the search off the text of a bundle that is one line."
+reason_source = "clients/typescript/perennial/src/check/declared_names.ts (the comment of the constant)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/check/declared_names.ts", name = "DECLARATION_CHARACTERS", expr = "1_024" },
+]
+
+[[bound]]
+name = "RECORD_READERS_KEPT_MAXIMUM"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The record classes of a Python program whose reader is kept. A program declares far fewer. A program that makes classes in a function keeps at most this number of them alive; a class that is not kept is read again with the same result, only slower."
+reason_source = "clients/python/perennial/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "_RECORD_READERS_KEPT", expr = "1_024" },
+  { language = "python", file = "clients/python/perennial/core/codec_plan.py", name = "_PLANS_KEPT", expr = "1_024" },
+]
+
+[[bound]]
+name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most bytes of source that the scan of one body reads: the memory and the time of one scan."
+reason_source = "core/src/check/inputs.rs doc comment"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1048576" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+]
+
+[[bound]]
+name = "BODY_SCAN_DEPTH_MAXIMUM"
+value = 256
+unit = "depth"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The deepest nesting of the syntax tree that the scan of one body follows: it bounds the recursion of the walk."
+reason_source = "core/src/check/inputs.rs doc comment"
+conflict = "The Rust macro bound clients/rust/macros/src/workflow.rs:11 `NESTING_BOUND` is 128 (a nesting of workflow macro blocks, another unit); the core contract is 256."
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "rust", file = "clients/rust/macros/src/workflow.rs", name = "NESTING_BOUND", expr = "128" },
+]
+
+[[bound]]
+name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM"
+value = 32
+unit = "depth"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The deepest nesting that a client follows when it walks graphs that start child graphs: it equals the nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`)."
+reason_source = "core/src/check/inputs.rs doc comment"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+]
+
+[[bound]]
+name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS"
+value = "18446744073709551615"
+unit = "microseconds"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
+reason_source = "core/src/client/give_up.rs (`GiveUpAfter::from_micros`)"
+uses = [
+  { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18446744073709551615" },
+  { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615n" },
+  { language = "core", file = "core/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
+  { language = "core", file = "core/src/client/give_up.rs", name = "microseconds", expr = "u64" },
+]
+
+[[bound]]
+name = "NODE_PRIORITY_CARRIED_MINIMUM"
+value = -32768
+unit = "priority"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The smallest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a smaller value is a mistake of the graph builder."
+reason_source = "clients/python/perennial/core/graph.py and clients/typescript/perennial/src/engine/graph.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+]
+
+[[bound]]
+name = "NODE_PRIORITY_CARRIED_MAXIMUM"
+value = 32767
+unit = "priority"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a larger value is a mistake of the graph builder."
+reason_source = "clients/python/perennial/core/graph.py and clients/typescript/perennial/src/engine/graph.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
+]
+
+[[bound]]
+name = "NOTICE_HANDLERS_MAXIMUM"
+value = 32
+unit = "handlers"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: the 33rd handler is a `PerennialDefect` (capability OPS-8)."
+question = "Limits the handlers that `app.ops.on_notice` registers. At the limit the 33rd call is a defect. The core caps the handlers of one handler child at 32 and the entries of one `handler_stats` frame; the clients copy that value. The design files give no reason for 32. Give the constraint (the frame size), or lift the cap and let the core refuse."
+uses = [
+  { language = "python", file = "clients/python/perennial/_app.py", name = "_MAX_NOTICE_HANDLERS", expr = "32" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
+  { language = "core", file = "core/src/worker/executor/protocol/bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
+]
+
+[[bound]]
+name = "END_HOOK_INPUT_TEXT_VERSION"
+value = 2
+unit = "version"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The version of the end hook input text that the core writes (`end_hook_input`); the client reads exactly this version."
+reason_source = "core/src/workflow_engine/hooks.rs (END_HOOK_INPUT_TEXT_VERSION)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+  { language = "core", file = "core/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Resources and timings of the client processes (Python worker child, TypeScript child host and bridge)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "SEAT_STOP_POLL_INTERVAL"
+value = 5
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How often the main thread writes the stop request of an attempt into the shared stop cell of a busy thread-seat worker. A shorter interval delivers a stop to the body sooner and costs more writes; the cause and the requested time are the core's, so the value changes only the delay; chosen, no constraint, change freely."
+reason_source = "the poll of a busy seat in clients/typescript/perennial/src/engine/seat_pool.ts (the value changes only the delay of the stop)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_pool.ts", name = "STOP_POLL_INTERVAL_MS", expr = "5" },
+]
+
+[[bound]]
+name = "SEAT_WORKER_DEFECT_EXIT_CODE"
+value = 4
+unit = "exit code"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The exit code of a seat worker that ends itself after a defect of its own protocol code: a message outside the protocol, a run on a busy seat, a result post that throws. The pool reads any end of a seat worker that holds a run as the loss of the seat, so the value changes only the number shown in the cause that the pool gives; a number apart from 1 (an uncaught error) and from the code that a body picks for itself, chosen, no constraint, change freely."
+reason_source = "the seat worker defect exit of clients/typescript/perennial/src/engine/seat_protocol.ts (the pool reads every end of a seat worker that holds a run as the loss of the seat)"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_protocol.ts", name = "SEAT_WORKER_DEFECT_EXIT_CODE", expr = "4" },
+]
+
+[[bound]]
+name = "SEAT_STOP_TEXT_MAXIMUM_BYTES"
+value = 128
+unit = "bytes"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most bytes of one text in the shared stop cell of a TypeScript thread seat: the name of a stop cause, or the text of a failed read of the stop request. The cell is shared memory that is made before the stop is known, so its size is fixed. Every name of a stop cause fits (the longest, STOPPED_BY_WORKFLOW_CODE, has 24 bytes); a longer text is refused with a named defect before the cell changes, so no text is ever cut."
+reason_source = "clients/typescript/perennial/src/engine/seat_protocol.ts `STOP_TEXT_MAX_BYTES` and `writeStop`, which refuses a longer text; the names are `cancel_cause_name` in clients/typescript/bridge/src/attempt.rs"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/seat_protocol.ts", name = "STOP_TEXT_MAX_BYTES", expr = "128" },
+]
+
+[[bound]]
+name = "CHILD_LOOP_TICK"
+value = 100
+unit = "milliseconds"
+kind = "TIMING"
+status = "open"
+question = "How often the child process turns its event loop when it has no work (Python `_LOOP_TICK_SECONDS`, TypeScript `LOOP_TURNED_INTERVAL_MS`): the loop must turn so that a cancel and the parent liveness are seen. The core uses 100 ms in its own loop timing (`LOOP_TURNED_INTERVAL`). The value is a copy of the 0.8 Python worker; give the constraint (the time to see a cancel) or mark it `chosen; no constraint`."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/child_main.py", name = "_LOOP_TICK_SECONDS", expr = "0.1", unit = "seconds" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/child_host.ts", name = "LOOP_TURNED_INTERVAL_MS", expr = "100" },
+]
+
+[[bound]]
+name = "COMMAND_OWN_END_GRACE"
+value = 500
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How long the process of `perennial check` of the TypeScript and the Python client stays, after its report, for what the module of the user left open. The check runs no work of the module. A process with nothing open ends at once and never waits for it. A process whose module holds an open handle (a timer, a client that connects at import) or, in Python, a thread that runs, exits at this time with the same exit code, so a build waits this long in each such check. A cleanup at `beforeExit` has `OPEN_WORK_LIMIT` in its place. Chosen, no constraint."
+reason_source = "clients/typescript/perennial/src/engine/process_end.ts `CHECK_OPEN_WORK_LIMIT_MS` and `endProcess`; clients/python/perennial/core/cli.py `CHECK_OPEN_WORK_LIMIT_SECONDS` and `_end_of_check`"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/cli.py", name = "CHECK_OPEN_WORK_LIMIT_SECONDS", expr = "0.5", unit = "seconds" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/process_end.ts", name = "CHECK_OPEN_WORK_LIMIT_MS", expr = "500" },
+]
+
+[[bound]]
+name = "OPEN_WORK_LIMIT"
+value = 5000
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How long a worker process of the TypeScript client and each of its children stay, after their own work ended, for what the module of the user left open: a write that is under way, or a handle that nobody closes. A process with nothing open never waits for it. In a worker process a cleanup of the module has the shutdown wait limit in its place, so the value cuts no cleanup there. A child has the value for a cleanup too: its worker waits 10 s for its exit, so the bridge takes no more than 8 s (`MAX_CHILD_EXIT_FLUSH_BOUND`). Below that the value is chosen: a longer time only delays the end of a process with an open handle, a shorter time cuts work that no cleanup announced."
+reason_source = "clients/typescript/perennial/src/engine/process_end.ts and clients/typescript/bridge/src/child/exit.rs"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/process_end.ts", name = "OPEN_WORK_LIMIT_MS", expr = "5_000" },
+]
+
+[[bound]]
+name = "CHILD_HOST_THREAD_STACK_BYTES"
+value = 8388608
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The stack of the thread that serves the Python child host. A body that recurses deeper than the stack allows kills the child. The value is 8 MiB, written as `8 * 1024 * 1024`; no reason is written (it is the usual default of a Linux main thread, which is not a constraint here). Give the constraint or mark it `chosen; no constraint`."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/child_main.py", name = "_HOST_THREAD_STACK_BYTES", expr = "8 * 1024 * 1024" },
+]
+
+[[bound]]
+name = "CHILD_HOST_THREAD_JOIN_TIMEOUT"
+value = 2
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the Python child waits for its host thread at shutdown. At the bound the child exits with the thread running (it is a daemon thread). No reason is written."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/child_main.py", name = "_HOST_THREAD_JOIN_TIMEOUT_SECONDS", expr = "2.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_WAIT"
+value = 5
+unit = "seconds"
+kind = "TIMING"
+status = "reasoned"
+reason = "How long a forked Python child waits until its parent is the worker (the middle process exits first). At the bound the child exits with `reparent_failed_exit_code`. It is the time that the worker waits for the answer to one fork request: a child that needs longer has no worker that waits for it."
+reason_source = "`PRELOAD_FORK_TIMEOUT` in core/src/worker/executor/supervisor/spawner/preload.rs"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "5.0" },
+]
+
+[[bound]]
+name = "PRELOAD_INIT_FRAME_TIMEOUT"
+value = 30
+unit = "seconds"
+kind = "TIMING"
+status = "reasoned"
+reason = "How long the preload process waits for the first frame of its worker, which the worker writes directly after the start. At the bound it exits with `bad_parent_frame_exit_code`, and the children start with exec. A child waits as long for the same frame."
+reason_source = "`INIT_FRAME_TIMEOUT` in core/src/worker/executor/child_host/host.rs"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_INIT_FRAME_TIMEOUT_SECONDS", expr = "30.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_POLL"
+value = 0.0002
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The sleep between two checks of the parent pid while the child waits to be reparented. A shorter sleep shortens the wait by at most this time and costs a few more checks; the wait ends at `PRELOAD_REPARENT_WAIT`; chosen, no constraint, change freely."
+reason_source = "the loop in clients/python/perennial/core/worker/preload_main.py (the value changes only the delay of the loop)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_REPARENT_POLL_SECONDS", expr = "0.0002" },
+]
+
+[[bound]]
+name = "PRELOAD_READ_CHUNK_BYTES"
+value = 4096
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the frame read loop in clients/python/perennial/core/worker/preload_main.py (`push_bytes` after each `recv`)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "PRELOAD_PID_READ_BYTES"
+value = 32
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one read of the grandchild pid text from the pipe; the loop reads until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "`_double_fork_child` in clients/python/perennial/core/worker/preload_main.py"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_PID_READ_BYTES", expr = "32" },
+]
+
+[[bound]]
+name = "PROCESS_MAPS_READ_BOUND_BYTES"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most bytes of `/proc/self/maps` that the TypeScript C library check reads; a longer map is cut at the bound, and the check may then miss the C library line. The file of a large process can pass 1 MiB. Give the constraint, or read to the end."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/native/load.ts", name = "PROCESS_MAPS_READ_BOUND_BYTES", expr = "1_048_576" },
+]
+
+[[bound]]
+name = "PROPAGATOR_FAILURES_PER_REPORT"
+value = 1000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "One report of a failing trace propagator stands for this many failures, so that a program that sends often does not fill its log. The value changes only how often the report repeats, not what a send does; chosen, no constraint, change freely."
+reason_source = "clients/python/perennial/core/telemetry.py `_PROPAGATOR_FAILURES_PER_REPORT`"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/telemetry.py", name = "_PROPAGATOR_FAILURES_PER_REPORT", expr = "1_000" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/trace_context.ts", name = "PROPAGATOR_FAILURES_PER_REPORT", expr = "1_000" },
+]
+
+[[bound]]
+name = "HOST_WORK_STOP_QUEUE_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The queue bound of the JavaScript stop calls of the TypeScript bridge: a place for every piece of work that one run may hold (`MAX_RUN_WORK` of the core). A run asks its work to stop in few rounds, so a piece whose call finds no place in any of them would never be stopped."
+reason_source = "clients/typescript/bridge/src/run_work.rs `STOP_QUEUE_BOUND` (the queue of `JsHostWorkStop`; each cancel round asks each live piece again)"
+uses = [
+  { language = "core", file = "clients/typescript/bridge/src/run_work.rs", name = "STOP_QUEUE_BOUND", expr = "MAX_RUN_WORK" },
+]
+
+[[bound]]
+name = "THROWN_VALUES_KEPT_MAXIMUM"
+value = 65536
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most thrown JavaScript values that the native callback layer keeps at once, so that a native refusal can return the original error. At the bound the oldest kept value is dropped, and a later lookup returns the wrapped error instead of the thrown value. The same number 65,536 is the calls in flight of both bridges (`completion_queue.rs`, `operation.rs`); the design files give no reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/native/call/callback.ts", name = "MAX_KEPT_THROWN", expr = "65_536" },
+  { language = "core", file = "clients/python/bridge/src/bridge/completion_queue.rs", name = "MAX_CALLS_IN_FLIGHT", expr = "65_536" },
+]
+
+[[bound]]
+name = "TYPE_TEXT_DEPTH_MAXIMUM"
+value = 12
+unit = "depth"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "How many levels of a nested schema the TypeScript client writes in the text of a declared type (the subject of an unreadable record). A deeper level is written as `...`. No value is read or checked with this text. No reason for 12 is written."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "TYPE_TEXT_DEPTH_MAXIMUM", expr = "12" },
+]
+
+[[bound]]
+name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM"
+value = 4
+unit = "depth"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "How many levels of `cause` and `errors` the TypeScript caller-transaction code follows to find the SQLSTATE of a driver error. At the bound the walk stops and the code is read as missing. No reason for 4 is written; a driver that wraps its error deeper loses the code."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/caller_tx.ts", name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM", expr = "4" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Quantities with two values in the core (listed; the core agent fixes them)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "DECLARED_ERROR_CODE_LENGTH_MAXIMUM"
+value = 64
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest declared error code: the SQL check of the stored code and the terminalization write accept 64 bytes, one constant of the core."
+reason_source = "core/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/src/broker/terminalization.rs)"
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
+  { language = "core", file = "core/src/broker/terminalization.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "code.len() > DECLARED_ERROR_CODE_MAX_BYTES" },
+]
+
+[[bound]]
+name = "TRACE_CARRIER_MAXIMUM_BYTES"
+value = 4096
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The size of the trace-context header that a stored carrier holds."
+reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
+  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
+]
+
+[[bound]]
+name = "CHILD_KILL_WAIT_SECONDS"
+value = 5
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the worker waits for a killed child to be gone: 5 s, one constant of the core that the liveness check and the executor supervisor channel read. Give the reason for 5 s."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
+  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "crate::worker::liveness::CHILD_KILL_WAIT" },
+]
+
+[[bound]]
+name = "POOL_CONNECTIONS_MAXIMUM"
+value = 1000
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most connections of one pool: 1,000 in the worker profile, 10,000 in the manifest, 262,143 (`POSTGRES_MAX_BACKENDS`, the PostgreSQL limit) in the pool. Only the last is a limit of the server. Decide the guard of each layer."
+conflict = "core/src/core/config/worker_profile.rs:87 is 1,000; core/src/manifest.rs:35 is 10,000; core/src/db/pool.rs:85 is 262,143."
+uses = [
+  { language = "core", file = "core/src/core/config/worker_profile.rs", name = "MAX_CHILD_POOL_CONNECTIONS", expr = "1000" },
+  { language = "core", file = "core/src/manifest.rs", name = "MAX_POOL_CONNECTIONS", expr = "10_000" },
+  { language = "core", file = "core/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
+]
+
+[[bound]]
+name = "BLOCKING_THREADS_MAXIMUM"
+value = 16
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most blocking threads of the async runtime in the core and in both bridges: 16 in each place. The TypeScript bridge comment says the bridge does not use the pool. Give the constraint (one connection per worker) or mark it `chosen; no constraint`."
+uses = [
+  { language = "core", file = "core/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+  { language = "core", file = "clients/python/bridge/src/process_core.rs", name = "MAX_BLOCKING_THREADS", expr = "16" },
+  { language = "core", file = "clients/typescript/bridge/src/process_core/runtime.rs", name = "RUNTIME_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+]
+
+[[bound]]
+name = "DOCS_FETCH_STEP_TIMEOUT_SECONDS"
+value = 60
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long one git command, or the tarball download, of `perennial get-docs` may run. No reason for 60 is written. At the limit the fetch step fails and the git path falls back to the tarball; the tarball path fails the command. Give a reason, or let the caller set it."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/docs_fetcher.py", name = "_GIT_TIMEOUT_SECONDS", expr = "60" },
+  { language = "python", file = "clients/python/perennial/core/docs_fetcher.py", name = "_TARBALL_TIMEOUT_SECONDS", expr = "60" },
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs.ts", name = "TOOL_RUN_BOUND_MS", expr = "60_000", unit = "milliseconds" },
+]
+
+[[bound]]
+name = "DOCS_GIT_PROBE_TIMEOUT_SECONDS"
+value = 10
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the probe `git sparse-checkout --help` of `perennial get-docs` may run. No reason for 10 is written. At the limit git counts as absent and the tarball path runs. Give a reason."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/docs_fetcher.py", name = "_GIT_PROBE_TIMEOUT_SECONDS", expr = "10" },
+]
+
+[[bound]]
+name = "SKILL_DIRECTORY_DEPTH_MAXIMUM"
+value = 4
+unit = "depth"
+kind = "RESOURCE"
+status = "open"
+question = "How deep the folders of the packaged skill may nest when `perennial skills install` collects them. No reason for 4 is written. Past it the install is refused with the depth named. Give a reason, or derive it from the packaged skill."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/skills_installer.py", name = "MAX_SKILL_DIRECTORY_DEPTH", expr = "4" },
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_DIRECTORY_DEPTH", expr = "4" },
+]
+
+[[bound]]
+name = "SKILL_FILE_COUNT_MAXIMUM"
+value = 64
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "How many files the packaged skill may hold when `perennial skills install` collects them. No reason for 64 is written. Past it the install is refused with the count named. Give a reason, or derive it from the packaged skill."
+uses = [
+  { language = "python", file = "clients/python/perennial/core/skills_installer.py", name = "MAX_SKILL_FILE_COUNT", expr = "64" },
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_FILE_COUNT", expr = "64" },
+]
+
+[[bound]]
+name = "DOCS_TREE_DEPTH_MAXIMUM"
+value = 8
+unit = "depth"
+kind = "RESOURCE"
+status = "open"
+question = "The deepest folder nesting of the docs tree that `get-docs` of the TypeScript client walks. No reason for 8 is written. Past it the copy fails with the bound named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs-tree.ts", name = "MAX_DOCS_DEPTH", expr = "8" },
+]
+
+[[bound]]
+name = "DOCS_TREE_FILE_COUNT_MAXIMUM"
+value = 2000
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most files of the docs tree that `get-docs` of the TypeScript client reads. No reason for 2000 is written. Past it the copy fails with the count named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs-tree.ts", name = "MAX_DOCS_FILES", expr = "2000" },
+]
+
+[[bound]]
+name = "DOCS_PAGE_BYTES_MAXIMUM"
+value = 2097152
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest docs page that `get-docs` of the TypeScript client reads. No reason for 2 MiB is written. Past it the copy fails with the page named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs-tree.ts", name = "MAX_PAGE_BYTES", expr = "2 * 1024 * 1024" },
+]
+
+[[bound]]
+name = "DOCS_FRONTMATTER_LINES_MAXIMUM"
+value = 64
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most frontmatter lines that the section read of `get-docs` looks at. No reason for 64 is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs-tree.ts", name = "MAX_FRONTMATTER_LINES", expr = "64" },
+]
+
+[[bound]]
+name = "TOOL_STDERR_KEPT_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most stderr bytes of an external tool run (git, curl, tar) that the TypeScript tools keep; a run that writes more is killed. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs.ts", name = "MAX_TOOL_STDERR_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "TOOL_STDERR_QUOTE_BYTES_MAXIMUM"
+value = 4096
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most stderr bytes of a failed tool run that an error of the TypeScript tools quotes. No reason for 4096 is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs.ts", name = "MAX_STDERR_QUOTE_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "TOOL_MANIFEST_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest `package.json` that the version read of the TypeScript tools takes. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/docs.ts", name = "MAX_MANIFEST_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "SKILL_FILE_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest skill file that the read of an installed copy takes in the TypeScript tools. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/skills.ts", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "FILE_READ_CHUNK_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "The size of one read call of the bounded file read of the TypeScript tools. No reason for 64 KiB is written. It changes the number of calls, not a result. Give a reason or state that it is free."
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/tools/files.ts", name = "READ_CHUNK_BYTES", expr = "65_536" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Bounds of the declarations (the core check's parse owns them) and of the settings that the Python client checks
+# before the core is asked (clients/python/perennial/core/client_checks/bounds.py)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "TASK_TIMEOUT_MAXIMUM_MICROSECONDS"
+value = 4294967295000
+unit = "microseconds"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
+reason_source = "spec model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
+uses = [
+  { language = "core", file = "core/src/worker/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
+]
+
+[[bound]]
+name = "RETRY_ATTEMPTS_MINIMUM"
+value = 2
+unit = "count"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The fewest attempts of a retry policy: the first attempt and one more; `Retry.none()` is no policy."
+no_limit = "none: a policy of one attempt is `Retry.none()`, so a smaller count is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "core/src/core/task/options.rs `RETRY_POLICY_ATTEMPTS_MINIMUM` (the first attempt and `MIN_RETRIES` retries; `Retry.none()` is the policy of one attempt)"
+uses = [
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MINIMUM", expr = "MIN_RETRIES as i64 + 1" },
+]
+
+[[bound]]
+name = "RETRY_ATTEMPTS_MAXIMUM"
+value = 32767
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The most attempts of a retry policy: the core stores the attempt count as a signed 16-bit integer."
+reason_source = "core/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MAXIMUM", expr = "MAX_RETRIES as i64 + 1" },
+]
+
+[[bound]]
+name = "QUEUE_PRIORITY_MAXIMUM"
+value = 100
+unit = "priority"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
+no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "spec model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
+uses = [
+  { language = "core", file = "core/src/broker/registries.rs", name = "MAX_PRIORITY", expr = "100" },
+]
+
+[[bound]]
+name = "DEFINITION_NAME_MAX_BYTES"
+value = 255
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest registered name (task, workflow, schedule, queue, run limit, signal, value): the stored names are 1 to 255 bytes."
+reason_source = "core/baseline/0001_schema.sql (`perennial_task_names_name_length`, `perennial_workflows_name_length`, `perennial_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "DEFINITION_NAME_MAX_BYTES", expr = "255" },
+]
+
+[[bound]]
+name = "STORED_PATTERN_MAX_BYTES"
+value = 8192
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
+reason_source = "core/baseline/0001_schema.sql (`perennial_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
+uses = [
+  { language = "core", file = "core/src/worker/scheduler/calculator.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
+]
+
+[[bound]]
+name = "GRAPH_CHECK_INPUT_MAXIMUM"
+value = 100
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most check inputs of one graph version: the check runs the builder one time for each, so the bound limits the time of one check."
+reason_source = "spec/model/definitions.toml (`check_inputs`, 1..100)"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
+]
+
+[[bound]]
+name = "DEFINITION_LIST_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most entries of each list of `Definitions` (tasks, workflow versions, schedules)."
+reason_source = "spec/model/definitions.toml (`tasks`, `workflows`, `schedules`, 0..10,000)"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
+]
+
+[[bound]]
+name = "MAX_WORKFLOW_VERSION"
+value = 32767
+unit = "version"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The highest workflow version: the stored version is a signed 16-bit number."
+reason_source = "core/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
+uses = [
+  { language = "core", file = "core/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_VERSION", expr = "32_767" },
+]
+
+[[bound]]
+name = "BLUEPRINT_QUORUM_MAXIMUM"
+value = 65535
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest quorum of a join that the graph blueprint holds: `min_met` is an unsigned 16-bit number. A client writes a larger quorum as this one, and the check refuses it as `QUORUM_ABOVE_DEPENDENCY_COUNT`: no join has as many members."
+reason_source = "core/src/workflow_engine/graph_blueprint_data.rs `JoinData::QuorumOf` (`min_met: u16`)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/graph.py", name = "_LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
+]
+
+[[bound]]
+name = "MAX_STEPS_PER_SEGMENT_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: a `max_steps_per_segment` above it is refused as `VALUE_OUT_OF_BOUND`."
+question = "Limits the `max_steps_per_segment` that a durable function declares. Above it the definition is refused. The core states it as the upper bound of `SegmentStepLimit` and gives no reason for 10,000. Give the constraint, or lift the cap and let the wake-up time limit bound a segment."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "MAX_STEPS_PER_SEGMENT_MAXIMUM", expr = "10_000" },
+]
+
+[[bound]]
+name = "QUEUE_CAP_MAXIMUM"
+value = 2147483647
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The largest queue cap: the core stores it as a signed 32-bit count."
+reason_source = "core/src/broker/registries.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
+uses = [
+  { language = "core", file = "core/src/check/rules/parse.rs", name = "CAP_BOUND", expr = "(1, i32::MAX as i64)" },
+]
+
+[[bound]]
+name = "METRICS_PORT_MAXIMUM"
+value = 65535
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest TCP port number."
+reason_source = "RFC 793 (a TCP port is a 16-bit number)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "METRICS_PORT_MAXIMUM", expr = "65_535" },
+]
+
+[[bound]]
+name = "METRICS_HOST_MAXIMUM_BYTES"
+value = 253
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest DNS name without its final dot. The host of the metrics endpoint is a name or an IP address, and an address is shorter."
+reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/telemetry/listen.rs `MAX_LISTEN_HOST_BYTES`"
+uses = [
+  { language = "core", file = "core/src/telemetry/listen.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+]
+
+[[bound]]
+name = "OTLP_ENDPOINT_MAXIMUM_BYTES"
+value = 2048
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest OTLP trace endpoint text of the telemetry settings."
+reason_source = "core/src/client/config.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
+uses = [
+  { language = "core", file = "core/src/client/config.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+]
+
+[[bound]]
+name = "OUTBOX_SCHEMA_MAXIMUM_BYTES"
+value = 63
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest PostgreSQL identifier of an outbox schema name (`NAMEDATALEN - 1`)."
+reason_source = "core/src/core/config/app_databases/separate.rs `OUTBOX_SCHEMA_MAX_BYTES`"
+uses = [
+  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "OUTBOX_SCHEMA_MAX_BYTES", expr = "63" },
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
+]
+
+[[bound]]
+name = "SCHEDULER_CHECK_INTERVAL_MAXIMUM_SECONDS"
+value = 60
+unit = "seconds"
+kind = "CALLER_CAP"
+status = "reasoned"
+reason = "The longest check interval of the scheduler: whole seconds from 1 to 60."
+no_limit = "none: a longer interval is refused as `VALUE_OUT_OF_BOUND`."
+reason_source = "core/src/scheduler_manifest.rs (`check_interval_seconds`, `ge=1, le=60`)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "SCHEDULER_INTERVAL_MAXIMUM", expr = "timedelta(seconds=60)" },
+]
+
+[[bound]]
+name = "WIRE_UNSIGNED_INTEGER_MAXIMUM"
+value = "18446744073709551615"
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The widest unsigned field of the core (64 bits): no setting is above it."
+reason_source = "the docstring of `WIRE_INTEGER_MAXIMUM`; the `u64` fields of the core settings"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "WIRE_INTEGER_MAXIMUM", expr = "18_446_744_073_709_551_615" },
+]
+
+[[bound]]
+name = "BRIDGE_COUNT_MAXIMUM"
+value = 4294967295
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest count that the bridge of a client reads: an unsigned number of 32 bits. The addon of the TypeScript client would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, and the bridge of the Python client would raise, so each package refuses such a count before the call. The core judges every smaller bound."
+reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number); `req_u32` and `opt_u32` in clients/python/bridge/src/parse_config.rs"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "WIRE_COUNT_MAXIMUM", expr = "4_294_967_295" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/bridge.ts", name = "LARGEST_BRIDGE_COUNT", expr = "4_294_967_295" },
+]
+
+[[bound]]
+name = "WIRE_DURATION_MICROSECONDS_MINIMUM"
+value = "-9223372036854775808"
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The shortest duration on the wire: a duration is a signed 64-bit count of microseconds."
+reason_source = "the docstring of `_WIRE_MICROSECONDS_MAXIMUM` in clients/python/perennial/core/wire_sends.py"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/wire_sends.py", name = "_WIRE_MICROSECONDS_MINIMUM", expr = "-2 ** 63" },
+]
+
+[[bound]]
+name = "WIRE_DURATION_MICROSECONDS_MAXIMUM"
+value = "9223372036854775807"
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest duration on the wire: a duration is a signed 64-bit count of microseconds."
+reason_source = "the docstring of `_WIRE_MICROSECONDS_MAXIMUM` in clients/python/perennial/core/wire_sends.py"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/wire_sends.py", name = "_WIRE_MICROSECONDS_MAXIMUM", expr = "2**63 - 1" },
+]
+
+[[bound]]
+name = "LENGTH_MICROSECONDS_MAXIMUM"
+value = 9007199254740991
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest length of time in a call of a durable body (285 years): the wire carries it as a JSON integer. A wait and a sleep have no maximum, so a longer one crosses as this one; a longer window of a key is refused."
+reason_source = "`JSON_INTEGER_MAXIMUM` in core/src/operations/wire/shape.rs"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/durable.py", name = "LENGTH_MICROSECONDS_MAXIMUM", expr = "2**53 - 1" },
+]
+
+[[bound]]
+name = "TEST_RUNTIME_CRASH_LIMIT_ON_THE_BRIDGE_MAXIMUM"
+value = 4294967295
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest crash limit of a test runtime that the extension module takes: it reads an unsigned 32-bit number. The core refuses each limit above its own maximum."
+reason_source = "the docstring of `_LARGEST_BRIDGE_COUNT` in clients/python/perennial/_testing.py"
+uses = [
+  { language = "python", file = "clients/python/perennial/_testing.py", name = "_LARGEST_BRIDGE_COUNT", expr = "2**32 - 1" },
+]
+
+[[bound]]
+name = "SCHEDULE_CATCH_UP_MAXIMUM"
+value = 2147483647
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The largest catch-up count of a schedule: the core stores it as a signed 32-bit number."
+reason_source = "core/src/check/rules/parse.rs `CATCH_UP_BOUND` (the `integer` of the stored schedule; the check's parse owns the bound)"
+uses = [
+  { language = "core", file = "core/src/check/rules/parse.rs", name = "CATCH_UP_BOUND", expr = "(1, i32::MAX as i64)" },
+]
+
+[[bound]]
+name = "VALUE_KIND_YEAR_MAXIMUM"
+value = 9999
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The last year of a date and an instant value: the four-digit years of the text form (ISO 8601, RFC 3339), the years of Python's `datetime`."
+reason_source = "the docstring of `LAST_YEAR` in clients/typescript/perennial/src/engine/value_kinds.ts"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/value_kinds.ts", name = "LAST_YEAR", expr = "9999" },
+]
+
+[[bound]]
+name = "VALUE_KIND_INT64_MINIMUM"
+value = "-9223372036854775808"
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The smallest value of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`, the `i64` of the core)."
+reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MINIMUM", expr = "-(2n ** 63n)" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MINIMUM", expr = "-2 ** 63" },
+]
+
+[[bound]]
+name = "VALUE_KIND_INT64_MAXIMUM"
+value = "9223372036854775807"
+unit = "count"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The largest value of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`, the `i64` of the core)."
+reason_source = "the docstring of `INT64_MINIMUM` in clients/typescript/perennial/src/engine/schema.ts"
+uses = [
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/schema.ts", name = "INT64_MAXIMUM", expr = "2n ** 63n - 1n" },
+  { language = "python", file = "clients/python/perennial/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
+]
+
+[[bound]]
+name = "READ_BACK_ANSWERS_KEPT"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The declared types whose answer the Python client keeps when it asks whether a value must be read back. A program declares far fewer. A type that is not kept is walked again with the same result."
+reason_source = "clients/python/perennial/core/read_back.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/read_back.py", name = "_ANSWERS_KEPT", expr = "1_024" },
+]
+
+[[bound]]
+name = "WALK_PAUSES_AFTER"
+value = 5
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The time after which the walk over a value pauses at its next look at the clock. A body on an event loop lets the loop turn at each pause, so it holds the loop for about this time. A smaller value gives more pauses, and the value of the walk is the same."
+reason_source = "clients/python/perennial/core/codec.py and clients/typescript/perennial/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "WALK_PAUSES_AFTER", expr = "0.005", unit = "seconds" },
+  { language = "python", file = "clients/python/perennial/core/codec_plan.py", name = "_PIECE_BUDGET_US", expr = "5_000", unit = "microseconds" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/pieces.ts", name = "WALK_PAUSES_AFTER_MS", expr = "5" },
+]
+
+[[bound]]
+name = "WALK_LOOKS_EVERY"
+value = 16
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The parts of a value between two looks at the clock. The read of the clock costs about as much as one part. A larger value makes a piece of parts that take long run past WALK_PAUSES_AFTER; the value of the walk is the same."
+reason_source = "clients/python/perennial/core/codec.py and clients/typescript/perennial/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/codec.py", name = "WALK_LOOKS_EVERY", expr = "16" },
+  { language = "typescript", file = "clients/typescript/perennial/src/engine/pieces.ts", name = "WALK_LOOKS_EVERY", expr = "16" },
+]
+
+[[bound]]
+name = "OUTPUT_COUNTED_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The bytes of the JSON text of a returned value between two counts of its progress in the Rust client. A smaller value counts more often, and the text is the same."
+reason_source = "clients/rust/perennial/src/json_values.rs (the comment of the constant)"
+uses = [
+  { language = "rust", file = "clients/rust/perennial/src/json_values.rs", name = "COUNTED_BYTES", expr = "64 * 1024" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Structural numbers of the Python library code (not bounds)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "WAIT_MEMBERS_MINIMUM"
+value = 2
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The members of a wait for the first of several: with one member there is no first one, and `ctx.wait` takes it."
+reason_source = "clients/python/perennial/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/wait_member_names.py", name = "WAIT_MEMBERS_MINIMUM", expr = "2" },
+  { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MINIMUM", expr = "2" },
+  { language = "typescript", file = "clients/typescript/perennial/src/check/member_names.ts", name = "NAMED_MEMBER_MINIMUM", expr = "2" },
+]
+
+[[bound]]
+name = "WAIT_MEMBERS_MAXIMUM"
+value = 8
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The named members that one call of `ctx.wait_first` takes: the public signature has one overload for each count, so that each member keeps its own type. `ctx.wait_first_list` takes more members, of one type."
+reason_source = "clients/python/perennial/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/perennial/core/wait_member_names.py", name = "WAIT_MEMBERS_MAXIMUM", expr = "8" },
+  { language = "typescript", file = "clients/typescript/perennial/src/check/member_names.ts", name = "NAMED_MEMBER_MAXIMUM", expr = "8" },
+  { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MAXIMUM", expr = "8" },
+]
+
+[[bound]]
+name = "REFUSED_HELD_CALLS_WINDOW"
+value = 86400
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How far back the health read counts refused held calls. A longer window shows an older refusal; a shorter one forgets a refusal of the last deploy sooner. No decision of the engine reads it."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_WINDOW", expr = "Duration::from_secs(24 * 60 * 60)" },
+]
+
+[[bound]]
+name = "REFUSED_HELD_CALLS_READ_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The most refused held calls of one health read, newest first: about 100 bytes for each row, so a read stays near 1 MB. A higher bound covers the whole window at a higher rate of refusals; a lower one makes the read cheaper. The counts stay correct: the report names the shorter window that they cover."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
+]
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/option_keys.ts"
+scopes = ["WAIT_PUBLISHED_KEYS", "STEP_KEYS", "INLINE_STEP_KEYS", "CHILD_KEYS", "START_CHILD_KEYS", "NODE_TASK_KEYS", "NODE_CHILD_KEYS", "NODE_SIGNAL_KEYS", "NODE_SLEEP_KEYS"]
+values = [2, 3]
+reason = "The position of an option object in the parameters of a call, as an index of `Parameters<...>` in the type of its key list."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_sites.py"
+scopes = ["_instruction_site"]
+values = [2]
+reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_app.py"
+scopes = ["decode_serve_outcome"]
+values = [1000000]
+reason = "Unit factor: microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_context_calls.py"
+scopes = ["_stop_requested_of", "_td_us_ctx"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_context_calls.py"
+scopes = ["_LATEST_INSTANT"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_definitions.py"
+scopes = ["_format_iso_interval"]
+values = [60, 3600, 86400]
+reason = "Unit factors: seconds per minute, hour and day."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_definitions.py"
+scopes = ["SchedulePattern.fire_times", "_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_definitions.py"
+scopes = ["_WEEKDAY_ORDER"]
+values = [2, 3, 4, 5, 6]
+reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`datetime.weekday()`)."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_runs.py"
+scopes = ["WORKER_EXIT_CODE_NUMBERS"]
+values = [2, 3, 4, 5, 6, 64, 70]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, 64 for a usage error, `EX_USAGE` of sysexits.h, and 70 for a worker that a defect ended, `EX_SOFTWARE`)."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/caller_tx.py"
+scopes = ["_decode_step_cell"]
+values = [2]
+reason = "The length of the `('JSON', text)` pair that a step cell holds."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/caller_tx.py"
+scopes = ["_extract_affected_from_status"]
+values = [2]
+reason = "A command status is `<verb> <count>`: two parts."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/caller_tx.py"
+scopes = ["_extract_sqlstate"]
+values = [5]
+reason = "A SQLSTATE is five characters."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
+scopes = ["_mapping_reader", "_tuple_reader", "_hook_input_reader", "extract_callable_types"]
+values = [2, 3]
+reason = "The count of the type arguments of a generic type that the decoder reads (a mapping has 2, a hook input has 3), and the count of its tuple parts."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
+scopes = ["_native_leaf", "_epoch_micros", "_decode_returned_outcome_envelope"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/compile.py"
+scopes = ["_td_days"]
+values = [86400]
+reason = "Unit factor: seconds per day."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/retry_wire.py"
+scopes = ["td_us"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/wire_sends.py"
+scopes = ["_duration_out_of_range"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/client_checks/bounds.py"
+scopes = ["_MICROSECONDS_PER_SECOND"]
+values = [1000000]
+reason = "Unit factor: microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/child_launch.py"
+scopes = ["_read_child_words"]
+values = [2, 4]
+reason = "The words of a child command end with the socket fd and the worker pid (the last two words); the shortest command is the kind, the target and those two words (four words)."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/preload_main.py"
+scopes = ["_entry_of", "parse_preload_arguments"]
+values = [2, 5]
+reason = "The words of the preload command end with the socket fd, the worker pid and the mode; an entry has at least two words, its kind and its target, so the shortest command has five."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/preload_main.py"
+scopes = ["_PR_SET_NAME", "_STANDARD_STREAMS"]
+values = [2, 15]
+reason = "Numbers of the operating system: the `prctl` operation `PR_SET_NAME` of <linux/prctl.h>, and the descriptor of the standard error."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/rerun_entry.py"
+scopes = ["_split_options"]
+values = [2]
+reason = "An option that takes a value takes two words: the option and its value."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/durable.py"
+scopes = ["DurableContextEngine.encode_send", "DurableContextEngine.encode_signal_or_start", "DurableContextEngine.encode_start"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/graph.py"
+scopes = ["_timedelta_to_micros"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/graph.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/events_conv.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/refusals.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/wire_reads.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/web.py"
+scopes = ["AsgiWebUi._handle_http"]
+values = [413]
+reason = "The HTTP status `413 Content Too Large`."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/worker/arguments.py"
+scopes = ["parse_process_arguments"]
+values = [2]
+reason = "The child takes two positional arguments (socket fd and worker pid); `--app` takes one value, so the cursor moves by 2."
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Structural numbers of the TypeScript library code (not bounds)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/api/types.ts"
+scopes = ["<module>"]
+values = [2, 3, 4, 5, 6, 7, 8]
+reason = "The arities 1 to 8 of the overloads of `waitFirst` and `waitAll` (a type-level list; the list form takes more)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/check/body_scan.ts"
+scopes = ["scanBody.visitContextCall"]
+values = [2]
+reason = "The options are the third argument of a step call and of a child call of the context."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/check/body_scan.ts"
+scopes = ["scanBody.visitBuilderCall"]
+values = [3]
+reason = "The options are the fourth argument of `g.task` and of `g.child`: the node id comes first."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["run"]
+values = [2]
+reason = "The exit code 2 of the command line: refused."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["LIMITS_OF_COMMAND"]
+values = [2]
+reason = "The arguments of a program start at position 2 of `process.argv`: the first one is the command."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/schema.ts"
+scopes = ["schemaTextInPieces"]
+values = [3]
+reason = "Unit factor: one UTF-16 code unit is at most 3 bytes of UTF-8. A text of at most a third of the byte limit needs no count of its bytes."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/app.ts"
+scopes = ["createHostCallbacks"]
+values = [2, 3]
+reason = "The owner key of a durable step outcome holds 3 parts (definition name, version, task name); the task name is at position 2."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+scopes = ["encodeStepParam", "decodeStepCell", "parseTimestampMicros"]
+values = ["1000n"]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+scopes = ["parseBytesCell"]
+values = [2]
+reason = "The length of the prefix `\\x` of a bytea hex text."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/caller_tx.ts"
+scopes = ["parseTimestampMicros"]
+values = [3, 6, 10]
+reason = "Digits of a fraction: milliseconds are the first 3, microseconds the first 6; 10 is the radix of the digits."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/child_host.ts"
+scopes = ["extractWorkerPidFromArgv"]
+values = [10]
+reason = "The radix of a decimal pid text."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/definitions.ts"
+scopes = ["formatTwoDigits"]
+values = [2]
+reason = "A date part is written with two digits."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/definitions.ts"
+scopes = ["formatIso8601Seconds"]
+values = [60, 3600, 86400]
+reason = "Unit factors: seconds per minute, hour and day."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/wire_convert.ts"
+scopes = ["nanosToInstant"]
+values = ["1000n"]
+reason = "Unit factor: nanoseconds per microsecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/subsurfaces.ts"
+scopes = ["createWebUi.handle"]
+values = [413]
+reason = "The HTTP status `413 Content Too Large`."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/units.ts"
+scopes = ["MICROS_PER_MILLISECOND", "MICROS_PER_SECOND", "MICROS_PER_MINUTE", "MICROS_PER_HOUR", "MICROS_PER_DAY"]
+values = [1000, 1000000, 60000000, 3600000000, 86400000000]
+reason = "The unit factors of `Duration`: microseconds per millisecond, second, minute, hour and day."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/units.ts"
+scopes = ["WHOLE_MICROS_TOLERANCE"]
+values = [0.000001]
+reason = "The part below one microsecond that a floating-point product may carry (`0.1 * 1000` is `100.00000000000001`): the rounding error of a double at these magnitudes, not a choice."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/command-line.ts"
+scopes = ["TOOL_USAGE"]
+values = [64]
+reason = "The process exit code of a tool command that was called wrong (`EX_USAGE` of sysexits.h), as of every other command."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/result.ts"
+scopes = ["<module>"]
+values = [64]
+reason = "The member 64 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 64 the arguments are wrong)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/docs.ts"
+scopes = ["toolFailureText", "tarballCheckout"]
+values = [1000]
+reason = "Unit factor: milliseconds per second."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["isLeapYear", "daysInMonth", "daysFromCivil", "civilFromDays"]
+values = [2, 3, 4, 5, 6, 9, 10, 11, 28, 29, 30, 31, 100, 153, 365, 400, 1460, 36524, 146096, 146097, 719468]
+reason = "The Gregorian calendar: the leap years (every 4th year, not every 100th, every 400th), the days of each month, and the day count of Howard Hinnant's `days_from_civil` and `civil_from_days` (an era of 400 years is 146,097 days; the year starts in March for the month formula 153 m + 2 over 5; 719,468 days from 0000-03-01 to 1970-01-01)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["isPlainDate", "isPlainTime", "LAST_INSTANT_MICROS"]
+values = [12, 23, 31, 59, 999999]
+reason = "The fields of a date and a time of day: months 1 to 12, the last day of December (31), hours 0 to 23, minutes and seconds 0 to 59, microseconds 0 to 999,999."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["plainDateText", "plainTimeText", "readPlainDate", "readPlainTime", "readPlainDateTime", "readInstant", "offsetMicrosOf"]
+values = [2, 3, 4, 6, 23, 59, 60, 3600]
+reason = "The ISO 8601 text form: field widths (a 4-digit year, 2-digit fields, a 6-digit fraction), the groups of the text pattern, the offset range (hours 0 to 23, minutes 0 to 59) and unit factors (60 seconds per minute, 3,600 per hour)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["MICROS_PER_SECOND", "MICROS_PER_DAY", "InstantValue.toDate", "fromDate", "exactMicros", "instantText"]
+values = ["1000000n", "86400000000n", "1000n", "60n", "3600n"]
+reason = "Unit factors as bigints: microseconds per second, per day and per millisecond; seconds per minute and per hour."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/value_kinds.ts"
+scopes = ["BASE64_GROUP_LETTERS"]
+values = [4]
+reason = "Base64 text (RFC 4648 section 4): a group of 3 bytes is 4 letters, and the padding fills the last group, so the length of padded text is a multiple of 4."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/producer_metrics.ts"
+scopes = ["recordTaskSend", "recordWorkflowStart"]
+values = [1000]
+reason = "Unit factor: milliseconds per second."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/json_text.ts"
+scopes = ["isHighSurrogate", "isLowSurrogate"]
+values = [55296, 56319, 56320, 57343]
+reason = "UTF-16 surrogate ranges: a high surrogate is U+D800 to U+DBFF, a low surrogate U+DC00 to U+DFFF."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/json_text.ts"
+scopes = ["Reader.hex4", "Reader.skipEscape"]
+values = [2, 4, 16]
+reason = "JSON text (RFC 8259 section 7): a `\\u` escape is 2 characters and 4 hex digits (base 16)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/json_text.ts"
+scopes = ["QUOTE", "BACKSLASH", "FIRST_PRINTABLE"]
+values = [32, 34, 92]
+reason = "The character codes that the grammar of a JSON string names (RFC 8259 section 7): the quotation mark U+0022 (34) ends the string, the reverse solidus U+005C (92) starts an escape, and a character below U+0020 (32) is a control character that a string cannot hold unescaped."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/json_text.ts"
+scopes = ["movesInObjectKeys"]
+values = [4294967295]
+reason = "ECMAScript object key order: an integer key below 2^32 - 1 is an array index, which `Object.keys` lists first."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/worker-exit.ts"
+scopes = ["WORKER_CONFIG_MISSING_EXIT_STATUS", "DEPLOYMENT_PROBLEM_EXIT_STATUS", "DATABASE_UNREACHABLE_EXIT_STATUS"]
+values = [2, 3, 4]
+reason = "The process exit codes of the worker command for a refusal of `serve`, one number per code of the closed set `WorkerExitCode`."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["MODULE_IMPORT_FAILED_EXIT_STATUS", "USAGE_INVALID_EXIT_STATUS"]
+values = [6, 64]
+reason = "The process exit codes of the worker command before `serve`: 6 when the import of the module raised, and 64 for a command line called wrong (`EX_USAGE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["CHECK_CRASHED_EXIT_STATUS"]
+values = [70]
+reason = "The process exit code of a check that an error ended (`EX_SOFTWARE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/worker-exit.ts"
+scopes = ["WORKER_DEFECT_EXIT_STATUS"]
+values = [70]
+reason = "The process exit code of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/tools/bin.ts"
+scopes = ["<module>"]
+values = [2]
+reason = "The command stands at position 2 of `process.argv`, after the runtime and the file."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/check/unlisted_sends.ts"
+scopes = ["declaredDefinition"]
+values = [2, 3]
+reason = "The groups 2 and 3 of a pattern: the name in double quotes, or in single quotes."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/child_boot_failure.ts"
+scopes = ["STDERR_DESCRIPTOR"]
+values = [2]
+reason = "The file descriptor of the standard error stream (POSIX)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/child_process_state.ts"
+scopes = ["MARKER_ARGUMENT_COUNT", "childMarkerAtEnd"]
+values = [2]
+reason = "The child marker is followed by two arguments: the socket descriptor and the worker pid."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/definitions.ts"
+scopes = ["fractionalIsoSeconds"]
+values = [6, 1000000]
+reason = "Unit factor: microseconds per second; the fraction of a second has 6 digits (microseconds)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/schema.ts"
+scopes = ["union"]
+values = [2]
+reason = "The smallest count of members of a union: two."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/schema.ts"
+scopes = ["endReasonToWire"]
+values = [3]
+reason = "The levels of the stored outcome of an unmet end join: the outcome, its data, and the list of node ids."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/schema.ts"
+scopes = ["firstIntegerTooLong"]
+values = ["10n"]
+reason = "The base of the decimal digits that the bound of an integer counts."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/run_limit_key.ts"
+scopes = ["isWellFormedText"]
+values = [55296, 56319, 56320, 57343]
+reason = "The UTF-16 surrogate ranges (Unicode standard, section 3.8): high surrogates 0xD800 to 0xDBFF, low surrogates 0xDC00 to 0xDFFF."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/serialize.ts"
+scopes = ["hasLoneSurrogateEscape"]
+values = [2, 6, 7, 8, 12, 16, 55296, 56320, 57343]
+reason = "The layout of a JSON `\\uXXXX` escape (a backslash and `u` take 2 characters, 4 hexadecimal digits end at offset 6; a second escape starts at offset 6 and its digits end at offset 12; radix 16) and the UTF-16 surrogate ranges (Unicode standard, section 3.8): 0xD800 to 0xDFFF, low surrogates from 0xDC00."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/trace_context.ts"
+scopes = ["validTraceId"]
+values = [8, 12, 16, 20]
+reason = "The 8-4-4-4-12 layout of the text of a UUID (RFC 9562 section 4): the groups of a 32-digit trace id end at digit 8, 12, 16 and 20."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/seat_protocol.ts"
+scopes = ["STOP_CELL_ENTRIES"]
+values = [2]
+reason = "The entries of the shared stop cell: the stop in force, and the place where the next stop is written before the state word names it. A reader gets one of the two stops and never a mix."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/seat_protocol.ts"
+scopes = ["STOP_CELL_TIMES_OFFSET_BYTES"]
+values = [8]
+reason = "The layout of the shared stop cell: the Int32 state word is at byte 0, and the requested times begin at byte 8, because a BigInt64 view needs 8-byte alignment. The texts follow the times."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/seat_protocol.ts"
+scopes = ["STOP_WORD_STATE_MASK", "STOP_WORD_ENTRY_SHIFT", "STOP_WORD_LENGTH_SHIFT"]
+values = [2, 3]
+reason = "The bits of the state word of the shared stop cell: the state in the bits 0 and 1 (mask 0b11), the entry in force in bit 2, and the bytes of its text from bit 3."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/seat_protocol.ts"
+scopes = ["STOP_STATE_DEFECT"]
+values = [2]
+reason = "A code of the closed set of stop cell states: none 0, requested 1, defect 2."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/ids.ts"
+scopes = ["firstInvalidUtf8Byte"]
+values = [2, 3, 127, 128, 143, 144, 159, 160, 191, 194, 223, 224, 237, 239, 240, 244]
+reason = "The byte ranges of well-formed UTF-8 (RFC 3629 section 4): 0x00 to 0x7F alone; continuation bytes 0x80 to 0xBF; lead bytes 0xC2 to 0xDF with 1 continuation, 0xE0 to 0xEF with 2 (after 0xE0 the next byte is 0xA0 to 0xBF, after 0xED 0x80 to 0x9F), 0xF0 to 0xF4 with 3 (after 0xF0 the next byte is 0x90 to 0xBF, after 0xF4 0x80 to 0x8F)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/ids.ts"
+scopes = ["encodedValueDefect"]
+values = [16, 2]
+reason = "The hexadecimal text of one byte in the defect message: radix 16, two digits."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_class_markers.py"
+scopes = ["signal_site_of"]
+values = [3]
+reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/_sites.py"
+scopes = ["source_site_of"]
+values = [3]
+reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/json_text.ts"
+scopes = ["utf8Length"]
+values = [2, 127, 2047, 55296, 57343]
+reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec.py"
+scopes = ["_least_size", "_members_in_pieces"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/perennial/src/engine/schema.ts"
+scopes = ["countedPart"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "python"
+file = "clients/python/perennial/core/codec_plan.py"
+scopes = ["_PlanBuilder.compile"]
+values = [2]
+reason = "The arity of a variadic `tuple[T, ...]` and of a `dict[K, V]`/`Mapping[K, V]` generic annotation."

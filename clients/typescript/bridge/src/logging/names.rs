@@ -1,64 +1,64 @@
 //! The closed set of loggers that core records go to, and the routes from
 //! Rust event targets to them.
 //!
-//! The names are those of the Python client (`horsies.<component>`), so a
+//! The names are those of the Python client (`perennial.<component>`), so a
 //! record has the same logger in every client.
 //!
 //! A core event's target is its Rust module path (for example
-//! `horsies_core::broker::postgres`) unless the event names one. An event
-//! that names a logger of the set (for example `horsies.db`) goes to that
+//! `perennial_core::broker::postgres`) unless the event names one. An event
+//! that names a logger of the set (for example `perennial.db`) goes to that
 //! logger. Otherwise the routes map each target prefix to the logger of the
 //! same component. An event whose target is neither is not forwarded: it
 //! comes from another crate.
 //!
-//! `horsies.sql` holds the statement log of the broker: one record per
+//! `perennial.sql` holds the statement log of the broker: one record per
 //! statement, with its name and SQL text, never its bound values.
 
 use napi_derive::napi;
 
-/// A logger of the `horsies` namespace.
+/// A logger of the `perennial` namespace.
 #[napi(string_enum)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LoggerName {
-    #[napi(value = "horsies.app")]
+    #[napi(value = "perennial.app")]
     App,
-    #[napi(value = "horsies.bridge")]
+    #[napi(value = "perennial.bridge")]
     Bridge,
-    #[napi(value = "horsies.broker")]
+    #[napi(value = "perennial.broker")]
     Broker,
-    #[napi(value = "horsies.cli")]
+    #[napi(value = "perennial.cli")]
     Cli,
-    #[napi(value = "horsies.codec")]
+    #[napi(value = "perennial.codec")]
     Codec,
-    #[napi(value = "horsies.core")]
+    #[napi(value = "perennial.core")]
     Core,
-    #[napi(value = "horsies.db")]
+    #[napi(value = "perennial.db")]
     Db,
-    #[napi(value = "horsies.lifecycle")]
+    #[napi(value = "perennial.lifecycle")]
     Lifecycle,
-    #[napi(value = "horsies.listener")]
+    #[napi(value = "perennial.listener")]
     Listener,
-    #[napi(value = "horsies.monitoring")]
+    #[napi(value = "perennial.monitoring")]
     Monitoring,
-    #[napi(value = "horsies.scheduler")]
+    #[napi(value = "perennial.scheduler")]
     Scheduler,
-    #[napi(value = "horsies.scheduler.state")]
+    #[napi(value = "perennial.scheduler.state")]
     SchedulerState,
-    #[napi(value = "horsies.sql")]
+    #[napi(value = "perennial.sql")]
     Sql,
     /// The faults of the telemetry of the package: a span that it did not
     /// make (the logger of the Python client for them).
-    #[napi(value = "horsies.telemetry")]
+    #[napi(value = "perennial.telemetry")]
     Telemetry,
-    #[napi(value = "horsies.web")]
+    #[napi(value = "perennial.web")]
     Web,
-    #[napi(value = "horsies.worker")]
+    #[napi(value = "perennial.worker")]
     Worker,
-    #[napi(value = "horsies.workflow.engine")]
+    #[napi(value = "perennial.workflow.engine")]
     WorkflowEngine,
-    #[napi(value = "horsies.workflow.handle")]
+    #[napi(value = "perennial.workflow.handle")]
     WorkflowHandle,
-    #[napi(value = "horsies.workflow.recovery")]
+    #[napi(value = "perennial.workflow.recovery")]
     WorkflowRecovery,
 }
 
@@ -93,25 +93,25 @@ impl LoggerName {
     /// it.
     pub const fn dotted_name(self) -> &'static str {
         match self {
-            Self::App => "horsies.app",
-            Self::Bridge => "horsies.bridge",
-            Self::Broker => "horsies.broker",
-            Self::Cli => "horsies.cli",
-            Self::Codec => "horsies.codec",
-            Self::Core => "horsies.core",
-            Self::Db => "horsies.db",
-            Self::Lifecycle => "horsies.lifecycle",
-            Self::Listener => "horsies.listener",
-            Self::Monitoring => "horsies.monitoring",
-            Self::Scheduler => "horsies.scheduler",
-            Self::SchedulerState => "horsies.scheduler.state",
-            Self::Sql => "horsies.sql",
-            Self::Telemetry => "horsies.telemetry",
-            Self::Web => "horsies.web",
-            Self::Worker => "horsies.worker",
-            Self::WorkflowEngine => "horsies.workflow.engine",
-            Self::WorkflowHandle => "horsies.workflow.handle",
-            Self::WorkflowRecovery => "horsies.workflow.recovery",
+            Self::App => "perennial.app",
+            Self::Bridge => "perennial.bridge",
+            Self::Broker => "perennial.broker",
+            Self::Cli => "perennial.cli",
+            Self::Codec => "perennial.codec",
+            Self::Core => "perennial.core",
+            Self::Db => "perennial.db",
+            Self::Lifecycle => "perennial.lifecycle",
+            Self::Listener => "perennial.listener",
+            Self::Monitoring => "perennial.monitoring",
+            Self::Scheduler => "perennial.scheduler",
+            Self::SchedulerState => "perennial.scheduler.state",
+            Self::Sql => "perennial.sql",
+            Self::Telemetry => "perennial.telemetry",
+            Self::Web => "perennial.web",
+            Self::Worker => "perennial.worker",
+            Self::WorkflowEngine => "perennial.workflow.engine",
+            Self::WorkflowHandle => "perennial.workflow.handle",
+            Self::WorkflowRecovery => "perennial.workflow.recovery",
         }
     }
 
@@ -126,47 +126,50 @@ impl LoggerName {
 /// before a shorter one of the same module.
 const TARGET_ROUTES: [(&str, LoggerName); 21] = [
     (
-        "horsies_core::broker::process_listener",
+        "perennial_core::broker::process_listener",
         LoggerName::Listener,
     ),
-    ("horsies_core::broker::listener", LoggerName::Listener),
-    ("horsies_core::broker", LoggerName::Broker),
-    ("horsies_core::core::lifecycle", LoggerName::Lifecycle),
-    ("horsies_core::core::codec", LoggerName::Codec),
-    ("horsies_core::core::config", LoggerName::App),
-    ("horsies_core::monitoring", LoggerName::Monitoring),
-    ("horsies_core::web", LoggerName::Web),
+    ("perennial_core::broker::listener", LoggerName::Listener),
+    ("perennial_core::broker", LoggerName::Broker),
+    ("perennial_core::core::lifecycle", LoggerName::Lifecycle),
+    ("perennial_core::core::codec", LoggerName::Codec),
+    ("perennial_core::core::config", LoggerName::App),
+    ("perennial_core::monitoring", LoggerName::Monitoring),
+    ("perennial_core::web", LoggerName::Web),
     (
-        "horsies_core::worker::scheduler::state",
+        "perennial_core::worker::scheduler::state",
         LoggerName::SchedulerState,
     ),
-    ("horsies_core::worker::scheduler", LoggerName::Scheduler),
-    ("horsies_core::worker::cli", LoggerName::Cli),
-    ("horsies_core::worker", LoggerName::Worker),
+    ("perennial_core::worker::scheduler", LoggerName::Scheduler),
+    ("perennial_core::worker::cli", LoggerName::Cli),
+    ("perennial_core::worker", LoggerName::Worker),
     (
-        "horsies_core::workflow_engine::recovery",
+        "perennial_core::workflow_engine::recovery",
         LoggerName::WorkflowRecovery,
     ),
     (
-        "horsies_core::workflow_engine::recovery_limit",
+        "perennial_core::workflow_engine::recovery_limit",
         LoggerName::WorkflowRecovery,
     ),
     (
-        "horsies_core::workflow_engine::phase2_recovery",
+        "perennial_core::workflow_engine::phase2_recovery",
         LoggerName::WorkflowRecovery,
     ),
     (
-        "horsies_core::workflow_engine::query",
+        "perennial_core::workflow_engine::query",
         LoggerName::WorkflowHandle,
     ),
-    ("horsies_core::workflow_engine", LoggerName::WorkflowEngine),
+    (
+        "perennial_core::workflow_engine",
+        LoggerName::WorkflowEngine,
+    ),
     // The explicit targets of the core: the claim pass of the worker, and
-    // the listener of the statement layer (`horsies_core::db`).
-    ("horsies::claim", LoggerName::Worker),
-    ("horsies.listener", LoggerName::Listener),
+    // the listener of the statement layer (`perennial_core::db`).
+    ("perennial::claim", LoggerName::Worker),
+    ("perennial.listener", LoggerName::Listener),
     // The module paths of this addon.
-    ("horsies_native", LoggerName::Bridge),
-    ("horsies_core", LoggerName::Core),
+    ("perennial_native", LoggerName::Bridge),
+    ("perennial_core", LoggerName::Core),
 ];
 
 /// The logger of a target, or `None` for a target of another crate. A
@@ -203,44 +206,47 @@ mod tests {
     }
 
     #[test]
-    fn every_logger_is_under_the_horsies_namespace() {
+    fn every_logger_is_under_the_perennial_namespace() {
         for logger in LoggerName::ALL {
-            assert!(logger.dotted_name().starts_with("horsies."), "{logger:?}");
+            assert!(logger.dotted_name().starts_with("perennial."), "{logger:?}");
         }
     }
 
     #[test]
     fn a_module_path_goes_to_its_component() {
         let cases = [
-            ("horsies_core::broker::postgres", LoggerName::Broker),
+            ("perennial_core::broker::postgres", LoggerName::Broker),
             (
-                "horsies_core::broker::process_listener",
+                "perennial_core::broker::process_listener",
                 LoggerName::Listener,
             ),
             (
-                "horsies_core::worker::scheduler::service",
+                "perennial_core::worker::scheduler::service",
                 LoggerName::Scheduler,
             ),
             (
-                "horsies_core::worker::scheduler::state",
+                "perennial_core::worker::scheduler::state",
                 LoggerName::SchedulerState,
             ),
-            ("horsies_core::worker::worker", LoggerName::Worker),
+            ("perennial_core::worker::worker", LoggerName::Worker),
             (
-                "horsies_core::workflow_engine::recovery_limit",
+                "perennial_core::workflow_engine::recovery_limit",
                 LoggerName::WorkflowRecovery,
             ),
             (
-                "horsies_core::workflow_engine::engine",
+                "perennial_core::workflow_engine::engine",
                 LoggerName::WorkflowEngine,
             ),
             (
-                "horsies_core::core::history::maintenance::pruning",
+                "perennial_core::core::history::maintenance::pruning",
                 LoggerName::Core,
             ),
-            ("horsies::claim", LoggerName::Worker),
-            ("horsies_native::call::guard", LoggerName::Bridge),
-            ("horsies_core::monitoring::queries", LoggerName::Monitoring),
+            ("perennial::claim", LoggerName::Worker),
+            ("perennial_native::call::guard", LoggerName::Bridge),
+            (
+                "perennial_core::monitoring::queries",
+                LoggerName::Monitoring,
+            ),
         ];
         for (target, logger) in cases {
             assert_eq!(route(target), Some(logger), "{target}");
@@ -249,8 +255,8 @@ mod tests {
 
     #[test]
     fn a_target_named_after_a_logger_goes_to_that_logger() {
-        assert_eq!(route("horsies.db"), Some(LoggerName::Db));
-        assert_eq!(route("horsies.listener"), Some(LoggerName::Listener));
+        assert_eq!(route("perennial.db"), Some(LoggerName::Db));
+        assert_eq!(route("perennial.listener"), Some(LoggerName::Listener));
         for logger in LoggerName::ALL {
             assert_eq!(route(logger.dotted_name()), Some(logger), "{logger:?}");
         }
@@ -258,42 +264,28 @@ mod tests {
 
     #[test]
     fn the_statement_log_goes_to_its_own_logger() {
-        assert_eq!(route("horsies.sql"), Some(LoggerName::Sql));
-        assert_ne!(route("horsies.sql"), route("horsies.db"));
+        assert_eq!(route("perennial.sql"), Some(LoggerName::Sql));
+        assert_ne!(route("perennial.sql"), route("perennial.db"));
     }
 
     #[test]
     fn the_named_targets_of_the_lifecycle_writes_reach_their_loggers() {
-        assert_eq!(
-            route(horsies_core::log_targets::STALE_RUNNING_PASS),
-            Some(LoggerName::Broker)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::FAILED_ATTEMPT),
-            Some(LoggerName::Lifecycle)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::WORKFLOW_SUCCESS),
-            Some(LoggerName::Lifecycle)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::TERMINALIZATION_OUTCOME),
-            Some(LoggerName::Lifecycle)
-        );
+        assert_eq!(route("perennial.broker"), Some(LoggerName::Broker));
+        assert_eq!(route("perennial.lifecycle"), Some(LoggerName::Lifecycle));
     }
 
     #[test]
     fn a_dotted_target_outside_the_set_is_not_forwarded() {
-        assert_eq!(route("horsies.db.pool"), None);
-        assert_eq!(route("horsies.sql.statement"), None);
-        assert_eq!(route("horsies.unknown"), None);
+        assert_eq!(route("perennial.db.pool"), None);
+        assert_eq!(route("perennial.sql.statement"), None);
+        assert_eq!(route("perennial.unknown"), None);
     }
 
     #[test]
     fn a_prefix_matches_only_at_a_module_boundary() {
-        assert_eq!(route("horsies_core::workers"), Some(LoggerName::Core));
-        assert_eq!(route("horsies_core_extra::broker"), None);
-        assert_eq!(route("horsies_native_extra"), None);
+        assert_eq!(route("perennial_core::workers"), Some(LoggerName::Core));
+        assert_eq!(route("perennial_core_extra::broker"), None);
+        assert_eq!(route("perennial_native_extra"), None);
     }
 
     #[test]

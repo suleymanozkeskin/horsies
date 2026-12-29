@@ -1,0 +1,440 @@
+# Perennial API v10: commands on runs (capability rows CMD-*, DUR-24, ATT-9).
+# A command gives its happened fact (Applied for most), AlreadyInTargetState, NotApplied(reason) or
+# MaybeApplied(LostReplyReadsTheState, retry SAME_CALL_READS_THE_STATE). app.repeat does not take MaybeApplied: a command
+# sets a state, so the same command again is safe, and `called_again` states what it answers.
+# The no-wait app (attempt.app) adds CommandOnOwnRun and AttemptLostClaim. A durable body's commands are recorded: the
+# replay handles transient and deployment faults, so they list neither, and they have no Maybe.
+# request_end and move_to_version take a DurableRunRef only: a GraphRunRef there is a type error. A DurableRunRef made
+# from an id alone can name a graph run: the two calls answer RunOfAnotherDefinition, and `found` names the graph.
+
+[reason_group]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+
+[[call]]
+id = "app.cancel.task"
+capability = ["CMD-1"]
+surfaces = ["app"]
+name = "cancel"
+family = "command"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }, { name = "scope", type = "CancelScope" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CancelRefusedTaskRunning", "TaskRunIsStepOfWorkflowRun", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first cancel: NotApplied(RunAlreadyEnded), end CANCELLED, once the run has ended; AlreadyInTargetState while the stop of a running task run is under way. After a first cancel that wrote nothing: the answer of a first cancel (Applied)."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.cancel.task"
+capability = ["CMD-1", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "cancel"
+family = "command"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }, { name = "scope", type = "CancelScope" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CancelRefusedTaskRunning", "TaskRunIsStepOfWorkflowRun", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first cancel: NotApplied(RunAlreadyEnded), end CANCELLED, once the run has ended; AlreadyInTargetState while the stop of a running task run is under way. After a first cancel that wrote nothing: the answer of a first cancel (Applied)."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.cancel.task"
+capability = ["CMD-1", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "cancel"
+family = "command"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "run", type = "TaskRunRef" }, { name = "scope", type = "CancelScope" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CancelRefusedTaskRunning", "TaskRunIsStepOfWorkflowRun", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.cancel.workflow"
+capability = ["CMD-2", "GRA-11"]
+surfaces = ["app"]
+name = "cancel"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first cancel: AlreadyInTargetState while the run is ending; NotApplied(RunAlreadyEnded), end CANCELLED, after its end. After a first cancel that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.cancel.workflow"
+capability = ["CMD-2", "GRA-11", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "cancel"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first cancel: AlreadyInTargetState while the run is ending; NotApplied(RunAlreadyEnded), end CANCELLED, after its end. After a first cancel that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.cancel.workflow"
+capability = ["CMD-2", "GRA-11", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "cancel"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.pause"
+capability = ["CMD-3"]
+surfaces = ["app"]
+name = "pause"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.pause"
+capability = ["CMD-3", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "pause"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.pause"
+capability = ["CMD-3", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "pause"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.resume"
+capability = ["CMD-4"]
+surfaces = ["app"]
+name = "resume"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first resume: AlreadyInTargetState; NotApplied(CommandNotAllowedInState), state QUARANTINED, when the first resume moved a QUARANTINED_WHILE_PAUSED run to QUARANTINED. After a first resume that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.resume"
+capability = ["CMD-4", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "resume"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first resume: AlreadyInTargetState; NotApplied(CommandNotAllowedInState), state QUARANTINED, when the first resume moved a QUARANTINED_WHILE_PAUSED run to QUARANTINED. After a first resume that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.resume"
+capability = ["CMD-4", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "resume"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.unblock"
+capability = ["CMD-5"]
+surfaces = ["app"]
+name = "unblock"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "quarantine", type = "QuarantineId" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "NotQuarantined", "QuarantineNotCurrent", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first unblock: NotApplied(NotQuarantined); NotApplied(QuarantineNotCurrent) with the id of the new quarantine when the run was quarantined again (the call never lifts a later quarantine). After a first unblock that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.unblock"
+capability = ["CMD-5", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "unblock"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "quarantine", type = "QuarantineId" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "NotQuarantined", "QuarantineNotCurrent", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first unblock: NotApplied(NotQuarantined); NotApplied(QuarantineNotCurrent) with the id of the new quarantine when the run was quarantined again (the call never lifts a later quarantine). After a first unblock that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.unblock"
+capability = ["CMD-5", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "unblock"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "quarantine", type = "QuarantineId" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "NotQuarantined", "QuarantineNotCurrent", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.fail"
+capability = ["CMD-6"]
+surfaces = ["app"]
+name = "fail"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first fail: NotApplied(CommandNotAllowedInState), state ENDING, while the run is ending; NotApplied(RunAlreadyEnded), end FAILED, after its end. After a first fail that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "no_wait_app.fail"
+capability = ["CMD-6", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "fail"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first fail: NotApplied(CommandNotAllowedInState), state ENDING, while the run is ending; NotApplied(RunAlreadyEnded), end FAILED, after its end. After a first fail that wrote nothing: Applied."
+codes = ["command"]
+
+[[call]]
+id = "workflow_context.fail"
+capability = ["CMD-6", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "fail"
+family = "command"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "running_steps", type = "RunningSteps" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "Applied",
+  "AlreadyInTargetState",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_command"]
+
+[[call]]
+id = "app.request_end"
+capability = ["CMD-7", "DUR-24"]
+surfaces = ["app"]
+name = "request_end"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "window", type = "duration", bound = "> 0, no maximum" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "EndRequestRecorded",
+  "EarlierEndRequestKept",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first request: EarlierEndRequestKept with the window of the first request while the run is ACTIVE; the refusal of the state of the run after it left ACTIVE (NotApplied(CommandNotAllowedInState) or NotApplied(RunAlreadyEnded)). After a first request that wrote nothing: EndRequestRecorded."
+codes = ["command_request_end"]
+
+[[call]]
+id = "no_wait_app.request_end"
+capability = ["CMD-7", "DUR-24", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "request_end"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "window", type = "duration", bound = "> 0, no maximum" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "EndRequestRecorded",
+  "EarlierEndRequestKept",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first request: EarlierEndRequestKept with the window of the first request while the run is ACTIVE; the refusal of the state of the run after it left ACTIVE (NotApplied(CommandNotAllowedInState) or NotApplied(RunAlreadyEnded)). After a first request that wrote nothing: EndRequestRecorded."
+codes = ["command_request_end"]
+
+[[call]]
+id = "workflow_context.request_end"
+capability = ["CMD-7", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "request_end"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "window", type = "duration", bound = "> 0, no maximum" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "EndRequestRecorded",
+  "EarlierEndRequestKept",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_request_end"]
+
+[[call]]
+id = "app.move_to_version"
+capability = ["CMD-8"]
+surfaces = ["app"]
+name = "move_to_version"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "version", type = "version number", bound = "1..32,767" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "VersionMoveRecorded",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
+codes = ["version_move"]
+
+[[call]]
+id = "no_wait_app.move_to_version"
+capability = ["CMD-8", "CMD-11", "ATT-9"]
+surfaces = ["no_wait_app"]
+name = "move_to_version"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "version", type = "version number", bound = "1..32,767" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "VersionMoveRecorded",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "AttemptLostClaim", "RunAlreadyEnded", "@READ", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "MaybeApplied", reasons = ["LostReply"] },
+]
+lost_reply = "SAME_CALL_READS_THE_STATE"
+called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
+codes = ["version_move"]
+
+[[call]]
+id = "workflow_context.move_to_version"
+capability = ["CMD-8", "DUR-24"]
+surfaces = ["workflow_context"]
+name = "move_to_version"
+family = "command"
+targets = ["durable"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef" }, { name = "version", type = "version number", bound = "1..32,767" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = [
+  "VersionMoveRecorded",
+  { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
+]
+codes = ["recorded_version_move"]

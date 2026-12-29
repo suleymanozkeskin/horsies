@@ -1,94 +1,144 @@
-//! What every example binary shares: the database URL, a worker profile,
-//! and the `main` that runs the example's demo or hands over to horsies.
+//! What every example binary shares: the database URL, a worker, and the
+//! `main` that runs the example's demo or serves the worker.
 //!
 //! Each example is one binary. The same binary is the worker, its children
 //! and the producer:
 //!
 //! ```text
-//! cargo run -p horsies-examples --example basic_tasks -- worker --profile default
-//! cargo run -p horsies-examples --example basic_tasks -- demo
+//! cargo run -p perennial-examples --example basic_tasks -- worker
+//! cargo run -p perennial-examples --example basic_tasks -- demo
 //! ```
 //!
-//! `DATABASE_URL` names the database; each example installs the schema at
-//! its first operation.
+//! `DATABASE_URL` names the database. It has no default: an example without it
+//! stops at its start. Each example installs the schema at its first operation.
 
+use std::env::VarError;
 use std::error::Error;
+use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::process::ExitCode;
 
-use horsies::{ChildPreload, Horsies, IsolatedChildren, WorkerProfile};
+use perennial::{Config, Database, IsolatedProcesses, Worker};
 
-/// The database when `DATABASE_URL` is not set.
-pub const LOCAL_DATABASE_URL: &str =
-    "postgresql://postgres:postgres@localhost:5432/horsies_examples";
-
-/// The name of the worker profile that every example defines.
-pub const DEFAULT_PROFILE: &str = "default";
-
-/// The isolated children of [`isolated_profile`].
+/// The isolated children of the default worker.
 const ISOLATED_CHILDREN: u32 = 2;
 
 /// The result of an example's demo.
 pub type DemoResult = Result<(), Box<dyn Error>>;
 
-/// `DATABASE_URL`, or [`LOCAL_DATABASE_URL`] when it is not set.
-pub fn database_url() -> String {
-    std::env::var("DATABASE_URL").unwrap_or_else(|_unset| LOCAL_DATABASE_URL.to_owned())
+/// The future of an example's demo.
+pub type DemoFuture<'a> = Pin<Box<dyn Future<Output = DemoResult> + 'a>>;
+
+/// Why `DATABASE_URL` names no database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseUrlError {
+    NotSet,
+    Blank,
+    NotUtf8,
 }
 
-/// A worker profile of two isolated children: each runs one task at a time
-/// in its own process. A Rust worker starts its children with `exec` of its
-/// own binary, so the profile has no preload process.
-pub fn isolated_profile() -> WorkerProfile {
-    WorkerProfile {
-        isolated: IsolatedChildren::new(ISOLATED_CHILDREN).into(),
-        preload: ChildPreload::NoPreload,
-        ..WorkerProfile::default()
+impl fmt::Display for DatabaseUrlError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::NotSet => "DATABASE_URL is not set: set it to the URL of the example database",
+            Self::Blank => "DATABASE_URL is blank",
+            Self::NotUtf8 => "DATABASE_URL is not valid UTF-8",
+        })
     }
 }
 
-/// The `main` of an example: `<example> demo` runs `demo` on a tokio
-/// runtime of its own; any other command goes to `horsies::cli::run(app)`,
-/// which serves the worker's children first, then `worker`, `scheduler` and
-/// `check`.
-pub fn main_of<F, Fut>(app: Horsies, demo: F) -> ExitCode
-where
-    F: FnOnce(Horsies) -> Fut,
-    Fut: Future<Output = DemoResult>,
-{
-    match std::env::args_os().nth(1) {
-        Some(command) if command == "demo" => run_demo(app, demo),
-        Some(_) | None => horsies::cli::run(app),
+impl Error for DatabaseUrlError {}
+
+/// The database URL that `DATABASE_URL` gives in the environment.
+pub fn database_url() -> Result<String, DatabaseUrlError> {
+    database_url_of(std::env::var("DATABASE_URL"))
+}
+
+/// The database URL in the value `read` of the variable. Pure.
+fn database_url_of(read: Result<String, VarError>) -> Result<String, DatabaseUrlError> {
+    match read {
+        Ok(url) if url.trim().is_empty() => Err(DatabaseUrlError::Blank),
+        Ok(url) => Ok(url.trim().to_owned()),
+        Err(VarError::NotPresent) => Err(DatabaseUrlError::NotSet),
+        Err(VarError::NotUnicode(_)) => Err(DatabaseUrlError::NotUtf8),
     }
 }
 
-/// Run `demo` to its end on a new runtime; print its failure.
-fn run_demo<F, Fut>(app: Horsies, demo: F) -> ExitCode
-where
-    F: FnOnce(Horsies) -> Fut,
-    Fut: Future<Output = DemoResult>,
-{
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("the demo runtime did not start: {error}");
-            return ExitCode::FAILURE;
+/// A worker of two isolated children: each runs one task at a time in its
+/// own process.
+pub fn isolated_worker() -> Worker {
+    Worker::new("examples-worker").isolated(IsolatedProcesses::new(ISOLATED_CHILDREN))
+}
+
+/// The config of an example with `worker` and the database URL. Errors: as
+/// [`database_url`].
+pub fn config_with(worker: Worker) -> Result<Config, String> {
+    let url = database_url().map_err(|error| error.to_string())?;
+    Ok(Config::new(Database::new(url)).worker(worker))
+}
+
+/// The `main` of an example: `<example> demo` runs `demo`; any other command
+/// serves the worker of the client. The client closes before the exit.
+pub async fn main_of(
+    app: perennial::Client,
+    demo: fn(&perennial::Client) -> DemoFuture<'_>,
+) -> ExitCode {
+    let is_demo = std::env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "demo");
+    if is_demo {
+        let result = demo(&app).await;
+        app.close().await;
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("the demo failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let served = app.serve().await;
+    app.close().await;
+    match served {
+        Ok(stopped) => {
+            println!("worker stopped: {}", stopped.cause);
+            ExitCode::SUCCESS
         }
-    };
-    match runtime.block_on(demo(app)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("the demo failed: {error}");
+        Err(reason) => {
+            eprintln!("worker not served: {reason:?}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// Print the build failure of an app and return the exit status 1.
-pub fn app_refused(error: &horsies::HorsiesError) -> ExitCode {
-    eprintln!("{error}");
-    ExitCode::FAILURE
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_variable_that_is_not_set_is_refused_with_its_name() {
+        let refused = database_url_of(Err(VarError::NotPresent));
+        assert_eq!(refused, Err(DatabaseUrlError::NotSet));
+        assert!(DatabaseUrlError::NotSet
+            .to_string()
+            .contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn a_blank_variable_is_refused() {
+        assert_eq!(
+            database_url_of(Ok("  ".to_owned())),
+            Err(DatabaseUrlError::Blank)
+        );
+    }
+
+    #[test]
+    fn a_url_is_taken_without_the_spaces_around_it() {
+        let read = Ok(" postgresql://user@example:5432/shop ".to_owned());
+        assert_eq!(
+            database_url_of(read),
+            Ok("postgresql://user@example:5432/shop".to_owned())
+        );
+    }
 }

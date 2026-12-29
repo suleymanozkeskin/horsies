@@ -2,7 +2,7 @@
 
 Launches 8 four-node diamond workflows (A -> B, A -> C, B+C -> D), waits until
 phase-1/phase-2 work is provably in flight (observed via public
-``horsies.monitoring.get_workflow_run`` plus ``horsies_workflow_phase2_pending``),
+``perennial.monitoring.get_workflow_run`` plus ``perennial_run_phase2_pending``),
 then restarts the ``postgres`` container mid-flight.
 Records ``NOT_EXERCISED`` if the mid-flight trigger is never reached (no DB
 restart was executed), and explicitly checks whether ``worker`` or ``reaper``
@@ -14,15 +14,15 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Final
 from uuid import UUID
 
 import pytest
 
-from horsies import OnError, Succeeded, TaskNode, WorkflowHandle, WorkflowSpec, is_ok
-
 from faults.tier1.app import instance
-from faults.tier1.app.instance import app, fault_l4_join, fault_l4_step
+from faults.tier1.app.instance import L4DiamondInput, fault_l4_diamond
+from faults.tier1.harness.compat_api import Succeeded, WorkflowHandle, is_ok, start_graph
 from faults.tier1.harness.db import fetch_phase2_pending_count, wait_postgres
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
@@ -48,42 +48,34 @@ WF_REAPER_CYCLES: Final = 4
 REAPER_SETTLE_MARGIN_S: Final = 0.5
 
 
+@dataclass(frozen=True, slots=True)
+class L4DiamondSpec:
+    """Launcher of one redesigned L4 diamond graph run."""
+
+    wf_label: str
+    sleep_ms: int = STEP_SLEEP_MS
+    step_a_sleep_ms: int | None = None
+
+    async def start_async(self) -> object:
+        payload = L4DiamondInput(
+            wf_label=self.wf_label,
+            sleep_ms=self.sleep_ms,
+            step_a_sleep_ms=self.step_a_sleep_ms,
+        )
+        return await start_graph(fault_l4_diamond, payload)
+
+
 def build_l4_diamond_workflow(
     *,
     wf_label: str,
     sleep_ms: int = STEP_SLEEP_MS,
-) -> WorkflowSpec[str]:
+    step_a_sleep_ms: int | None = None,
+) -> L4DiamondSpec:
     """Build a 4-node diamond DAG (A -> B, A -> C, B+C -> D)."""
-    node_a = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'A', 'sleep_ms': sleep_ms},
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'B', 'sleep_ms': sleep_ms},
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    node_c = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'C', 'sleep_ms': sleep_ms},
-        waits_for=[node_a],
-        node_id='step_c',
-    )
-    node_d = TaskNode(
-        function=fault_l4_join,
-        kwargs={'wf_label': wf_label},
-        waits_for=[node_b, node_c],
-        args_from={'left': node_b, 'right': node_c},
-        node_id='step_d',
-    )
-    return app.workflow(
-        name=f'fault_l4_{wf_label}',
-        nodes=[node_a, node_b, node_c, node_d],
-        on_error=OnError.FAIL,
-        output=node_d,
-        definition_key='faults.tier1.l4.diamond.v1',
+    return L4DiamondSpec(
+        wf_label=wf_label,
+        sleep_ms=sleep_ms,
+        step_a_sleep_ms=step_a_sleep_ms,
     )
 
 
@@ -101,7 +93,7 @@ async def _snapshot_workflow_progress(
     for detail in details:
         if detail is None:
             continue
-        if detail.run.status == 'RUNNING':
+        if detail.run.status == 'ACTIVE':
             running_workflows += 1
         for node in detail.nodes:
             if node.node_status == 'COMPLETED':
@@ -261,7 +253,7 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         if wf_detail.run.status == 'COMPLETED':
             completed_wfs += 1
         expected = f'{label}:joined:{label}:B+{label}:C'
-        if not (is_ok(read) and isinstance(read.ok_value, Succeeded) and read.ok_value.value == expected):
+        if not (isinstance(read, Succeeded) and read.value == expected):
             output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
 
     decision = decide_l04_verdict(

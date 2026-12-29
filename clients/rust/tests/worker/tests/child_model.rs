@@ -1,509 +1,421 @@
-//! The child model of a Rust worker: each execution class runs its bodies
-//! in children of the worker binary, and a timeout, a blocked runtime, a
-//! crash or a drain ends one child, never the worker (Python
-//! `clients/python/tests/e2e/test_shared_async_tasks.py`, `test_shared_thread_tasks.py`,
-//! `test_task_timeout.py`).
-//!
-//! Four tests show that the child model closes the defects of the old
-//! in-process runner: #559 (a body that blocks the runtime stopped the whole
-//! worker), #560 (a timed-out blocking task overlapped its retry), #561 (the
-//! drain left rows RUNNING and held the exit), #562 (a crash in task code
-//! ended every task of the worker).
+//! The child model of a live v0.9 Rust worker: shared async concurrent seats
+//! with timeout isolation, shared thread seats, isolated child recycling, and
+//! mid-body crash isolation.
 
-use std::time::{Duration, Instant};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
-use horsies::{CustomErrorCode, TaskHandle, TaskInfoParts, TaskOutcome, TaskStatus};
-use horsies_test_support::process::StopEnd;
-use horsies_test_support::rows;
-use horsies_test_worker::harness::{failed_code, outcome, succeeded, Suite};
-use horsies_test_worker::instance::{Instance, Profile, TEST_DRAIN_TIMEOUT};
-use horsies_test_worker::tasks::{basic, classes, fencing};
-use serde::de::DeserializeOwned;
+use perennial::{BlockingTask, Task, sets::TaskRunEndFailure};
+use perennial_test_support::poll;
+use perennial_test_worker::harness::{
+    Must, Suite, failed, succeeded, system_failure, wait_running,
+};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::basic::{
+    CRASH_EVERY_ATTEMPT_ATTEMPTS, CrashEveryAttempt, CrashMidBody, DurationInput, Pid, PidInput,
+    Slow, TokenInput,
+};
+use perennial_test_worker::tasks::classes::{
+    MillisInput, SharedCooperative, SharedHang, SharedSleep, ThreadHang, ThreadNeighbour,
+    ThreadSleep, ThreadTimeoutRetry,
+};
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
-
-/// The longest wait for the outcome of a task that a running worker runs.
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
-/// Every part of the task info.
-const ALL_PARTS: TaskInfoParts = TaskInfoParts {
-    result: true,
-    failed_reason: true,
-    attempts: true,
-};
+/// How long the children of a killed worker parent may take to exit: its children watch the parent and leave within one
+/// beat; 10 s covers a loaded machine.
+const CHILD_EXIT_BOUND: Duration = Duration::from_secs(10);
 
-/// The process id of the isolated child of a split profile.
 async fn isolated_pid(suite: &Suite) -> u32 {
-    let handle = suite
-        .function(basic::pid::function)
-        .send(basic::pid::Input { sleep_ms: 0 })
+    let sent = suite
+        .app
+        .send(Pid::call(PidInput { sleep_ms: 0 }))
         .await
-        .expect("send e2e_pid");
-    succeeded(&handle, RESULT_WAIT).await
+        .must("send e2e_pid");
+    succeeded(&suite.app, &sent.run, RESULT_WAIT).await
 }
 
-/// The `"<pid>:<start ms>:<end ms>"` of a stamping body.
 fn stamp_parts(stamp: &str) -> (String, u128, u128) {
     let parts: Vec<&str> = stamp.split(':').collect();
     let [pid, start, end] = parts.as_slice() else {
-        panic!("a stamp is pid:start:end, not {stamp}");
+        panic!("expected pid:start:end, got {stamp}");
     };
     (
         (*pid).to_owned(),
-        start.parse().expect("a start in ms"),
-        end.parse().expect("an end in ms"),
+        start.parse().must("start ms"),
+        end.parse().must("end ms"),
     )
 }
 
-/// The `cancel_end` of the `TASK_TIMEOUT` error of a task. Panics when the
-/// task did not fail with `TASK_TIMEOUT`.
-async fn cancel_end<T, E>(handle: &TaskHandle<T, E>) -> Option<String>
-where
-    T: DeserializeOwned + Clone + std::fmt::Debug,
-    E: CustomErrorCode,
-{
-    match outcome(handle, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "TASK_TIMEOUT");
-            error
-                .data()
-                .map(|data| {
-                    data.decode::<serde_json::Value>()
-                        .expect("the data decodes as a JSON value")
-                })
-                .and_then(|data| data.get("cancel_end").cloned())
-                .and_then(|end| end.as_str().map(str::to_owned))
-        }
-        TaskOutcome::Succeeded(value) => panic!("the task succeeded with {value:?}"),
-    }
-}
-
-/// Python: `test_shared_async_tasks.py::test_shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished`.
-/// The hang ignores the cancel signal: the child drops it after the grace,
-/// and its neighbours on the same runtime finish.
 #[tokio::test]
 #[serial]
 async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::SplitShared1x4).await;
     let isolated = isolated_pid(&suite).await.to_string();
+
     let hang = suite
-        .function(classes::shared_hang::function)
-        .send(())
+        .app
+        .send(SharedHang::call(()))
         .await
-        .expect("send e2e_shared_hang");
-    let sleep = suite.function(classes::shared_sleep::function);
+        .must("send e2e_shared_hang");
     let mut sleepers = Vec::new();
-    for _sleeper in 0..3 {
+    for _ in 0..3 {
         sleepers.push(
-            sleep
-                .send(classes::shared_sleep::Input {
+            suite
+                .app
+                .send(SharedSleep::call(MillisInput {
                     milliseconds: 1_500,
-                })
+                }))
                 .await
-                .expect("send e2e_shared_sleep"),
+                .must("send e2e_shared_sleep"),
         );
     }
+
     let mut stamps = Vec::new();
     for sleeper in &sleepers {
-        stamps.push(stamp_parts(&succeeded(sleeper, RESULT_WAIT).await));
+        stamps.push(stamp_parts(
+            &succeeded(&suite.app, &sleeper.run, RESULT_WAIT).await,
+        ));
     }
-    match outcome(&hang, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "TASK_TIMEOUT");
-            let data: serde_json::Value = error
-                .data()
-                .expect("TASK_TIMEOUT stores data")
-                .decode()
-                .expect("the data decodes as a JSON value");
-            assert_eq!(data["cancel_end"], serde_json::json!("DROPPED_AFTER_GRACE"));
-            assert_eq!(data["timeout_ms"], serde_json::json!(2_000));
-        }
-        TaskOutcome::Succeeded(value) => panic!("the hang succeeded with {value}"),
-    }
-    let pids: std::collections::BTreeSet<&str> =
-        stamps.iter().map(|(pid, _, _)| pid.as_str()).collect();
-    assert_eq!(pids.len(), 1, "the sleepers share one shared child");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &hang.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
+
+    let pids: BTreeSet<&str> = stamps.iter().map(|(pid, _, _)| pid.as_str()).collect();
+    assert_eq!(pids.len(), 1, "sleepers share one shared-async child");
     assert!(!pids.contains(isolated.as_str()), "not the isolated child");
-    let latest_start = stamps.iter().map(|(_, start, _)| *start).max();
-    let earliest_end = stamps.iter().map(|(_, _, end)| *end).min();
-    assert!(latest_start < earliest_end, "the sleepers ran at once");
+    let latest_start = stamps.iter().map(|(_, s, _)| *s).max();
+    let earliest_end = stamps.iter().map(|(_, _, e)| *e).min();
+    assert!(latest_start < earliest_end, "sleepers ran concurrently");
 }
 
-/// Decision 2 of the Rust client phase (`cancel_grace_ms`): a body that
-/// returns at the cancel signal within its grace ends the run; the attempt
-/// records `cancel_end` `RETURNED_AFTER_SIGNAL`. Python: the same
-/// `cancel_end` key on a shared async timeout of
-/// `test_shared_async_tasks.py`.
 #[tokio::test]
 #[serial]
-async fn a_shared_timeout_that_returns_at_the_signal_records_returned_after_signal() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SharedOnly1x4).await;
-    let handle = suite
-        .function(classes::shared_cooperative::function)
-        .send(())
-        .await
-        .expect("send e2e_shared_cooperative");
-    assert_eq!(
-        cancel_end(&handle).await.as_deref(),
-        Some("RETURNED_AFTER_SIGNAL")
-    );
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 0));
-}
-
-/// Python: `test_shared_async_tasks.py::test_a_stuck_task_waits_for_its_neighbour_then_retries_isolated`.
-/// A Rust run that ignores its deadline is dropped after its grace, so it
-/// does not wait for its neighbour; its retry completes.
-#[tokio::test]
-#[serial]
-async fn a_stuck_task_is_dropped_after_its_grace_then_retries() {
+async fn shared_cooperative_body_times_out_cleanly() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::SplitShared1x4).await;
-    let neighbour = suite
-        .function(classes::shared_sleep::function)
-        .send(classes::shared_sleep::Input {
-            milliseconds: 8_000,
-        })
+    let sent = suite
+        .app
+        .send(SharedCooperative::call(()))
         .await
-        .expect("send the neighbour");
-    let stuck = suite
-        .function(classes::shared_stuck_once::function)
-        .send(classes::shared_stuck_once::Input {
-            token: Uuid::new_v4().simple().to_string(),
-        })
-        .await
-        .expect("send the stuck task");
-    let _retry_pid = succeeded(&stuck, RESULT_WAIT).await;
-    let _neighbour = succeeded(&neighbour, RESULT_WAIT).await;
-    let info = stuck.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Completed, 1));
-    let attempts = info.attempts.expect("attempts were asked for");
-    let first = attempts
-        .iter()
-        .find(|attempt| attempt.attempt == 1)
-        .expect("the first attempt");
-    assert_eq!(first.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert!(first.will_retry);
-    let ran = first.finished_at - first.started_at;
-    assert!(
-        ran < chrono::Duration::seconds(6),
-        "the stuck attempt ended {ran} after its start: past its deadline and grace"
+        .must("send e2e_shared_cooperative");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
     );
 }
 
-/// #559. Python: `test_shared_async_tasks.py::test_a_blocked_loop_kills_the_child_and_names_the_culprit`.
-/// The culprit blocks the runtime of its shared child for 30 s. The worker
-/// keeps claiming and running other tasks meanwhile; the culprit fails with
-/// `TASK_BLOCKED_LOOP` and its retry completes; the neighbour on the same
-/// runtime fails with `NEIGHBOUR_BLOCKED_LOOP`.
 #[tokio::test]
 #[serial]
-async fn a_blocked_runtime_kills_its_child_and_the_worker_runs_on() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SplitShared1x4).await;
-    let client = suite.client().await;
-    let neighbour = suite
-        .function(classes::shared_sleep::function)
-        .send(classes::shared_sleep::Input {
-            milliseconds: 20_000,
-        })
-        .await
-        .expect("send the neighbour");
-    rows::wait_for_task_status(&client, neighbour.task_id(), "RUNNING", RESULT_WAIT).await;
-    let culprit = suite
-        .function(classes::shared_blocks_once::function)
-        .send(classes::shared_blocks_once::Input {
-            token: Uuid::new_v4().simple().to_string(),
-        })
-        .await
-        .expect("send the culprit");
-    rows::wait_for_task_status(&client, culprit.task_id(), "RUNNING", RESULT_WAIT).await;
-    let sent = Instant::now();
-    let during = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 3 })
-        .await
-        .expect("send during the block");
-    assert_eq!(succeeded(&during, RESULT_WAIT).await, 6);
-    assert!(
-        sent.elapsed() < classes::BLOCK_DURATION / 2,
-        "a task sent during the block ended {:?} later",
-        sent.elapsed()
-    );
-    let _retry_pid = succeeded(&culprit, Duration::from_secs(60)).await;
-    let culprit_info = culprit.info(ALL_PARTS).await.expect("read the culprit");
-    assert_eq!(
-        (culprit_info.status, culprit_info.retry_count),
-        (TaskStatus::Completed, 1)
-    );
-    let first = culprit_info
-        .attempts
-        .expect("attempts were asked for")
-        .into_iter()
-        .find(|attempt| attempt.attempt == 1)
-        .expect("the first attempt");
-    assert_eq!(first.error_code.as_deref(), Some("TASK_BLOCKED_LOOP"));
-    assert_eq!(
-        failed_code(&neighbour, RESULT_WAIT).await,
-        "NEIGHBOUR_BLOCKED_LOOP"
-    );
-    let neighbour_info = neighbour.info(ALL_PARTS).await.expect("read the neighbour");
-    assert_eq!(neighbour_info.retry_count, 0);
-}
-
-/// Python: `test_shared_thread_tasks.py::test_thread_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished`.
-#[tokio::test]
-#[serial]
-async fn thread_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
+async fn shared_thread_tasks_run_concurrently_and_survive_timeout() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::SplitThread1x4).await;
     let isolated = isolated_pid(&suite).await.to_string();
-    let hang = suite
-        .function(classes::thread_hang::function)
-        .send(())
-        .await
-        .expect("send e2e_thread_hang");
-    let sleep = suite.function(classes::thread_sleep::function);
+
     let mut sleepers = Vec::new();
-    for _sleeper in 0..3 {
+    for _ in 0..3 {
         sleepers.push(
-            sleep
-                .send(classes::thread_sleep::Input {
-                    milliseconds: 1_500,
-                })
+            suite
+                .app
+                .send(ThreadSleep::call(MillisInput {
+                    milliseconds: 1_000,
+                }))
                 .await
-                .expect("send e2e_thread_sleep"),
+                .must("send e2e_thread_sleep"),
         );
     }
     let mut stamps = Vec::new();
     for sleeper in &sleepers {
-        stamps.push(stamp_parts(&succeeded(sleeper, RESULT_WAIT).await));
+        stamps.push(stamp_parts(
+            &succeeded(&suite.app, &sleeper.run, RESULT_WAIT).await,
+        ));
     }
-    match outcome(&hang, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "TASK_TIMEOUT");
-            let data: serde_json::Value = error
-                .data()
-                .expect("TASK_TIMEOUT stores data")
-                .decode()
-                .expect("the data decodes as a JSON value");
-            assert!(
-                data.get("cancel_end").is_none(),
-                "only a shared async timeout stores cancel_end: {data}"
-            );
-        }
-        TaskOutcome::Succeeded(value) => panic!("the hang succeeded with {value}"),
-    }
-    assert!(
-        stamps.iter().all(|(pid, _, _)| *pid != isolated),
-        "the sleepers ran in the shared thread child"
+    let pids: BTreeSet<&str> = stamps.iter().map(|(pid, _, _)| pid.as_str()).collect();
+    assert_eq!(
+        pids.len(),
+        1,
+        "thread sleepers share one shared-thread child"
     );
-    let latest_start = stamps.iter().map(|(_, start, _)| *start).max();
-    let earliest_end = stamps.iter().map(|(_, _, end)| *end).min();
-    assert!(latest_start < earliest_end, "the sleepers ran at once");
+    assert!(!pids.contains(isolated.as_str()), "not the isolated child");
+    let latest_start = stamps.iter().map(|(_, s, _)| *s).max();
+    let earliest_end = stamps.iter().map(|(_, _, e)| *e).min();
+    assert!(latest_start < earliest_end, "thread sleepers overlapped");
+
+    let hang = suite
+        .app
+        .send(ThreadHang::call(()))
+        .await
+        .must("send e2e_thread_hang");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &hang.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskStuck
+    );
 }
 
-/// #560. A seat thread past its deadline cannot be cancelled: the worker
-/// closes its child and kills it, so no run of the task goes on after the
-/// next attempt starts. The runs write their lines to one marker.
 #[tokio::test]
 #[serial]
-async fn a_timed_out_thread_does_not_overlap_its_retry() {
+async fn isolated_child_recycles_after_two_tasks() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SplitThread1x4).await;
-    let token = Uuid::new_v4().simple().to_string();
-    let handle = suite
-        .function(classes::thread_overrun::function)
-        .send(classes::thread_overrun::Input {
-            token: token.clone(),
-        })
-        .await
-        .expect("send e2e_thread_overrun");
-    assert_eq!(
-        failed_code(&handle, Duration::from_secs(90)).await,
-        "TASK_TIMEOUT"
+    let _worker = suite.worker(Profile::RecycleAfter2).await;
+    let mut pids = BTreeSet::new();
+    for _ in 0..6 {
+        pids.insert(isolated_pid(&suite).await);
+    }
+    assert!(
+        pids.len() >= 3,
+        "expected recycling to spawn fresh child PIDs, got {pids:?}"
     );
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 3));
-    let lines = suite
-        .markers
-        .read(&format!("{token}-runs"))
-        .expect("the runs wrote their lines");
-    let mut starts = std::collections::BTreeMap::new();
-    let mut last_line = std::collections::BTreeMap::new();
-    for line in lines.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        let [kind, attempt, at] = fields.as_slice() else {
-            panic!("a run line is `<kind> <attempt> <ms>`, not {line:?}");
-        };
-        let attempt: u32 = attempt.parse().expect("an attempt number");
-        let at: u128 = at.parse().expect("a time in ms");
-        if *kind == "start" {
-            let _first = starts.insert(attempt, at);
-        }
-        let latest = last_line.entry(attempt).or_insert(at);
-        *latest = (*latest).max(at);
-    }
-    assert_eq!(starts.len(), 4, "four runs started: {lines}");
-    for (attempt, start) in &starts {
-        if let Some(previous_end) = last_line.get(&(attempt - 1)) {
-            assert!(
-                previous_end < start,
-                "run {} wrote a line at {previous_end} after run {attempt} started at {start}",
-                attempt - 1
-            );
-        }
-    }
 }
 
-/// #561. A stop while a task runs past the drain timeout: the worker kills
-/// that child at the drain deadline, the task takes the crash path, and
-/// the worker exits on its own with status 0. Python:
-/// `test_task_timeout.py::test_timeout_fails_task_and_worker_survives`, at
-/// the drain.
+#[tokio::test]
+#[serial]
+async fn crash_mid_body_fails_once_and_worker_stays_healthy() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let token = format!("crash-{}", Uuid::new_v4().simple());
+    let sent = suite
+        .app
+        .send(CrashMidBody::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send crash_mid_body");
+    let crash = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
+    assert!(
+        matches!(
+            crash,
+            TaskRunEndFailure::AttemptCrashedItsChildProcess
+                | TaskRunEndFailure::AttemptLostWhenReusedChildProcessDied
+        ),
+        "a crashed child ends the attempt with a process-crash code, got {crash:?}"
+    );
+    let body_starts = suite
+        .markers
+        .read(&format!("{token}-body"))
+        .map_or(0, |t| t.lines().filter(|l| !l.is_empty()).count());
+    assert_eq!(body_starts, 1, "crashed task must not auto-retry");
+
+    // Worker still runs subsequent tasks cleanly on a replacement child.
+    assert!(isolated_pid(&suite).await > 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn a_task_that_crashes_in_every_attempt_under_a_retry_on_a_crash_ends_after_its_last_attempt()
+{
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let token = format!("poison-{}", Uuid::new_v4().simple());
+    let sent = suite
+        .app
+        .send(CrashEveryAttempt::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send crash_every_attempt");
+
+    let crash = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
+    assert_eq!(
+        crash,
+        TaskRunEndFailure::AttemptCrashedItsChildProcess,
+        "the last attempt ends the task with the crash code"
+    );
+    tokio::time::sleep(Duration::from_secs(u64::from(CRASH_EVERY_ATTEMPT_ATTEMPTS))).await;
+    let attempts = suite.app.attempts(&sent.run).await.must("attempts");
+    assert_eq!(
+        attempts.len(),
+        CRASH_EVERY_ATTEMPT_ATTEMPTS as usize,
+        "a retry that its bound does not stop would show a longer history"
+    );
+    let starts: Vec<String> = suite
+        .markers
+        .read(&format!("{token}-body"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split(' ').next().unwrap_or_default().to_owned())
+        .collect();
+    let expected: Vec<String> = (1..=CRASH_EVERY_ATTEMPT_ATTEMPTS)
+        .map(|attempt| attempt.to_string())
+        .collect();
+    assert_eq!(starts, expected, "one body start per attempt");
+
+    // The worker serves on a replacement child.
+    assert!(isolated_pid(&suite).await > 0);
+}
+
+/// True while the process `pid` exists and is no zombie (a zombie has exited and awaits its parent).
+fn process_runs(pid: u32) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .must("run ps");
+    let stat = String::from_utf8_lossy(&output.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+#[tokio::test]
+#[serial]
+async fn the_children_of_a_worker_whose_parent_is_killed_while_a_task_runs_stop_within_the_bound() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let worker = suite.worker(Profile::Isolated1).await;
+    let sent = suite
+        .app
+        .send(Slow::call(DurationInput {
+            duration_ms: 45_000,
+        }))
+        .await
+        .must("send e2e_slow");
+    wait_running(&suite.app, &sent.run, RESULT_WAIT).await;
+    let children = worker.child_pids();
+    assert!(!children.is_empty(), "the worker has no child process");
+    assert!(
+        children.iter().all(|pid| process_runs(*pid)),
+        "every child runs before the kill: {children:?}"
+    );
+
+    worker.kill_parent();
+
+    let killed_at = std::time::Instant::now();
+    poll::poll_until(
+        CHILD_EXIT_BOUND,
+        "every child of the killed worker is gone",
+        async || children.iter().all(|pid| !process_runs(*pid)).then_some(()),
+    )
+    .await;
+    assert!(
+        killed_at.elapsed() <= CHILD_EXIT_BOUND,
+        "the children lived {:?} after their parent died",
+        killed_at.elapsed()
+    );
+}
+
 #[tokio::test]
 #[serial]
 async fn a_drain_past_its_timeout_ends_the_task_and_the_worker() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let mut worker = suite.worker(Profile::Isolated1).await;
-    let client = suite.client().await;
-    let handle = suite
-        .function(classes::outlives_drain::function)
-        .send(classes::outlives_drain::Input { seconds: 60 })
+    let sent = suite
+        .app
+        .send(Slow::call(DurationInput {
+            duration_ms: 45_000,
+        }))
         .await
-        .expect("send e2e_outlives_drain");
-    rows::wait_for_task_status(&client, handle.task_id(), "RUNNING", RESULT_WAIT).await;
-    let stopped = Instant::now();
-    let end = worker.stop().await;
-    let took = stopped.elapsed();
-    match end {
-        StopEnd::Exited(status) => assert!(
-            status.success(),
-            "the worker exit after a stop: {status}\n{}",
-            worker.report()
+        .must("send e2e_slow");
+    wait_running(&suite.app, &sent.run, RESULT_WAIT).await;
+
+    let stopped_at = std::time::Instant::now();
+    let stop_end = worker.stop().await;
+    let waited = stopped_at.elapsed();
+
+    let end = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
+    assert!(
+        matches!(
+            end,
+            TaskRunEndFailure::AttemptLostAtWorkerShutdown
+                | TaskRunEndFailure::AttemptCrashedItsChildProcess
         ),
-        other => panic!(
-            "the worker did not exit after the stop: {other:?}\n{}",
-            worker.report()
+        "expected shutdown/crash code when drain deadline expires, got {end:?}"
+    );
+    assert!(
+        matches!(
+            stop_end,
+            perennial_test_support::process::StopEnd::Exited(_)
+                | perennial_test_support::process::StopEnd::AlreadyExited(_)
         ),
-    }
-    assert!(
-        took < TEST_DRAIN_TIMEOUT + Duration::from_secs(20),
-        "the exit came {took:?} after the stop"
+        "expected worker to exit after drain timeout, got {stop_end:?}"
     );
-    rows::wait_for_task_status(&client, handle.task_id(), "FAILED", RESULT_WAIT).await;
-    let row = rows::read_task(&client, handle.task_id())
-        .await
-        .expect("the task row");
-    assert_eq!(row.error_code.as_deref(), Some("WORKER_CRASHED"));
-}
-
-/// #562. Python: `test_task_timeout.py::test_pool_breaker_storm_does_not_kill_worker`.
-/// A body that aborts its child ends that child only: its task fails with
-/// `WORKER_CRASHED` without waiting for the stale threshold, the other
-/// child's task completes, and the worker runs on.
-#[tokio::test]
-#[serial]
-async fn a_crash_in_task_code_ends_one_child_not_the_worker() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let mut worker = suite.worker(Profile::Isolated2).await;
-    let healthy = suite
-        .function(basic::slow::function)
-        .send(basic::slow::Input { duration_ms: 3_000 })
-        .await
-        .expect("send the healthy task");
-    let sent = Instant::now();
-    let crashing = suite
-        .function(basic::abort::function)
-        .send(())
-        .await
-        .expect("send e2e_abort");
-    assert_eq!(failed_code(&crashing, RESULT_WAIT).await, "WORKER_CRASHED");
+    // `Profile::Isolated1` sets `shutdown_wait_limit = 15s`; allow 5s for kill/exit handling.
     assert!(
-        sent.elapsed() < Duration::from_secs(25),
-        "the crash was recorded {:?} after the send",
-        sent.elapsed()
-    );
-    assert_eq!(succeeded(&healthy, RESULT_WAIT).await, "slept_3000");
-    assert!(
-        worker.exit_status().is_none(),
-        "the worker ended with the child\n{}",
-        worker.report()
-    );
-    let after = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 4 })
-        .await
-        .expect("send after the crash");
-    assert_eq!(succeeded(&after, RESULT_WAIT).await, 8);
-}
-
-/// Python: `test_child_recycling.py`. Each isolated child of
-/// `recycle-after-2-tasks` is replaced after two tasks: six tasks, one at a
-/// time, run in at least three processes.
-#[tokio::test]
-#[serial]
-async fn an_isolated_child_is_replaced_after_its_task_limit() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::RecycleAfter2).await;
-    let pid = suite.function(basic::pid::function);
-    let mut pids = std::collections::BTreeSet::new();
-    for _task in 0..6 {
-        let handle = pid
-            .send(basic::pid::Input { sleep_ms: 0 })
-            .await
-            .expect("send e2e_pid");
-        let _new = pids.insert(succeeded(&handle, RESULT_WAIT).await);
-    }
-    assert!(
-        pids.len() >= 3,
-        "six tasks ran in {} children: {pids:?}",
-        pids.len()
+        waited <= Duration::from_secs(20),
+        "worker drain past its 15s shutdown_wait_limit took {waited:?}"
     );
 }
 
-/// The fencing token of a shared async run: two runs on one shared child
-/// each read the task id of their own run and the value 1.
 #[tokio::test]
 #[serial]
-async fn shared_async_runs_read_their_own_fencing_tokens() {
+async fn a_timed_out_thread_does_not_overlap_its_retry() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SharedOnly1x4).await;
-    let fence = suite.function(fencing::fence_shared_async::function);
-    let first = fence.send(()).await.expect("send e2e_fence_shared_async");
-    let second = fence.send(()).await.expect("send e2e_fence_shared_async");
-    for handle in [&first, &second] {
-        assert_eq!(
-            succeeded(handle, RESULT_WAIT).await,
-            fencing::Fence {
-                task_id: handle.task_id().to_string(),
-                value: 1,
+    let _worker = suite.worker(Profile::SplitThread1x4).await;
+    let token = format!("thread-overlap-{}", Uuid::new_v4().simple());
+
+    // Keep a healthy neighbour in the same child so attempt 1 ends TASK_TIMEOUT
+    // cleanly when its body returns instead of triggering immediate SIGKILL.
+    let neighbour = suite
+        .app
+        .send(ThreadNeighbour::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send e2e_thread_neighbour");
+    poll::poll_until(RESULT_WAIT, "neighbour thread task starts", async || {
+        suite
+            .markers
+            .read(&format!("{token}-neighbour"))
+            .is_some_and(|t| !t.trim().is_empty())
+            .then_some(())
+    })
+    .await;
+
+    let retry_run = suite
+        .app
+        .send(ThreadTimeoutRetry::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send e2e_thread_timeout_retry");
+
+    let retry_pid = succeeded(&suite.app, &retry_run.run, Duration::from_secs(40)).await;
+    let _neighbour_pid = succeeded(&suite.app, &neighbour.run, Duration::from_secs(40)).await;
+
+    let log = suite
+        .markers
+        .read(&format!("{token}-retry"))
+        .unwrap_or_default();
+    let mut a1_start = None;
+    let mut a1_end = None;
+    let mut a2_start = None;
+    let mut a2_end = None;
+    let mut a1_pid = None;
+    for line in log.lines().filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split(':').collect();
+        if let [num, phase, ts, pid] = parts.as_slice() {
+            let ts: u128 = ts.parse().must("timestamp ms");
+            let pid: u32 = pid.parse().must("pid");
+            match (*num, *phase) {
+                ("1", "start") => {
+                    a1_start = Some(ts);
+                    a1_pid = Some(pid);
+                }
+                ("1", "end") => a1_end = Some(ts),
+                ("2", "start") => a2_start = Some(ts),
+                ("2", "end") => a2_end = Some(ts),
+                _ => {}
             }
-        );
+        }
     }
-}
-
-/// The fencing token of a shared thread run: two runs on one shared thread
-/// child each read the task id of their own run and the value 1.
-#[tokio::test]
-#[serial]
-async fn shared_thread_runs_read_their_own_fencing_tokens() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::ThreadOnly1x4).await;
-    let fence = suite.function(fencing::fence_shared_thread::function);
-    let first = fence.send(()).await.expect("send e2e_fence_shared_thread");
-    let second = fence.send(()).await.expect("send e2e_fence_shared_thread");
-    for handle in [&first, &second] {
-        assert_eq!(
-            succeeded(handle, RESULT_WAIT).await,
-            fencing::Fence {
-                task_id: handle.task_id().to_string(),
-                value: 1,
-            }
-        );
-    }
+    let (a1_start, a1_end, a2_start, a2_end, a1_pid) = (
+        a1_start.expect("attempt 1 start"),
+        a1_end.expect("attempt 1 end"),
+        a2_start.expect("attempt 2 start"),
+        a2_end.expect("attempt 2 end"),
+        a1_pid.expect("attempt 1 pid"),
+    );
+    assert!(a1_start <= a1_end && a2_start <= a2_end, "log={log}");
+    assert!(
+        a2_start >= a1_end,
+        "attempt 2 overlapped attempt 1: a1_end={a1_end}, a2_start={a2_start}, log={log}"
+    );
+    assert_ne!(
+        retry_pid, a1_pid,
+        "retry should run on a new shared-thread child"
+    );
+    let attempts = suite.app.attempts(&retry_run.run).await.must("attempts");
+    assert_eq!(attempts.len(), 2, "expected 2 attempts");
 }

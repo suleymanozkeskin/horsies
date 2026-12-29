@@ -29,10 +29,10 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use super::ended_spans::{EndedSpanScope, NODE_READER_STOP_BOUND};
+use super::ended_spans::{EndedSpanScope, HandlerSpanSource};
 use super::host::ChildStartHook;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::worker::executor::protocol::{
     HandlerCounts, HandlerCountsList, HandlerName, MAX_EVENT_HANDLERS,
@@ -69,12 +69,11 @@ pub const HANDLER_LAST_STATS_BOUND: Duration = Duration::from_secs(1);
 
 // The stop of a handler child ends before the worker kills it.
 const _: () = assert!(
-    HANDLER_DRAIN.as_secs() + NODE_READER_STOP_BOUND.as_secs() + HANDLER_LAST_STATS_BOUND.as_secs()
-        < CHILD_STOP_TIMEOUT.as_secs()
+    HANDLER_DRAIN.as_secs() + HANDLER_LAST_STATS_BOUND.as_secs() < CHILD_STOP_TIMEOUT.as_secs()
 );
 
 /// The name of the thread of each handler.
-const HANDLER_THREAD_NAME: &str = "horsies-event-handler";
+const HANDLER_THREAD_NAME: &str = "perennial-event-handler";
 
 /// Why an event handler failed for one event: the text that the handler
 /// child logs with the handler's name. `?` converts any
@@ -138,11 +137,11 @@ pub enum EventHandlerRefused {
 impl EventHandlerRefused {
     /// The code of this refusal: the code of the same refusal of the Python
     /// registration (`@app.on_event`), one code per refusal kind. Pure.
-    pub fn code(&self) -> HorsiesErrorCode {
+    pub fn code(&self) -> EngineErrorCode {
         match self {
-            Self::InvalidName { .. } => HorsiesErrorCode::EventHandlerInvalidName,
-            Self::RepeatedName { .. } => HorsiesErrorCode::EventHandlerDuplicateName,
-            Self::TooMany { .. } => HorsiesErrorCode::EventHandlerLimit,
+            Self::InvalidName { .. } => EngineErrorCode::EventHandlerInvalidName,
+            Self::RepeatedName { .. } => EngineErrorCode::EventHandlerDuplicateName,
+            Self::TooMany { .. } => EngineErrorCode::EventHandlerLimit,
         }
     }
 }
@@ -342,7 +341,7 @@ pub struct HandlerChildApp {
     /// (`child_host::ended_spans`). The child makes the span of a plain
     /// task before the handlers get the event, and the span of a workflow
     /// task after the read of its node, on the reader task.
-    pub ended_spans: EndedSpanScope,
+    pub ended_spans: HandlerSpanSource,
 }
 
 impl HandlerChildApp {
@@ -352,7 +351,7 @@ impl HandlerChildApp {
         Self {
             handlers: EventHandlerSet::new(),
             start_hook: ChildStartHook::NoHook,
-            ended_spans: EndedSpanScope::NoSpans,
+            ended_spans: HandlerSpanSource::Scope(EndedSpanScope::NoSpans),
         }
     }
 }

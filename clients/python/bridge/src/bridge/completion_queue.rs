@@ -33,8 +33,11 @@ use pyo3::sync::PyOnceLock;
 use pyo3::IntoPyObjectExt;
 use tokio::sync::oneshot;
 
+use perennial_core::refusal::CoreComponent;
+
 use super::service_run::StopSignal;
 use super::{guard, guarded_into_result, CallKind};
+use crate::defect::catch_defect;
 use crate::errors::TooManyPendingCalls;
 use crate::logging::RecordLevel;
 use crate::process_core::{running_core, Core};
@@ -256,12 +259,18 @@ impl LoopQueue {
 }
 
 /// Set the result or the exception of a future that is not done.
+///
+/// A panic of the conversion of the outcome (a defect that the conversion
+/// raises) is caught and set as the exception of the future, a
+/// `PerennialDefect` with its subject and cause: it never unwinds through the
+/// reader callback, which would leave the awaited future pending forever.
 fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<()> {
     let future = future.bind(py);
     match future.call_method0("done")?.is_truthy()? {
         true => Ok(()),
         false => {
-            let _set = match completion(py) {
+            let converted = catch_defect(py, CoreComponent::Dispatch, || completion(py));
+            let _set = match converted {
                 Ok(value) => future.call_method1("set_result", (value,))?,
                 Err(error) => future.call_method1("set_exception", (error.into_value(py),))?,
             };
@@ -284,13 +293,13 @@ fn log_discarded(subject: &'static str) {
 }
 
 /// The value kept for a loop in the queue dictionary.
-#[pyclass(module = "horsies._core", name = "_LoopQueue", frozen)]
+#[pyclass(module = "perennial._core", name = "_LoopQueue", frozen)]
 struct LoopQueueHandle {
     queue: Arc<LoopQueue>,
 }
 
 /// The reader callback of a loop's wake descriptor.
-#[pyclass(module = "horsies._core", name = "_LoopWake", frozen)]
+#[pyclass(module = "perennial._core", name = "_LoopWake", frozen)]
 struct LoopWake {
     queue: Arc<LoopQueue>,
 }
@@ -304,7 +313,7 @@ impl LoopWake {
 
 /// The done callback of one call's future: on a cancel, it removes the
 /// future and, for a read, drops the operation.
-#[pyclass(module = "horsies._core", name = "_CallDone", frozen)]
+#[pyclass(module = "perennial._core", name = "_CallDone", frozen)]
 struct CallDone {
     queue: Arc<LoopQueue>,
     id: CallId,
@@ -377,26 +386,6 @@ fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQue
             Ok((event_loop, queue))
         }
     }
-}
-
-/// An asyncio future of the running loop of this thread that is already
-/// done with `value`: the awaitable form of an operation that has nothing
-/// to run, such as the close of a handle that never connected. Starts
-/// nothing on the core runtime.
-///
-/// Failure exits: `RuntimeError` (no running loop), the error of the value
-/// conversion, and errors of the loop methods.
-pub fn done_future<'py, T>(py: Python<'py>, value: T) -> PyResult<Bound<'py, PyAny>>
-where
-    T: IntoPyObject<'py>,
-{
-    let event_loop = GET_RUNNING_LOOP
-        .import(py, "asyncio", "get_running_loop")?
-        .call0()?;
-    let future = event_loop.call_method0("create_future")?;
-    let value = value.into_bound_py_any(py)?;
-    let _done = future.call_method1("set_result", (value,))?;
-    Ok(future)
 }
 
 /// Start `op` on the core runtime and return an asyncio future of its
@@ -486,7 +475,7 @@ where
     );
     let channel = Arc::clone(&queue.channel);
     let _detached = core.runtime_handle().spawn(async move {
-        let guarded = guard(core, subject, op);
+        let guarded = guard(core, subject, Box::pin(op));
         let outcome = match cancel_signal {
             None => Some(guarded.await),
             Some(signalled) => tokio::select! {
@@ -500,7 +489,7 @@ where
                 id,
                 subject,
                 completion: Box::new(move |py: Python<'_>| -> PyResult<Py<PyAny>> {
-                    guarded_into_result(subject, outcome)?.into_py_any(py)
+                    guarded_into_result(py, subject, outcome)?.into_py_any(py)
                 }),
             }),
             None => channel.release(),

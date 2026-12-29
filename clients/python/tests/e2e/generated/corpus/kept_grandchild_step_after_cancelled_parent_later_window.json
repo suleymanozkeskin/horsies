@@ -1,0 +1,105 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "CANCEL",
+          "child": {
+            "body": [
+              {
+                "at_parent_end": "KEEP_RUNNING",
+                "child": {
+                  "body": [
+                    {
+                      "t": "Sleep",
+                      "units": 1
+                    },
+                    {
+                      "kind": "queued",
+                      "on_fail": {
+                        "t": "OnFailContinue"
+                      },
+                      "t": "RunStep",
+                      "work": {
+                        "hook": false,
+                        "palette_task": "gen_task_declared",
+                        "path": "r.s0.s1.s4",
+                        "script": [
+                          {
+                            "code": "ERR_A",
+                            "t": "ScriptDeclaredError"
+                          },
+                          {
+                            "t": "ScriptOk"
+                          }
+                        ],
+                        "t": "Work"
+                      }
+                    }
+                  ],
+                  "ending": {
+                    "t": "ReturnOk"
+                  },
+                  "path": "r.s0.s1",
+                  "t": "Durable",
+                  "version": 2
+                },
+                "label": "L1",
+                "t": "StartChild"
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s0",
+            "t": "Durable",
+            "version": 1
+          },
+          "label": "L1",
+          "t": "StartChild"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93abb8",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    }
+  ],
+  "name": "kept_grandchild_step_after_cancelled_parent_later_window",
+  "reason": "D16p, D18p: the end of r cancels r.s0, which may not have started its KEEP_RUNNING child by then. A kept run that never existed makes no step in a later window; one that exists goes on and makes all of them (seed 73997200312).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

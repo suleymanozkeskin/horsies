@@ -1,5 +1,7 @@
 //! All rates, durations, queues, and deterministic fixtures for the demo.
 
+use std::time::Duration;
+
 use crate::simulate::WorkEnvelope;
 
 pub const CATALOG_SIZE: usize = 60;
@@ -68,6 +70,9 @@ pub const RETURN_DAMAGE_RATE: f64 = 0.30;
 pub const RECEIVE_RETURN_WORK: WorkEnvelope = WorkEnvelope::new(2_000, 3_500);
 pub const INSPECT_ITEM_WORK: WorkEnvelope = WorkEnvelope::new(2_500, 5_000);
 pub const RESTOCK_OR_WRITEOFF_WORK: WorkEnvelope = WorkEnvelope::new(2_000, 4_000);
+/// How long a review workflow waits for the decision of a person. Longer
+/// keeps a run open for longer; it stays below the run deadline of one hour.
+pub const HUMAN_DECISION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const RESTOCK_SPAWN_EVERY: usize = 20;
 pub const RESTOCK_MIN_SUCCESSFUL_FEEDS: usize = 2;
 pub const RESTOCK_UNITS_PER_SUPPLIER: i32 = 40;

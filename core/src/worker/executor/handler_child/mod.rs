@@ -1,7 +1,8 @@
 //! The handler child of a worker: one child process that runs the event
 //! handlers of the app, and makes the spans of the attempts that the worker
-//! ended. The worker sends it the lifecycle events of its points in
-//! `events` frames; it sends `handler_stats` frames back.
+//! ended. The worker sends it the feed events that this worker committed in
+//! `events` frames, and the facts of each span in `worker_ended_span`
+//! frames; it sends `handler_stats` frames back.
 //!
 //! It is not a slot: the slot board, the claim budgets and the pool failure
 //! rule do not see it. Its failures never stop the worker and never touch a
@@ -33,8 +34,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{DeclaredNames, DeclaredValue, HandlerName};
-use crate::telemetry::labels::{EventDropCause, MemoryProcess, SpanReadFailure};
+use crate::telemetry::labels::{EventDropCause, MemoryProcess};
 use crate::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
 use crate::telemetry::worker::{EventQueue, EVENT_QUEUE_CAPACITY};
 use crate::worker::executor::placement::ChildCpus;
@@ -44,16 +44,30 @@ use crate::worker::executor::supervisor::{
     ChildCommand, ChildSource, SpawnFuture, SpawnerHandle, CHILD_STOP_TIMEOUT,
 };
 
+mod forward;
 mod serve;
+mod span_sender;
+mod spans;
 pub mod state;
 mod supervise;
 
 #[cfg(test)]
+mod forward_tests;
+#[cfg(test)]
 mod tests;
 
-pub use state::{handler_child_json, HandlerChildState, HandlerChildView};
+#[cfg(test)]
+pub use forward::NoticeStatsSnapshot;
+pub use forward::{start_notice_forwarder, NoticeDecoder, NoticeForwarder, ParentTap};
+#[cfg(test)]
+pub use span_sender::{worker_ended_span_frame, SpanSent};
+pub use span_sender::{WorkerDecidedEnd, WorkerEndedSpans};
+#[cfg(test)]
+pub use spans::{no_spans, SpanLink, SpanOffer};
+pub use spans::{span_link, SpanQueue};
 #[cfg(test)]
 pub use state::{AfterDown, HandlerChildDown, HandlerDownCause};
+pub use state::{HandlerChildState, HandlerChildView};
 
 /// The longest wait for the ready frame of one boot of the handler child.
 /// The worker waits at most this long for its first ready frame before the
@@ -89,11 +103,7 @@ pub const HANDLER_MAILBOX_FRAMES: NonZeroUsize = match NonZeroUsize::new(64) {
 pub const HANDLER_CHILD_STABLE: Duration = SLOT_DOWN_MAX_DELAY;
 
 /// The process name of the handler child.
-pub const HANDLER_CHILD_PROCESS_NAME: &str = "horsies-child-handler";
-
-/// The connections of the pool through which the handlers of the child send
-/// tasks. A handler that sends while another one sends waits for it.
-pub const HANDLER_TASK_SEND_CONNECTIONS: u64 = 1;
+pub const HANDLER_CHILD_PROCESS_NAME: &str = "perennial-child-handler";
 
 /// The most passes of the writer over the queue at the stop: the passes
 /// that a full queue takes in batches of [`EVENT_BATCH_MAX`], and one.
@@ -120,7 +130,21 @@ impl HandlerChildBounds {
         stop_flush: HANDLER_STOP_FLUSH,
         stop_exit: CHILD_STOP_TIMEOUT,
     };
+
+    /// The longest [`HandlerChildRun::stop`] of a child with these bounds
+    /// whose exit after a `SIGKILL` is awaited for `kill_wait`: the stop
+    /// flush, the stop exit, and two kill waits. Past it the supervision is
+    /// aborted. Pure.
+    pub(crate) const fn stop_bound(self, kill_wait: Duration) -> Duration {
+        self.stop_flush
+            .saturating_add(self.stop_exit)
+            .saturating_add(kill_wait.saturating_mul(STOP_KILL_WAITS))
+    }
 }
+
+/// The kill waits that [`HandlerChildBounds::stop_bound`] gives a stop of
+/// the handler child after its stop exit bound.
+const STOP_KILL_WAITS: u32 = 2;
 
 /// What the handler child of a worker runs.
 #[derive(Debug, Clone)]
@@ -140,18 +164,14 @@ pub struct HandlerChildConfig {
 /// The metric handles that the supervision of the handler child records.
 #[derive(Clone)]
 pub struct HandlerChildMetrics {
-    /// `horsies.telemetry.events.dropped{cause}`.
+    /// `perennial.telemetry.events.dropped{cause}`.
     events_dropped: Counter<(EventDropCause,)>,
-    /// `horsies.telemetry.handler.errors{handler}`.
-    handler_errors: Counter<(DeclaredValue<HandlerName>,)>,
-    /// `horsies.telemetry.handler.dropped{handler}`.
-    handler_dropped: Counter<(DeclaredValue<HandlerName>,)>,
-    /// `horsies.spans.worker_ended.read_failures{reason}`.
-    span_read_failures: Counter<(SpanReadFailure,)>,
-    /// `horsies.worker.memory.rss{process}`.
+    /// `perennial.telemetry.handler.errors`.
+    handler_errors: Counter<()>,
+    /// `perennial.telemetry.handler.dropped`.
+    handler_dropped: Counter<()>,
+    /// `perennial.worker.memory.rss{process}`.
     rss: Gauge<(MemoryProcess,)>,
-    /// The handler names that the registry declares.
-    handlers: DeclaredNames<HandlerName>,
 }
 
 /// Bytes in one MiB, the unit of a child's RSS reading.
@@ -167,9 +187,7 @@ impl HandlerChildMetrics {
             events_dropped: registry.counter(MetricId::EventsDropped)?,
             handler_errors: registry.counter(MetricId::HandlerErrors)?,
             handler_dropped: registry.counter(MetricId::HandlerDropped)?,
-            span_read_failures: registry.counter(MetricId::SpanReadFailures)?,
             rss: registry.gauge(MetricId::MemoryRss)?,
-            handlers: registry.labels().handlers.clone(),
         })
     }
 
@@ -283,17 +301,19 @@ impl HandlerChildRun {
     pub fn start(
         config: HandlerChildConfig,
         queue: EventQueue,
+        spans: SpanQueue,
         metrics: HandlerChildMetrics,
         spawner: SpawnerHandle,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(ExecSpawns(spawner.clone()));
-        Self::start_from_source(config, queue, metrics, spawner, source)
+        Self::start_from_source(config, queue, spans, metrics, spawner, source)
     }
 
     /// As [`HandlerChildRun::start`], with the children of `source`.
     pub(crate) fn start_from_source(
         config: HandlerChildConfig,
         queue: EventQueue,
+        spans: SpanQueue,
         metrics: HandlerChildMetrics,
         spawner: SpawnerHandle,
         source: Arc<dyn ChildSource>,
@@ -309,6 +329,7 @@ impl HandlerChildRun {
             metrics,
             state,
             stop: stop.clone(),
+            spans,
         };
         let task = tokio::spawn(supervise::supervise(supervision, queue));
         Self {
@@ -338,7 +359,7 @@ impl HandlerChildRun {
     /// within these bounds and two kill waits is aborted.
     pub async fn stop(mut self) -> HandlerChildStopped {
         self.stop.request(Instant::now() + self.bounds.stop_flush);
-        let bound = self.bounds.stop_flush + self.bounds.stop_exit + self.kill_wait * 2;
+        let bound = self.bounds.stop_bound(self.kill_wait);
         match tokio::time::timeout(bound, &mut self.task.0).await {
             Ok(Ok(())) => HandlerChildStopped::Ended,
             Ok(Err(joined)) if joined.is_panic() => std::panic::resume_unwind(joined.into_panic()),

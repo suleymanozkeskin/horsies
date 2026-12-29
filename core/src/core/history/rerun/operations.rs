@@ -1,451 +1,789 @@
-//! Post-terminal rerun as a fresh, lineage-bearing enqueue.
+//! Direct 0.9.0 task rerun execution against PostgreSQL (`origin = 3`,
+//! `perennial_operator_commands` `kind = 10`).
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::client_family::ClientFamily;
-use crate::broker::core_rows::{RowDecodeError, StatementLog};
-use crate::broker::pools::PoolSettingsError;
-use crate::core::config::EnqueueRetention;
-use crate::core::history::enqueue::EnqueuePreparationError;
-use crate::core::history::identity::fingerprint::FingerprintError;
-use crate::core::history::identity::keys::{validate_reservation_window, IdempotencyKeyError};
-use crate::core::history::identity::uuid7::Uuid7Error;
-use crate::core::history::reads::detail::TaskAbsenceReason;
-use crate::core::task::DeclaredErrorCodes;
-use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement};
-use crate::telemetry::trace_carrier::{SendTrace, StoredTrace};
-
-use super::caller::{CallerTransaction, OwnTransactionError};
-use super::steps::{
-    decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRowError,
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, first_row, query_in, query_on, roll_back, StatementLog,
+};
+use crate::broker::enqueue_task::{
+    apply_rerun_item_on_tx, ReplayedRunEnd, RerunLineage, SendItemOutcome, SendLimitDisposition,
+    SendMode, SendTaskError,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::history_reads::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
+use crate::broker::owed_notices::NoticePump;
+use crate::broker::pools::OpenPools;
+use crate::broker::repeat::{
+    end_of_send, probe_operator_command_repeat, BinaryReader, EndOfRepeat,
+    OperatorCommandRepeatProbe, TextFormKind,
+};
+use crate::broker::run_limits::RunLimitError;
+use crate::catalog::RunEndKind;
+use crate::core::history::enqueue::PrepareSendConfig;
+use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::history::reads::{TaskReadOutcome, TaskRunLifecycleState, TaskRunRecord};
+use crate::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
-/// One rerun command: the source task, the latest start time (`good_until`)
-/// and the idempotency key of the new task, and its trace carrier
-/// ([`RerunCommand::new`] has none; [`RerunCommand::with_trace`] sets one).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RerunCommand {
-    source_task_id: Uuid,
-    good_until: Option<DateTime<Utc>>,
-    idempotency_key: Option<String>,
-    trace: StoredTrace,
-}
+use super::definition::read_rerun_definition_in;
+use super::steps::{
+    prepare_task_rerun_from_source, rerun_retention, validate_operator_reason,
+    PrepareTaskRerunOutcome, PreparedTaskRerun, RerunRetention, RerunSourceSnapshot,
+    TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
+};
 
-impl RerunCommand {
-    pub fn new(
-        source_task_id: Uuid,
-        good_until: Option<DateTime<Utc>>,
-        idempotency_key: Option<String>,
-    ) -> Self {
-        Self {
-            source_task_id,
-            good_until,
-            idempotency_key,
-            trace: StoredTrace::NoCarrier,
-        }
-    }
+/// `perennial_operator_commands.kind` for a direct task rerun (`10`).
+pub const OPERATOR_COMMAND_TASK_RERUN: i16 = 10;
 
-    /// The request with the trace carrier `trace` of the caller's span. The
-    /// carrier is checked against the bounds of `telemetry::trace_carrier`:
-    /// a carrier that breaks a bound is not stored, the new task keeps no
-    /// carrier, and the process logs one warning. Never refuses the rerun.
-    pub fn with_trace(self, trace: SendTrace) -> Self {
-        Self {
-            trace: StoredTrace::of_send(trace),
-            ..self
-        }
-    }
+/// `perennial_operator_commands.answer` for a created/replayed rerun (`3`).
+pub const OPERATOR_ANSWER_RUN_CREATED: i16 = 3;
 
-    /// The trace that the new task stores.
-    pub fn trace(&self) -> &StoredTrace {
-        &self.trace
-    }
+const RERUN_OPERATOR_DETAIL_VERSION: u8 = 1;
 
-    pub fn source_task_id(&self) -> Uuid {
-        self.source_task_id
-    }
+/// The statement that the checkout of a source read names.
+static READ_RERUN_SOURCE_CHECKOUT: TypedStatement =
+    TypedStatement::new("rerun_read_source_checkout", "SELECT 1", &[]);
 
-    pub fn good_until(&self) -> Option<DateTime<Utc>> {
-        self.good_until
-    }
-
-    pub fn idempotency_key(&self) -> Option<&str> {
-        self.idempotency_key.as_deref()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RerunEnqueuePolicy {
-    retention: EnqueueRetention,
-    retain_rerun_input: bool,
-    reservation_window: Duration,
-}
-
-impl RerunEnqueuePolicy {
-    /// Errors: [`RerunError::Idempotency`] for a reservation window that is
-    /// not above zero, is above 30 days, or is finer than a microsecond.
-    pub fn new(
-        retention: EnqueueRetention,
-        retain_rerun_input: bool,
-        reservation_window: Duration,
-    ) -> Result<Self, RerunError> {
-        validate_reservation_window(reservation_window)?;
-        Ok(Self {
-            retention,
-            retain_rerun_input,
-            reservation_window,
-        })
-    }
-
-    pub fn standard(retain_rerun_input: bool) -> Self {
-        Self {
-            retention: EnqueueRetention::Default,
-            retain_rerun_input,
-            reservation_window: Duration::hours(24),
-        }
-    }
-
-    pub fn retention(&self) -> EnqueueRetention {
-        self.retention
-    }
-
-    /// The class key of the retention ([`EnqueueRetention::class_key`]).
-    pub fn retention_class_key(&self) -> String {
-        self.retention.class_key()
-    }
-
-    pub fn retain_rerun_input(&self) -> bool {
-        self.retain_rerun_input
-    }
-
-    pub fn reservation_window(&self) -> Duration {
-        self.reservation_window
-    }
-}
-
-/// The declared custom codes of every task that the calling app registers,
-/// by task name: the app's registry as a rerun reads it. A rerun checks the
-/// stored retry list of its source against it
-/// ([`RerunError::RetryCodeNotDeclared`], [`RerunError::TaskNotRegistered`]).
-/// Built-in codes are not in it: the core knows them. Frozen once built.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredTaskCodes {
-    tasks: BTreeMap<String, DeclaredErrorCodes>,
-}
-
-impl RegisteredTaskCodes {
-    /// The codes of an app that registers no task.
-    pub const NONE: Self = Self {
-        tasks: BTreeMap::new(),
-    };
-
-    /// The codes of the registered tasks `tasks`: each task by its name,
-    /// with the custom codes that it declares ([`DeclaredErrorCodes::NONE`]
-    /// for a task that declares none). The map holds each name once.
-    pub fn new(tasks: BTreeMap<String, DeclaredErrorCodes>) -> Self {
-        Self { tasks }
-    }
-
-    /// The declared custom codes of the task `task_name`. Pure.
-    pub fn of(&self, task_name: &str) -> DeclaredCodes<'_> {
-        match self.tasks.get(task_name) {
-            Some(custom) => DeclaredCodes::Registered { custom },
-            None => DeclaredCodes::TaskNotRegistered,
-        }
-    }
-}
-
-/// The declared custom codes of one task in the calling app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredCodes<'a> {
-    /// The app registers the task. `custom` holds the custom codes that the
-    /// task declares; it is empty for a task that declares none.
-    Registered { custom: &'a DeclaredErrorCodes },
-    /// The app does not register the task, so no custom code of the task
-    /// can be checked.
-    TaskNotRegistered,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotEligibleReason {
-    CompletedSource,
-    WorkflowTask,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RerunOutcome {
-    Enqueued {
-        new_task_id: Uuid,
-        source_task_id: Uuid,
-        rerun_root_task_id: Uuid,
-    },
-    SourceLive {
-        task_id: Uuid,
-    },
-    SourceAbsent {
-        task_id: Uuid,
-        reason: TaskAbsenceReason,
-    },
-    /// The source history row does not decode: a stored status that is not a
-    /// task status, an attempt snapshot that fails its check, or a location
-    /// the staged read does not define. Nothing is written; a repeat gives the
-    /// same outcome until the stored row or the server changes.
-    SourceCorrupt {
-        task_id: Uuid,
-        detail: String,
-    },
-    NotEligible {
-        task_id: Uuid,
-        reason: NotEligibleReason,
-    },
-    InputUnavailable {
-        task_id: Uuid,
-        disposition: String,
-    },
-    InputCorrupt {
-        task_id: Uuid,
-        detail: String,
-    },
-    KeyConflict {
-        task_id: Uuid,
-        owner_task_id: Uuid,
-    },
-    KeyReplay {
-        existing_task_id: Uuid,
-    },
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RerunError {
-    /// A statement of the rerun failed with one of the statement layer's
-    /// three outcomes. Nothing committed, except after `OutcomeUnknown` at
-    /// `COMMIT`: the rerun may have committed, and the same keyed rerun sent
-    /// again answers `KeyReplay` for it. Retryable when the cause may clear
-    /// ([`StatementFailure::transience`]).
-    #[error("database error: {0}")]
-    Statement(#[from] StatementFailure),
-    /// A row of the source read or the key claim does not have the shape its
-    /// reader requires. Nothing committed. Not retryable.
-    #[error("{0}")]
-    RowDecode(#[from] RowDecodeError),
-    /// A row of a rerun step does not fit its statement's columns, or holds
-    /// `NULL` where its function sets a value. Nothing committed. Not
-    /// retryable.
-    #[error("{0}")]
-    CallerRow(#[from] RerunRowError),
-    /// A closed broker could not open its pools again. Nothing was read or
-    /// written. Not retryable.
-    #[error("connection settings refused: {0}")]
-    PoolSettings(#[from] PoolSettingsError),
-    #[error("unknown retention class {0:?}: register the class before rerunning into it")]
-    UnknownRetentionClass(String),
-    #[error("invalid rerun policy: {0}")]
-    InvalidPolicy(String),
-    /// The stored retry list of the source names the custom code `code`,
-    /// and the task `task_name` of the calling app does not declare it: the
-    /// new task would not retry on the code that the list names. Nothing
-    /// was written. Not retryable: the same call meets it again until the
-    /// app declares the code.
-    #[error(
-        "rerun refused: the stored retry list of task '{task_name}' names the code '{retry_code}', \
-         which the task does not declare"
-    )]
-    RetryCodeNotDeclared {
-        task_name: String,
-        retry_code: String,
-    },
-    /// The stored retry list of the source names a custom code, and the
-    /// calling app does not register the task `task_name`, so the code
-    /// cannot be checked. Nothing was written. Not retryable: the same call
-    /// meets it again until the app registers the task.
-    #[error(
-        "rerun refused: the app does not register task '{task_name}', so the custom codes of \
-         its stored retry list cannot be checked"
-    )]
-    TaskNotRegistered { task_name: String },
-    #[error("rerun enqueue preparation failed: {0}")]
-    EnqueuePreparation(#[from] EnqueuePreparationError),
-    #[error("rerun fingerprint failed: {0}")]
-    Fingerprint(#[from] FingerprintError),
-    #[error("rerun idempotency key failed: {0}")]
-    Idempotency(#[from] IdempotencyKeyError),
-    #[error("rerun identity mint failed: {0}")]
-    Identity(#[from] Uuid7Error),
-    #[error("rerun JSON serialization failed: {0}")]
-    Serialization(#[from] serde_json::Error),
-    /// The database records another client family, or none. Nothing was
-    /// read or written. Not retryable: the database stays of its family.
-    #[error(
-        "rerun refused: this database was installed by {stored}; this is the {} client",
-        own.as_str()
-    )]
-    ClientFamilyMismatch {
-        stored: crate::broker::client_family::RecordedFamily,
-        own: crate::broker::client_family::ClientFamily,
-    },
-    /// The family row holds a value that is not a client family: corrupt
-    /// stored data. Nothing was written. Not retryable: the same row is
-    /// refused again until it is repaired.
-    #[error("rerun refused: {0}")]
-    UnknownStoredFamily(crate::broker::client_family::UnknownStoredFamily),
-    /// The client-family check before the rerun could not read the family
-    /// row. Nothing was read or written. Retryable when
-    /// [`FamilyCheckFailure::transience`] is `Transient`: the check keeps no
-    /// answer after a failure, so a retry reads the row again.
-    ///
-    /// [`FamilyCheckFailure::transience`]: crate::broker::client_family::FamilyCheckFailure::transience
-    #[error("rerun refused: {0}")]
-    FamilyCheckFailed(crate::broker::client_family::FamilyCheckFailure),
-}
-
-/// `horsies_rerun_source_read` (`0006_history_functions.sql`): the class
-/// check, the recorded client family, the detail read and the absence read
-/// in one statement. `$1` is the source task id, `$2` the retention class
-/// key of the new task. The detail reader keeps ACCESS SHARE on the source
-/// leaf until the transaction ends. The columns are
-/// `steps::RERUN_READ_COLUMNS`, in this order.
-pub(super) static RERUN_SOURCE_READ: TypedStatement = TypedStatement::new(
-    "rerun_source_read",
-    "SELECT class_registered, client_family, location, absence_reason, task_id, task_name, \
-            queue_name, priority, max_retries, status, is_workflow_task, rerun_root_task_id, \
-            attempt_archive_version, attempt_snapshot, attempt_snapshot_digest, \
-            rerun_input_disposition, rerun_input_version, rerun_input_digest, \
-            rerun_input_inline \
-     FROM horsies_rerun_source_read($1, $2)",
-    &[ParameterType::Uuid, ParameterType::Text],
-);
-
-/// The first statement of a rerun, which names a checkout that failed
-/// before it.
-pub(crate) fn rerun_first_statement() -> &'static TypedStatement {
-    &RERUN_SOURCE_READ
-}
-
-/// `horsies_enqueue_task` for a rerun, in the caller's transaction (Python
-/// `rerun_task_in_async`): start `NOW`, lineage `RERUN`, send kind `FIRST`; a keyed
-/// rerun claims its key inside the call. Parameters in order: task id, task
-/// name, queue name, priority, input, task options, execution, retention
-/// class key, retain rerun input, max retries, good until, sent at,
-/// fingerprint version, fingerprint, source task id, root task id, key kind,
-/// key digest, key scope version, key window in microseconds (made into the
-/// exact `interval`; NULL for an unkeyed rerun), trace kind, trace carrier
-/// text, trace id (`StoredTrace::columns`). The row carries the source's
-/// exact input and options texts and stores no envelope: the move builds it
-/// from `input` and `task_options`.
-pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
-    "rerun_enqueue",
-    "SELECT outcome, task_id FROM horsies_enqueue_task(\
-     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'NOW', NULL, NULL, $13, $14, \
-     'RERUN', $15, $16, $17, $18, $19, $20::bigint * interval '1 microsecond', 'FIRST', \
-     $21, $22, $23)",
+static INSERT_RERUN_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
+    "rerun_insert_operator_command",
+    "INSERT INTO perennial.perennial_operator_commands ( \
+         command_id, subject_id, issued_by_run_id, applied_at, \
+         subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
+     ) \
+     VALUES ($1, $2, NULL, perennial.perennial_now(), NULL, NULL, 10::smallint, 3::smallint, $3, $4)",
     &[
         ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Int4,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Bool,
-        ParameterType::Int4,
-        ParameterType::Timestamptz,
-        ParameterType::Timestamptz,
-        ParameterType::Int2,
-        ParameterType::Bytea,
         ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Text,
         ParameterType::Bytea,
-        ParameterType::Int2,
-        ParameterType::Int8,
         ParameterType::Text,
-        ParameterType::Text,
-        ParameterType::Bytea,
     ],
 );
 
-/// Run one rerun inside the caller's transaction (Python `rerun_task_in_async`,
-/// `clients/python/horsies/core/history/rerun/operations.py`): the three steps of
-/// `steps` on `transaction`, so the core's own path and a client's
-/// transaction run one rerun.
-///
-/// Statements: the source read (`horsies_rerun_source_read`); for a source
-/// with an inline input, one `horsies_enqueue_task` with the lineage `RERUN`,
-/// which claims an idempotency key first. Each outcome but `Enqueued` writes
-/// nothing. The caller's commit or rollback decides whether the claim and
-/// the row stay. `own` is the family of the calling handle: a database of
-/// another family is refused before the write. `codes` are the declared
-/// custom codes of the calling app's tasks: the stored retry list of the
-/// source is checked against them before the write.
-///
-/// Errors: [`RerunError::UnknownRetentionClass`],
-/// [`RerunError::ClientFamilyMismatch`], [`RerunError::UnknownStoredFamily`],
-/// [`RerunError::Idempotency`] (the idempotency key),
-/// [`RerunError::RetryCodeNotDeclared`], [`RerunError::TaskNotRegistered`]
-/// and [`RerunError::Identity`] before any write;
-/// [`RerunError::Statement`] (a missing history reader is refused with
-/// `42883`); [`RerunError::RowDecode`] and [`RerunError::CallerRow`]. After
-/// an error the caller's transaction may hold the claim; the caller does not
-/// commit it.
-pub(crate) async fn rerun_task_in_transaction(
-    transaction: &mut Transaction<'_>,
-    log: StatementLog,
-    command: &RerunCommand,
-    policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-    own: ClientFamily,
-) -> Result<RerunOutcome, RerunError> {
-    let read = rerun_read(command, policy);
-    log.log(read.typed_statement());
-    let row = transaction
-        .query_one(&read)
-        .await
-        .map_err(own_transaction_error)?;
-    let write = match prepare_rerun_write(&read, &row, command, policy, codes, own, Utc::now())? {
-        RerunPreparation::Write(write) => write,
-        RerunPreparation::Refused(refusal) => return Ok(refusal.into()),
-        RerunPreparation::ClassNotRegistered { class_key } => {
-            return Err(RerunError::UnknownRetentionClass(class_key));
-        }
-        RerunPreparation::ClientFamilyMismatch { stored, own } => {
-            return Err(RerunError::ClientFamilyMismatch { stored, own });
-        }
-        RerunPreparation::UnknownStoredFamily(unknown) => {
-            return Err(RerunError::UnknownStoredFamily(unknown));
-        }
-        RerunPreparation::IdempotencyKeyRefused(refused) => {
-            return Err(RerunError::Idempotency(refused));
-        }
-        RerunPreparation::RetryCodeNotDeclared {
-            task_name,
-            retry_code,
-        } => {
-            return Err(RerunError::RetryCodeNotDeclared {
-                task_name,
-                retry_code,
-            });
-        }
-        RerunPreparation::TaskNotRegistered { task_name } => {
-            return Err(RerunError::TaskNotRegistered { task_name });
-        }
-        RerunPreparation::IdMintRefused(refused) => return Err(RerunError::Identity(refused)),
-    };
-    log.log(write.statement().typed_statement());
-    let row = transaction
-        .query_one(write.statement())
-        .await
-        .map_err(own_transaction_error)?;
-    Ok(decode_rerun_write(&write, &row)?.into())
+/// The retention class of a registered task: none for a task with no queue.
+static READ_CLASS_OF_TASK: TypedStatement = TypedStatement::new(
+    "rerun_read_class_of_task",
+    "SELECT retention_class_id FROM perennial.perennial_task_names WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+/// Outcome returned by [`rerun_task`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskRerunAnswer {
+    /// New rerun task run (`origin = 3`) committed.
+    Enqueued {
+        command_id: Uuid,
+        new_task_run_id: Uuid,
+        source_task_run_id: Uuid,
+        rerun_root_task_run_id: Uuid,
+        due_at: DateTime<Utc>,
+        deadline: Option<DateTime<Utc>>,
+        route_id: i32,
+        limit: SendLimitDisposition,
+    },
+    /// Keyed rerun matched an existing open or kept task run with the same
+    /// rerun `request_digest`.
+    KeyReplayed {
+        command_id: Uuid,
+        existing_task_run_id: Uuid,
+        source_task_run_id: Uuid,
+        rerun_root_task_run_id: Uuid,
+        end_kind: ReplayedRunEnd,
+        kept_until: Option<DateTime<Utc>>,
+    },
+    /// Repeated `command_id` found an existing committed `perennial_operator_commands`
+    /// row (`kind = 10`).
+    AlreadyApplied {
+        command_id: Uuid,
+        new_task_run_id: Uuid,
+        source_task_run_id: Uuid,
+        rerun_root_task_run_id: Uuid,
+        replayed: bool,
+    },
+    /// Domain refusal (no new task run and no operator command row written).
+    Refused(TaskRerunRefusal),
 }
 
-/// The rerun error of a statement of the core's own transaction.
-fn own_transaction_error(error: OwnTransactionError) -> RerunError {
+/// Reads the source of a rerun on a connection of `pool`: see [`read_rerun_source_in`].
+///
+/// The transaction is at `READ COMMITTED`, so an absent source is judged by the present
+/// state of its id range. No single statement can read the source: the class names its
+/// partitions. The reads stay right when another transaction commits between them,
+/// because of their order:
+///
+/// 1. The row of the run. It is written once, and only retention removes it.
+/// 2. The attempt queue. A run leaves it in the transaction that writes its end, so a run
+///    that is not there any more shows its end to the next statement. A run that ends
+///    after this look is answered as live, as it was at the look.
+/// 3. The end. It is written once and never changes.
+/// 4. The input, which is part of the row of the run. When retention removed the run
+///    since the first read, the source is absent.
+/// 5. What the task registers now. A newer registration is the right one.
+pub(crate) async fn read_rerun_source_on_pool(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+) -> Result<RerunSourceSnapshot, TaskRerunError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_RERUN_SOURCE_CHECKOUT, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let source = read_rerun_source_in(&mut tx, log, request, config, deadline).await;
+    roll_back(tx, deadline).await?;
+    source
+}
+
+/// Loads the source task run, its decoded stored input (when
+/// `request.input_override` is `None`) and what its task registers now, in the
+/// open transaction `tx`; the run and its input with leaf-named by-id reads. The
+/// input is decoded under the context of the source's stored input (a scheduled
+/// source under its schedule's synthetic root), with the root of
+/// `request.source_codec_root_override` when the caller names one. Reads only,
+/// and does not end `tx`.
+///
+/// Errors: a failed statement (`tx` is then aborted), a stored row outside its
+/// contract, a value that the codec cannot read, and the refusals of
+/// [`read_rerun_definition_in`] for a source that a rerun can be made of.
+pub(crate) async fn read_rerun_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+    deadline: WorkDeadline,
+) -> Result<RerunSourceSnapshot, TaskRerunError> {
+    let read = TaskRunRead {
+        task_run_id: request.source_task_run_id,
+        known_retention_class_id: request.source_retention_class_id,
+        codec: config.codec,
+        codec_root_override: request.source_codec_root_override,
+    };
+    let detail = match read_task_run_detail_in(tx, log, read, deadline).await? {
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => {
+            return Ok(RerunSourceSnapshot::Absent {
+                source_task_run_id: task_run_id,
+                reason,
+            });
+        }
+        TaskReadOutcome::Found(detail) => detail,
+    };
+
+    let end = match detail.state {
+        TaskRunLifecycleState::Live(live) => {
+            return Ok(RerunSourceSnapshot::Live {
+                source_task_run_id: detail.run.task_run_id,
+                state_code: live.state_code,
+            });
+        }
+        TaskRunLifecycleState::Ended(end) if end.outcome == RunEndKind::Completed => {
+            return Ok(RerunSourceSnapshot::Completed {
+                source_task_run_id: detail.run.task_run_id,
+            });
+        }
+        TaskRunLifecycleState::Ended(end) => end,
+    };
+
+    let decoded_input = if request.input_override.is_some() {
+        None
+    } else {
+        let in_its_class = TaskRunRead {
+            known_retention_class_id: Some(detail.run.retention_class_id),
+            ..read
+        };
+        match read_task_run_input_in(tx, log, in_its_class, deadline).await? {
+            TaskReadOutcome::Found(read) => Some(read.input),
+            TaskReadOutcome::Absent {
+                task_run_id,
+                reason,
+            } => {
+                return Ok(RerunSourceSnapshot::Absent {
+                    source_task_run_id: task_run_id,
+                    reason,
+                });
+            }
+        }
+    };
+
+    let definition = read_rerun_definition_in(tx, log, &detail.run, request, deadline).await?;
+    Ok(RerunSourceSnapshot::Ended {
+        run: Box::new(detail.run),
+        end,
+        decoded_input,
+        definition: Box::new(definition),
+    })
+}
+
+/// The retention class of the new run of a rerun of `source`, which ended as
+/// `outcome` (`None`: it has not ended): see [`rerun_retention`].
+///
+/// Errors: the refusals of a send of a task that is not registered or that has
+/// no queue; a failed read.
+pub(crate) async fn retention_class_of_rerun(
+    pool: &CorePool,
+    log: StatementLog,
+    source: &TaskRunRecord,
+    outcome: Option<RunEndKind>,
+) -> Result<i16, TaskRerunError> {
+    match rerun_retention(source, outcome) {
+        RerunRetention::OfSource(class) => Ok(class),
+        RerunRetention::OfTask => registered_class_of_task(pool, log, &source.task_name).await,
+    }
+}
+
+/// As [`retention_class_of_rerun`], in the open transaction `tx`. Reads only,
+/// and does not end `tx`.
+///
+/// Errors: as there. After a failed statement `tx` is aborted.
+pub(crate) async fn retention_class_of_rerun_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    source: &TaskRunRecord,
+    outcome: Option<RunEndKind>,
+    deadline: WorkDeadline,
+) -> Result<i16, TaskRerunError> {
+    match rerun_retention(source, outcome) {
+        RerunRetention::OfSource(class) => Ok(class),
+        RerunRetention::OfTask => {
+            let read = READ_CLASS_OF_TASK.bind().value(&source.task_name).finish();
+            let rows = query_in(tx, log, &read, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            class_of_registered_task(rows, &source.task_name)
+        }
+    }
+}
+
+async fn registered_class_of_task(
+    pool: &CorePool,
+    log: StatementLog,
+    task_name: &str,
+) -> Result<i16, TaskRerunError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_CLASS_OF_TASK, deadline).await?;
+    let task_name = task_name.to_owned();
+    let read = READ_CLASS_OF_TASK.bind().value(&task_name).finish();
+    let rows = query_on(&mut conn, log, &read, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    class_of_registered_task(rows, &task_name)
+}
+
+/// The class of the task `task_name` from the rows of [`READ_CLASS_OF_TASK`].
+/// Pure.
+fn class_of_registered_task(rows: Vec<Row>, task_name: &str) -> Result<i16, TaskRerunError> {
+    let Some(row) = first_row(rows) else {
+        return Err(TaskRerunError::Send(SendTaskError::TaskNotRegistered {
+            item_index: 0,
+            task_name: task_name.to_owned(),
+        }));
+    };
+    let class: Option<i16> =
+        column(&row, &READ_CLASS_OF_TASK, "retention_class_id").map_err(BrokerError::from)?;
+    class.ok_or_else(|| {
+        TaskRerunError::Send(SendTaskError::TaskNotQueued {
+            item_index: 0,
+            task_name: task_name.to_owned(),
+        })
+    })
+}
+
+/// Executes a direct task rerun (`origin = 3`) in a single synchronous
+/// PostgreSQL transaction, recording `perennial_operator_commands` (`kind = 10`,
+/// `answer = 3`) alongside the new `perennial_task_runs`, `perennial_feed_pending`,
+/// and `perennial_attempt_queue` rows.
+///
+/// A marked repeat first looks for the recorded command of its first copy. A
+/// first copy that still commits then is met by the write
+/// ([`after_ended_rerun`]): both answer `AlreadyApplied`.
+pub(crate) async fn rerun_task(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+    mode: SendMode,
+) -> Result<TaskRerunAnswer, TaskRerunError> {
+    validate_operator_reason(&request.operator_reason)?;
+    if let (SendMode::Repeat, Some(command_id)) = (mode, request.command_id) {
+        let recorded = recorded_rerun(pool, log, command_id, request.source_task_run_id).await?;
+        if let Some(answer) = recorded {
+            return Ok(answer);
+        }
+    }
+
+    let source = read_rerun_source_on_pool(pool, log, request, config).await?;
+    let prepared = match prepare_task_rerun_from_source(request, source, config)? {
+        PrepareTaskRerunOutcome::Ready(prepared) => prepared,
+        PrepareTaskRerunOutcome::Refused(refusal) => return Ok(TaskRerunAnswer::Refused(refusal)),
+    };
+    match commit_rerun(pool, log, &prepared, mode).await {
+        Ok(written) => {
+            if let (true, Some(open_pools)) = (written.owes_notices, notice_pump) {
+                NoticePump::poke(open_pools);
+            }
+            Ok(written.answer)
+        }
+        Err(ended) => after_ended_rerun(pool, log, &prepared, mode, ended).await,
+    }
+}
+
+/// The answer of the recorded operator command `command_id` for a rerun of
+/// `source_task_run_id`. `None`: no copy of the rerun is recorded.
+///
+/// Errors: a command of another kind or source, or a failed read.
+async fn recorded_rerun(
+    pool: &CorePool,
+    log: StatementLog,
+    command_id: Uuid,
+    source_task_run_id: Uuid,
+) -> Result<Option<TaskRerunAnswer>, TaskRerunError> {
+    if !is_client_uuid7(command_id) {
+        return Err(TaskRerunError::InvalidCommandId { command_id });
+    }
+    let probe = probe_operator_command_repeat(pool, log, command_id)
+        .await
+        .map_err(probe_failure)?;
+    match probe {
+        OperatorCommandRepeatProbe::NotCommitted => Ok(None),
+        OperatorCommandRepeatProbe::AlreadyApplied {
+            command_id,
+            kind,
+            subject_id,
+            answer,
+            answer_detail,
+            ..
+        } => decode_already_applied_rerun(
+            command_id,
+            source_task_run_id,
+            kind,
+            subject_id,
+            answer,
+            answer_detail.as_deref(),
+        )
+        .map(Some),
+        OperatorCommandRepeatProbe::LostToRetention {
+            command_id,
+            deleted_below,
+        } => Ok(Some(TaskRerunAnswer::Refused(
+            TaskRerunRefusal::RequestRecordLostToRetention {
+                command_id,
+                deleted_below,
+            },
+        ))),
+    }
+}
+
+/// The failure of the read of a recorded command. Pure.
+fn probe_failure(error: RunLimitError) -> TaskRerunError {
     match error {
-        OwnTransactionError::Statement(failure) => RerunError::Statement(failure),
-        OwnTransactionError::RowDecode(error) => RerunError::RowDecode(error),
+        RunLimitError::Broker(broker) => TaskRerunError::Broker(broker),
+        other @ (RunLimitError::MaxOpenOutOfRange { .. }
+        | RunLimitError::InvalidLimitName { .. }
+        | RunLimitError::InvalidOperatorReason { .. }
+        | RunLimitError::InvalidCommandId { .. }
+        | RunLimitError::NotRegistered { .. }
+        | RunLimitError::RequestRecordLostToRetention { .. }
+        | RunLimitError::CommandIdReused { .. }
+        | RunLimitError::OutcomeUnknown { .. }) => TaskRerunError::CorruptCommandRecord {
+            reason: other.to_string(),
+        },
+    }
+}
+
+/// What the transaction of a rerun wrote.
+#[derive(Debug)]
+struct WrittenRerun {
+    answer: TaskRerunAnswer,
+    /// The commit owes a notice to a claim route.
+    owes_notices: bool,
+}
+
+/// Why the transaction of a rerun wrote nothing, or lost its reply.
+#[derive(Debug)]
+enum EndedRerun {
+    /// The send of the new run ended with this error.
+    Send(SendTaskError),
+    /// The operator command of the rerun is recorded already.
+    CommandRecorded,
+    /// The transaction failed in another way.
+    Failed(Box<TaskRerunError>),
+}
+
+impl EndedRerun {
+    fn failed(error: impl Into<TaskRerunError>) -> Self {
+        Self::Failed(Box::new(error.into()))
+    }
+}
+
+/// Writes the new run and the operator command of a rerun in the open
+/// transaction `tx`. The caller owns the commit.
+///
+/// Errors: [`EndedRerun`]; the caller rolls back.
+async fn write_rerun_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    prepared: &PreparedTaskRerun,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<WrittenRerun, EndedRerun> {
+    let applied = apply_rerun_item_on_tx(
+        tx,
+        log,
+        &prepared.send,
+        prepared.lineage,
+        crate::broker::outbox::HeldCallOrigin::Caller,
+        mode,
+        deadline,
+    )
+    .await
+    .map_err(EndedRerun::Send)?;
+    let owes_notices = applied.owes_notices();
+    let Some(outcome) = applied.answer.items.into_iter().next() else {
+        return Err(EndedRerun::failed(TaskRerunError::CorruptCommandRecord {
+            reason: "rerun apply returned zero outcomes".to_owned(),
+        }));
+    };
+    let (recorded_run_id, replayed) = match &outcome {
+        SendItemOutcome::Sent { task_run_id, .. } => (*task_run_id, false),
+        SendItemOutcome::Replayed { task_run_id, .. } => (*task_run_id, true),
+    };
+    let detail_bytes = encode_rerun_operator_detail(
+        recorded_run_id,
+        prepared.lineage.rerun_root_task_run_id,
+        replayed,
+    );
+    let insert = INSERT_RERUN_OPERATOR_COMMAND
+        .bind()
+        .value(&prepared.command_id)
+        .value(&prepared.lineage.rerun_of_task_run_id)
+        .value(&detail_bytes)
+        .value(&prepared.operator_reason)
+        .finish();
+    match execute_in(tx, log, &insert, deadline).await {
+        Ok(_one_row) => Ok(WrittenRerun {
+            answer: task_rerun_answer(prepared.command_id, &prepared.lineage, &outcome),
+            owes_notices,
+        }),
+        Err(failure) if is_unique_violation(&failure) => Err(EndedRerun::CommandRecorded),
+        Err(failure) => Err(EndedRerun::failed(BrokerError::from(failure))),
+    }
+}
+
+/// Runs the transaction of a rerun: [`write_rerun_in_tx`], then the commit.
+async fn commit_rerun(
+    pool: &CorePool,
+    log: StatementLog,
+    prepared: &PreparedTaskRerun,
+    mode: SendMode,
+) -> Result<WrittenRerun, EndedRerun> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &INSERT_RERUN_OPERATOR_COMMAND, deadline)
+        .await
+        .map_err(EndedRerun::failed)?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(|failure| EndedRerun::failed(BrokerError::from(failure)))?;
+    let written = match write_rerun_in_tx(&mut tx, log, prepared, mode, deadline).await {
+        Ok(written) => written,
+        Err(ended) => {
+            let _ = roll_back(tx, deadline).await;
+            return Err(ended);
+        }
+    };
+    match tx.commit(deadline).await {
+        Ok(()) => Ok(written),
+        Err(failure) => Err(match FailedTransactionOutcome::of(&failure) {
+            FailedTransactionOutcome::Unknown => {
+                EndedRerun::failed(TaskRerunError::OutcomeUnknown {
+                    statement: failure.statement(),
+                    source: failure,
+                })
+            }
+            FailedTransactionOutcome::NotCommitted => {
+                EndedRerun::failed(BrokerError::from(failure))
+            }
+        }),
+    }
+}
+
+/// The answer of a rerun whose transaction ended with `ended`.
+///
+/// Another copy of the rerun that committed while the transaction waited for
+/// it can be the cause: its run has the run id, the key or the place of the
+/// run limit, and its command is recorded. So every copy that meets the run
+/// id or the command, and every refused repeat, looks for the recorded
+/// command, which answers the call.
+async fn after_ended_rerun(
+    pool: &CorePool,
+    log: StatementLog,
+    prepared: &PreparedTaskRerun,
+    mode: SendMode,
+    ended: EndedRerun,
+) -> Result<TaskRerunAnswer, TaskRerunError> {
+    let looks_for_a_copy = match (&ended, mode) {
+        (EndedRerun::CommandRecorded, _)
+        | (EndedRerun::Send(SendTaskError::TaskRunIdConflict { .. }), _) => true,
+        (EndedRerun::Send(error), SendMode::Repeat) => {
+            end_of_send(error) != EndOfRepeat::SaysNothing
+        }
+        (EndedRerun::Send(_), SendMode::Fresh) | (EndedRerun::Failed(_), _) => false,
+    };
+    if looks_for_a_copy {
+        let source = prepared.lineage.rerun_of_task_run_id;
+        if let Some(answer) = recorded_rerun(pool, log, prepared.command_id, source).await? {
+            return Ok(answer);
+        }
+    }
+    match ended {
+        EndedRerun::Send(error) => map_rerun_send_error(error),
+        EndedRerun::CommandRecorded => Err(TaskRerunError::CorruptCommandRecord {
+            reason: format!("operator command_id {} already exists", prepared.command_id),
+        }),
+        EndedRerun::Failed(error) => Err(*error),
+    }
+}
+
+/// The answer of a committed task rerun for the outcome of its item. Pure.
+fn task_rerun_answer(
+    command_id: Uuid,
+    lineage: &RerunLineage,
+    outcome: &SendItemOutcome,
+) -> TaskRerunAnswer {
+    match *outcome {
+        SendItemOutcome::Sent {
+            task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        } => TaskRerunAnswer::Enqueued {
+            command_id,
+            new_task_run_id: task_run_id,
+            source_task_run_id: lineage.rerun_of_task_run_id,
+            rerun_root_task_run_id: lineage.rerun_root_task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        },
+        SendItemOutcome::Replayed {
+            task_run_id,
+            end_kind,
+            kept_until,
+        } => TaskRerunAnswer::KeyReplayed {
+            command_id,
+            existing_task_run_id: task_run_id,
+            source_task_run_id: lineage.rerun_of_task_run_id,
+            rerun_root_task_run_id: lineage.rerun_root_task_run_id,
+            end_kind,
+            kept_until,
+        },
+    }
+}
+
+fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerunError> {
+    match err {
+        SendTaskError::KeyConflict {
+            key_digest,
+            existing_task_run_id,
+            existing_end_kind,
+            kept_until,
+            ..
+        } => Ok(TaskRerunAnswer::Refused(TaskRerunRefusal::KeyConflict {
+            key_digest,
+            existing_task_run_id,
+            existing_end_kind,
+            kept_until,
+        })),
+        SendTaskError::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+            max_open,
+            ..
+        } => Ok(TaskRerunAnswer::Refused(TaskRerunRefusal::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+            max_open,
+        })),
+        SendTaskError::IdRangeNotOpen {
+            retention_class_id,
+            range_id,
+            ..
+        } => Ok(TaskRerunAnswer::Refused(TaskRerunRefusal::IdRangeClosed {
+            retention_class_id,
+            range_id,
+        })),
+        SendTaskError::TaskRunIdConflict { task_run_id } => Ok(TaskRerunAnswer::Refused(
+            TaskRerunRefusal::TaskRunIdConflict { task_run_id },
+        )),
+        other @ (SendTaskError::Validation(_)
+        | SendTaskError::ClusterSettingsNotRegistered
+        | SendTaskError::ValueOverRegisteredLimit { .. }
+        | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::ClientClockSkewTooLarge { .. }
+        | SendTaskError::DueTimeOverMaximum { .. }
+        | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
+        | SendTaskError::RetentionClassNotRegistered { .. }
+        | SendTaskError::TaskNotRegistered { .. }
+        | SendTaskError::TaskNotQueued { .. }
+        | SendTaskError::QueueNotRegistered { .. }
+        | SendTaskError::QueueNotServedForTaskMode { .. }
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OptionsOfDefinitionDiffer { .. }
+        | SendTaskError::OutcomeUnknown { .. }
+        | SendTaskError::Broker(_)) => Err(TaskRerunError::Send(other)),
+    }
+}
+
+pub(crate) fn encode_rerun_operator_detail(
+    new_task_run_id: Uuid,
+    rerun_root_task_run_id: Uuid,
+    replayed: bool,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(34);
+    buf.push(RERUN_OPERATOR_DETAIL_VERSION);
+    buf.extend_from_slice(new_task_run_id.as_bytes());
+    buf.extend_from_slice(rerun_root_task_run_id.as_bytes());
+    buf.push(u8::from(replayed));
+    buf
+}
+
+fn decode_already_applied_rerun(
+    command_id: Uuid,
+    expected_source_id: Uuid,
+    kind: i16,
+    subject_id: Option<Uuid>,
+    answer: i16,
+    detail: Option<&[u8]>,
+) -> Result<TaskRerunAnswer, TaskRerunError> {
+    if kind != OPERATOR_COMMAND_TASK_RERUN || answer != OPERATOR_ANSWER_RUN_CREATED {
+        return Err(TaskRerunError::CorruptCommandRecord {
+            reason: format!(
+                "operator command {command_id} has kind={kind} answer={answer}, expected kind=10 answer=3"
+            ),
+        });
+    }
+    if subject_id != Some(expected_source_id) {
+        return Err(TaskRerunError::CorruptCommandRecord {
+            reason: format!(
+                "operator command {command_id} has subject_id={subject_id:?}, expected {expected_source_id}"
+            ),
+        });
+    }
+    let bytes = detail.ok_or_else(|| TaskRerunError::CorruptCommandRecord {
+        reason: format!("operator command {command_id} missing answer_detail"),
+    })?;
+    let mut reader = BinaryReader::new(bytes, TextFormKind::HeldCall);
+    let version = reader
+        .read_u8()
+        .map_err(|_| TaskRerunError::CorruptCommandRecord {
+            reason: "truncated rerun operator detail version".to_owned(),
+        })?;
+    if version != RERUN_OPERATOR_DETAIL_VERSION {
+        return Err(TaskRerunError::CorruptCommandRecord {
+            reason: format!("unsupported rerun operator detail version {version}"),
+        });
+    }
+    let new_task_run_id = reader
+        .read_uuid()
+        .map_err(|_| TaskRerunError::CorruptCommandRecord {
+            reason: "truncated new_task_run_id in rerun operator detail".to_owned(),
+        })?;
+    let rerun_root_task_run_id =
+        reader
+            .read_uuid()
+            .map_err(|_| TaskRerunError::CorruptCommandRecord {
+                reason: "truncated rerun_root_task_run_id in rerun operator detail".to_owned(),
+            })?;
+    let replayed = match reader
+        .read_u8()
+        .map_err(|_| TaskRerunError::CorruptCommandRecord {
+            reason: "truncated replayed flag in rerun operator detail".to_owned(),
+        })? {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(TaskRerunError::CorruptCommandRecord {
+                reason: format!("invalid replayed flag {other} in rerun operator detail"),
+            });
+        }
+    };
+    reader
+        .finish()
+        .map_err(|_| TaskRerunError::CorruptCommandRecord {
+            reason: "trailing bytes in rerun operator detail".to_owned(),
+        })?;
+
+    Ok(TaskRerunAnswer::AlreadyApplied {
+        command_id,
+        new_task_run_id,
+        source_task_run_id: expected_source_id,
+        rerun_root_task_run_id,
+        replayed,
+    })
+}
+
+fn is_unique_violation(failure: &StatementFailure) -> bool {
+    matches!(
+        failure,
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(db_err),
+            ..
+        } if db_err.code().code() == "23505"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::RunEndKind;
+
+    fn lineage() -> RerunLineage {
+        RerunLineage {
+            rerun_of_task_run_id: Uuid::from_u128(2),
+            rerun_root_task_run_id: Uuid::from_u128(3),
+        }
+    }
+
+    #[test]
+    fn a_keyed_task_rerun_that_replayed_a_run_answers_the_closed_end_kind_of_that_run() {
+        let mut ends = vec![ReplayedRunEnd::NotEnded];
+        ends.extend(RunEndKind::ALL.map(ReplayedRunEnd::Ended));
+        for end_kind in ends {
+            let answer = task_rerun_answer(
+                Uuid::from_u128(1),
+                &lineage(),
+                &SendItemOutcome::Replayed {
+                    task_run_id: Uuid::from_u128(9),
+                    end_kind,
+                    kept_until: None,
+                },
+            );
+            assert_eq!(
+                answer,
+                TaskRerunAnswer::KeyReplayed {
+                    command_id: Uuid::from_u128(1),
+                    existing_task_run_id: Uuid::from_u128(9),
+                    source_task_run_id: Uuid::from_u128(2),
+                    rerun_root_task_run_id: Uuid::from_u128(3),
+                    end_kind,
+                    kept_until: None,
+                }
+            );
+        }
     }
 }

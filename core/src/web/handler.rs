@@ -1,16 +1,16 @@
-//! The framework-neutral monitoring handler: one request in, one response
+//! The framework-neutral web handler: one request in, one response
 //! out, for a host framework that runs the user's authorization policy
 //! itself (the Python client mounts it in FastAPI).
 //!
-//! The host asks [`MonitoringHandler::route_access`] which policy verdicts a
+//! The host asks [`WebHandler::route_access`] which policy verdicts a
 //! request needs, runs the user's policy for those and no other, and passes
 //! the verdicts as an [`AccessGrant`] with the request to
-//! [`MonitoringHandler::handle`]. The handler serves the request with the
+//! [`WebHandler::handle`]. The handler serves the request with the
 //! routes, guards, caches and page of its internal router. Its guards read
 //! the verdicts of the grant.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
@@ -22,29 +22,21 @@ use http::{HeaderName, HeaderValue, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 
-use crate::broker::PostgresBroker;
-use crate::monitoring::fleet::FleetLabels;
-use crate::workflow_engine::child_spec::ChildSpecSource;
+use crate::client::ClientCore;
 
 use super::app::{build_router, MountPath, WebState};
-use super::auth::{
-    MonitoringAuthorizationPolicy, MonitoringRequest, INTENT_HEADER, NOT_AUTHORIZED,
-};
-use super::common::ApiError;
-use super::events::{EventBroadcaster, EventFrames, EventStreamsRefused};
-use super::fleet_metrics::WebFleetMetrics;
-use super::schema::SchemaProbe;
-use super::spa::{EmbeddedAssets, MonitoringUiConfig};
-use super::task_stats_cache::{ReadCache, TaskStatsCache};
+use super::auth::{WebAuthorizationPolicy, WebRequest, INTENT_HEADER, NOT_AUTHORIZED};
+use super::common::{ApiCode, ApiError};
+use super::feed_stream::StreamLimits;
+use super::spa::{EmbeddedAssets, WebUiConfig};
 
-/// The largest response body that [`MonitoringHandler::handle`] collects:
+/// The largest response body that [`WebHandler::handle`] collects:
 /// 64 MiB. The read routes are bounded by their row limits and the page by
 /// the embedded assets, so a response over it is refused with 500.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-/// The largest request body that [`MonitoringHandler::handle`] takes: 1 MiB.
-/// The action routes read a body: the task cancel takes a JSON object of
-/// one flag, and a workflow action takes a JSON object with no keys. A host
+/// The largest request body that [`WebHandler::handle`] takes: 1 MiB.
+/// The action routes read a JSON object. A host
 /// reads at most one byte more than this bound and passes what it read; a
 /// body over the bound is refused with 413 before any route reads it, so
 /// before a route refuses an unknown key.
@@ -67,21 +59,10 @@ pub enum AccessNeed {
     ViewAndAct,
 }
 
-/// How the host answers a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseForm {
-    /// One response: [`MonitoringHandler::handle`].
-    OneResponse,
-    /// The event stream (`/api/events`): the host subscribes to the event
-    /// broadcaster and writes its frames.
-    EventStream,
-}
-
-/// The access that a request needs and the form of its answer.
+/// The access that a request needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteAccess {
     pub need: AccessNeed,
-    pub form: ResponseForm,
 }
 
 /// One verdict of the user's policy for one request.
@@ -133,15 +114,15 @@ impl AccessGrant {
 pub(crate) struct GrantedAccess;
 
 #[async_trait]
-impl MonitoringAuthorizationPolicy for GrantedAccess {
-    async fn can_view(&self, request: MonitoringRequest<'_>) -> bool {
+impl WebAuthorizationPolicy for GrantedAccess {
+    async fn can_view(&self, request: WebRequest<'_>) -> bool {
         request
             .extensions
             .get::<AccessGrant>()
             .is_some_and(|grant| grant.view == Verdict::Allowed)
     }
 
-    async fn can_act(&self, request: MonitoringRequest<'_>) -> bool {
+    async fn can_act(&self, request: WebRequest<'_>) -> bool {
         request
             .extensions
             .get::<AccessGrant>()
@@ -159,7 +140,7 @@ pub struct RequestParts {
     /// The query text after `?`, as it came on the wire; `None` when the
     /// request has none.
     pub raw_query: Option<String>,
-    /// The value of `X-Horsies-Intent`; `None` when the request has none.
+    /// The value of `X-Perennial-Intent`; `None` when the request has none.
     pub intent_header: Option<String>,
     /// The value of `Content-Type`; `None` when the request has none.
     pub content_type: Option<String>,
@@ -188,62 +169,137 @@ pub enum Actions {
     Disabled,
 }
 
-/// The settings of a monitoring handler.
+/// The settings of a web handler.
 #[derive(Debug, Clone)]
-pub struct MonitoringHandlerConfig {
+pub struct WebHandlerConfig {
     pub actions: Actions,
-    pub ui: MonitoringUiConfig,
+    pub ui: WebUiConfig,
     /// The version that `/api/meta` reports: the package version of the
     /// client that mounts the handler.
     pub client_version: String,
-    /// How long an event stream waits without an event before it sends a
-    /// heartbeat frame ([`super::HEARTBEAT`] in production).
-    pub heartbeat: Duration,
-    /// The queue and schedule names that `/metrics` takes as label values:
-    /// the app config's ([`FleetLabels::of_config`]). Other names are
-    /// `(unknown)`.
-    pub fleet_labels: FleetLabels,
 }
 
-/// The monitoring app of one broker as a framework-neutral handler.
-pub struct MonitoringHandler {
+/// The path of a request below the mount `base_path`: `/ops/api/meta` under
+/// `/ops` is `/api/meta`, and the mount itself is `/`. A path that is not under
+/// the mount stays whole: `/ops2` is not under `/ops`, and a host that removes
+/// the mount before the call gives the path below it already. Pure.
+pub fn path_below_mount<'a>(path: &'a str, base_path: &str) -> &'a str {
+    let mount = base_path.trim_end_matches('/');
+    match path.strip_prefix(mount) {
+        Some("") => "/",
+        Some(below) if below.starts_with('/') => below,
+        Some(_) | None => path,
+    }
+}
+
+/// The web app of one client as a framework-neutral handler.
+pub struct WebHandler {
     router: Router,
-    events: Arc<EventBroadcaster>,
     actions: Actions,
-    heartbeat: Duration,
 }
 
-impl MonitoringHandler {
-    /// The handler of `broker`. The resume route builds the sub-workflow
-    /// children that a resume owes through `children`. Starts nothing: the
-    /// event broadcaster subscribes on the broker's listener at the first
-    /// subscriber, and a `/metrics` request reads the fleet state when a
-    /// read is due.
-    pub fn new(
-        broker: Arc<PostgresBroker>,
-        children: Arc<dyn ChildSpecSource>,
-        config: MonitoringHandlerConfig,
+/// The version that `/api/meta` reports for a handler of a client.
+const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+impl WebHandler {
+    /// The web UI of `client`: the read routes of its database and, when
+    /// `allow_commands`, the command routes. Every read and command runs
+    /// through `client`: the first request connects it (and the connect is
+    /// the schema gate, as for every other call of the client), and the
+    /// handler opens no pool of its own. The page, the access guards and the
+    /// answers are as in [`WebHandler::handle`].
+    ///
+    /// A client that was closed is a defect when a request reaches it, as for
+    /// any call of a closed client.
+    pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
+        Self::from_client_with_options(
+            client,
+            allow_commands,
+            WebUiConfig::default(),
+            BTreeMap::new(),
+        )
+    }
+
+    /// The web UI of `client` with the options `ui` of its page and the declared
+    /// step limit of each durable function version. A version without a limit
+    /// uses the API default.
+    pub fn from_client_with_options(
+        client: Arc<ClientCore>,
+        allow_commands: bool,
+        ui: WebUiConfig,
+        segment_limits: BTreeMap<(String, i16), u32>,
     ) -> Self {
-        let fleet_metrics = Arc::new(WebFleetMetrics::new(
-            Arc::clone(&broker),
-            config.fleet_labels,
-        ));
-        let state = WebState {
-            schema_probe: Arc::new(SchemaProbe::new(Arc::clone(&broker))),
-            task_stats_cache: Arc::new(TaskStatsCache::new()),
-            task_facets_cache: Arc::new(ReadCache::new()),
-            task_breakdown_cache: Arc::new(ReadCache::new()),
-            events: EventBroadcaster::new(Arc::clone(&broker)),
-            broker,
+        let actions = match allow_commands {
+            true => Actions::Enabled,
+            false => Actions::Disabled,
+        };
+        Self::with_stream_limits_and_segment_limits(
+            client,
+            WebHandlerConfig {
+                actions,
+                ui,
+                client_version: CORE_VERSION.to_owned(),
+            },
+            StreamLimits::DESIGN,
+            segment_limits,
+        )
+    }
+
+    /// The handler of `client`. Opens no connection: the first request does.
+    pub(crate) fn new(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        Self::with_stream_limits(client, config, StreamLimits::DESIGN)
+    }
+
+    /// The handler of `client` with the bounds of its event windows.
+    pub(crate) fn with_stream_limits(
+        client: Arc<ClientCore>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+    ) -> Self {
+        Self::with_stream_limits_and_segment_limits(client, config, stream_limits, BTreeMap::new())
+    }
+
+    pub(crate) fn with_stream_limits_and_segment_limits(
+        client: Arc<ClientCore>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+        segment_limits: BTreeMap<(String, i16), u32>,
+    ) -> Self {
+        Self::from_state(Self::state_of(
+            client,
+            config,
+            stream_limits,
+            segment_limits,
+        ))
+    }
+
+    fn state_of(
+        client: Arc<ClientCore>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+        segment_limits: BTreeMap<(String, i16), u32>,
+    ) -> WebState {
+        WebState {
+            client,
             authorization_policy: Arc::new(GrantedAccess),
             actions: config.actions,
             ui_config: config.ui,
             assets: Arc::new(EmbeddedAssets),
-            children,
-            heartbeat: config.heartbeat,
             client_version: config.client_version,
-            fleet_metrics,
-        };
+            stream_windows: Arc::new(tokio::sync::Semaphore::new(stream_limits.windows_maximum)),
+            stream_limits,
+            segment_limits: Arc::new(segment_limits),
+            sequencer_watch: Arc::default(),
+            fleet: Arc::default(),
+            due_history: Arc::default(),
+        }
+    }
+
+    /// This handler with no count of the due work between the requests.
+    #[cfg(test)]
+    pub(crate) fn without_due_counts(client: Arc<ClientCore>, config: WebHandlerConfig) -> Self {
+        let mut state = Self::state_of(client, config, StreamLimits::DESIGN, BTreeMap::new());
+        state.due_history = Arc::new(super::due_history::DueHistory::not_sampled());
         Self::from_state(state)
     }
 
@@ -251,51 +307,9 @@ impl MonitoringHandler {
     /// [`GrantedAccess`]-like: it reads the grant of each request.
     pub(crate) fn from_state(state: WebState) -> Self {
         Self {
-            events: Arc::clone(&state.events),
             actions: state.actions,
-            heartbeat: state.heartbeat,
             router: build_router(state),
         }
-    }
-
-    /// The event broadcaster of the handler. Its `close` ends every event
-    /// stream of the handler after the degraded frame.
-    pub fn events(&self) -> &Arc<EventBroadcaster> {
-        &self.events
-    }
-
-    /// Subscribe one event stream (`/api/events`). The host calls it after
-    /// the user's policy allowed the view, and writes the frames of the
-    /// answer. The first subscriber starts the broadcaster's subscriptions
-    /// on the broker's listener; a broker without a listener, or a listener
-    /// that stopped, answers the degraded frame and the end.
-    ///
-    /// A handler with [`MAX_OPEN_EVENT_STREAMS`] open streams answers the
-    /// same: the degraded frame and the end, with a warning in the log. A
-    /// host that tells the refusal apart calls
-    /// [`try_subscribe_events`](Self::try_subscribe_events).
-    ///
-    /// [`MAX_OPEN_EVENT_STREAMS`]: super::events::MAX_OPEN_EVENT_STREAMS
-    pub async fn subscribe_events(&self) -> EventFrames {
-        match self.try_subscribe_events().await {
-            Ok(frames) => frames,
-            Err(refused) => {
-                tracing::warn!("the monitoring handler refused an event stream: {refused}");
-                EventFrames::degraded(self.heartbeat)
-            }
-        }
-    }
-
-    /// [`subscribe_events`](Self::subscribe_events), with the refusal of a
-    /// handler at its bound of open streams.
-    ///
-    /// Errors: [`EventStreamsRefused`] when [`MAX_OPEN_EVENT_STREAMS`]
-    /// streams are open. Nothing is subscribed.
-    ///
-    /// [`MAX_OPEN_EVENT_STREAMS`]: super::events::MAX_OPEN_EVENT_STREAMS
-    pub async fn try_subscribe_events(&self) -> Result<EventFrames, EventStreamsRefused> {
-        let subscription = self.events.subscribe().await?;
-        Ok(EventFrames::new(subscription, self.heartbeat))
     }
 
     /// The access that a request needs: [`route_access`] with the actions
@@ -308,37 +322,36 @@ impl MonitoringHandler {
     ///
     /// Every expected outcome is a status and a body: the refusals of the
     /// guards (403), a path that is not a valid request path (400), the
-    /// schema gate (409 `SCHEMA_INCOMPATIBLE`), a request body over
+    /// schema gate (409, one code per cause, for example
+    /// `DATABASE_SCHEMA_OBJECT_MISSING`), a request body over
     /// [`MAX_REQUEST_BODY_BYTES`] when no verdict refused (413), validation
-    /// (422), a response body
+    /// (400), a response body
     /// over [`MAX_RESPONSE_BYTES`] (500) and the missing page (503). An
-    /// action writes, and runs to its end when the host leaves. The event
-    /// stream path answers here only when the view is refused (403).
+    /// action writes, and runs to its end when the host leaves.
     ///
     /// Panics on a defect of the host: a grant that does not answer the
-    /// verdicts of [`route_access`](Self::route_access), or an allowed
-    /// request for the event stream, which has no single response.
+    /// verdicts of [`route_access`](Self::route_access). A defect that a
+    /// call of the client meets unwinds to the host with its
+    /// `PerennialDefect` payload, as it does from any call of the client; two
+    /// causes that a request can make are answers instead: a stored row that
+    /// does not read back (500) and a command id used for another command
+    /// (409).
     pub async fn handle(&self, request: RequestParts, grant: AccessGrant) -> ResponseParts {
         let access = self.route_access(&request.method, &request.path);
         assert!(
             grant.fits(access.need),
-            "monitoring handler: the grant {grant:?} does not answer the need {:?} of {} {}",
+            "web handler: the grant {grant:?} does not answer the need {:?} of {} {}",
             access.need,
-            request.method,
-            request.path,
-        );
-        assert!(
-            access.form == ResponseForm::OneResponse || grant.view == Verdict::Refused,
-            "monitoring handler: {} {} is the event stream; it has no single response",
             request.method,
             request.path,
         );
         // A refused verdict is answered by the guards, which read no body.
         let refused_by_policy = grant.view == Verdict::Refused || grant.act == Verdict::Refused;
         if request.body.len() > MAX_REQUEST_BODY_BYTES && !refused_by_policy {
-            let refused = ApiError::detail(
+            let refused = ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                format!("The request body is over {MAX_REQUEST_BODY_BYTES} bytes."),
+                ApiCode::RequestBodyTooLarge,
+                format!("the request body is over {MAX_REQUEST_BODY_BYTES} bytes"),
             );
             return response_parts(refused.into_response()).await;
         }
@@ -363,7 +376,7 @@ impl MonitoringHandler {
 /// route ([`AccessNeed::ViewAndAct`]); `/api/meta`
 /// ([`AccessNeed::ViewReportAct`]) reports the act verdict and answers 200.
 ///
-/// A host that builds its [`MonitoringHandler`] on demand (a broker that
+/// A host that builds its [`WebHandler`] on demand (a broker that
 /// connects at the first request) calls it before the build: a refused
 /// caller gets this answer and learns nothing about the database. Pure: it
 /// reads no request body and no broker.
@@ -381,7 +394,7 @@ pub async fn refusal_by_policy(need: AccessNeed, grant: AccessGrant) -> Option<R
     match refused {
         false => None,
         true => {
-            let refusal = ApiError::detail(StatusCode::FORBIDDEN, NOT_AUTHORIZED);
+            let refusal = ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED);
             let mut answer = response_parts(refusal.into_response()).await;
             // The router's answer carries its length; so does this one.
             answer.headers.push((
@@ -395,7 +408,7 @@ pub async fn refusal_by_policy(need: AccessNeed, grant: AccessGrant) -> Option<R
 
 /// The access that a request needs, from its method and its path inside the
 /// mount, as the routes of the Python app guard them: every read route,
-/// `/metrics` and the event stream need `can_view`; `/api/meta` asks
+/// the list and detail routes need `can_view`; `/api/meta` asks
 /// `can_act` to report it; an action route needs `can_view` and `can_act`,
 /// or only `can_view` while actions are disabled ([`Actions::Disabled`]:
 /// the act guard refuses without asking). Every other path is public. Pure.
@@ -412,28 +425,31 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
     };
     let need = match (verb, segments.as_slice()) {
         ("GET", ["api", "meta"]) => AccessNeed::ViewReportAct,
-        ("GET", ["api", "events"]) => {
-            return RouteAccess {
-                need: AccessNeed::View,
-                form: ResponseForm::EventStream,
-            }
-        }
-        ("GET", ["api", "tasks" | "workflows" | "workers"]) => AccessNeed::View,
-        ("GET", ["api", "tasks" | "workflows", id]) if named(id) => AccessNeed::View,
-        ("GET", ["api", "workflows", id, "tasks", index]) if named(id) && named(index) => {
+        ("GET", ["metrics"]) => AccessNeed::View,
+        (
+            "GET",
+            ["api", "tasks" | "workflows" | "quarantines" | "run-limits" | "schedules" | "queues"
+            | "workers" | "health" | "runs" | "events" | "names" | "fleet"],
+        ) => AccessNeed::View,
+        ("GET", ["api", "workers", "incidents"] | ["api", "run-limits", "load"]) => {
             AccessNeed::View
         }
-        ("GET", ["api", "workers", "ping" | "schedules" | "classes"]) => AccessNeed::View,
-        ("GET", ["api", "workers", id, "history"]) if named(id) => AccessNeed::View,
-        ("GET", ["metrics"]) => AccessNeed::View,
+        ("GET", ["api", "workflows", id, "timing" | "history"]) if named(id) => AccessNeed::View,
+        (
+            "GET",
+            ["api", "run-limits", name, "runs" | "keys"] | ["api", "schedules", name, "fires"],
+        ) if named(name) => AccessNeed::View,
+        ("GET", ["api", "tasks" | "workflows", id]) if named(id) => AccessNeed::View,
+        ("GET", ["api", "workers", id, "configuration" | "history"]) if named(id) => {
+            AccessNeed::View
+        }
         ("POST", ["api", "tasks", id, "cancel"]) if named(id) => action,
-        ("POST", ["api", "workflows", id, "pause" | "resume" | "cancel"]) if named(id) => action,
+        ("POST", ["api", "workflows", id, "commands", name]) if named(id) && named(name) => action,
+        ("POST", ["api", "queues" | "schedules", id, name]) if named(id) && named(name) => action,
+        ("POST", ["api", "workers", id, "drain"]) if named(id) => action,
         _ => AccessNeed::Public,
     };
-    RouteAccess {
-        need,
-        form: ResponseForm::OneResponse,
-    }
+    RouteAccess { need }
 }
 
 /// Whether a path segment can fill a route parameter: axum matches a
@@ -459,7 +475,7 @@ fn http_request(parts: RequestParts, grant: AccessGrant) -> Result<Request<Body>
     }
     let mut request = builder
         .body(Body::from(parts.body))
-        .map_err(|error| ApiError::bad_request(format!("The request is not valid: {error}")))?;
+        .map_err(|error| ApiError::invalid(format!("the request is not valid: {error}")))?;
     let _ = request.extensions_mut().insert(grant);
     let _ = request.extensions_mut().insert(MountPath(parts.base_path));
     Ok(request)
@@ -481,12 +497,13 @@ async fn response_parts(response: axum::response::Response) -> ResponseParts {
         },
         Err(error) => {
             tracing::error!(
-                "monitoring handler: the response of status {} was not read: {error}",
+                "web handler: the response of status {} was not read: {error}",
                 head.status
             );
-            let refused = ApiError::detail(
+            let refused = ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("The response is over {MAX_RESPONSE_BYTES} bytes or failed: {error}"),
+                ApiCode::ReadFailed,
+                format!("the response is over {MAX_RESPONSE_BYTES} bytes or failed: {error}"),
             )
             .into_response();
             let (head, body) = refused.into_parts();

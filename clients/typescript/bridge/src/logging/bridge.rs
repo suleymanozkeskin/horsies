@@ -27,12 +27,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use horsies_core::frame_protocol::ChildLogLevel;
-use horsies_core::ChildLogSetup;
+use perennial_core::frame_protocol::ChildLogLevel;
+use perennial_core::host::ChildLogSetup;
+use perennial_core::telemetry::logs::{FieldForm, IdField};
 
 use super::format::{current_format, record_line, spill_text};
 use super::forwarder;
-use super::levels::{LogThreshold, RecordLevel, WhenFull, LEVELS};
+use super::levels::{LevelSnapshot, LogThreshold, RecordLevel, WhenFull, LEVELS};
 use super::names::LoggerName;
 use super::subscriber::CoreSubscriber;
 
@@ -53,7 +54,7 @@ const HIGH_RECORD_ATTEMPTS: u128 =
     HIGH_RECORD_WAIT.as_millis() / HIGH_RECORD_RETRY_PAUSE.as_millis();
 
 /// The pause between two reads of the channel count while a drain wait runs.
-const DRAIN_POLL_PAUSE: Duration = Duration::from_millis(5);
+pub(super) const DRAIN_POLL_PAUSE: Duration = Duration::from_millis(5);
 
 /// Largest text of one record, in bytes: its message and its text field
 /// values together. A text that reaches the bound is cut at a character
@@ -102,12 +103,46 @@ impl fmt::Display for FieldValue {
     }
 }
 
+impl FieldValue {
+    /// The value in the form in which the core reads a log field: an integer
+    /// in the range of `i64` or `u64` as that integer, any other value as its
+    /// text. Pure.
+    pub fn form(&self) -> FieldForm {
+        match self {
+            Self::Signed(value) => match i64::try_from(*value) {
+                Ok(number) => FieldForm::Signed(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Unsigned(value) => match u64::try_from(*value) {
+                Ok(number) => FieldForm::Unsigned(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Bool(_) | Self::Float(_) | Self::Text(_) => FieldForm::Text(self.to_string()),
+        }
+    }
+}
+
 /// One field of a core event other than `message`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordField {
     /// The name that the event's callsite gives the field.
     pub name: &'static str,
     pub value: FieldValue,
+}
+
+/// `field` with the text form of the API (`wr_...`, `tr_...`, `wk_...`) as
+/// the value of an id field ([`IdField`]) whose value names its id; any
+/// other field as it is. The stderr line and the record of the JavaScript
+/// sink then name a run as `toText()` of its id does. Pure.
+pub fn field_in_api_form(field: RecordField) -> RecordField {
+    let api_text = IdField::of_name(field.name).and_then(|id| id.api_text(&field.value.form()));
+    match api_text {
+        Some(text) => RecordField {
+            name: field.name,
+            value: FieldValue::Text(text),
+        },
+        None => field,
+    }
 }
 
 /// One core log record on its way to the sink.
@@ -219,7 +254,7 @@ pub struct LogSink {
     /// counts a record before it sends it and uncounts it when the send
     /// fails, so the forwarder never uncounts a record that was not counted.
     in_channel: AtomicU64,
-    /// The forwarder thread runs its service loop.
+    /// The forwarder is started and has not ended. It is set before the thread starts.
     forwarder_running: AtomicBool,
     /// The forwarder ran and left its service loop (a panic in it): no
     /// thread takes records from the channel any more, so every later push
@@ -310,11 +345,30 @@ impl LogSink {
     /// only a full or closed channel pays for the box.
     fn try_enqueue(&self, record: CoreLogRecord) -> Result<(), Box<TrySendError<CoreLogRecord>>> {
         let _previous = self.in_channel.fetch_add(1, Ordering::SeqCst);
-        let sent = self.sender.try_send(record);
+        // Read after the count. A push that finds the channel closed takes its
+        // count back. For a push that finds it open, the forwarder sees the
+        // count after its close, and waits for the record.
+        let sent = match self.forwarder_ended.load(Ordering::SeqCst) {
+            true => Err(TrySendError::Disconnected(record)),
+            false => self.sender.try_send(record),
+        };
         if sent.is_err() {
             let _previous = self.in_channel.fetch_sub(1, Ordering::SeqCst);
         }
         sent.map_err(Box::new)
+    }
+
+    /// Refuse every later push: it writes its record to stderr. A push that
+    /// began before can still send its record, and its count stands until the
+    /// record is handled. So a forwarder that ends closes the channel, and then
+    /// takes records until [`Self::holds_records`] is false: no record stays.
+    pub fn close_to_pushes(&self) {
+        self.forwarder_ended.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the channel holds a record, or a push is under way.
+    pub fn holds_records(&self) -> bool {
+        self.in_channel.load(Ordering::SeqCst) > 0
     }
 
     /// The forwarder handled `count` records: they reached the sink or
@@ -323,7 +377,7 @@ impl LogSink {
         let _previous = self.in_channel.fetch_sub(count as u64, Ordering::SeqCst);
     }
 
-    /// The forwarder thread entered its service loop.
+    /// The forwarder thread is about to start: a drain wait counts on it from now on, also before its first record.
     pub fn mark_forwarder_running(&self) {
         self.forwarder_running.store(true, Ordering::SeqCst);
     }
@@ -350,6 +404,7 @@ impl LogSink {
     /// waits, `ForwarderStopped` when records wait and the forwarder does not
     /// run, `BoundReached` when records wait for the running forwarder.
     /// Reads only counters.
+    #[cfg(test)]
     pub fn drain_state(&self) -> DrainOutcome {
         let left = self.in_channel.load(Ordering::SeqCst);
         match (left, self.forwarder_running.load(Ordering::SeqCst)) {
@@ -382,7 +437,7 @@ impl LogSink {
     /// the counts.
     fn spill(&self, record: &CoreLogRecord) {
         let counts = format!(
-            "horsies log channel full or closed; dropped TRACE/DEBUG/INFO records: {}, \
+            "Perennial log channel full or closed; dropped TRACE/DEBUG/INFO records: {}, \
              WARNING/ERROR records written to stderr: {}",
             self.dropped_low.load(Ordering::Relaxed),
             self.spilled_high.load(Ordering::Relaxed),
@@ -504,15 +559,22 @@ pub fn make_thread_default(dispatch: &tracing::Dispatch) {
 
 /// The log setup of a task or handler child: the child host calls it once
 /// with the worker's `--log-level`, before the boot. It sets every logger to
-/// that level and starts the log bridge. It never fails: when the forwarder
+/// that level, unless the program set the thresholds (`setLogLevels`, when the
+/// child loaded the program), and starts the log bridge. It never fails: when the forwarder
 /// cannot start, one line goes to stderr and the child keeps no log sink.
 pub fn child_log_setup() -> ChildLogSetup {
-    ChildLogSetup::Install(Box::new(|level: ChildLogLevel| {
-        LEVELS.store_all(child_threshold(level), &[]);
+    child_log_setup_on(&LEVELS)
+}
+
+/// [`child_log_setup`] with the thresholds that it sets. A test gives its own:
+/// [`LEVELS`] is the one of the process, and every test of it reads it.
+fn child_log_setup_on(levels: &'static LevelSnapshot) -> ChildLogSetup {
+    ChildLogSetup::Install(Box::new(move |level: ChildLogLevel| {
+        levels.store_default(child_threshold(level));
         if let Err(failure) = started_log() {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
-                "horsies: the log forwarder of this child could not start: {}",
+                "perennial: the log forwarder of this child could not start: {}",
                 failure.cause
             );
         }
@@ -541,6 +603,19 @@ mod tests {
     }
 
     #[test]
+    fn the_child_setup_keeps_the_thresholds_of_the_program() {
+        static LEVELS_OF_THIS_TEST: LevelSnapshot = LevelSnapshot::new();
+        LEVELS_OF_THIS_TEST.store_chosen(LogThreshold::Error, &[]);
+        let setup = child_log_setup_on(&LEVELS_OF_THIS_TEST);
+        assert!(matches!(setup, ChildLogSetup::Install(_)));
+        if let ChildLogSetup::Install(install) = setup {
+            install(ChildLogLevel::Info);
+        }
+        assert!(!LEVELS_OF_THIS_TEST.enabled(LoggerName::Worker, RecordLevel::Info));
+        assert!(LEVELS_OF_THIS_TEST.enabled(LoggerName::Worker, RecordLevel::Error));
+    }
+
+    #[test]
     fn a_push_after_the_forwarder_ended_goes_to_stderr_and_not_to_the_channel() {
         let (sink, receiver) = LogSink::new(4);
         sink.push(record(RecordLevel::Error));
@@ -556,6 +631,29 @@ mod tests {
             1,
             "only the push before the end"
         );
+    }
+
+    /// The push counted its record before the close and sends it after the
+    /// forwarder looked into the empty channel.
+    #[test]
+    fn a_forwarder_that_ends_waits_for_a_push_that_is_under_way() {
+        let (sink, receiver) = LogSink::new(4);
+        let sink = Arc::new(sink);
+        let _previous = sink.in_channel.fetch_add(1, Ordering::SeqCst);
+        let forwarder_sink = Arc::clone(&sink);
+        let forwarder = std::thread::spawn(move || {
+            forwarder::spill_the_rest(&[], &receiver, &forwarder_sink);
+        });
+        while !sink.forwarder_ended.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(DRAIN_POLL_PAUSE * 5);
+        assert!(!forwarder.is_finished(), "the push is still under way");
+        sink.sender
+            .try_send(record(RecordLevel::Error))
+            .expect("the channel has space, and its receiver is there");
+        forwarder.join().expect("the forwarder ends");
+        assert!(!sink.holds_records(), "the record was written");
     }
 
     #[test]
@@ -697,7 +795,7 @@ mod tests {
         ];
         assert_eq!(
             logged.stderr_line(),
-            "2026-11-25T12:00:00.123456Z INFO horsies.bridge worker ready queues=default \
+            "2026-11-25T12:00:00.123456Z INFO perennial.bridge worker ready queues=default \
              bound=10000 retry=false"
         );
     }

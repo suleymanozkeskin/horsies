@@ -12,6 +12,14 @@
 //! | `SecondCancelReported` | `run_stuck` | `StuckReported` | async |
 //! | `NotReported` | `leftover_cancel` | `LeftoverCancelReported` | async |
 //! | `LeftoverCancelReported` | `leftover_stuck` | `LeftoverStuckReported` | async |
+//! | `NotReported` | `end_progress` | `EndPathReported` | async, thread |
+//! | `EndPathReported` | `end_progress` with a larger count | `EndPathReported` | async, thread |
+//! | `EndPathReported` | `end_progress` with a count that is not larger | out of turn | async, thread |
+//! | `EndPathReported` | `leftover_cancel` | `LeftoverCancelReported` | async |
+//! | `EndPathReported` | the parent sends `cancel_run` | `CancelRequested` | async, thread |
+//! | `EndPathReported` | `deadline_fired`, `cancel_fired`, `second_cancel`, `run_stuck`, `leftover_stuck`, `shared_result` timed out or cancelled | out of turn | async, thread |
+//! | `CancelRequested` | `end_progress` (it crossed the cancel) | `CancelRequested` | async, thread |
+//! | any other report, a refusal | `end_progress` | out of turn | async, thread |
 //! | `NotReported` | the parent sends `cancel_run` | `CancelRequested` | async, thread |
 //! | `CancelRequested` | `cancel_fired` | `CancelReported` | async, thread |
 //! | `CancelRequested` | `deadline_fired` | `DeadlineReported` (the deadline came first in the child) | async, thread |
@@ -20,13 +28,29 @@
 //! | `CancelSecondReported` | `run_stuck` | `CancelStuckReported` | async |
 //! | `CancelReported` | `deadline_fired` | `CancelDeadlineReported` | thread |
 //! | any | `shared_result` finished | the run ends | every work |
+//! | `EndPathReported` | the first backstop comes due, and its hold is spent | the child is killed | async, thread |
 //! | not a leftover report, no cancel report | `shared_result` timed out | the run ends at its timeout | async, thread |
 //! | a cancel report | `shared_result` cancelled | the run ends cancelled | async, thread |
 //!
-//! An operator cancel goes to a run only while its stop is not reported: a
-//! run that passed its deadline, or whose body returned, is ending already.
-//! Once the parent sent the cancel, every end of the run at a kill or a loss
-//! of its child is `Cancelled`: the cancel statement recorded the attempt.
+//! Besides its report, a thread run has a clock ([`BodyClock`]): the frame
+//! `host_seat` stops it while the seat of the run starts, and starts it again
+//! when the seat is ready. Both frames move the first backstop later.
+//!
+//! `EndPathReported` means that the body of the run returned before its
+//! deadline and its end path works: its deadline no longer applies. Three
+//! frames move the first backstop later, never earlier: `end_progress`
+//! (`EndPathReported`), the `cancel_run` that the parent sends from it, and
+//! `cancel_fired` of an async run ([`FirstRearm`]). After this process stood
+//! still, each backstop has its whole window again
+//! ([`Backstop::after_stand_still`]).
+//!
+//! A stop (an operator cancel, or the loss of the claim) goes to a run only
+//! while its stop is not reported: a run that passed its deadline, or whose
+//! body returned and has no end path in progress, is ending already. The cancel reports keep the cause of
+//! the stop. Once the parent sent the stop, every end of the run at a kill
+//! or a loss of its child is the end of that stop. After a stop request the
+//! end statement ends the run as cancelled, whatever the seat end is. After
+//! the loss of the claim (`ClaimLost`) nothing is written.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -36,24 +60,23 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::dispatch::RetryPlacement;
 use super::dispatch::{
-    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, LoopKillCode, SecondCancelAfterSignal,
+    AttemptEnd, BodyReturn, CancelEnd, CancelledEnd, ReportedEnd, SecondCancelAfterSignal,
     TimeoutCancel, TimeoutSeen,
 };
 use super::pool::{MemoryLimit, TaskLimit};
-use super::shared_stop::{
-    culprit_retry, verdict_at_kill, ChildKill, DeadlineState, KillVerdict, KilledRunVerdict,
-    LoopHolder,
-};
-use crate::broker::attempt_writes::RetryPlacement;
-use crate::broker::child_writes::LONGEST_REFUSAL_WRITES_BOUND;
-use crate::events::AttemptStart;
+use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
+use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
+use crate::events::{AttemptStart, LostClaimEnd};
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelledBody, DispatchNumber, FailureDetail, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef, RunStuckFrame, SeatEnd,
-    SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
+    CancelGraceMicros, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
+    HostSeatReport, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    RssReading, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros,
+    HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
 };
-use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause};
+use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).
@@ -67,14 +90,11 @@ pub const SHARED_BACKSTOP_MARGIN: Duration =
 /// async run again this long later (Python `SHARED_STUCK_BACKSTOP_S`).
 pub const SHARED_STUCK_BACKSTOP: Duration =
     STUCK_REPORT_DELAY.saturating_add(SHARED_BACKSTOP_MARGIN);
-/// A refusal runs only the RUNNING transition and the finalizing marker; a
-/// refusal in flight longer than the longest bound of these writes in a
-/// child of any kind ([`LONGEST_REFUSAL_WRITES_BOUND`], 145 s: a version-1
-/// Python shared thread child) and the margin means a frozen child (Python
-/// `SHARED_REFUSAL_BACKSTOP_S`). A refusal whose writes end within their
-/// bound, in a child of any kind, never meets it.
-pub const SHARED_REFUSAL_BACKSTOP: Duration =
-    LONGEST_REFUSAL_WRITES_BOUND.saturating_add(SHARED_BACKSTOP_MARGIN);
+/// A refusal runs no task code and executes no child-side database writes
+/// (the parent began the attempt before dispatch), so a refusal still in
+/// flight after [`SHARED_BACKSTOP_MARGIN`] means a frozen child; the margin
+/// leaves room for a blocked-loop report to arrive first.
+pub const SHARED_REFUSAL_BACKSTOP: Duration = SHARED_BACKSTOP_MARGIN;
 
 /// The kind of a shared child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,11 +109,11 @@ pub enum SharedChildKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunWork {
     AsyncTask {
-        timeout: TaskTimeoutMs,
-        grace: CancelGraceMs,
+        timeout: TaskTimeoutMicros,
+        grace: CancelGraceMicros,
     },
     ThreadTask {
-        timeout: TaskTimeoutMs,
+        timeout: TaskTimeoutMicros,
     },
     /// A refusal of the stored options: no task code, no deadline.
     Refusal,
@@ -103,14 +123,14 @@ impl RunWork {
     pub fn of(work: &SharedWork) -> Self {
         match work {
             SharedWork::AsyncTask {
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
             } => Self::AsyncTask {
-                timeout: *timeout_ms,
-                grace: *cancel_grace_ms,
+                timeout: *timeout_micros,
+                grace: *cancel_grace_micros,
             },
-            SharedWork::ThreadTask { timeout_ms } => Self::ThreadTask {
-                timeout: *timeout_ms,
+            SharedWork::ThreadTask { timeout_micros } => Self::ThreadTask {
+                timeout: *timeout_micros,
             },
             SharedWork::Refusal(_) => Self::Refusal,
         }
@@ -137,36 +157,106 @@ pub enum RunStopReport {
     LeftoverStuckReported {
         returned: BodyReturn,
     },
-    /// An operator cancelled the task: the parent sent `cancel_run`, and
-    /// the child has not reported that it applied it.
-    CancelRequested,
+    /// The body returned before its deadline, its latch accepted the return,
+    /// and its end path works: the child sent `end_progress`, and `work` is
+    /// the last count. The deadline of the run no longer applies; a run in
+    /// this stage is not at a due step, so a first backstop that comes due
+    /// kills the child unless the end path reported work within its window.
+    EndPathReported {
+        work: EndWork,
+    },
+    /// The parent stopped the run for `cause` (an operator cancel, or the
+    /// loss of its claim): it sent `cancel_run`, and the child has not
+    /// reported that it applied it.
+    CancelRequested {
+        cause: StopCause,
+    },
     /// The child applied the cancel (`cancel_fired`).
-    CancelReported,
+    CancelReported {
+        cause: StopCause,
+    },
     /// The cancel grace after the cancel ran out while the async run was
     /// alive; the child sent the second cancel.
-    CancelSecondReported,
+    CancelSecondReported {
+        cause: StopCause,
+    },
     /// The run did not stop after that second cancel and its cancel rounds.
-    CancelStuckReported,
+    CancelStuckReported {
+        cause: StopCause,
+    },
     /// A thread run that the child applied the cancel to passed its
     /// deadline: the thread runs on.
-    CancelDeadlineReported,
+    CancelDeadlineReported {
+        cause: StopCause,
+    },
 }
 
-/// Whether the parent sent an operator cancel to a run.
+/// Whether the parent sent a stop (`cancel_run`) to a run, and for which
+/// cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperatorCancel {
+pub enum RunStopSent {
     NotSent,
-    Sent,
+    Sent(StopCause),
 }
 
-/// What the parent does with an operator cancel routed to a run.
+/// What the parent does with a stop routed to a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelSend {
     /// Send `cancel_run` for the run; its report is `CancelRequested`.
     Send(RunRef),
+    /// The same, for a run whose end path the child had reported: the first
+    /// backstop of the run moves by `rearm`, so the child has its window to
+    /// stop the end path and report `cancel_fired`.
+    SendAfterEndPath { run: RunRef, rearm: FirstRearm },
     /// Send nothing: the run is a refusal with no task code, or its stop is
     /// reported already (its deadline passed, or its body returned).
     Skip,
+}
+
+/// What a frame or a send does to the first backstop of its run. The first
+/// backstop never moves earlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstRearm {
+    /// The first backstop stays.
+    Unchanged,
+    /// The first backstop is due no earlier than this long after now.
+    NoEarlierThan(Duration),
+}
+
+impl FirstRearm {
+    /// The end-path window `W` of a run: the time that the child has, from
+    /// each frame of the end path, to report new work or to stop. An async
+    /// run has its cancel grace and the margin; a thread run the margin. A
+    /// refusal has no end path.
+    pub fn end_path_window(work: RunWork) -> Self {
+        match work {
+            RunWork::AsyncTask { grace, .. } => Self::NoEarlierThan(
+                Duration::from_micros(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
+            ),
+            RunWork::ThreadTask { .. } => Self::NoEarlierThan(SHARED_BACKSTOP_MARGIN),
+            RunWork::Refusal => Self::Unchanged,
+        }
+    }
+
+    /// The child applied the stop of an async run: it has the cancel grace
+    /// and the margin for its second cancel. A thread run is at its due step
+    /// from `cancel_fired` on, so its backstop stays.
+    pub fn after_cancel_fired(work: RunWork) -> Self {
+        match work {
+            RunWork::AsyncTask { grace, .. } => Self::NoEarlierThan(
+                Duration::from_micros(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
+            ),
+            RunWork::ThreadTask { .. } | RunWork::Refusal => Self::Unchanged,
+        }
+    }
+}
+
+/// The child applied the stop of a run (`cancel_fired`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelApplied {
+    /// The cause of the stop.
+    pub cause: StopCause,
+    pub rearm: FirstRearm,
 }
 
 impl RunStopReport {
@@ -175,32 +265,34 @@ impl RunStopReport {
             Self::DeadlineReported
             | Self::SecondCancelReported
             | Self::StuckReported
-            | Self::CancelDeadlineReported => true,
+            | Self::CancelDeadlineReported { .. } => true,
             Self::NotReported
             | Self::LeftoverCancelReported { .. }
             | Self::LeftoverStuckReported { .. }
-            | Self::CancelRequested
-            | Self::CancelReported
-            | Self::CancelSecondReported
-            | Self::CancelStuckReported => false,
+            | Self::EndPathReported { .. }
+            | Self::CancelRequested { .. }
+            | Self::CancelReported { .. }
+            | Self::CancelSecondReported { .. }
+            | Self::CancelStuckReported { .. } => false,
         }
     }
 
-    /// Whether the parent sent an operator cancel to the run. A run whose
-    /// deadline or return the child reported first keeps that report.
-    pub fn operator_cancel(&self) -> OperatorCancel {
+    /// Whether the parent sent a stop to the run, and for which cause. A run
+    /// whose deadline or return the child reported first keeps that report.
+    pub fn stop_sent(&self) -> RunStopSent {
         match self {
-            Self::CancelRequested
-            | Self::CancelReported
-            | Self::CancelSecondReported
-            | Self::CancelStuckReported
-            | Self::CancelDeadlineReported => OperatorCancel::Sent,
+            Self::CancelRequested { cause }
+            | Self::CancelReported { cause }
+            | Self::CancelSecondReported { cause }
+            | Self::CancelStuckReported { cause }
+            | Self::CancelDeadlineReported { cause } => RunStopSent::Sent(*cause),
             Self::NotReported
             | Self::DeadlineReported
             | Self::SecondCancelReported
             | Self::StuckReported
             | Self::LeftoverCancelReported { .. }
-            | Self::LeftoverStuckReported { .. } => OperatorCancel::NotSent,
+            | Self::LeftoverStuckReported { .. }
+            | Self::EndPathReported { .. } => RunStopSent::NotSent,
         }
     }
 
@@ -214,7 +306,7 @@ impl RunStopReport {
                 SharedChildKind::Async,
                 Self::StuckReported
                 | Self::LeftoverStuckReported { .. }
-                | Self::CancelStuckReported,
+                | Self::CancelStuckReported { .. },
             ) => true,
             (
                 SharedChildKind::Async,
@@ -222,13 +314,24 @@ impl RunStopReport {
                 | Self::DeadlineReported
                 | Self::SecondCancelReported
                 | Self::LeftoverCancelReported { .. }
-                | Self::CancelRequested
-                | Self::CancelReported
-                | Self::CancelSecondReported
-                | Self::CancelDeadlineReported,
+                | Self::EndPathReported { .. }
+                | Self::CancelRequested { .. }
+                | Self::CancelReported { .. }
+                | Self::CancelSecondReported { .. }
+                | Self::CancelDeadlineReported { .. },
             ) => false,
         }
     }
+}
+
+/// From when the timeout of a run on a shared child counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyClock {
+    /// The body begins no earlier than this: the send of the run frame, or the
+    /// word that the seat of the run is ready.
+    From(Instant),
+    /// The seat of the run starts. No body runs, so no timeout can have passed.
+    HostSeatStarting,
 }
 
 /// One run in flight on a shared child. `attached` is what the slot keeps
@@ -237,9 +340,8 @@ impl RunStopReport {
 pub struct SeatRun<P> {
     pub run: RunRef,
     pub work: RunWork,
-    /// When the run frame was sent. The child starts the run later, so its
-    /// deadline is not earlier than `sent_at + timeout`.
-    pub sent_at: Instant,
+    /// From when the timeout of the run counts, as far as the worker knows.
+    pub clock: BodyClock,
     pub report: RunStopReport,
     pub attached: P,
 }
@@ -296,7 +398,8 @@ pub enum StopReportFrame {
 }
 
 impl StopReportFrame {
-    fn run(&self) -> RunRef {
+    /// The run that the report is about.
+    pub fn run(&self) -> RunRef {
         match self {
             Self::SecondCancel(run) => *run,
             Self::RunStuck(frame) => frame.run,
@@ -315,23 +418,40 @@ pub enum StopStep {
     Recorded,
 }
 
-/// What the slot does after a valid blocked-loop report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopBlockStep {
-    /// Close the child and kill it now.
-    KillNow { holder: LoopHolder },
-    /// A blocked-loop kill was sent already.
-    AlreadyKilled,
+/// What the result frame of a run of a shared child gave.
+#[derive(Debug)]
+pub enum RunResult<P> {
+    /// The run ended: it left the seats, with its end.
+    Ended(SeatRun<P>, AttemptEnd),
+    /// The child reported a failure of its own worker code for the run
+    /// `run` (`detail`): a seat defect. The run stays in flight; the slot
+    /// kills the child, and its exit ends every occupant with seat end 25.
+    SeatDefect { run: RunRef, detail: FailureDetail },
+}
+
+#[cfg(test)]
+impl<P> RunResult<P> {
+    /// The ended run and its end, for a test whose run ends.
+    ///
+    /// # Panics
+    ///
+    /// At a seat defect: the test expected the run to end.
+    pub fn ended(self) -> (SeatRun<P>, AttemptEnd) {
+        match self {
+            Self::Ended(seat, end) => (seat, end),
+            Self::SeatDefect { run, detail } => {
+                panic!("a seat defect of run {run:?}, not an end: {detail:?}")
+            }
+        }
+    }
 }
 
 /// The runs in flight on one shared child, by dispatch number; at most
-/// `seats` of them. `kill` is the named cause of a kill that the worker
-/// sent to the child.
+/// `seats` of them.
 #[derive(Debug)]
 pub struct SeatRuns<P> {
     seats: NonZeroUsize,
     runs: BTreeMap<DispatchNumber, SeatRun<P>>,
-    kill: ChildKill,
 }
 
 impl<P> SeatRuns<P> {
@@ -339,7 +459,6 @@ impl<P> SeatRuns<P> {
         Self {
             seats,
             runs: BTreeMap::new(),
-            kill: ChildKill::NoNamedKill,
         }
     }
 
@@ -349,10 +468,6 @@ impl<P> SeatRuns<P> {
 
     pub fn has_free_seat(&self) -> bool {
         self.runs.len() < self.seats.get()
-    }
-
-    pub fn kill(&self) -> &ChildKill {
-        &self.kill
     }
 
     /// Hold a new run. A full table or a number in use is a defect of the
@@ -384,6 +499,13 @@ impl<P> SeatRuns<P> {
     /// change only through the frame rules.
     pub fn attached_mut(&mut self) -> impl Iterator<Item = &mut P> {
         self.runs.values_mut().map(|seat| &mut seat.attached)
+    }
+
+    /// The work of each run, and what the slot keeps with it, to change.
+    pub fn attached_with_work(&mut self) -> impl Iterator<Item = (RunWork, &mut P)> {
+        self.runs
+            .values_mut()
+            .map(|seat| (seat.work, &mut seat.attached))
     }
 
     /// What the slot keeps with run `dispatch`, to change.
@@ -418,14 +540,21 @@ impl<P> SeatRuns<P> {
     /// End the run of a result frame, and give its end (Python `_end_run`).
     /// A timeout end is valid only for a run with a deadline whose body did
     /// not return first. The timeout of an async run records how it ended
-    /// after its cancel signal.
-    pub fn end_run(
-        &mut self,
-        frame: SharedResultFrame,
-    ) -> Result<(SeatRun<P>, AttemptEnd), FrameOutOfTurn> {
+    /// after its cancel signal. A run end that the child reports as a
+    /// failure of its own worker code is a seat defect: the run stays in
+    /// flight, and the exit of the child that the slot kills ends it.
+    pub fn end_run(&mut self, frame: SharedResultFrame) -> Result<RunResult<P>, FrameOutOfTurn> {
         let seat = self.checked(frame.run)?;
         let end = match (frame.end, &seat.report, seat.work) {
-            (SeatEnd::Finished(end), _, _) => AttemptEnd::reported(end, frame.started_at),
+            (SeatEnd::Finished(end), _, _) => match AttemptEnd::reported(end, frame.started_at) {
+                ReportedEnd::Attempt(end) => end,
+                ReportedEnd::SeatDefect(detail) => {
+                    return Ok(RunResult::SeatDefect {
+                        run: frame.run,
+                        detail,
+                    })
+                }
+            },
             (SeatEnd::Cancelled(body), report, _) => {
                 cancelled_end_of(body, report, frame.started_at)
                     .ok_or(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder))?
@@ -441,10 +570,11 @@ impl<P> SeatRuns<P> {
             }
             (
                 SeatEnd::TimedOut,
-                RunStopReport::CancelReported
-                | RunStopReport::CancelSecondReported
-                | RunStopReport::CancelStuckReported
-                | RunStopReport::CancelDeadlineReported,
+                RunStopReport::EndPathReported { .. }
+                | RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. },
                 _,
             ) => return Err(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder)),
             (SeatEnd::TimedOut, report, RunWork::AsyncTask { timeout, .. }) => {
@@ -470,23 +600,24 @@ impl<P> SeatRuns<P> {
             .runs
             .remove(&frame.run.dispatch)
             .expect("the run was found in flight just above");
-        Ok((seat, end))
+        Ok(RunResult::Ended(seat, end))
     }
 
     /// Mark that the deadline of a run fired (Python `_note_deadline`).
     /// Returns its timeout, for the log. A deadline that fired in the child
     /// before it read an operator cancel is the deadline report; a thread
     /// run that the child applied the cancel to runs on past its deadline.
-    pub fn note_deadline(&mut self, run: RunRef) -> Result<TaskTimeoutMs, FrameOutOfTurn> {
+    pub fn note_deadline(&mut self, run: RunRef) -> Result<TaskTimeoutMicros, FrameOutOfTurn> {
         let seat = self.checked(run)?;
         let (timeout, report) = match (seat.work, &seat.report) {
             (
                 RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
-                RunStopReport::NotReported | RunStopReport::CancelRequested,
+                RunStopReport::NotReported | RunStopReport::CancelRequested { .. },
             ) => (timeout, RunStopReport::DeadlineReported),
-            (RunWork::ThreadTask { timeout }, RunStopReport::CancelReported) => {
-                (timeout, RunStopReport::CancelDeadlineReported)
-            }
+            (RunWork::ThreadTask { timeout }, RunStopReport::CancelReported { cause }) => (
+                timeout,
+                RunStopReport::CancelDeadlineReported { cause: *cause },
+            ),
             (RunWork::Refusal, _) => return Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
             (RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. }, _) => {
                 return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
@@ -496,11 +627,11 @@ impl<P> SeatRuns<P> {
         Ok(timeout)
     }
 
-    /// Note an operator cancel routed to run `dispatch`: a run of task code
+    /// Note a stop for `cause` routed to run `dispatch`: a run of task code
     /// whose stop is not reported gets `cancel_run`, and its report is
-    /// `CancelRequested`. A run that ended before the route is not in flight:
-    /// `Skip`.
-    pub fn note_cancel_sent(&mut self, dispatch: DispatchNumber) -> CancelSend {
+    /// `CancelRequested` with the cause. A run that ended before the route is
+    /// not in flight: `Skip`.
+    pub fn note_cancel_sent(&mut self, dispatch: DispatchNumber, cause: StopCause) -> CancelSend {
         let Some(seat) = self.runs.get_mut(&dispatch) else {
             return CancelSend::Skip;
         };
@@ -509,8 +640,18 @@ impl<P> SeatRuns<P> {
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::NotReported,
             ) => {
-                seat.report = RunStopReport::CancelRequested;
+                seat.report = RunStopReport::CancelRequested { cause };
                 CancelSend::Send(seat.run)
+            }
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::EndPathReported { .. },
+            ) => {
+                seat.report = RunStopReport::CancelRequested { cause };
+                CancelSend::SendAfterEndPath {
+                    run: seat.run,
+                    rearm: FirstRearm::end_path_window(seat.work),
+                }
             }
             (RunWork::Refusal, _)
             | (
@@ -520,29 +661,134 @@ impl<P> SeatRuns<P> {
                 | RunStopReport::StuckReported
                 | RunStopReport::LeftoverCancelReported { .. }
                 | RunStopReport::LeftoverStuckReported { .. }
-                | RunStopReport::CancelRequested
-                | RunStopReport::CancelReported
-                | RunStopReport::CancelSecondReported
-                | RunStopReport::CancelStuckReported
-                | RunStopReport::CancelDeadlineReported,
+                | RunStopReport::CancelRequested { .. }
+                | RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. },
             ) => CancelSend::Skip,
         }
     }
 
-    /// Mark that the child applied the operator cancel of a run
-    /// (`cancel_fired`). Valid only after the parent sent it.
-    pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<(), FrameOutOfTurn> {
+    /// Mark that the child applied the stop of a run (`cancel_fired`), and
+    /// give the cause of that stop and the move of the first backstop. Valid
+    /// only after the parent sent it.
+    pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<CancelApplied, FrameOutOfTurn> {
         let seat = self.checked(run)?;
         match (seat.work, &seat.report) {
             (RunWork::Refusal, _) => Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
             (
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
-                RunStopReport::CancelRequested,
+                RunStopReport::CancelRequested { cause },
             ) => {
-                seat.report = RunStopReport::CancelReported;
-                Ok(())
+                let cause = *cause;
+                seat.report = RunStopReport::CancelReported { cause };
+                Ok(CancelApplied {
+                    cause,
+                    rearm: FirstRearm::after_cancel_fired(seat.work),
+                })
             }
             (RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. }, _) => {
+                Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
+            }
+        }
+    }
+
+    /// Record the end-path progress of a run (`end_progress`), and give the
+    /// move of its first backstop. A run in `NotReported` or in
+    /// `EndPathReported` with a smaller count moves to `EndPathReported`. A
+    /// frame that crossed the cancel of the parent (`CancelRequested`) is
+    /// accepted and moves nothing: the cancel gave the run its window. Every
+    /// other report, a count that is not larger, and a refusal are out of
+    /// turn.
+    pub fn note_end_progress(
+        &mut self,
+        frame: &EndProgressFrame,
+    ) -> Result<FirstRearm, FrameOutOfTurn> {
+        let seat = self.checked(frame.run)?;
+        match (seat.work, &seat.report) {
+            (RunWork::Refusal, _) => Err(out_of_turn(frame.run, OutOfTurn::NoSuchStep)),
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::NotReported,
+            ) => {
+                seat.report = RunStopReport::EndPathReported { work: frame.work };
+                Ok(FirstRearm::end_path_window(seat.work))
+            }
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::EndPathReported { work: previous },
+            ) => match frame.work > *previous {
+                true => {
+                    seat.report = RunStopReport::EndPathReported { work: frame.work };
+                    Ok(FirstRearm::end_path_window(seat.work))
+                }
+                false => Err(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder)),
+            },
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::CancelRequested { .. },
+            ) => Ok(FirstRearm::Unchanged),
+            (
+                RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
+                RunStopReport::DeadlineReported
+                | RunStopReport::SecondCancelReported
+                | RunStopReport::StuckReported
+                | RunStopReport::LeftoverCancelReported { .. }
+                | RunStopReport::LeftoverStuckReported { .. }
+                | RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. },
+            ) => Err(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder)),
+        }
+    }
+
+    /// Record how the start of the seat of a thread run stands at `now`
+    /// (`host_seat`), and give the move of its first backstop. `Starting` comes
+    /// once and before `Ready`. A frame that crossed the stop of the parent
+    /// (`CancelRequested`) counts too. Any other report says that the body ran
+    /// already, so the frame is out of turn.
+    pub fn note_host_seat(
+        &mut self,
+        run: RunRef,
+        report: HostSeatReport,
+        now: Instant,
+    ) -> Result<FirstRearm, FrameOutOfTurn> {
+        let seat = self.checked(run)?;
+        match seat.work {
+            RunWork::ThreadTask { .. } => {}
+            RunWork::AsyncTask { .. } | RunWork::Refusal => {
+                return Err(out_of_turn(run, OutOfTurn::NoSuchStep))
+            }
+        }
+        match &seat.report {
+            RunStopReport::NotReported | RunStopReport::CancelRequested { .. } => {}
+            RunStopReport::DeadlineReported
+            | RunStopReport::SecondCancelReported
+            | RunStopReport::StuckReported
+            | RunStopReport::LeftoverCancelReported { .. }
+            | RunStopReport::LeftoverStuckReported { .. }
+            | RunStopReport::EndPathReported { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. }
+            | RunStopReport::CancelDeadlineReported { .. } => {
+                return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
+            }
+        }
+        let whole_run = first_backstop(seat.work);
+        match (seat.clock, report) {
+            (BodyClock::From(_), HostSeatReport::Starting) => {
+                seat.clock = BodyClock::HostSeatStarting;
+                Ok(FirstRearm::NoEarlierThan(HOST_SEAT_START_BOUND + whole_run))
+            }
+            (BodyClock::HostSeatStarting, HostSeatReport::Ready) => {
+                seat.clock = BodyClock::From(now);
+                Ok(FirstRearm::NoEarlierThan(whole_run))
+            }
+            (BodyClock::From(_), HostSeatReport::Ready)
+            | (BodyClock::HostSeatStarting, HostSeatReport::Starting) => {
                 Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
             }
         }
@@ -571,17 +817,19 @@ impl<P> SeatRuns<P> {
                 RunStopReport::StuckReported,
                 StopStep::Close(CloseReason::AtDeadline { culprit: run }),
             ),
-            (StopReportFrame::SecondCancel(_), RunStopReport::CancelReported) => (
-                RunStopReport::CancelSecondReported,
+            (StopReportFrame::SecondCancel(_), RunStopReport::CancelReported { cause }) => (
+                RunStopReport::CancelSecondReported { cause: *cause },
                 StopStep::Close(CloseReason::SecondCancel),
             ),
-            (StopReportFrame::RunStuck(_), RunStopReport::CancelSecondReported) => (
-                RunStopReport::CancelStuckReported,
+            (StopReportFrame::RunStuck(_), RunStopReport::CancelSecondReported { cause }) => (
+                RunStopReport::CancelStuckReported { cause: *cause },
                 StopStep::Close(CloseReason::SecondCancel),
             ),
             (
                 StopReportFrame::LeftoverCancel(cancel),
-                RunStopReport::NotReported | RunStopReport::CancelRequested,
+                RunStopReport::NotReported
+                | RunStopReport::EndPathReported { .. }
+                | RunStopReport::CancelRequested { .. },
             ) => (
                 RunStopReport::LeftoverCancelReported {
                     returned: BodyReturn {
@@ -615,34 +863,29 @@ impl<P> SeatRuns<P> {
         Ok(step)
     }
 
-    /// Record a blocked loop (Python `_kill_for_blocked_loop`). The holder
-    /// is named when its run is still in flight; a report that names a run
-    /// in flight with another task is out of turn.
-    pub fn note_loop_blocked(
-        &mut self,
-        frame: &LoopBlockedFrame,
-    ) -> Result<LoopBlockStep, FrameOutOfTurn> {
+    /// The blocked loop that `frame` reports (Python
+    /// `_kill_for_blocked_loop`). The holder is the one that the child names,
+    /// also when its run or its wake-up ended before the report was read: its
+    /// neighbours are the neighbours of a known culprit. A report that names a
+    /// run in flight with another task is out of turn. Pure.
+    pub fn blocked_loop(&self, frame: LoopBlockedFrame) -> Result<BlockedLoop, FrameOutOfTurn> {
         let holder = match frame.culprit {
             LoopCulprit::Run(run) => match self.runs.get(&run.dispatch) {
-                None => LoopHolder::Unknown,
                 Some(seat) if seat.run.task_id != run.task_id => {
                     return Err(out_of_turn(run, OutOfTurn::AnotherTask))
                 }
-                Some(_) => LoopHolder::Run(run),
+                Some(_) | None => LoopHolder::Run(run),
             },
+            LoopCulprit::WakeUp {
+                workflow_run_id, ..
+            } => LoopHolder::WakeUp { workflow_run_id },
             LoopCulprit::Unknown => LoopHolder::Unknown,
         };
-        match self.kill {
-            ChildKill::BlockedLoop { .. } => Ok(LoopBlockStep::AlreadyKilled),
-            ChildKill::NoNamedKill => {
-                self.kill = ChildKill::BlockedLoop {
-                    holder,
-                    blocked_ms: frame.blocked_ms,
-                    location: frame.location.clone(),
-                };
-                Ok(LoopBlockStep::KillNow { holder })
-            }
-        }
+        Ok(BlockedLoop {
+            holder,
+            blocked_micros: frame.blocked_micros,
+            location: frame.location,
+        })
     }
 }
 
@@ -659,17 +902,32 @@ pub enum CloseReason {
     SecondCancel,
     LoopBlocked,
     LeftoverWork,
+    /// The parent sent the stop of a lost claim to the thread run `run`. A
+    /// thread cannot be stopped, so the child takes no new task, and is
+    /// killed once no task in it has time left, as at a deadline.
+    ClaimLost {
+        run: RunRef,
+    },
     /// A thread run passed its deadline, or an async run was reported
     /// stuck: `culprit` retries isolated at the kill.
     AtDeadline {
         culprit: RunRef,
     },
+    /// The wake-up of `workflow_run_id` did not stop within its cancel
+    /// grace: it is stuck, and the child drains.
+    WakeUpStuck {
+        workflow_run_id: Uuid,
+    },
+    /// The child said that it ends itself (its core stopped after a panic
+    /// of a core task): no new run goes to it and it follows the slot rule
+    /// of a closed child.
+    EndsItself,
 }
 
 impl fmt::Display for CloseReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TaskCount => f.write_str("the task limit per seat was reached"),
+            Self::TaskCount => f.write_str("the task limit per child was reached"),
             Self::MemoryLimit => f.write_str("the memory limit was reached"),
             Self::PoolStopping => f.write_str("the worker is stopping"),
             Self::SecondCancel => f.write_str("a task needed a second cancel"),
@@ -677,9 +935,19 @@ impl fmt::Display for CloseReason {
             Self::LeftoverWork => {
                 f.write_str("work that a task left after its return needed a cancel")
             }
+            Self::ClaimLost { run } => write!(
+                f,
+                "task {} lost its claim, and a thread cannot be stopped",
+                run.task_id
+            ),
             Self::AtDeadline { culprit } => {
                 write!(f, "task {} closed it at its deadline", culprit.task_id)
             }
+            Self::WakeUpStuck { workflow_run_id } => write!(
+                f,
+                "the wake-up of workflow run {workflow_run_id} did not stop within its cancel grace"
+            ),
+            Self::EndsItself => f.write_str("the child ends itself (its core stopped)"),
         }
     }
 }
@@ -719,6 +987,17 @@ impl ChildService {
         }
     }
 
+    /// Close a thread child when the parent sends the stop of a lost claim
+    /// to its run `run`: a thread cannot be stopped, so the child takes no
+    /// new task. An async child stays open: it closes after the cancel
+    /// rounds of the run, as at a deadline.
+    pub fn close_at_lost_claim(&mut self, kind: SharedChildKind, run: RunRef) {
+        match kind {
+            SharedChildKind::Async => {}
+            SharedChildKind::Thread => self.close_for_stop(CloseReason::ClaimLost { run }),
+        }
+    }
+
     /// Close an open child that reached a recycle limit.
     pub fn close_after_task(&mut self, recycle: Recycle) {
         match (*self, recycle) {
@@ -755,8 +1034,8 @@ pub struct SeenLoss(ChildLost);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LossSight {
     Seen(SeenLoss),
-    /// The attempt may still run: stale recovery decides, or the slot
-    /// waits for the exit.
+    /// The child may still run its occupants: they wait for the exit
+    /// ([`super::unseen_exit`]).
     NotSeen(ChildLost),
 }
 
@@ -769,18 +1048,9 @@ impl LossSight {
     }
 }
 
-impl SeenLoss {
-    fn crashed(self) -> AttemptEnd {
-        AttemptEnd::of_lost_child(&self.0)
-    }
-
-    fn killed_by(self) -> String {
-        format!("pid={}, {}", self.0.pid.get(), self.0.exit)
-    }
-}
-
 /// Whether the deadline of a run had passed (Python `_deadline_state`):
-/// the child reported it, or `timeout` passed since the send. The run that
+/// the child reported it, or `timeout` passed since the send, or since the seat
+/// of the run was ready. The run that
 /// closed its child at its deadline and a run reported stuck are the
 /// culprit.
 pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) -> DeadlineState {
@@ -794,31 +1064,34 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
         (
             RunStopReport::DeadlineReported
             | RunStopReport::SecondCancelReported
-            | RunStopReport::CancelDeadlineReported,
+            | RunStopReport::CancelDeadlineReported { .. },
             _,
         ) => DeadlineState::Passed,
         (
             RunStopReport::LeftoverCancelReported { .. }
-            | RunStopReport::LeftoverStuckReported { .. },
+            | RunStopReport::LeftoverStuckReported { .. }
+            | RunStopReport::EndPathReported { .. },
             _,
         ) => DeadlineState::Pending,
         (
             RunStopReport::NotReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
             RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
-        ) => match now >= seat.sent_at + Duration::from_millis(timeout.get()) {
-            true => DeadlineState::Passed,
-            false => DeadlineState::Pending,
+        ) => match seat.clock {
+            BodyClock::From(begin) if now >= begin + Duration::from_micros(timeout.get()) => {
+                DeadlineState::Passed
+            }
+            BodyClock::From(_) | BodyClock::HostSeatStarting => DeadlineState::Pending,
         },
         (
             RunStopReport::NotReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
             RunWork::Refusal,
         ) => DeadlineState::Pending,
     }
@@ -834,11 +1107,12 @@ fn retry_after_timeout(report: &RunStopReport) -> RetryPlacement {
         | RunStopReport::SecondCancelReported
         | RunStopReport::LeftoverCancelReported { .. }
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelRequested
-        | RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelStuckReported
-        | RunStopReport::CancelDeadlineReported => RetryPlacement::SameClass,
+        | RunStopReport::EndPathReported { .. }
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => RetryPlacement::SameClass,
     }
 }
 
@@ -851,218 +1125,59 @@ fn cancel_end_of(report: &RunStopReport) -> CancelEnd {
     match report {
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
-        | RunStopReport::CancelRequested => CancelEnd::ReturnedAfterSignal,
+        | RunStopReport::CancelRequested { .. } => CancelEnd::ReturnedAfterSignal,
         RunStopReport::SecondCancelReported | RunStopReport::StuckReported => {
             CancelEnd::DroppedAfterGrace
         }
         RunStopReport::LeftoverCancelReported { .. }
-        | RunStopReport::LeftoverStuckReported { .. } => {
+        | RunStopReport::LeftoverStuckReported { .. }
+        | RunStopReport::EndPathReported { .. } => {
             unreachable!("a run that returned before its deadline has no cancel end ({report:?})")
         }
-        RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelStuckReported
-        | RunStopReport::CancelDeadlineReported => unreachable!(
-            "a run that its child cancelled for an operator never ends as a timeout ({report:?})"
+        RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => unreachable!(
+            "a run that its child cancelled for a stop never ends as a timeout ({report:?})"
         ),
     }
 }
 
 /// The end of a run that its child reported `cancelled` with `body`, by its
-/// report: dropped after the grace when the child sent the second cancel
-/// after `cancel_fired`. `None` when the child reported no `cancel_fired`
-/// for the run: the frame is out of turn. Pure.
+/// report: for an operator cancel, dropped after the grace when the child
+/// sent the second cancel after `cancel_fired`; for a lost claim, the end of
+/// the stopped run with its start. `None` when the child reported no
+/// `cancel_fired` for the run: the frame is out of turn. Pure.
 fn cancelled_end_of(
     body: CancelledBody,
     report: &RunStopReport,
     start: AttemptStart,
 ) -> Option<AttemptEnd> {
-    let dropped = match report {
-        RunStopReport::CancelReported | RunStopReport::CancelDeadlineReported => {
-            SecondCancelAfterSignal::NotSent
+    let (dropped, cause) = match report {
+        RunStopReport::CancelReported { cause }
+        | RunStopReport::CancelDeadlineReported { cause } => {
+            (SecondCancelAfterSignal::NotSent, *cause)
         }
-        RunStopReport::CancelSecondReported | RunStopReport::CancelStuckReported => {
-            SecondCancelAfterSignal::Sent
-        }
+        RunStopReport::CancelSecondReported { cause }
+        | RunStopReport::CancelStuckReported { cause } => (SecondCancelAfterSignal::Sent, *cause),
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
         | RunStopReport::SecondCancelReported
         | RunStopReport::StuckReported
         | RunStopReport::LeftoverCancelReported { .. }
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelRequested => return None,
+        | RunStopReport::EndPathReported { .. }
+        | RunStopReport::CancelRequested { .. } => return None,
     };
-    Some(AttemptEnd::Cancelled(CancelledEnd::reported(
-        body, dropped, start,
-    )))
-}
-
-/// The end of a run that the parent sent an operator cancel to, at a kill
-/// or a loss of its child: the cancel recorded the attempt, so it is
-/// `Cancelled` whatever ended the child. `None` for a run with no cancel.
-/// Pure.
-fn cancelled_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
-    match report.operator_cancel() {
-        OperatorCancel::NotSent => None,
-        OperatorCancel::Sent => Some(AttemptEnd::Cancelled(match cause {
-            LossCause::KilledByParent => CancelledEnd::ChildKilled,
-            LossCause::ChildDied
-            | LossCause::ChannelLost
-            | LossCause::ProtocolViolation
-            | LossCause::ProtocolMismatch(_)
-            | LossCause::SlotDefect
-            | LossCause::SpawnerStopped => CancelledEnd::ChildLost,
-        })),
-    }
-}
-
-/// The `TASK_TIMEOUT` end of a run with a deadline whose child the worker
-/// killed (`TimeoutSeen::AtKill`): an async run records `KilledWithChild`.
-/// The child reported no end for it. A refusal has none, and the report
-/// rules never give it one: a defect, which crashes loud.
-fn timed_out(work: RunWork, run: RunRef, retry: RetryPlacement) -> AttemptEnd {
-    match work {
-        RunWork::AsyncTask { timeout, .. } => AttemptEnd::TimedOut {
-            timeout,
-            retry,
-            cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            seen: TimeoutSeen::AtKill,
-        },
-        RunWork::ThreadTask { timeout } => AttemptEnd::TimedOut {
-            timeout,
-            retry,
-            cancel: TimeoutCancel::NoSignal,
-            seen: TimeoutSeen::AtKill,
-        },
-        RunWork::Refusal => unreachable!(
-            "the refused task {} ended at a deadline it does not have",
-            run.task_id
-        ),
-    }
-}
-
-/// The end of a killed run with a verdict.
-fn verdict_end(
-    verdict: KilledRunVerdict,
-    work: RunWork,
-    run: RunRef,
-    loss: SeenLoss,
-) -> AttemptEnd {
-    match verdict {
-        KilledRunVerdict::TimedOutAtKill { retry } => timed_out(work, run, retry),
-        KilledRunVerdict::BlockedTheLoop {
-            blocked_ms,
-            location,
-        } => AttemptEnd::KilledForLoop {
-            code: LoopKillCode::TaskBlockedLoop,
-            retry: RetryPlacement::Isolated,
-            reason: FailureDetail::cut(&format!(
-                "Task held the event loop of its shared async child for {blocked_ms} ms, past \
-                 the block limit, at {location}; the worker killed the child ({})",
-                loss.killed_by()
-            )),
-        },
-        KilledRunVerdict::BesideBlockedLoop {
-            holder_task_id,
-            blocked_ms,
-        } => AttemptEnd::KilledForLoop {
-            code: LoopKillCode::NeighbourBlockedLoop,
-            retry: RetryPlacement::SameClass,
-            reason: FailureDetail::cut(&format!(
-                "Task {holder_task_id} held the event loop of the shared async child of this \
-                 task for {blocked_ms} ms, past the block limit; the worker killed the child \
-                 ({})",
-                loss.killed_by()
-            )),
-        },
-    }
-}
-
-/// The end of a run of a lost shared child whose exit was seen (Python
-/// `_outcome_at_loss`). A run whose body returned and whose left work was
-/// reported ends with what it returned, whatever ended the child. Any other
-/// run gets the verdict of a kill by the worker; a death the worker did
-/// not cause takes the crash path.
-pub fn end_at_loss<P>(
-    seat: &SeatRun<P>,
-    kill: &ChildKill,
-    closer: CloseCulprit,
-    loss: SeenLoss,
-    now: Instant,
-) -> AttemptEnd {
-    if let Some(cancelled) = cancelled_at_loss(&seat.report, loss.0.cause) {
-        return cancelled;
-    }
-    match (&seat.report, loss.0.cause) {
-        (
-            RunStopReport::LeftoverCancelReported { returned }
-            | RunStopReport::LeftoverStuckReported { returned },
-            _,
-        ) => return AttemptEnd::returned(returned.clone()),
-        (_, LossCause::KilledByParent) => {}
-        (
-            _,
-            LossCause::ChildDied
-            | LossCause::ChannelLost
-            | LossCause::ProtocolViolation
-            | LossCause::ProtocolMismatch(_)
-            | LossCause::SlotDefect
-            | LossCause::SpawnerStopped,
-        ) => return loss.crashed(),
-    }
-    let deadline = deadline_state(seat, closer, now);
-    match verdict_at_kill(kill, seat.run.dispatch, deadline) {
-        KillVerdict::Verdict(verdict) => verdict_end(verdict, seat.work, seat.run, loss),
-        KillVerdict::CrashPath => loss.crashed(),
-    }
-}
-
-/// The end of a run of a child killed when no run had time left, with its
-/// exit seen (Python `_killed_past_deadline`). A thread run is past its
-/// deadline, and the run that closed the child is the culprit. An async
-/// run is stuck: stuck after its deadline it is its own culprit; stuck only
-/// in the work it left after its return, it ends with what it returned. A
-/// run with time left means the kill rule did not hold: a defect.
-pub fn end_past_deadlines<P>(
-    seat: &SeatRun<P>,
-    kind: SharedChildKind,
-    reason: CloseReason,
-) -> AttemptEnd {
-    if let Some(cancelled) = cancelled_at_loss(&seat.report, LossCause::KilledByParent) {
-        return cancelled;
-    }
-    match (kind, &seat.report, reason) {
-        (SharedChildKind::Async, RunStopReport::LeftoverStuckReported { returned }, _) => {
-            AttemptEnd::returned(returned.clone())
+    Some(match cause {
+        StopCause::OperatorCancel
+        | StopCause::WorkflowEnding
+        | StopCause::WorkflowStopSteps
+        | StopCause::RunCancel => {
+            AttemptEnd::Cancelled(CancelledEnd::reported(body, dropped, start))
         }
-        (SharedChildKind::Async, RunStopReport::StuckReported, _) => {
-            timed_out(seat.work, seat.run, RetryPlacement::Isolated)
-        }
-        (SharedChildKind::Thread, _, CloseReason::AtDeadline { culprit }) => timed_out(
-            seat.work,
-            seat.run,
-            culprit_retry(culprit, seat.run.dispatch),
-        ),
-        (SharedChildKind::Async | SharedChildKind::Thread, report, reason) => panic!(
-            "run {} (task {}) had time left when its child was killed for having none \
-             ({report:?}, {reason})",
-            seat.run.dispatch.get(),
-            seat.run.task_id
-        ),
-    }
-}
-
-/// The end of a run whose child the first backstop killed, when its exit
-/// was seen only after the bounded wait (Python
-/// `_outcome_at_late_backstop_exit`): past its deadline, `TASK_TIMEOUT` in
-/// its class; a refusal has none and takes the crash path.
-pub fn end_at_late_backstop_exit(work: RunWork, run: RunRef, loss: SeenLoss) -> AttemptEnd {
-    match work {
-        RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. } => {
-            timed_out(work, run, RetryPlacement::SameClass)
-        }
-        RunWork::Refusal => loss.crashed(),
-    }
+        StopCause::ClaimLost => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { start }),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,26 +1190,22 @@ pub fn end_at_late_backstop_exit(work: RunWork, run: RunRef, loss: SeenLoss) -> 
 pub fn first_backstop(work: RunWork) -> Duration {
     match work {
         RunWork::AsyncTask { timeout, grace } => {
-            Duration::from_millis(timeout.get().saturating_add(grace.get()))
+            Duration::from_micros(timeout.get().saturating_add(grace.get()))
                 + SHARED_BACKSTOP_MARGIN
         }
         RunWork::ThreadTask { timeout } => {
-            Duration::from_millis(timeout.get()) + SHARED_BACKSTOP_MARGIN
+            Duration::from_micros(timeout.get()) + SHARED_BACKSTOP_MARGIN
         }
         RunWork::Refusal => SHARED_REFUSAL_BACKSTOP,
     }
 }
 
 /// Whether the child reported the step of the stop that is due at the first
-/// backstop: the deadline of a thread run, the second cancel of an async
-/// run (a leftover cancel counts the same). A refusal reports none, so its
-/// backstop always kills.
+/// backstop: the deadline of a thread run, also after a stop, and the second
+/// cancel of an async run (a leftover cancel counts the same). A refusal
+/// reports none, so its backstop always kills.
 pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
     match (work, report) {
-        // A thread run that the child applied a cancel to runs on: the
-        // child answered, and the thread may pass its deadline with no
-        // report.
-        (RunWork::ThreadTask { .. }, RunStopReport::CancelReported) => true,
         (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),
         (
             RunWork::AsyncTask { .. },
@@ -1102,16 +1213,17 @@ pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
             | RunStopReport::StuckReported
             | RunStopReport::LeftoverCancelReported { .. }
             | RunStopReport::LeftoverStuckReported { .. }
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
         ) => true,
         (
             RunWork::AsyncTask { .. },
             RunStopReport::NotReported
             | RunStopReport::DeadlineReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelDeadlineReported,
+            | RunStopReport::EndPathReported { .. }
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelDeadlineReported { .. },
         ) => false,
         (RunWork::Refusal, _) => false,
     }
@@ -1123,15 +1235,16 @@ pub fn stuck_step_reported(report: &RunStopReport) -> bool {
     match report {
         RunStopReport::StuckReported
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelStuckReported => true,
+        | RunStopReport::CancelStuckReported { .. } => true,
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
         | RunStopReport::SecondCancelReported
         | RunStopReport::LeftoverCancelReported { .. }
-        | RunStopReport::CancelRequested
-        | RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelDeadlineReported => false,
+        | RunStopReport::EndPathReported { .. }
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => false,
     }
 }
 
@@ -1148,11 +1261,14 @@ pub enum BackstopStep {
     WaitForEnd,
 }
 
-/// Where the backstop of a run stands.
+/// Where the backstop of a run stands. A backstop that came due and would
+/// kill the child first holds for the frames of the child that are arriving
+/// ([`ReceptionHold`]); a re-arm, a reported due step or a new backstop
+/// clears the hold (H9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backstop {
-    First { at: Instant },
-    Stuck { at: Instant },
+    First { at: Instant, hold: ReceptionHold },
+    Stuck { at: Instant, hold: ReceptionHold },
     Done,
 }
 
@@ -1160,14 +1276,74 @@ impl Backstop {
     pub fn after_send(work: RunWork, sent_at: Instant) -> Self {
         Self::First {
             at: sent_at + first_backstop(work),
+            hold: ReceptionHold::NotHeld,
         }
     }
 
-    /// When this backstop comes due, if it waits.
+    /// When the slot checks this backstop next, if it waits: the due time,
+    /// or the next check time of its hold, which is later than the check
+    /// that set it.
     pub fn due_at(self) -> Option<Instant> {
         match self {
-            Self::First { at } | Self::Stuck { at } => Some(at),
+            Self::First { at, hold } | Self::Stuck { at, hold } => Some(hold.check_time(at)),
             Self::Done => None,
+        }
+    }
+
+    /// Whether this backstop came due and waits for the frames of the child. Pure.
+    pub fn is_held(self) -> bool {
+        match self {
+            Self::First { hold, .. } | Self::Stuck { hold, .. } => match hold {
+                ReceptionHold::NotHeld => false,
+                ReceptionHold::HeldForFrame { .. } | ReceptionHold::HeldForGap { .. } => true,
+            },
+            Self::Done => false,
+        }
+    }
+
+    /// The first backstop moved by `rearm` at `now` (T1, T2, T6, T8): due no
+    /// earlier than the new time, and with no hold. A backstop that is not
+    /// the first one stays.
+    pub fn rearmed(self, rearm: FirstRearm, now: Instant) -> Self {
+        match (self, rearm) {
+            (Self::First { at, .. }, FirstRearm::NoEarlierThan(window)) => Self::First {
+                at: at.max(now + window),
+                hold: ReceptionHold::NotHeld,
+            },
+            (Self::First { .. } | Self::Stuck { .. } | Self::Done, FirstRearm::Unchanged)
+            | (Self::Stuck { .. } | Self::Done, FirstRearm::NoEarlierThan(_)) => self,
+        }
+    }
+
+    /// This backstop of a run with `work`, after this process stood still
+    /// until `now`. The child stood still too, and each step of a stop that
+    /// came due meanwhile starts now in it. So the backstop is due no earlier
+    /// than its whole window from now, and with no hold.
+    pub fn after_stand_still(self, work: RunWork, now: Instant) -> Self {
+        match self {
+            Self::First { at, .. } => {
+                let window = match FirstRearm::end_path_window(work) {
+                    FirstRearm::NoEarlierThan(window) => window,
+                    FirstRearm::Unchanged => SHARED_REFUSAL_BACKSTOP,
+                };
+                Self::First {
+                    at: at.max(now + window),
+                    hold: ReceptionHold::NotHeld,
+                }
+            }
+            Self::Stuck { at, .. } => Self::Stuck {
+                at: at.max(now + SHARED_STUCK_BACKSTOP),
+                hold: ReceptionHold::NotHeld,
+            },
+            Self::Done => Self::Done,
+        }
+    }
+
+    fn with_hold(self, hold: ReceptionHold) -> Self {
+        match self {
+            Self::First { at, .. } => Self::First { at, hold },
+            Self::Stuck { at, .. } => Self::Stuck { at, hold },
+            Self::Done => Self::Done,
         }
     }
 }
@@ -1186,6 +1362,45 @@ pub fn backstop_step(backstop: Backstop, work: RunWork, report: &RunStopReport) 
             false => BackstopStep::KillChild,
         },
         (Backstop::Done, _) => BackstopStep::WaitForEnd,
+    }
+}
+
+/// What the slot does with a backstop that came due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueCheck {
+    /// The child is frozen: kill it, bound to this run.
+    KillChild,
+    /// Keep this backstop for the run: held, checked again later, or done.
+    Next(Backstop),
+}
+
+/// Decide a backstop that came due at `now` for a run with `work` and
+/// `report`, with the reception of its child as `reception`. A due step that
+/// is reported moves the backstop on (`backstop_step`, and the hold is
+/// cleared). A backstop that would kill first holds for the frame that the
+/// child is writing and for one gap behind it, once per due time
+/// ([`hold_check`]); it kills when the hold does not apply or is spent.
+pub fn check_due_backstop(
+    backstop: Backstop,
+    work: RunWork,
+    report: &RunStopReport,
+    reception: Reception,
+    now: Instant,
+) -> DueCheck {
+    let hold = match backstop {
+        Backstop::First { hold, .. } | Backstop::Stuck { hold, .. } => hold,
+        Backstop::Done => return DueCheck::Next(Backstop::Done),
+    };
+    match backstop_step(backstop, work, report) {
+        BackstopStep::KillChild => match hold_check(hold, reception, now) {
+            HoldVerdict::Hold(held) => DueCheck::Next(backstop.with_hold(held)),
+            HoldVerdict::Spent => DueCheck::KillChild,
+        },
+        BackstopStep::CheckStuckLater => DueCheck::Next(Backstop::Stuck {
+            at: now + SHARED_STUCK_BACKSTOP,
+            hold: ReceptionHold::NotHeld,
+        }),
+        BackstopStep::WaitForEnd => DueCheck::Next(Backstop::Done),
     }
 }
 
@@ -1226,25 +1441,22 @@ pub enum Recycle {
     Close(CloseReason),
 }
 
-/// Why a shared child closes after a task (Python `shared_recycle_reason`):
-/// the tasks that ended on it reached `per_seat x seats`, or the RSS it
-/// reported reached the memory limit. An unreadable RSS never recycles.
+/// Why a shared child closes after a task: the tasks that ended on this child
+/// process reached `after`, or the RSS it reported reached the memory limit
+/// in bytes. An unreadable RSS never recycles.
 pub fn shared_recycle(
-    per_seat: TaskLimit,
+    after: TaskLimit,
     memory: MemoryLimit,
-    seats: NonZeroUsize,
     tasks_done: u64,
     rss: RssReading,
 ) -> Recycle {
-    let seat_count = u64::try_from(seats.get()).unwrap_or(u64::MAX);
-    let count_reached = match per_seat {
+    let count_reached = match after {
         TaskLimit::Off => false,
-        TaskLimit::After(per_seat) => tasks_done >= per_seat.get().saturating_mul(seat_count),
+        TaskLimit::After(limit) => tasks_done >= limit.get(),
     };
     let memory_reached = match (memory, rss) {
-        // The limit is a whole number of MiB; the RSS a finite number.
-        (MemoryLimit::AtMb(limit), RssReading::Mb(rss)) => rss.get() >= limit.get() as f64,
-        (MemoryLimit::Off, _) | (MemoryLimit::AtMb(_), RssReading::Unreadable) => false,
+        (MemoryLimit::AtBytes(limit), RssReading::Mb(rss)) => rss.bytes() >= limit.get() as f64,
+        (MemoryLimit::Off, _) | (MemoryLimit::AtBytes(_), RssReading::Unreadable) => false,
     };
     match (count_reached, memory_reached) {
         (true, _) => Recycle::Close(CloseReason::TaskCount),

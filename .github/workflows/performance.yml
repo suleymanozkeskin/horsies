@@ -21,7 +21,6 @@ env:
 
 jobs:
   harness:
-    if: inputs.suite == 'full'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,6 +32,11 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
+      # Install the pinned Rust toolchain from rust-toolchain.toml so uv sync
+      # builds perennial._core with the toolchain of this checkout.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
       - name: Install dependencies
         run: uv sync --dev
 
@@ -43,7 +47,7 @@ jobs:
         run: |
           for port in 15442 15446; do
             uv run python -m crossclient.perf --apply-schema \
-              --dsn postgresql://postgres:testpassword@localhost:${port}/horsies
+              --dsn postgresql://postgres:testpassword@localhost:${port}/perennial
           done
 
       - name: Measurement harness control run
@@ -51,7 +55,7 @@ jobs:
           for port in 15442 15446; do
             uv run python -m crossclient.perf --scenario all --scale smoke \
               --control \
-              --dsn postgresql://postgres:testpassword@localhost:${port}/horsies
+              --dsn postgresql://postgres:testpassword@localhost:${port}/perennial
           done
 
       - name: Stop measurement servers

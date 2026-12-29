@@ -1,5 +1,5 @@
 //! The public lifecycle events of the core worker: one Rust type per event,
-//! their wire form, and the data that `horsies-codegen` renders into the
+//! their wire form, and the data that `perennial-codegen` renders into the
 //! types and the decoder of each client.
 //!
 //! Rules of the contract:
@@ -31,6 +31,8 @@
 //! (`tests/fixtures/event_contract/v<version>.txt`) is added. Tags are names,
 //! never positions, so a new type changes no existing tag.
 
+mod feed_values;
+mod from_feed;
 mod records;
 mod schema;
 mod values;
@@ -38,37 +40,43 @@ mod values;
 #[cfg(test)]
 mod tests;
 
-pub use records::{
-    AttemptEnded, AttemptNotStarted, AttemptPlaced, AttemptRecorded, ChildReplaced, ChildStarted,
-    ClaimReleased, SlotDown, SlotRecovered, TaskClaimed, TaskRecovered,
+pub use feed_values::{
+    CommandIssuerNotice, CommandNotice, DeclaredCodeText, EndRequestReasonNotice, FailureNotice,
+    FeedEventNotice, FireRefusalNotice, HeldCallDefinitionNotice, HeldCallReasonNotice,
+    HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice, HookNotStartedNotice, HookNumber,
+    InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, MoveDetailText, NoticeName,
+    OptionalCount, OptionalExitKind, OptionalItem, OptionalReason, OptionalStep, OriginNotice,
+    ReasonText, RunRefNotice, SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber,
+    StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS,
+    MAX_EVENT_HOOK, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
+    MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS,
+    MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
+pub(crate) use from_feed::notice_of;
+#[cfg(test)]
+pub(crate) use from_feed::NoticeRefusal;
+pub use records::FeedNotice;
 pub use schema::{
-    wire_text, wire_variant, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal, EncodeCause,
-    EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue, FieldAccess,
-    JsonKind, NamedShape, NamedType, RefusedName, ValueForm, VariantType, WirePath, WireValue,
-    MAX_REFUSED_NAME_CHARS,
+    wire_text, wire_variant, BoundedList, ChoiceValue, CodeUnion, DecodeCause, DecodeRefusal,
+    EncodeCause, EncodeRefusal, EventField, EventNamedValue, EventRecord, EventType, EventValue,
+    FieldAccess, JsonKind, ListRefusal, NamedShape, NamedType, RefusedName, ValueForm, VariantType,
+    WirePath, WireValue, MAX_REFUSED_NAME_CHARS,
 };
 pub use values::{
-    AttemptEnd, AttemptErrorCode, AttemptNumber, AttemptRecord, AttemptStart, ChildResult,
-    CustomCodeText, MaxRetries, OperatorCancelEnd, Priority, QueueName, RetriesLeft, RetryCount,
-    RunTrace, SlotDownCause, SlotIndex, TaskName, TraceCarrierText, WorkerDecision, WorkerIdText,
-    WorkflowPlace, BUILT_IN_TASK_CODES, MAX_ATTEMPT, MAX_EVENT_CUSTOM_CODE_CHARS,
-    MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS, MAX_EVENT_TRACE_CARRIER_CHARS,
-    MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_SLOT_INDEX, MAX_TASK_RETRIES,
+    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName,
+    RetriesLeft, RetryCount, RunTrace, SpanEndState, TaskName, TraceCarrierText, WorkerIdText,
+    MAX_ATTEMPT, MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS,
+    MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_TASK_RETRIES,
 };
 
-// The closed types of other modules that event fields hold: the core's own
-// types, and the label sets of the metrics that event fields share.
-pub use crate::core::boot_failure::ShortageErrno;
-pub use crate::core::task::Execution;
-pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason, ReplaceReason};
-pub use crate::worker::executor::protocol::StopReason;
+pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 9;
+pub const EVENT_CONTRACT_VERSION: u32 = 29;
 
-/// The event contract, as `horsies-codegen` renders it.
+/// The event contract, as `perennial-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventContract {
     pub version: u32,
@@ -88,22 +96,36 @@ pub const EVENT_CONTRACT: EventContract = EventContract {
 
 /// Every closed type that an event field holds, in render order.
 pub const EVENT_VALUE_TYPES: &[NamedType] = &[
-    <Execution as EventNamedValue>::NAMED,
-    <StopReason as EventNamedValue>::NAMED,
-    <ShortageErrno as EventNamedValue>::NAMED,
-    <ReleaseReason as EventNamedValue>::NAMED,
-    <AttemptErrorCode as EventNamedValue>::NAMED,
-    <OperatorCancelEnd as EventNamedValue>::NAMED,
-    <ChildResult as EventNamedValue>::NAMED,
-    <AttemptStart as EventNamedValue>::NAMED,
-    <WorkerDecision as EventNamedValue>::NAMED,
-    <RunTrace as EventNamedValue>::NAMED,
-    <WorkflowPlace as EventNamedValue>::NAMED,
-    <AttemptEnd as EventNamedValue>::NAMED,
-    <AttemptRecord as EventNamedValue>::NAMED,
-    <RecoveryAction as EventNamedValue>::NAMED,
-    <ReplaceReason as EventNamedValue>::NAMED,
-    <SlotDownCause as EventNamedValue>::NAMED,
+    <SignalDeliveryNotice as EventNamedValue>::NAMED,
+    <InboxItemNotice as EventNamedValue>::NAMED,
+    <HookNotStartedNotice as EventNamedValue>::NAMED,
+    <IncidentModeNotice as EventNamedValue>::NAMED,
+    <SuspectGroupNotice as EventNamedValue>::NAMED,
+    <IncidentSuspectsNotice as EventNamedValue>::NAMED,
+    <FireRefusalNotice as EventNamedValue>::NAMED,
+    <OptionalStep as EventNamedValue>::NAMED,
+    <OptionalExitKind as EventNamedValue>::NAMED,
+    <OptionalCount as EventNamedValue>::NAMED,
+    <OptionalReason as EventNamedValue>::NAMED,
+    <EndRequestReasonNotice as EventNamedValue>::NAMED,
+    <RunRefNotice as EventNamedValue>::NAMED,
+    <StepKindNotice as EventNamedValue>::NAMED,
+    <StepStateNotice as EventNamedValue>::NAMED,
+    <FailureNotice as EventNamedValue>::NAMED,
+    <OriginNotice as EventNamedValue>::NAMED,
+    <TaskEndCauseNotice as EventNamedValue>::NAMED,
+    <WorkflowEndCauseNotice as EventNamedValue>::NAMED,
+    <CommandIssuerNotice as EventNamedValue>::NAMED,
+    <CommandNotice as EventNamedValue>::NAMED,
+    <TaskRunNotice as EventNamedValue>::NAMED,
+    <WorkflowRunNotice as EventNamedValue>::NAMED,
+    <OptionalItem as EventNamedValue>::NAMED,
+    <HeldCallVerbNotice as EventNamedValue>::NAMED,
+    <HeldCallRunNotice as EventNamedValue>::NAMED,
+    <HeldCallDefinitionNotice as EventNamedValue>::NAMED,
+    <HeldCallReasonNotice as EventNamedValue>::NAMED,
+    <HeldCallRefusalNotice as EventNamedValue>::NAMED,
+    <FeedEventNotice as EventNamedValue>::NAMED,
 ];
 
 /// An event that does not decode.
@@ -219,7 +241,14 @@ macro_rules! event_union {
                 fn of_event(event: &AnyEvent) -> Option<&Self> {
                     match event {
                         AnyEvent::$event(record) => Some(record),
-                        // Every other event type of the union.
+                        // Every other event type of the union. The union
+                        // has one type now, so no other type reaches it;
+                        // this expectation fails the build when a second
+                        // type is added, and then the arm stays without it.
+                        #[expect(
+                            unreachable_patterns,
+                            reason = "the union holds one event type, so no other type reaches this arm"
+                        )]
                         _ => None,
                     }
                 }
@@ -273,19 +302,7 @@ macro_rules! event_union {
     };
 }
 
-event_union!(
-    TaskClaimed,
-    ClaimReleased,
-    AttemptPlaced,
-    AttemptNotStarted,
-    AttemptEnded,
-    AttemptRecorded,
-    TaskRecovered,
-    ChildStarted,
-    ChildReplaced,
-    SlotDown,
-    SlotRecovered,
-);
+event_union!(FeedNotice,);
 
 /// The wire form of `event`: `[tag, field, ...]`.
 ///

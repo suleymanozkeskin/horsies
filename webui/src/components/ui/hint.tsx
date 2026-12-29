@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
@@ -13,17 +13,19 @@ const HINT_DELAY_MS = 120;
 export function Hint({
   text,
   className,
+  style,
   children,
 }: {
   text: string;
   className?: string;
-  children: ReactNode;
+  style?: CSSProperties;
+  children?: ReactNode;
 }) {
   return (
     <TooltipProvider delayDuration={HINT_DELAY_MS}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className={className} aria-description={text}>
+          <span className={className} style={style} aria-description={text}>
             {children}
           </span>
         </TooltipTrigger>

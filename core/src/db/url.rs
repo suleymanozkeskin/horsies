@@ -19,7 +19,7 @@
 //! - a parameter given twice, also when the URL body already gives it;
 //! - a set libpq environment variable that libpq would apply
 //!   ([`VariableRule`]): a variable whose parameter the URL does not set, or a
-//!   variable that horsies does not support. A variable whose parameter the
+//!   variable that Perennial does not support. A variable whose parameter the
 //!   URL sets is ignored, as libpq ignores it.
 //!
 //! A parameter counts as set when the query carries it (also with an empty
@@ -200,12 +200,22 @@ pub struct Endpoint {
     pub port: u16,
 }
 
-/// The `target_session_attrs` parameter.
+/// A value of the `target_session_attrs` parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetSession {
     Any,
     ReadWrite,
     ReadOnly,
+}
+
+/// The `target_session_attrs` parameter of a URL: given, or not. The
+/// connection plan decides the server that a URL without it asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSessionParameter {
+    /// The URL does not set the parameter.
+    NotGiven,
+    /// The URL sets the parameter to this value.
+    Given(TargetSession),
 }
 
 /// The `channel_binding` parameter.
@@ -234,7 +244,7 @@ pub struct ConnectionSettings {
     options: Option<String>,
     connect_timeout: Duration,
     tls: TlsSettings,
-    target_session: TargetSession,
+    target_session: TargetSessionParameter,
     channel_binding: ChannelBindingPolicy,
     host_order: HostOrder,
     masked_url: MaskedUrl,
@@ -285,7 +295,7 @@ impl ConnectionSettings {
         &self.tls
     }
 
-    pub fn target_session(&self) -> TargetSession {
+    pub fn target_session(&self) -> TargetSessionParameter {
         self.target_session
     }
 
@@ -343,7 +353,7 @@ impl fmt::Display for UnsupportedReason {
             UnsupportedReason::SetByCore => {
                 "the core sets it from its own configuration; remove it from the URL"
             }
-            UnsupportedReason::NotSupported => "horsies does not support this libpq parameter",
+            UnsupportedReason::NotSupported => "Perennial does not support this libpq parameter",
             UnsupportedReason::Unknown => "it is not a libpq parameter",
         })
     }
@@ -377,8 +387,14 @@ pub enum UrlError {
     UnclosedIpv6Bracket,
     #[error("the text after an IPv6 host must be :port")]
     TextAfterIpv6Host,
-    #[error("the port {value:?} is not a number from 1 to 65535")]
-    InvalidPort { value: String },
+    /// The text in the place of the port is not shown: in a URL whose password
+    /// holds a `/` or `?` that is not percent-encoded, it is a part of the
+    /// password.
+    #[error(
+        "a port in the URL is not a number from 1 to 65535; write a `/`, `?`, `:` or `@` of the \
+         user name or password percent-encoded, for example `/` as %2F"
+    )]
+    InvalidPort,
     #[error("the URL lists {hosts} hosts and {ports} ports; give one port, or one per host")]
     PortCountMismatch { hosts: usize, ports: usize },
     #[error("query parameter number {position} has no '='")]
@@ -412,16 +428,47 @@ pub enum UrlError {
         parameter: &'static str,
     },
     #[error(
-        "the environment variable {name} is set and libpq would apply it; horsies does not \
+        "the environment variable {name} is set and libpq would apply it; Perennial does not \
          support it, so unset {name}"
     )]
     EnvironmentNotSupported { name: &'static str },
     #[error(
         "the environment variable {name} is set and the password comes from the password file; \
-         horsies reads only ~/.pgpass, so unset {name} or give the password in the URL or in \
+         perennial reads only ~/.pgpass, so unset {name} or give the password in the URL or in \
          PGPASSWORD"
     )]
     EnvironmentPasswordFile { name: &'static str },
+}
+
+impl UrlError {
+    /// Whether the refusal is about a set libpq variable, and not about the
+    /// text of the URL. Pure.
+    pub(crate) const fn names_a_variable(&self) -> bool {
+        match self {
+            Self::EnvironmentDefault { .. }
+            | Self::EnvironmentNotSupported { .. }
+            | Self::EnvironmentPasswordFile { .. } => true,
+            Self::TooLong { .. }
+            | Self::NotAUrl
+            | Self::UnsupportedScheme { .. }
+            | Self::InvalidPercentEncoding { .. }
+            | Self::NotUtf8 { .. }
+            | Self::HostMissing
+            | Self::TooManyHosts { .. }
+            | Self::UnclosedIpv6Bracket
+            | Self::TextAfterIpv6Host
+            | Self::InvalidPort
+            | Self::PortCountMismatch { .. }
+            | Self::MalformedParameter { .. }
+            | Self::TooManyParameters { .. }
+            | Self::DuplicateParameter { .. }
+            | Self::UnsupportedParameter { .. }
+            | Self::UnsupportedValue { .. }
+            | Self::UnboundedConnectTimeout { .. }
+            | Self::ConnectTimeoutTooLong { .. }
+            | Self::Tls(_) => false,
+        }
+    }
 }
 
 /// Parses a connection URL.
@@ -742,9 +789,7 @@ fn parse_host_piece(piece: &str) -> Result<RawHost, UrlError> {
 fn parse_port(text: &str) -> Result<PortSpec, UrlError> {
     match (text, text.parse::<u16>()) {
         ("", _) => Ok(PortSpec::Default),
-        (_, Ok(0) | Err(_)) => Err(UrlError::InvalidPort {
-            value: text.to_owned(),
-        }),
+        (_, Ok(0) | Err(_)) => Err(UrlError::InvalidPort),
         (_, Ok(port)) => Ok(PortSpec::Given(port)),
     }
 }
@@ -1075,11 +1120,12 @@ fn connect_timeout(value: Option<String>) -> Result<Duration, UrlError> {
     }
 }
 
-fn target_session(value: Option<&str>) -> Result<TargetSession, UrlError> {
+fn target_session(value: Option<&str>) -> Result<TargetSessionParameter, UrlError> {
     match value {
-        None | Some("any") => Ok(TargetSession::Any),
-        Some("read-write") => Ok(TargetSession::ReadWrite),
-        Some("read-only") => Ok(TargetSession::ReadOnly),
+        None => Ok(TargetSessionParameter::NotGiven),
+        Some("any") => Ok(TargetSessionParameter::Given(TargetSession::Any)),
+        Some("read-write") => Ok(TargetSessionParameter::Given(TargetSession::ReadWrite)),
+        Some("read-only") => Ok(TargetSessionParameter::Given(TargetSession::ReadOnly)),
         Some(other) => Err(UrlError::UnsupportedValue {
             name: "target_session_attrs",
             value: other.to_owned(),
@@ -1235,7 +1281,7 @@ mod tests {
         assert_eq!(settings.user(), &UserName::ProcessUser);
         assert_eq!(settings.password(), &UrlPassword::NotGiven);
         assert_eq!(settings.database(), &DatabaseName::SameAsUser);
-        assert_eq!(settings.target_session(), TargetSession::Any);
+        assert_eq!(settings.target_session(), TargetSessionParameter::NotGiven);
         assert_eq!(settings.channel_binding(), ChannelBindingPolicy::Prefer);
         assert_eq!(settings.host_order(), HostOrder::AsGiven);
     }
@@ -1304,10 +1350,22 @@ mod tests {
             "postgresql://h:70000/d",
             "postgresql://h:x/d",
         ] {
-            assert!(
-                matches!(parse(url), Err(UrlError::InvalidPort { .. })),
-                "{url}"
-            );
+            assert_eq!(parse(url), Err(UrlError::InvalidPort), "{url}");
+        }
+    }
+
+    /// The first part of a password with an unescaped `/` or `?` stands where
+    /// a port stands.
+    #[test]
+    fn a_password_never_appears_in_a_port_error() {
+        for url in [
+            "postgresql://app:secret/rest@h/d",
+            "postgresql://app:secret?rest@h/d",
+            "postgresql://app:secret,rest/x@h/d",
+        ] {
+            let error = parse(url).expect_err(url);
+            assert_eq!(error, UrlError::InvalidPort, "{url}");
+            assert!(!error.to_string().contains("secret"), "{error}");
         }
     }
 
@@ -1570,9 +1628,19 @@ mod tests {
 
     #[test]
     fn target_session_values() {
-        let settings =
-            parse("postgresql://h/d?target_session_attrs=read-write").expect("valid URL");
-        assert_eq!(settings.target_session(), TargetSession::ReadWrite);
+        for (value, given) in [
+            ("any", TargetSession::Any),
+            ("read-write", TargetSession::ReadWrite),
+            ("read-only", TargetSession::ReadOnly),
+        ] {
+            let settings = parse(&format!("postgresql://h/d?target_session_attrs={value}"))
+                .expect("valid URL");
+            assert_eq!(
+                settings.target_session(),
+                TargetSessionParameter::Given(given),
+                "{value}"
+            );
+        }
         assert_eq!(
             parse("postgresql://h/d?target_session_attrs=primary"),
             Err(UrlError::UnsupportedValue {

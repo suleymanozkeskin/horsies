@@ -1,20 +1,20 @@
-// The brand of the horsies `Result` type, read from the type checker.
+// The brand of the Perennial `Result` type, read from the type checker.
 //
-// horsies marks each member of its `Result` union (`Ok`, `Err`) with an optional property whose key is a
-// `unique symbol` and whose type is the text literal `"horsies.Result"` (`horsies/src/wire/result.ts`). This module
+// Perennial v10 marks each outcome type (`Ok`, `Err`, and every outcome type) with an optional property whose key is a
+// `unique symbol` and whose type is the text literal `"perennial.Result"` (`perennial/src/wire/result.ts`). This module
 // reads that structure. It does not read the name of a type, of a method or of an import, so it finds the brand in
-// every copy of horsies that a project installs.
+// every copy of Perennial that a project installs.
 
 import ts from "typescript";
 
 /**
- * The type of the brand property: equal to the brand of `horsies/src/wire/result.ts`. The tests lint the client's
+ * The type of the brand property: equal to the brand of `perennial/src/wire/result.ts`. The tests lint the client's
  * own `Result` type, so a change of the brand in the client fails them.
  */
-const RESULT_BRAND = "horsies.Result";
+const RESULT_BRAND = "perennial.Result";
 
 /**
- * The horsies `Result` that a value holds:
+ * The Perennial `Result` that a value holds:
  * - `result`: the value is a `Result`, a union with a `Result` member, or an array or tuple whose element type is
  *   one of these (`Result[]`, `[Result, Result]`, `PromiseSettledResult<Result>[]`), to the depth
  *   `MAX_COLLECTION_DEPTH`. A settled member counts through its fulfilled shape; the rule never reads its `value`.
@@ -23,29 +23,35 @@ const RESULT_BRAND = "horsies.Result";
  */
 export type HeldResult = "result" | "promisedResult" | "noResult";
 
-/** The key of `property` is a `unique symbol` and its type, without `undefined`, is the brand literal. Pure. */
-function isBrandProperty(checker: ts.TypeChecker, property: ts.Symbol): boolean {
+/** The text of the mark that `property` holds: its key is a `unique symbol` and its type, without `undefined`, is a
+ * text literal. `undefined` for any other property. Pure. */
+export function markTextOf(checker: ts.TypeChecker, property: ts.Symbol): string | undefined {
   const declaration = property.valueDeclaration;
 
   if (declaration === undefined) {
-    return false;
+    return undefined;
   }
 
   const name = ts.getNameOfDeclaration(declaration);
 
   if (name === undefined || !ts.isComputedPropertyName(name)) {
-    return false;
+    return undefined;
   }
 
   const keyType = checker.getTypeAtLocation(name.expression);
 
   if ((keyType.flags & ts.TypeFlags.UniqueESSymbol) === 0) {
-    return false;
+    return undefined;
   }
 
   const valueType = checker.getNonNullableType(checker.getTypeOfSymbol(property));
 
-  return valueType.isStringLiteral() && valueType.value === RESULT_BRAND;
+  return valueType.isStringLiteral() ? valueType.value : undefined;
+}
+
+/** `property` is the brand of an outcome. Pure. */
+function isBrandProperty(checker: ts.TypeChecker, property: ts.Symbol): boolean {
+  return markTextOf(checker, property) === RESULT_BRAND;
 }
 
 /** The deepest nesting of arrays and tuples that the rule reads for a `Result` (`Result[][]` is depth 2). */
@@ -105,7 +111,7 @@ function carriesBrand(checker: ts.TypeChecker, type: ts.Type, depth: number = 0)
   );
 }
 
-/** The horsies `Result` that a value of `type` holds. Pure. */
+/** The Perennial `Result` that a value of `type` holds. Pure. */
 export function heldResultOf(checker: ts.TypeChecker, type: ts.Type): HeldResult {
   if (carriesBrand(checker, type)) {
     return "result";

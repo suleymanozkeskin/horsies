@@ -1,0 +1,66 @@
+{
+  "about": "One whole-value rule for graph node inputs across Python, TypeScript and Rust: exactly one binding, it is a NODE_VALUE binding with an empty field, and no static input.",
+  "vectors": [
+    {
+      "name": "single_empty_node_value_no_static",
+      "static_input": null,
+      "bindings": [
+        { "kind": "NODE_VALUE", "field": "" }
+      ],
+      "whole_value": true
+    },
+    {
+      "name": "empty_node_value_with_static_input",
+      "static_input": "{\"extra\":1}",
+      "bindings": [
+        { "kind": "NODE_VALUE", "field": "" }
+      ],
+      "whole_value": false
+    },
+    {
+      "name": "empty_node_value_with_second_binding",
+      "static_input": null,
+      "bindings": [
+        { "kind": "NODE_VALUE", "field": "" },
+        { "kind": "NODE_VALUE", "field": "other" }
+      ],
+      "whole_value": false
+    },
+    {
+      "name": "single_empty_node_outcome_no_static",
+      "static_input": null,
+      "bindings": [
+        { "kind": "NODE_OUTCOME", "field": "" }
+      ],
+      "whole_value": false
+    },
+    {
+      "name": "single_empty_values_of_no_static",
+      "static_input": null,
+      "bindings": [
+        { "kind": "VALUES_OF", "field": "" }
+      ],
+      "whole_value": false
+    },
+    {
+      "name": "single_named_node_value_no_static",
+      "static_input": null,
+      "bindings": [
+        { "kind": "NODE_VALUE", "field": "tenant" }
+      ],
+      "whole_value": false
+    },
+    {
+      "name": "no_bindings_with_static",
+      "static_input": "{\"tenant\":\"acme\"}",
+      "bindings": [],
+      "whole_value": false
+    },
+    {
+      "name": "no_bindings_no_static",
+      "static_input": null,
+      "bindings": [],
+      "whole_value": false
+    }
+  ]
+}

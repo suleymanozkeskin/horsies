@@ -15,15 +15,18 @@
 //! The Python client takes the codes from the task decorator
 //! (`error_codes=`); the Rust client from `CustomErrorCode::CODES` of the
 //! task's code type. Each client refuses a bad set when the task is defined,
-//! with the HRS code of [`DeclaredCodeRefusal::error_code`].
+//! with the code of [`DeclaredCodeRefusal::error_code`].
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{check_error_code_text, BuiltInTaskCode, CodeTextRefusal, TaskErrorCode};
-use crate::catalog::CodeEnum;
-use crate::core::error::HorsiesErrorCode;
+use super::{
+    check_error_code_text, BuiltInTaskCode, CodeTextRefusal, TaskErrorCode,
+    RESERVED_DECLARED_ERROR_CODES,
+};
+use crate::catalog::{each_engine_written_error_code, CodeEnum};
+use crate::core::error::EngineErrorCode;
 
 /// The label value of a custom code that the task does not declare.
 pub const UNDECLARED_LABEL: &str = "undeclared";
@@ -77,25 +80,26 @@ pub enum DeclaredCodeRefusal {
 }
 
 impl DeclaredCodeRefusal {
-    /// The HRS code of the refusal: `HRS-212` for the name of a built-in or
-    /// a reserved code (as for the codes of an exception mapper), `HRS-112`
-    /// for another text that fails the code-text rule, `HRS-113` for a
+    /// The code of the refusal: `CHECK_RESERVED_CODE_COLLISION` for the name of a built-in or
+    /// a reserved code (as for the codes of an exception mapper), `TASK_INVALID_ERROR_CODE`
+    /// for another text that fails the code-text rule, `TASK_DUPLICATE_ERROR_CODE` for a
     /// repeated code.
-    pub fn error_code(&self) -> HorsiesErrorCode {
+    pub(crate) fn error_code(&self) -> EngineErrorCode {
         match self {
             Self::Text {
                 refusal: CodeTextRefusal::ReservedName,
                 ..
             }
-            | Self::BuiltInName { .. } => HorsiesErrorCode::CheckReservedCodeCollision,
+            | Self::BuiltInName { .. } => EngineErrorCode::CheckReservedCodeCollision,
             Self::Text {
                 refusal:
                     CodeTextRefusal::Empty
                     | CodeTextRefusal::ExceptionClassName
-                    | CodeTextRefusal::NotUpperSnakeCase,
+                    | CodeTextRefusal::NotUpperSnakeCase
+                    | CodeTextRefusal::OverBound,
                 ..
-            } => HorsiesErrorCode::TaskInvalidErrorCode,
-            Self::Repeated { .. } => HorsiesErrorCode::TaskDuplicateErrorCode,
+            } => EngineErrorCode::TaskInvalidErrorCode,
+            Self::Repeated { .. } => EngineErrorCode::TaskDuplicateErrorCode,
         }
     }
 }
@@ -185,20 +189,28 @@ impl DeclaredErrorCodes {
 
 /// The refusal of the entry `text`, given the entries accepted before it.
 fn refusal_of(text: &str, accepted: &BTreeSet<String>) -> Option<DeclaredCodeRefusal> {
-    match (
-        check_error_code_text(text),
-        BuiltInTaskCode::parse(text),
-        accepted.contains(text),
-    ) {
-        (Err(refusal), _, _) => Some(DeclaredCodeRefusal::Text {
+    if let Err(refusal) = check_error_code_text(text) {
+        return Some(DeclaredCodeRefusal::Text {
             code: text.to_owned(),
             refusal,
-        }),
-        (Ok(()), Some(code), _) => Some(DeclaredCodeRefusal::BuiltInName { code }),
-        (Ok(()), None, true) => Some(DeclaredCodeRefusal::Repeated {
+        });
+    }
+    if let Some(code) = BuiltInTaskCode::parse(text) {
+        return Some(DeclaredCodeRefusal::BuiltInName { code });
+    }
+    if RESERVED_DECLARED_ERROR_CODES.contains(&text)
+        || each_engine_written_error_code().any(|code| code == text)
+    {
+        return Some(DeclaredCodeRefusal::Text {
+            code: text.to_owned(),
+            refusal: CodeTextRefusal::ReservedName,
+        });
+    }
+    match accepted.contains(text) {
+        true => Some(DeclaredCodeRefusal::Repeated {
             code: text.to_owned(),
         }),
-        (Ok(()), None, false) => None,
+        false => None,
     }
 }
 
@@ -220,7 +232,7 @@ impl From<DeclaredErrorCodes> for Vec<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCodeLabel<'a> {
     /// A built-in code; the label value is its value, for example
-    /// `DATABASE_ERROR`.
+    /// `WORKER_RESOLUTION_ERROR`.
     BuiltIn(&'a BuiltInTaskCode),
     /// A custom code that the task declares; the label value is the code.
     Declared(&'a DeclaredErrorCode),
@@ -260,17 +272,12 @@ pub fn error_code_label<'a>(
 
 /// The value of a built-in code, from the catalog of its family.
 fn built_in_value(code: &BuiltInTaskCode) -> &'static str {
-    match code {
-        BuiltInTaskCode::Operational(code) => code.wire_value(),
-        BuiltInTaskCode::Contract(code) => code.wire_value(),
-        BuiltInTaskCode::Retrieval(code) => code.wire_value(),
-        BuiltInTaskCode::Outcome(code) => code.wire_value(),
-    }
+    code.as_str()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ContractCode, CustomCode, OperationalCode, OutcomeCode, RetrievalCode};
+    use super::super::{ContractCode, CustomCode, OperationalCode, OutcomeCode};
     use super::*;
 
     fn declared(codes: &[&str]) -> DeclaredErrorCodes {
@@ -293,7 +300,6 @@ mod tests {
             .into_iter()
             .map(BuiltInTaskCode::from)
             .chain(ContractCode::ALL.into_iter().map(BuiltInTaskCode::from))
-            .chain(RetrievalCode::ALL.into_iter().map(BuiltInTaskCode::from))
             .chain(OutcomeCode::ALL.into_iter().map(BuiltInTaskCode::from))
             .collect()
     }
@@ -339,11 +345,30 @@ mod tests {
                 }],
                 "{code:?}"
             );
+            assert_eq!(found[0].error_code(), EngineErrorCode::TaskInvalidErrorCode);
+            assert_eq!(
+                found[0].error_code().as_code_str(),
+                "TASK_INVALID_ERROR_CODE"
+            );
+        }
+    }
+
+    #[test]
+    fn an_outcome_or_reason_name_is_refused_as_reserved_with_hrs_212() {
+        for code in ["COMPLETED", "LOST_REPLY", "TRANSIENT_ERROR"] {
+            let found = refusals(&[code]);
+            assert_eq!(
+                found,
+                [DeclaredCodeRefusal::Text {
+                    code: code.to_owned(),
+                    refusal: CodeTextRefusal::ReservedName,
+                }],
+                "{code}"
+            );
             assert_eq!(
                 found[0].error_code(),
-                HorsiesErrorCode::TaskInvalidErrorCode
+                EngineErrorCode::CheckReservedCodeCollision
             );
-            assert_eq!(found[0].error_code().as_code_str(), "HRS-112");
         }
     }
 
@@ -359,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             found[0].error_code(),
-            HorsiesErrorCode::CheckReservedCodeCollision
+            EngineErrorCode::CheckReservedCodeCollision
         );
     }
 
@@ -377,9 +402,12 @@ mod tests {
             );
             assert_eq!(
                 found[0].error_code(),
-                HorsiesErrorCode::CheckReservedCodeCollision
+                EngineErrorCode::CheckReservedCodeCollision
             );
-            assert_eq!(found[0].error_code().as_code_str(), "HRS-212");
+            assert_eq!(
+                found[0].error_code().as_code_str(),
+                "CHECK_RESERVED_CODE_COLLISION"
+            );
         }
     }
 
@@ -397,16 +425,19 @@ mod tests {
         assert_eq!(found, [repeat.clone(), repeat]);
         assert_eq!(
             found[0].error_code(),
-            HorsiesErrorCode::TaskDuplicateErrorCode
+            EngineErrorCode::TaskDuplicateErrorCode
         );
-        assert_eq!(found[0].error_code().as_code_str(), "HRS-113");
+        assert_eq!(
+            found[0].error_code().as_code_str(),
+            "TASK_DUPLICATE_ERROR_CODE"
+        );
     }
 
     /// Each refused entry gets one refusal, from the first rule that refuses
     /// it; a refused entry is not an earlier entry of a repeat.
     #[test]
     fn every_refused_entry_is_named_in_input_order() {
-        let found = refusals(&["bad", "DATABASE_ERROR", "bad", "GOOD", "GOOD"]);
+        let found = refusals(&["bad", "WORKER_RESOLUTION_ERROR", "bad", "GOOD", "GOOD"]);
         assert_eq!(
             found,
             [
@@ -415,7 +446,7 @@ mod tests {
                     refusal: CodeTextRefusal::NotUpperSnakeCase,
                 },
                 DeclaredCodeRefusal::BuiltInName {
-                    code: BuiltInTaskCode::from(OperationalCode::DatabaseError),
+                    code: BuiltInTaskCode::from(OperationalCode::WorkerResolutionError),
                 },
                 DeclaredCodeRefusal::Text {
                     code: "bad".to_owned(),
@@ -430,12 +461,12 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_code_and_the_rule() {
-        let refused = DeclaredErrorCodes::parse(["rate", "DATABASE_ERROR", "A", "A"])
+        let refused = DeclaredErrorCodes::parse(["rate", "WORKER_RESOLUTION_ERROR", "A", "A"])
             .expect_err("the set is refused");
         assert_eq!(
             refused.to_string(),
             "the declared error codes are refused: declared error code 'rate' is invalid; \
-             expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED); declared error code 'DATABASE_ERROR' \
+             expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED); declared error code 'WORKER_RESOLUTION_ERROR' \
              is the name of a built-in code; declared error code 'A' is given more than once"
         );
     }
@@ -498,7 +529,7 @@ mod tests {
     #[test]
     fn an_undeclared_custom_code_is_undeclared() {
         let codes = declared(&["RATE_LIMITED"]);
-        for text in ["CARD_DECLINED", "my_user_code", "RATE_LIMITED_2"] {
+        for text in ["CARD_DECLINED", "MY_USER_CODE", "RATE_LIMITED_2"] {
             let code = user(text);
             let label = error_code_label(&codes, &code);
             assert_eq!(label, ErrorCodeLabel::Undeclared, "{text}");

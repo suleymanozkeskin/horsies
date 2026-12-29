@@ -1,0 +1,12 @@
+[package]
+name = "serde"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Stand-in for serde: marker traits and the derive. No crates.io."
+
+[features]
+derive = ["dep:serde_derive"]
+
+[dependencies]
+serde_derive = { path = "../serde_derive", optional = true }

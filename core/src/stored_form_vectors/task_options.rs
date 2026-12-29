@@ -1,11 +1,7 @@
-//! The task options vectors (`task_options.json`) through the core.
+//! The task options vectors (`task_options.json`) through the 0.9.0 core.
 //!
-//! The core writes the options text of a task (`TaskOptions::stored_options_text`),
-//! of a send with its deadline (`TaskOptions::stored_send_options_text`, which
-//! the Rust client's send calls) and of a workflow node with its deadline
-//! merged (`merge_good_until_into_options`). It reads every text at enqueue
-//! (`prepare_enqueue_facts`: the execution class; `stored_max_retries`) and
-//! at dispatch (`read_stored_options`: the timeout).
+//! Verifies `TaskOptions::stored_options_text`, `TaskOptions::stored_send_options_text`,
+//! `prepare_enqueue_facts`, `stored_max_retries`, and `read_stored_options`.
 
 use std::time::Duration;
 
@@ -16,11 +12,10 @@ use serde_json::Value;
 use super::vector_file;
 use crate::core::history::enqueue::prepare_enqueue_facts;
 use crate::core::task::{
-    BackoffStrategy, BuiltInTaskCode, CustomCode, Execution, RetryPolicy, TaskErrorCode,
+    BackoffStrategy, BuiltInTaskCode, CustomCode, ExecutionMode, RetryPolicy, TaskErrorCode,
     TaskOptions,
 };
 use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
-use crate::workflow_engine::merge_good_until_into_options;
 
 #[derive(Deserialize)]
 struct TaskOptionsForm {
@@ -52,11 +47,11 @@ fn whole_number(name: &str, value: &Value) -> Option<u32> {
     }
 }
 
-fn execution(name: &str, options: &Value) -> Execution {
+fn execution(name: &str, options: &Value) -> ExecutionMode {
     match options["execution"].as_str() {
-        Some("ISOLATED") => Execution::Isolated,
-        Some("SHARED_ASYNC") => Execution::SharedAsync,
-        Some("SHARED_THREAD") => Execution::SharedThread,
+        Some("ISOLATED") => ExecutionMode::Isolated,
+        Some("SHARED_ASYNC") => ExecutionMode::SharedAsync,
+        Some("SHARED_THREAD") => ExecutionMode::SharedThread,
         other => panic!("{name}: execution {other:?}"),
     }
 }
@@ -68,6 +63,24 @@ fn code(name: &str, text: &str) -> TaskErrorCode {
             CustomCode::parse(text).unwrap_or_else(|refused| panic!("{name}: {refused}")),
         ),
     }
+}
+
+fn whole_u64(name: &str, value: &Value) -> Option<u64> {
+    match value {
+        Value::Null => None,
+        given => Some(
+            given
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: {given} is not a u64")),
+        ),
+    }
+}
+
+fn whole_u8(name: &str, value: &Value) -> u8 {
+    value
+        .as_u64()
+        .and_then(|number| u8::try_from(number).ok())
+        .unwrap_or_else(|| panic!("{name}: {value} is not a u8"))
 }
 
 /// The core's `TaskOptions` of a vector's options.
@@ -83,11 +96,11 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
                 Some("exponential") => BackoffStrategy::Exponential,
                 other => panic!("{name}: backoff_strategy {other:?}"),
             };
-            let intervals_seconds = given["intervals_seconds"]
+            let intervals_micros = given["intervals_micros"]
                 .as_array()
-                .unwrap_or_else(|| panic!("{name}: intervals_seconds is a list"))
+                .unwrap_or_else(|| panic!("{name}: intervals_micros is a list"))
                 .iter()
-                .map(|interval| whole_number(name, interval).expect("an interval"))
+                .map(|interval| whole_u64(name, interval).expect("an interval"))
                 .collect();
             let codes = given["retry_for"]
                 .as_array()
@@ -98,10 +111,10 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
             (
                 Some(RetryPolicy {
                     max_retries: whole_number(name, &given["max_retries"]).expect("max_retries"),
-                    intervals_seconds,
+                    intervals_micros,
                     backoff_strategy,
-                    jitter: given["jitter"].as_bool().expect("jitter is a bool"),
-                    max_delay_seconds: whole_number(name, &given["max_delay_seconds"]),
+                    jitter_percent: whole_u8(name, &given["jitter_percent"]),
+                    max_delay_micros: whole_u64(name, &given["max_delay_micros"]),
                 }),
                 Some(codes),
             )
@@ -113,9 +126,10 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         good_until: None,
         retry_for,
         retry_policy,
-        timeout_ms: whole_number(name, &options["timeout_ms"]),
+        timeout_micros: whole_u64(name, &options["timeout_micros"]),
         execution: execution(name, options),
-        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]),
+        cancel_grace_micros: whole_u64(name, &options["cancel_grace_micros"]),
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 
@@ -130,27 +144,16 @@ fn deadline(vector: &OptionsVector) -> DateTime<Utc> {
 }
 
 #[test]
-fn each_task_send_and_node_options_set_encodes_to_its_text() {
+fn each_task_and_send_options_set_encodes_to_its_text() {
     for vector in form().vectors {
         let name = vector.name.as_str();
         let options = core_options(&vector);
         let task_text = options.stored_options_text();
         match vector.kind.as_str() {
             "task" => assert_eq!(task_text, vector.text, "{name}"),
-            "send" => assert_eq!(
+            "send" | "node" => assert_eq!(
                 options.stored_send_options_text(deadline(&vector)),
                 vector.text,
-                "{name}"
-            ),
-            "node" => assert_eq!(
-                merge_good_until_into_options(
-                    0,
-                    name,
-                    Some(deadline(&vector)),
-                    Some(task_text.as_str())
-                )
-                .unwrap_or_else(|error| panic!("{name}: {error}")),
-                Some(vector.text.clone()),
                 "{name}"
             ),
             other => panic!("{name}: unknown kind {other}"),
@@ -186,13 +189,13 @@ fn each_text_reads_back_at_enqueue_and_dispatch() {
             "{name}"
         );
         let permit = read_stored_options(Some(vector.text.as_str())).run_permit();
-        match expected.timeout_ms {
+        match expected.timeout_micros {
             None => assert!(
                 matches!(permit, RunPermit::RunWithoutTimeout),
                 "{name}: {permit:?}"
             ),
             Some(timeout) => assert!(
-                matches!(permit, RunPermit::RunWithTimeout(limit) if limit == Duration::from_millis(u64::from(timeout))),
+                matches!(permit, RunPermit::RunWithTimeout(limit) if limit == Duration::from_micros(timeout)),
                 "{name}: {permit:?}"
             ),
         }

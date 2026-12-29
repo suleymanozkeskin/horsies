@@ -50,33 +50,6 @@ describe("readBlocks: the marker rules", () => {
     }
   });
 
-  test("expect: a must-fail block with one list for both lanes", () => {
-    expect(modes("<!-- ts-check: expect TS2322 at 1, TS2353 at 2 -->\n```ts\nconst a: number = '';\n```\n")).toEqual([
-      [
-        2,
-        {
-          kind: "mustFail",
-          expectation: {
-            current: [
-              { code: "TS2322", line: 1 },
-              { code: "TS2353", line: 2 },
-            ],
-            floor: [
-              { code: "TS2322", line: 1 },
-              { code: "TS2353", line: 2 },
-            ],
-          },
-        },
-      ],
-    ]);
-  });
-
-  test("expect: a floor list of its own", () => {
-    expect(modes("<!-- ts-check: expect TS2322 at 1; floor: TS2345 at 1 -->\n```ts\n```\n")).toEqual([
-      [2, { kind: "mustFail", expectation: { current: [{ code: "TS2322", line: 1 }], floor: [{ code: "TS2345", line: 1 }] } }],
-    ]);
-  });
-
   test("the .mdx comment form is read on an .mdx page", () => {
     const blocks = readBlocks("mdx", "{/* ts-check: skip elided -- a signature */}\n```ts\nfunction a(): void;\n```\n");
 
@@ -123,6 +96,7 @@ describe("readBlocks: the marker rules", () => {
     expect(onlyBlock("<!-- ts-check: alone -->\r\n```ts\r\nconst a = 1;\r\n```\r\n")).toEqual({
       fenceLine: 2,
       mode: { kind: "alone" },
+      title: { kind: "untitled" },
       code: ["const a = 1;"],
     });
   });
@@ -171,14 +145,9 @@ describe("readBlocks: the conditions that stop the check", () => {
     }
   });
 
-  test("ExpectListRefused: an expect list that does not read", () => {
-    for (const [marker, item] of [
-      ["<!-- ts-check: expect -->", ""],
-      ["<!-- ts-check: expect TS2322 -->", "TS2322"],
-      ["<!-- ts-check: expect TS2322 at 0 -->", "TS2322 at 0"],
-      ["<!-- ts-check: expect TS2322 at 1 -- why -->", "TS2322 at 1 -- why"],
-    ] as const) {
-      expect(refusal(`${marker}\n\`\`\`ts\n\`\`\`\n`)).toEqual({ kind: "ExpectListRefused", line: 1, item });
+  test("BadTitle: a title that is not a plain .ts file name", () => {
+    for (const title of ["../app.ts", "dir/app.ts", "app.py", ".ts"]) {
+      expect(refusal(`\`\`\`ts title="${title}"\nconst a = 1;\n\`\`\`\n`)).toEqual({ kind: "BadTitle", line: 1, title });
     }
   });
 
@@ -204,6 +173,14 @@ describe("readBlocks: the conditions that stop the check", () => {
       "docs/page.md:7: the fence has no closing fence",
     );
     expect(extractErrorText("docs/page.md", { kind: "SkipWithoutReason", line: 3 })).toContain("docs/page.md:3: ");
+  });
+});
+
+describe("readBlocks: file titles", () => {
+  test("a title in the info string is the file title of the block; other info strings give none", () => {
+    const blocks = readBlocks("md", '```ts title="tasks.ts"\nconst a = 1;\n```\n\n```ts{2}\nconst b = 2;\n```\n');
+
+    expect(blocks.ok && blocks.value.map((block) => block.title)).toEqual([{ kind: "titled", name: "tasks.ts" }, { kind: "untitled" }]);
   });
 });
 

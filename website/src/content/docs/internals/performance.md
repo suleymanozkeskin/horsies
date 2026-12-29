@@ -1,63 +1,184 @@
 ---
 title: Performance
 section: shared
-summary: Measured per-statement latencies of the hot path under a real workload shape, and what governs them.
-related: [../../questions-and-answers, database-schema]
-tags: [internals, performance, latency, postgres]
+summary: The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed.
+related: [../questions-and-answers, database-schema, operational-indexes, ../operations/autovacuum-tuning]
+tags: [internals, performance, round trips, postgres]
 ---
 
 # Performance
 
-Per-statement latency over a 24-hour window: workers and managed Postgres on
-separate machines in the same region, entry-tier instance, ~2.5M statements
-across the top 20 by execution count.
+This page lists the costs that the code fixes: round trips, storage settings and loop bounds. It states no measured latency or throughput.
 
-| Statement | Count / 24h | p50 | p99 |
-| --- | --- | --- | --- |
-| Cap-serialization advisory lock | 902,184 | 0 ms | 0 ms |
-| NOTIFY dispatch triggers | 260,248 | 0 ms | 0 ms |
-| Claim function (`horsies_claim`) | 150,417 | 1 ms | 2 ms |
-| Heartbeat insert | 36,765 | 0 ms | 1 ms |
-| Finalize fence update | 35,923 | 0 ms | 1 ms |
-| Task enqueue insert | 31,412 | 1 ms | 2 ms |
-| Requeue / unclaim update | 31,350 | 0 ms | 1 ms |
+## Round Trips
 
-No statement in the top 20 by count exceeds a 2 ms p99.
+A round trip is one statement that is sent to the server and answered. `BEGIN`, `COMMIT`, `SAVEPOINT` and `RELEASE` count. Two statements that are sent together and answered together are one round trip. The first send of one task on a connection sends its two statements one after the other: the second is prepared after the answer of the first, so that prepare delays no answer. The latency of a path on a remote database is the count times the round-trip time of the network.
 
-## Where the runtime goes
+Each ceiling below is the most round trips that one call of its path takes on a warm pool. A warm pool has its retention classes cached and its statements prepared. A test counts the statements of one call of each path and fails above the ceiling.
 
-The claim function is the most expensive statement on the instance at ~18%
-of total DB runtime — by design. It is the entire claim critical section
-(advisory lock, candidate selection, per-queue cap enforcement, claim
-update) as one server-side statement, so the lock is held across a single
-statement rather than across client round trips. The two statements that
-reach 2 ms p99 are the two that do the most work per call: the claim
-function and the enqueue insert. Everything around them is near-free.
+| Path | Ceiling | The statements |
+|------|---------|----------------|
+| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the route priority, the key, the task run row with its feed event and the attempt queue row. For 2 to 1,000 items it writes the route notices owed too. For 1 item on a direct or session-mode connection it owes no notice: a second statement is sent with it, and calls `pg_notify` for the route after the commit of the send, in a transaction that writes nothing. Through a transaction pooler 1 item owes its notice as a list does |
+| Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
+| Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
+| Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
+| Claim, one queue with a permit pool and a due entry | 5 | A statement that finds the pool and looks for due entries without a lock; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
+| Claim, queues with a permit pool and nothing due | 1 | The same first statement. It locks no entry and no permit |
+| Claim while every permit of the queues, or of the cluster, is taken | 1 | The same first statement. It reads the free permits first and then no entry of a queue |
+| Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
+| Begin of a plain attempt | 1 | One batch update in autocommit |
+| Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
+| End of one attempt: plain, with a run limit, with a retry, or of a workflow step | 1 | One call of the end function in autocommit: it takes the locks, checks the leaves and writes the end |
+| End of one attempt, on a session that is not at `READ COMMITTED` (a pooler in transaction mode, with another default level) | 4 | The end function, which writes nothing; `BEGIN`; the end function; `COMMIT` |
+| First read of a wait for a live task run | 1 | The probe of the attempt queue, joined with the task name |
+| First read of a wait for an ended task run | 2 | The live probe, and the end row of its leaf |
+| Start of one workflow run by an app: the start names its version, has no run limit, and has no key or a new key | 1 | One statement in autocommit: it takes the call lock and the root start lock, admits the id range, and writes the route priority, the key, the run row with its feed event, the wake-up entry and the route notice owed |
+| Every other start of one workflow run | 10 | `BEGIN`; the clock and settings; the period ranges; the workflow versions; the root start id locks; the admission of the ranges; the route priorities; the inserts; the notices owed; `COMMIT` |
+| Claim of a due wake-up with no permit pool | 1 | One statement in autocommit |
+| Begin of a claimed wake-up | 1 | One call of the begin function in autocommit |
+| First read of a wait for a live workflow run | 7 | `BEGIN`; the wake-up queue probe; the leaf read in a savepoint; the leaves of the run; `ROLLBACK` |
+| First read of a wait for an ended workflow run | 9 | The class list read, and the end cause of the run |
 
-## What the numbers measure
+Source: `core/src/broker/round_trip_ceilings.rs`.
 
-Server-side per-statement latency. End-to-end task latency adds network
-round trips between your processes and the database, which scale with
-distance — co-locating workers with Postgres removes them entirely.
+## Claim Loop
 
-The table is a reference shape, not a ceiling: the instance is entry-tier,
-and per-statement latency stays flat as load grows until the instance
-saturates. Headroom scales with the instance tier.
+- A write owes one doorbell notice for each route that it makes ready. The channel is `perennial_route_<route id>`. A send of one task by its one statement on a direct or session-mode connection owes none: it rings the doorbell itself, in the round trip of the send.
+- A returned permit owes one notice when it stays free: `perennial_permits_queue_<queue id>` for the cap of a queue, `perennial_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
+- A claim passes over a permit row that another session has locked. When a permit is free in such a row, the worker claims again after 5 ms, then after twice as long each time, up to the poll interval of 5 seconds.
+- A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
+- A claim that took as many entries as it may is followed by another one at once. A claim that took fewer saw the end of the due entries.
+- A freed seat starts a claim only when due entries can wait for it: the last claim did not see the end of them, or the run that ended left an entry (a retry, a next wake-up).
+- A notice for a wake-up that a worker already holds goes to that worker alone. It starts no claim.
+- A claim pass also reads the next due time of its routes, with one index probe for each route and priority. With no other work, the worker claims again at that time. No notice comes at a due time: the doorbell of a delayed send, a retry or a sleep goes out when its entry is written.
+- A worker runs a claim pass at least every 5 s with no doorbell. This bounds the delay of a due entry whose notice was lost.
+- A claim does not change `due_at`. The claim moves the entry from the claim index to the lease index. This update is not a HOT update.
+- The begin of an attempt changes only `state` and `begun_at`. No index names these columns, so the begin is a HOT update when the page has room.
 
-Results scale with the Postgres instance: a PlanetScale Postgres and a
-Heroku Postgres will not perform the same, and a transaction-pooled
-connection path taxes every round trip. Deployment guidance:
-[Throughput expectations](../../questions-and-answers#throughput-expectations-and-comparisons).
+No client sets the doorbell bound or the poll interval.
 
-## Worker Start Paths
+## Storage Settings
 
-Drain throughput in tasks/s from first progress, median of 3 alternating runs. Conditions: 10,000 no-op tasks, 8 children, a 6 vCPU Linux VM, Postgres 18 on tmpfs. 36 runs, 0 failed tasks. No disk write cost is included, so compare the columns, not the absolute values.
+The live tables have these storage parameters. A live table is small and its rows change. The fill factor leaves room on the page for HOT updates.
 
-| Claim mode | `IsolatedRecycle.after` | `preload=no_preload` | `library` | `app` |
-| ---------- | ----------------------- | -------------- | --------- | ----- |
-| Hard cap | `NoTaskLimit()` | 819 | 853 | 855 |
-| Hard cap | `TaskLimit(tasks=100)` (default) | 437 | 803 | 785 |
-| Prefetch 8 | `NoTaskLimit()` | 1,121 | 1,189 | 1,150 |
-| Prefetch 8 | `TaskLimit(tasks=100)` (default) | 484 | 1,032 | 1,058 |
+| Table | Storage parameters |
+|---|---|
+| `perennial_attempt_queue` | `fillfactor=80, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_caller_commands` | `fillfactor=90, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_child_process_incidents` | `fillfactor=100` |
+| `perennial_feed_counter` | `fillfactor=50` |
+| `perennial_feed_pending` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_feed_readers` | `fillfactor=50` |
+| `perennial_idempotency_keys` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=10000` |
+| `perennial_operator_commands` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_queue_pauses` | `fillfactor=100` |
+| `perennial_queue_permit_stripes` | `fillfactor=50` |
+| `perennial_run_change_notices` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_run_change_waiters` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_run_limit_growths` | `fillfactor=90` |
+| `perennial_run_limit_keys` | `fillfactor=70` |
+| `perennial_run_limit_places` | `fillfactor=70` |
+| `perennial_run_limit_waiters` | `fillfactor=100` |
+| `perennial_schedule_definitions` | `fillfactor=100` |
+| `perennial_schedule_fire_refusals` | `fillfactor=100` |
+| `perennial_wake_up_queue` | `fillfactor=70, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_workers` | `fillfactor=50` |
+| `perennial_workflow_run_inbox` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_workflow_run_open_waits` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_quarantines` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_ready_steps` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_wait_answers` | `fillfactor=100` |
 
-A recycle replaces one child, so its cost shows in the `max_tasks_per_child=100` rows.
+A leaf partition of a fact table gets one of four profiles when the partition manager creates it:
+
+| Profile | Tables | Parameters |
+|---------|--------|------------|
+| Append only | The task fact tables, `perennial_workflow_run_step_outcomes`, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
+| Workflow runs | `perennial_workflow_runs` | `fillfactor = 70`, `autovacuum_vacuum_insert_scale_factor = 0` |
+| Workflow run steps | `perennial_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
+| Workflow run signals | `perennial_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |
+
+Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
+
+## Retention Cost
+
+Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. A drop does not scan or delete rows, so its cost does not grow with the number of retired rows.
+
+An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range. Each pass visits every pinned range, and goes on in a range where the last pass of the worker stopped. The purge has a loop of its own in the worker, so it delays no recovery pass, and the stop of the worker does not wait for it.
+
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 3 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/perennial/internals/operational-indexes/#partition-layout).
+
+## Notice Bounds
+
+| Bound | Value |
+|-------|-------|
+| Rows that one drain takes | 1,048 (8 MiB of payloads of the largest size) |
+| Owed rows in `perennial_notice_outbox` | 65,536 |
+| Payload of one notice | Fewer than 8,000 bytes |
+| Channel name | Fewer than 64 bytes |
+
+A drain commits with `synchronous_commit` off. It does not wait for a synchronous standby. See [Notifications](/perennial/internals/database-schema/#notifications).
+
+## Feed Bounds
+
+| Bound | Value |
+|-------|-------|
+| Pending transactions that one sequencer transaction moves | 1,000 |
+| Cadence of the sequencer | 100 ms |
+| Events in one group | 1,000 |
+| Positions in one leaf of `perennial_feed_events` | 67,108,864 |
+| Empty leaves created ahead of the counter | 2 |
+| Minimum retention of a feed leaf | 7 days |
+
+Source: `core/src/core/defaults.rs`.
+
+## Prepared Statements of a Connection
+
+A connection that keeps its session holds the statements of the hot paths prepared. The server keeps each prepared statement with its plan in the process of that connection. A statement that names a partition leaf is prepared once for a connection and a leaf.
+
+| Bound | Value |
+|-------|-------|
+| Statement texts for the leaves of one period of one retention class | 28 |
+| Leaves of one class that take work at one time | 2 |
+| Retention classes whose statements one connection holds | 2 |
+| Leaf statements that one connection holds | 112 |
+
+When a connection holds 112 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+
+Memory of one prepared statement in its server process, measured with PostgreSQL 18:
+
+| Statement | Memory |
+|-----------|--------|
+| A read by a whole primary key | 20 kB |
+| An update of a workflow run row | 36 kB |
+| The look for an accepted stop of a run | 40 kB |
+| The linger read of a wake-up | 163 kB |
+| The end of a failed inline step attempt | 167 kB |
+| The input read of a plain task | 195 kB |
+| The begin of a new inline step | 263 kB |
+| The input read of a step attempt | 323 kB |
+| The end of a successful inline step attempt | 327 kB |
+
+The 28 texts of one leaf take 2.6 MB together. A connection holds only the statements that it ran:
+
+| A worker connection that ran every statement | Memory |
+|-----------|--------|
+| For one leaf of a retention class of plain tasks: 1 text | 0.2 MB |
+| For one leaf of a retention class of workflows: 26 texts | 2.3 MB |
+| At the bound | 10.4 MB |
+
+After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
+
+This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of Perennial come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
+
+A connection through PgBouncer in transaction mode prepares none of these statements.
+
+Source: `core/src/db/leaf_statements.rs`.
+
+## Deployment Consequences
+
+- A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
+- A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
+- A worker listens for notices on a session URL: see [Broker Connections](/perennial/configuration/broker-connections/).
+- Each pooled connection that keeps its session can hold up to 8 MB of prepared statements in its server process. For the memory of the server, count 8 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
+- A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.

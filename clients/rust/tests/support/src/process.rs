@@ -36,6 +36,15 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 type LogLines = Arc<Mutex<VecDeque<String>>>;
 
+/// Whether the process `pid` of this user exists. A process that ended exists until its parent read its exit.
+pub fn process_exists(pid: u32) -> bool {
+    match libc::pid_t::try_from(pid) {
+        // SAFETY: `kill` takes no pointer. The signal 0 asks for the process and sends nothing.
+        Ok(pid) => unsafe { libc::kill(pid, 0) == 0 },
+        Err(_no_process_id) => false,
+    }
+}
+
 /// How a stop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopEnd {

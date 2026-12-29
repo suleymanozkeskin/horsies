@@ -7,6 +7,8 @@
 //! - [`socket`]: the socket pair of a child, with explicit buffer sizes.
 //! - [`channel`]: the parent side of one child: the reader task, the frame
 //!   writer, and the verdict rules after an exit, an EOF or a bad frame.
+//! - [`reception`]: the count of complete frames and the partial frame of a
+//!   channel, for the hold of a due backstop.
 //! - [`exit`]: reaped exits and their meaning in the protocol.
 //! - [`boot`]: boot failure causes and the restart rules of a slot.
 
@@ -14,12 +16,23 @@ pub mod boot;
 pub mod channel;
 pub mod exit;
 mod exit_watch;
+pub mod notice_route;
+pub mod reception;
+pub mod relay;
 pub mod socket;
 pub mod source;
 pub mod spawner;
 
 #[cfg(test)]
 mod child_io_tests;
+#[cfg(test)]
+mod inbox_tests;
+#[cfg(test)]
+mod relay_load_tests;
+#[cfg(test)]
+mod relay_tests;
+#[cfg(test)]
+mod reply_line_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,21 +43,32 @@ pub use boot::{
 #[cfg(test)]
 pub use boot::{outside_kill_delay, MismatchSeen};
 #[cfg(test)]
+pub(crate) use channel::test_shared_writer;
+#[cfg(test)]
 pub use channel::PartialFrame;
 pub use channel::{
-    ChildChannel, ChildLost, FrameWait, LossCause, MailboxBound, SendFailure, WorkerKillMark,
-    CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    ChildChannel, ChildLost, FrameWait, LeaseRenewal, LossCause, MailboxBound, RunLeaseLine,
+    SendFailure, WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    FRAME_WRITE_BOUND,
 };
+#[cfg(test)]
+pub(crate) use exit::RUN_LEASE_ENDED_TEXT;
 pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
 #[cfg(test)]
 pub use exit::{ExitMeaning, ReapedExit};
 #[cfg(all(test, target_os = "linux"))]
 pub use exit_watch::POLLED_EXIT_INTERVAL;
+pub use reception::{Reception, ReceptionState};
+pub use relay::{
+    admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
+    AttemptRoute, RelayEnd, RunFenceFacts, WorkerAttemptCalls,
+};
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;
 pub use source::{ChildSource, SpawnFuture};
+#[cfg(test)]
+pub use spawner::KillOutcome;
 pub use spawner::{
-    wait_for_exit, ChildCommand, ChildId, KillOutcome, PreloadMode, PreloadPlan, PreloadStart,
-    PreloadUnsupported, SpawnError, SpawnedChild, Spawner, SpawnerHandle, SpawnerStartError,
-    SpawnerStopReport,
+    wait_for_exit, ChildCommand, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError,
+    SpawnedChild, Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
 };

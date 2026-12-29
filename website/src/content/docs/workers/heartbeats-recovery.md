@@ -1,332 +1,295 @@
 ---
 title: Heartbeats & Recovery
 section: shared
-summary: Detecting and recovering from worker crashes via heartbeats and the worker liveness lock.
-related: [../../configuration/recovery-config, worker-architecture, ../../concepts/fencing-token]
-tags: [workers, heartbeats, recovery, crash-detection]
+summary: How Perennial finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy.
+related: [worker-architecture, execution-modes, concurrency, ../tasks/retry-policy, ../concepts/fencing-token]
+tags: [workers, heartbeats, recovery, crash, reaper, lease]
 ---
 
-## Overview
+# Heartbeats & Recovery
 
-When a worker dies mid-task, the task would be stuck forever without detection. Heartbeats solve this:
+A worker that dies leaves claimed and running work behind. Three parts find that work and give it back: the heartbeat of each worker, a watchdog in each worker that stops it when it cannot beat, and a reaper that runs in every worker and declares silent workers dead.
 
-1. Workers send periodic heartbeats for their tasks
-2. A reaper checks for missing heartbeats
-3. Stale tasks are automatically recovered
+## Client Forms
 
-Each worker process also holds a liveness lock. When its process ends, the reaper recovers its tasks without waiting for the heartbeat thresholds (see [Worker Liveness Lock](#worker-liveness-lock)).
+The beat, the watchdog, the reaper and the lease work in the same way in each client. Only the way to write the settings, the calls and the commands differs.
 
-## Heartbeat Types
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Time limits | `Worker(claim_lease=, beat_interval=, self_stop_after=, liveness_margin=, shutdown_wait_limit=)` | `worker: { claimLease, beatInterval, selfStopAfter, livenessMargin, shutdownWaitLimit }` | `Worker::new(name).claim_lease(..).beat_interval(..).self_stop_after(..).liveness_margin(..).shutdown_wait_limit(..)` |
+| Wake-up time limit | `WorkflowPolicy(wake_up_time_limit=)` | `worker: { workflows: { wakeUpTimeLimit } }` | `WorkflowPolicy::new(limit).wake_up_time_limit(..)` |
+| Start a worker | `perennial worker <module:app>` | `perennial worker ./setup.ts` | `<binary> worker` (the binary calls `perennial::cli::run(client)`) |
+| Check the server settings | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
+| Retry on a lost process | `Retry(..., on=PROCESS_LOSS_CODES)` | `on: [...PROCESS_LOSS_CODES]` | `.on_built_in(PROCESS_LOSS_CODES)` |
+| Key for an outside system | `attempt.operation_key` | `attempt.operationKey` | `attempt.operation_key()` |
+| Fencing token | `attempt.fencing_token` | `attempt.fencingToken` | `attempt.fencing_token()` |
 
-### Claimer Heartbeat
+The code examples on this page are Python.
 
-Sent by the main worker process for CLAIMED tasks:
+## The Beat
 
-- Indicates worker is alive and will soon start the task
-- Sent at `claimer_heartbeat_interval_ms` interval
-- Covers the gap between claim and execution start
+Each worker writes one row in the database with a beat counter and a time. A dedicated thread with a database connection of its own writes the beat every `beat_interval` (default 30 s). The claim loop, the end writes and the user code cannot delay it.
 
-### Runner Heartbeat
+A beat that finds no live row for the worker means that a reaper already declared the worker dead. The worker then kills its child processes and stops itself.
 
-Written by the worker process for the RUNNING tasks that its children hold:
+An end write takes its deadline from one `beat_interval`, or the end-write span that is left when that is shorter; there is no fixed end-write deadline. A shorter `beat_interval` therefore also cancels a stalled end write sooner.
 
-- Indicates that the task's child process runs it
-- One thread of the worker writes one statement per `runner_heartbeat_interval_ms` for all of these tasks. The thread does not run on the worker's event loop
-- The child writes no beat. A task gets its first beat at the first pass of the thread after its start; the passes are one `runner_heartbeat_interval_ms` apart
-- Task code cannot stop it: C code that holds the GIL in a child does not reach the worker process
+## The Watchdog
 
-The statement beats a row only when all of these are true:
+A thread of the worker process, independent of its async runtime, watches the time since the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
 
-- The row is RUNNING and owned by this worker, at the claim generation of the dispatch
-- The child marked no result as finalizing on the row
-- The child process runs: it did not exit, and the worker sent it no kill
+1. The worker stops claiming.
+2. It kills every child process that holds work.
+3. It ends the process with the exit code 5.
 
-So the beats of a task end when the worker kills its child (for example at `timeout_ms`), when the child exits, when the child marks its result, and when the worker reads the result. An `async def` task in an isolated child that returns while asyncio tasks that it started still run is marked only after that work ended, so its beats cover that work (see [Async Tasks](/horsies/tasks/defining-tasks/#async-tasks)).
+The worker stops in the same way when the database gave no answer about the end of an attempt for `self_stop_after`. An end that waits for a lock, or behind the ends that wait for it, does not stop the worker: the worker keeps the end and writes it once the lock is gone.
 
-### When the Worker Cannot Write Heartbeats
+Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. Perennial refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/perennial/concepts/fencing-token/)).
 
-The worker stops only when the reaper would fail its tasks, so the rule follows its recovery config. The worker decides it once, at start.
+A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. Each start of a worker logs a warning when the value is not in this range, and the worker starts. `perennial check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/).
 
-With `fail_stale_running=True` (the default), the worker fails closed, so the reaper does not fail a task that still runs inside a live worker. If the heartbeat thread dies, or no heartbeat lands for half of `running_stale_threshold_ms`, the worker:
+## The Reaper
 
-1. Logs the cause at critical level
-2. Kills every child that holds a task, with its session
-3. Stops, and exits with code 1, so that a supervisor restarts it
-
-If the worker has not stopped 120 seconds later, it exits with code 77. A failed write is tried again within that half, after 0.25 s and then after doubling waits of at most 5 s.
-
-The half counts from when the last heartbeat landed. Heartbeats land one `runner_heartbeat_interval_ms` apart, plus the time the next one takes to land. So `RecoveryConfig` refuses, with `HRS-204`, a `running_stale_threshold_ms` below `2 × (runner_heartbeat_interval_ms + 2 s)` while `fail_stale_running` is on. At that smallest threshold, a heartbeat that takes more than 2 s to land stops the worker. The reaper may count a heartbeat from the start of its write. So after a heartbeat whose write took almost the whole half, the worker stops 0.5 s before `running_stale_threshold_ms` has passed from the start of that write.
-
-Each killed task takes the [child crash](#child-process-crash) path when the worker can still reach the database, and stale RUNNING recovery when it cannot.
-
-With `fail_stale_running=False`, or with no recovery config, no reaper fails a RUNNING row, so a missing heartbeat puts no running task at risk. The worker keeps running. It logs failed writes and late heartbeats, and a dead heartbeat thread once.
-
-Failed writes are logged at the first failure of a run, then at most once per 60 seconds.
-
-## Worker Liveness Lock
-
-Each worker process holds a session advisory lock on one connection of its own to the session URL (the URL of a separate `session_database`, else `database_url`). The key comes from the worker id, which is new at each process start. The worker takes the lock before its first claim and holds it until its stop ends. The server releases the lock when the session of the process ends: when the process exits or is killed, its operating system closes the connection.
-
-Each acquisition of the lock writes a new generation for the worker id, in the same transaction, to the table `horsies_worker_liveness`. The worker counts the lock as held again only after that transaction committed.
-
-The worker confirms the lock every 5 seconds. After a lost connection, it opens a new one and takes the lock again. A lock that another session of the worker still holds, because the server has not yet ended the lost session, counts as held. After a lock statement of the worker failed or did not end, such a lock does not count until the worker takes the lock itself: the session of that statement can hold the lock with no generation. When the lock is not held for 60 seconds:
-
-- With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it.
-- With no task held, no task is at risk. The worker logs it, runs on, and keeps taking the lock again. A task that it starts before the lock is held again makes it fail closed.
-- With `fail_stale_running=False`, no reaper recovers a RUNNING row, so the worker logs it and runs on.
-
-A worker that is alive but stalled, for example a process paused by `SIGSTOP`, keeps its connection and so keeps its lock. Its children run on, and the task of such a child can be retried while it runs. The late writes of that attempt to horsies tables are refused; for its writes to other systems, use the [fencing token](/horsies/concepts/fencing-token/).
-
-Each reaper pass reads the owners of CLAIMED and RUNNING rows whose lock no session holds, each with the generation of its last acquisition. The read takes no lock. An owner is gone when all of these are true:
-
-- Two passes of one reaper find its lock free at least 75 seconds apart (60 seconds and a margin of 15 seconds), both at the same generation.
-- No pass of that reaper between them finds the lock held, or finds another generation.
-- A read of the generation after the second pass still finds that generation.
-
-A worker that takes its lock again between two passes writes a new generation, so the reaper never counts two losses of the lock, with a hold between them, as one loss. An owner with no recorded generation is not judged gone by this rule: the heartbeat thresholds apply to its rows. At each retention sweep (`retention_sweep_interval_seconds`), the reaper deletes the generation rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds.
-
-The reaper then recovers the rows that the gone worker claimed before the first of the two passes:
-
-- Its RUNNING rows, with `fail_stale_running=True`, as [Stale RUNNING Recovery](#stale-running-recovery) states, whatever their heartbeats and their `finalizing_at`. The `WORKER_CRASHED` error names the time from which the lock was free.
-- Its CLAIMED rows, with `requeue_stale_claimed=True`, back to PENDING as [Stale CLAIMED → PENDING](#stale-claimed--pending) states, whatever their heartbeats.
-
-Each statement checks again, under the row lock, that the row still belongs to the gone worker: at the claim generation that the reaper read for a RUNNING row, and claimed before the first of the two passes for a CLAIMED row. The lock takes one connection per worker; see [Connections](/horsies/workers/worker-profiles/#connections).
-
-## Heartbeat Flow
-
-<!-- todo:diagram-needed - Heartbeat sequence diagram -->
+Every worker runs the reaper in a background loop. A pass, one recovery turn, runs at the shortest of 30 s, `claim_lease` and `beat_interval`. So a shorter `claim_lease` or `beat_interval` makes recovery faster and gives the database more work. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
 
 ```text
-CLAIMED                          RUNNING
-   │                               │
-   │  Claimer heartbeat            │  Runner heartbeat
-   │  (from main process)          │  (from main process)
-   │                               │
-   ├──── HB ────┐                  ├──── HB ────┐
-   │            │                  │            │
-   ├──── HB ────┤  30s interval    ├──── HB ────┤  30s interval
-   │            │                  │            │
-   └────────────┴──────────────────┴────────────┴───>
+death span = self_stop_after + beat_interval + 5 s + liveness_margin
 ```
 
-## Stale Detection
+Each worker writes its own death span into its row when it starts, and every reaper judges the worker by it. So workers with different settings can run side by side: a worker with a `beat_interval` of 30 s is healthy beside a reaper with a `beat_interval` of 1 s.
 
-The reaper periodically checks for stale tasks:
+The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `perennial check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
+
+Because the death span is longer than the time after which a silent worker stops itself, a worker that is still alive and can reach the database is never declared dead. A worker that is declared dead stops at its next beat. The reaper also sends it a notice, so a worker that is awake sends that beat at once. A worker whose wall clock jumps ahead of its monotonic clock sends a beat at once too.
+
+Then the reaper settles the work of the dead worker:
+
+| State of the work | When | What the reaper does |
+|-------------------|------|----------------------|
+| Claimed, not begun | At once | Gives it back to the queue. The run is `WAITING` again. This is no end and no retry, and the attempt number does not grow. |
+| Running attempt | After the settle span | Ends it `ATTEMPT_LOST_WITH_WORKER`. The retry policy decides whether a new attempt follows. |
+| Running attempt that was stop-requested | After the settle span | Ends it cancelled. No retry. |
+| A workflow wake-up that began | After the settle span | Releases it. Another worker takes it. |
 
 ```text
-# Simplified logic
-for task in tasks.filter(status='CLAIMED'):
-    last_hb = get_latest_heartbeat(task, role='claimer')
-    if now - last_hb > claimed_stale_threshold:
-        requeue(task)  # Safe - code never ran
-
-for task in tasks.filter(status='RUNNING'):
-    # Only the beats of this attempt: an earlier attempt's beats are older than started_at
-    last_hb = get_latest_heartbeat(task, role='runner', since=task.started_at) or task.started_at
-    if task.finalizing_at is recent:
-        continue  # Child finished; parent may still be committing the result
-    if now - last_hb > running_stale_threshold:
-        fail(task)  # Not safe to requeue
+settle span = beat_interval + 5 s
 ```
 
-## Recovery Actions
+A worker that stood still, for example in a paused virtual machine, can wake up after it was declared dead. The settle span is the time that this worker needs to learn it at its next beat and to end its child processes. So the retry of a lost attempt does not begin beside the earlier attempt. The worker writes the span into its row when it starts. With the defaults it is 35 s.
 
-### Stale CLAIMED → PENDING
+The running work of a lost worker is recovered at most this long after its last beat:
 
-When a CLAIMED task has no recent claimer heartbeat:
+```text
+recovered within = death span + settle span + 3 recovery turns
+```
 
-- **Safe to requeue**: User code never started
-- Task reset to PENDING
-- Another worker will claim it
-- No data corruption risk
+With the defaults this is 310 s (185 s + 35 s + 3 × 30 s). `perennial check` prints the death span and this time for the `Worker` of an app.
 
-One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it sends a fenced release. The release does not apply, because the row is already RUNNING. Stale RUNNING recovery then ends the task with `WORKER_CRASHED`, or retries it when `retry_for` lists it. The task body ran zero times.
+- The first turn passes until a reaper reads the last beat, and the second one until it declares the death.
+- The third turn is the time that the turns themselves take. The bound holds while one turn takes at most a third of its interval, 10 s with the defaults.
+- Another worker with the same settings must run and reach the database. When no worker runs, the work is recovered after the next one starts.
 
-### Stale RUNNING Recovery
+A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/perennial/concepts/fencing-token/) then protects your store.
 
-When a RUNNING task has no recent runner heartbeat:
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the settle span after the declaration of its death. A worker that stops also gives back each run that it claimed and did not begin.
 
-- **Not safe to blindly requeue**: Code was executing, may have partial side effects
-- If the task has a retry policy with `WORKER_CRASHED` in `retry_for` and retries remaining: scheduled for retry (returns to PENDING with `next_retry_at`)
-- Otherwise: marked as FAILED with `WORKER_CRASHED` error
-- Recent `finalizing_at` suppresses recovery so a completed child is not failed
-  while the parent is still writing terminal state
-- Only the runner heartbeats sent at or after the task's `started_at` count. A
-  task with no such heartbeat counts from `started_at`. A heartbeat of an
-  earlier attempt of a retried task never counts for the new attempt
+The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
-`running_stale_threshold_ms` measures missing heartbeats, not task wall-clock
-duration. A task can run longer than the threshold while its child holds it and
-the worker writes its runner heartbeats.
+## Settings
 
-A worker that stops after a task returned and before the outcome of the task
-committed loses that outcome. This is the case for an outcome that waits for a
-connection or for its batch, and for a batch statement that did not commit.
-The row stays RUNNING with its finalizing mark, and the reaper treats it as a
-crashed attempt after `finalizing_stale_threshold_ms`: `WORKER_CRASHED`, with a
-retry when the retry policy allows it. The body of the task ran, so its side
-effects happened.
+The Python names are in the first column. For the TypeScript and Rust forms, see [Client Forms](#client-forms).
 
-### Child Process Crash
+| Setting of `Worker` | Default | Bounds |
+|---------------------|---------|--------|
+| `claim_lease` | 60 s | 1 s to 1 h |
+| `beat_interval` | 30 s | 1 s to 2 min |
+| `self_stop_after` | 120 s | 2 s to 1 h, above `beat_interval` |
+| `liveness_margin` | 30 s | 1 s to 10 min |
+| `shutdown_wait_limit` | 300 s | 1 s to 1 h |
 
-Each task runs in its own child process. When a child exits abnormally (a segfault in a C extension, a kill by the operating system such as an out-of-memory kill, `os._exit()` in task code, or the kill after `timeout_ms`), the worker detects this at once, without waiting for heartbeats. It recovers the task of that child and starts a new child in that slot:
+Shorter times find a dead worker sooner and make a slow database more likely to stop a healthy worker. Set `self_stop_after` above the longest pause of the database connection that the worker must ride through.
 
-<!-- members: TaskStatus subset -->
-- CLAIMED task (user code not started): returned to PENDING
-- RUNNING task (user code started): if the task has a retry policy with `WORKER_CRASHED` in `retry_for` and retries remaining, scheduled for retry; otherwise marked as FAILED with `WORKER_CRASHED` error
+## What a Lost Run Does with a Retry Policy
 
-The worker writes this only after it sees the child exit. If the child does not exit within 30 seconds of a kill by the worker, the worker writes nothing and logs at critical level. A RUNNING task then goes through the stale RUNNING recovery above, and a CLAIMED task is claimed again when its claim lease ends.
+A run lost with its worker or its child process is retried only when its `Retry` names the code in `on=`. `PROCESS_LOSS_CODES` lists the codes of a lost process:
 
-Other children and their tasks continue. The worker also kills the subprocesses that the lost child leaves in its session. A task that exceeded `timeout_ms` fails with `TASK_TIMEOUT` instead, also only after the worker sees the child exit.
+```text
+ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
+ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+ATTEMPT_LOST_WITH_WORKER
+ATTEMPT_LOST_AT_WORKER_SHUTDOWN
+ATTEMPT_LOST_SEAT_LEASE_EXPIRED
+ATTEMPT_LOST_SEAT_DEFECT
+ATTEMPT_LOST_SEAT_START_TIMED_OUT
+ATTEMPT_LOST_SEAT_START_FAILED
+NEIGHBOUR_BLOCKED_LOOP
+NEIGHBOUR_STUCK
+```
 
-### Workflow Task Recovery
+`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `perennial check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
-When a worker crashes during a **workflow** task, the reaper marks `tasks.status = FAILED`, but the worker dies before its phase 2 (`horsies_workflow_node_finish`). This leaves `workflow_tasks.status` stuck in `RUNNING` while the underlying task is already terminal.
+A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/perennial/concepts/fencing-token/).
 
-The recovery loop detects this mismatch automatically:
+## Example: A Worker Dies and Another Finishes the Run
 
-1. Finds `workflow_tasks` rows in non-terminal status where the linked `tasks` row is terminal (`COMPLETED`, `FAILED`, or `CANCELLED`)
-2. Deserializes the task's stored result
-3. If no result is stored, synthesizes an error result:
-   - `WORKER_CRASHED` for failed tasks
-   - `TASK_CANCELLED` for cancelled tasks
-   - `RESULT_NOT_AVAILABLE` for completed tasks with missing results
-4. Triggers the normal completion path: updates `workflow_tasks` status, applies `on_error` policy, propagates to dependents, and checks workflow completion
+The task `build_report` takes 8 s and retries on every code of `PROCESS_LOSS_CODES`. The worker has short times, so that a dead worker is found in seconds.
 
-This runs before workflow finalization, so dependents are resolved in the same recovery pass.
+`tasks.py`:
 
-## Configuration
+```python title="tasks.py"
+import asyncio
+from dataclasses import dataclass
+from datetime import timedelta
 
-The `recovery` section of the app config sets the heartbeat intervals, the stale thresholds and the reaper interval. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The API is on the client pages: [Recovery Configuration](/horsies/configuration/app-config/#recovery-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust), and [Recovery](/horsies/typescript/configuration/app-config/#recovery) (TypeScript).
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, PROCESS_LOSS_CODES, Retry, TaskResult
 
-## Timing Guidelines
 
-### Rule: Thresholds Hold the Heartbeats
+@dataclass(frozen=True)
+class Report:
+    name: str
 
-- With `fail_stale_running=True` (the default): `running_stale_threshold_ms >= 2 × (runner_heartbeat_interval_ms + 2_000)`. The worker stops when no heartbeat lands for half of the threshold, and that half must hold one interval plus the time the next heartbeat takes to land.
-- With `fail_stale_running=False`: `running_stale_threshold_ms >= 2 × runner_heartbeat_interval_ms`.
-- `finalizing_stale_threshold_ms >= 2 × runner_heartbeat_interval_ms`.
-- `claimed_stale_threshold_ms >= 2 × claimer_heartbeat_interval_ms`.
 
-A config that breaks a rule is refused with code `HRS-204`, which names the fields and the smallest valid value.
+@perennial.task(
+    "build_report",
+    execution=Execution.SHARED,
+    timeout=timedelta(minutes=5),
+    retry=Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=PROCESS_LOSS_CODES),
+)
+async def build_report(attempt: AsyncAttempt, input: Report) -> TaskResult[str]:
+    await asyncio.sleep(8)
+    return Ok(f"{input.name}: attempt {attempt.number}")
 
-For example, with `runner_heartbeat_interval_ms` at 30,000 and `fail_stale_running` on:
 
-- `running_stale_threshold_ms` at 64,000 is valid: 2 × (30 s + 2 s).
-- `running_stale_threshold_ms` at 60,000 is refused: its half, 30 s, leaves no time for a heartbeat to land.
-- `finalizing_stale_threshold_ms` at 60,000 is valid: 2 × 30 s.
+DEFINITIONS = Definitions(tasks=(build_report,))
+```
 
-The Python example is in [Threshold Rules](/horsies/configuration/app-config/#threshold-rules).
+`app.py`:
 
-### For CPU-Heavy Tasks
+```python title="app.py"
+import os
+from datetime import timedelta
 
-A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them. CPU-bound tasks need no extra margin in the thresholds.
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-### For Quick Tasks
+from tasks import DEFINITIONS
 
-Fast tasks can use tighter detection: for example, `runner_heartbeat_interval_ms` at 10,000 (10 seconds) and `running_stale_threshold_ms` at 40,000 (40 seconds). The worker stops when no heartbeat lands for 20 seconds, so a heartbeat may take up to 10 seconds to land. The Python example is in [Quick Tasks](/horsies/configuration/app-config/#quick-tasks).
-
-### Recovery Time After a Worker Stops
-
-A child process crash is detected at once (see [Child Process Crash](#child-process-crash)). When the whole worker process or its machine stops, its children stop too, and its CLAIMED and RUNNING tasks are recovered by the reaper, which runs inside workers.
-
-When the worker process ends and its machine runs on, the server releases its [liveness lock](#worker-liveness-lock) at once. A reaper finds the lock free at its next pass (`check_interval_ms`), and recovers the tasks at its first pass 75 seconds or more after that. With the default reaper pass every 30 s, the passes are 90 seconds apart, so recovery happens about 1.5 to 2 minutes after the worker stops.
-
-When the server does not see the session end, for example when the machine of the worker lost power or its network, the lock stays held until the server's TCP keepalive or `tcp_user_timeout` ends the session. Set `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count`, or `tcp_user_timeout`, on the server (the PostgreSQL settings) to bound that time. Until then the heartbeat thresholds apply: the reaper treats a task as stale `running_stale_threshold_ms` after its last runner heartbeat and acts on it at its next pass. With the defaults (heartbeat every 30 s, threshold 300 s, reaper pass every 30 s), recovery happens 4.5 to 5.5 minutes after the worker stops.
-
-A `WORKER_CRASHED` retry then waits its retry policy delay, counted from recovery. If no worker is running, recovery waits until a worker starts.
-
-Until then, the `RUNNING` rows of the dead worker count against each queue's `max_concurrency`. A new worker has free children, but a queue at its limit waits for the reaper.
-
-To recover faster, lower `runner_heartbeat_interval_ms` and `running_stale_threshold_ms` together. A lower threshold also makes a worker stop sooner when it cannot reach the database (after half of the threshold, when `fail_stale_running` is on; see [When the Worker Cannot Write Heartbeats](#when-the-worker-cannot-write-heartbeats)), and raises the risk of [false positives](#false-positives-tasks-marked-stale-but-running).
-
-## Database Schema
-
-Heartbeats are stored in the `horsies_heartbeats` table:
-
-| Column | Type | Description |
-| ------ | ---- | ----------- |
-| `id` | int | Auto-increment ID |
-| `task_id` | str | Task being tracked |
-| `sender_id` | str | Worker id |
-| `role` | str | 'claimer' or 'runner' |
-| `sent_at` | datetime | Heartbeat timestamp |
-| `hostname` | str | Machine hostname |
-| `pid` | int | Process ID of the sender |
-
-## Manual Recovery
-
-Three calls do by hand what the reaper does, each with a threshold that the call takes:
-
-- The stale read lists the RUNNING tasks whose latest runner heartbeat since their start, or their start when they have none, is older than the threshold. It changes nothing.
-- The RUNNING pass recovers stale RUNNING tasks as [Stale RUNNING Recovery](#stale-running-recovery) states, and returns the number of tasks that it retried or failed.
-- The CLAIMED pass returns stale CLAIMED tasks to PENDING as [Stale CLAIMED → PENDING](#stale-claimed--pending) states, and returns the number of tasks that it requeued.
-
-The API is on the client pages: [Broker Methods](/horsies/monitoring/broker-methods/#methods) (Python: the three calls) and [Health Reads](/horsies/rust/monitoring/health-reads/) (Rust: the stale read), and [Stale and Expired Tasks](/horsies/typescript/monitoring/health-reads/#stale-and-expired-tasks) (TypeScript).
-
-## Disabling Recovery
-
-See [Disabling Recovery](/horsies/configuration/recovery-config/#disabling-recovery).
-
-## Partitioned Storage and Cleanup
-
-`horsies_heartbeats` is partitioned by hour. Workers create partitions ahead
-of writes — at startup and on a periodic maintenance pass every
-`partition_maintenance_interval_seconds` (default 900s), keeping
-`heartbeat_leaf_horizon_hours` (default 6) complete future partitions
-available.
-
-The same pass prunes: per finite retention class, every partition past its
-horizon is detached (`DETACH PARTITION CONCURRENTLY`, under a 5 s statement
-timeout) and dropped whole — there is no row-delete pass and no row-by-row
-scan. A refusal — recovery evidence still pinning a partition, or a reader
-holding the detach past its timeout — skips that partition and reports it
-with its reason on the worker health surface, and the partition is retried
-on every pass until the blocker clears. The `forever` history class is
-never pruned.
-
-Detach latency is a rule, not a constant: the age of the longest in-flight
-transaction that could still touch the parent, plus a few milliseconds. It
-does not scale with partition size, and readers are never blocked — the
-concurrent detach waits so that queries do not. In production the wait is
-capped at 5 s: a longer-lived reader produces a contained timeout and a
-retry on the next pass, never a stalled worker.
-
-`heartbeat_retention_hours` was removed in 0.5.0 — setting it fails
-validation naming the successor, because a row-delete window no longer
-exists.
-
-Partition coverage requires the worker role to hold `CREATE` on the partition
-parents. A deployment that withholds that privilege must create partitions
-from an external cron instead; coverage health is published on the worker
-health surface and fails **before** fewer than two future partitions remain,
-so the alarm precedes the lapse rather than reporting it.
-
-## Troubleshooting
-
-### False Positives (Tasks Marked Stale But Running)
-
-With `fail_stale_running` on, a worker that cannot write runner heartbeats kills its tasks before the reaper acts on them. A task can still be marked stale while it runs when the worker process itself cannot run its threads:
-
-- The worker process is paused, for example by SIGSTOP or a frozen container, while its children run
-- C code in the worker process, such as a C extension call in a workflow's `build_with()`, holds the GIL for longer than `running_stale_threshold_ms` minus one heartbeat interval. Python code does not: it lets other threads run
-
-Raise `running_stale_threshold_ms`, for example to 600,000 (10 minutes).
-
-The [liveness lock](#worker-liveness-lock) does not recover the tasks of a paused worker: it keeps its lock. When the reaper retries such a task while the first attempt still runs, the [fencing token](/horsies/concepts/fencing-token/) lets your store refuse the late writes of the first attempt. With `fail_stale_running=True`, the lock does not recover the tasks of a live worker either. A worker whose lock is not held for 60 seconds ends before a reaper can judge it gone. A worker that takes its lock again writes a new generation, so two losses of its lock do not count as one.
-
-### Worker Exits With Code 79
-
-The worker held a task, and its liveness lock was not held for 60 seconds. The log names the last cause: a connection that ended, or a new connection or lock statement that failed. Check the connectivity of the worker host to the session URL.
-
-### Worker Exits With a Runner Heartbeat Error
-
-The log names the cause: the heartbeat thread died, or no heartbeat landed for half of `running_stale_threshold_ms`, with the last database error. Check the database connectivity of the worker host. Under a slow database, raise `running_stale_threshold_ms`: the worker stops after half of it, and a heartbeat may take that half less one `runner_heartbeat_interval_ms` to land.
-
-### Tasks Not Recovering
-
-Check:
-
-- `requeue_stale_claimed` / `fail_stale_running` enabled?
-- Reaper loop running? (Check worker logs)
-- Database connectivity?
+WORKER = Worker(
+    "recovery-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+    claim_lease=timedelta(seconds=5),
+    beat_interval=timedelta(seconds=1),
+    self_stop_after=timedelta(seconds=3),
+    liveness_margin=timedelta(seconds=1),
+)
+
+
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+
+app = build_app()
+```
+
+`send.py` sends the task and prints the run id:
+
+```python title="send.py"
+import asyncio
+import os
+
+from perennial import AsyncPerennial, Database, Err, Ok, Sent
+
+from tasks import DEFINITIONS, Report, build_report
+
+
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+    async with app:
+        match await app.send(build_report, Report("monthly")):
+            case Sent(run):
+                print(run.id.to_text())
+            case other:
+                raise SystemExit(f"send did not commit: {other}")
+
+
+asyncio.run(main())
+```
+
+`read.py` waits for the end of the run and prints its attempts:
+
+```python title="read.py"
+import asyncio
+import os
+import sys
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Completed, Database, Err, Found, NotCompleted, Ok, StillOpen, TaskRunId
+
+from tasks import DEFINITIONS, build_report
+
+
+async def main(run_text: str) -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+    match TaskRunId.parse(run_text):
+        case Ok(run_id):
+            run = build_report.ref(run_id)
+        case Err(error):
+            raise SystemExit(f"bad run id: {error.detail}")
+
+    async with app:
+        match await app.wait(run, max_wait=timedelta(seconds=150)):
+            case Completed(value):
+                print(f"completed: {value}")
+            case NotCompleted(reason):
+                print(f"not completed: {reason.code.value}")
+            case StillOpen(state):
+                print(f"still open: {state}")
+            case other:
+                raise SystemExit(f"wait gave no end: {other}")
+        match await app.attempts(run):
+            case Found(attempts):
+                for attempt in attempts:
+                    print(f"attempt {attempt.number}: {attempt}")
+            case other:
+                raise SystemExit(f"attempts not read: {other}")
+
+
+asyncio.run(main(sys.argv[1]))
+```
+
+Run the steps in this order:
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app:app &          # worker 1
+RUN=$(python send.py)             # the run starts on worker 1
+kill -KILL %1                     # worker 1 dies: no clean stop
+perennial worker app:app &          # worker 2
+python read.py $RUN
+```
+
+```text
+completed: monthly: attempt 2
+attempt 1: ENDED BY_ENGINE ATTEMPT_LOST_WITH_WORKER
+attempt 2: ENDED COMPLETED
+```
+
+Worker 2 declares worker 1 dead after one death span and at most two recovery turns. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The reaper reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. The settle span is 6 s (`1 + 5`). After it, attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
+
+## Next Steps
+
+- [Retry Policy](/perennial/tasks/retry-policy/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)

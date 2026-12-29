@@ -7,16 +7,18 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::dispatch::{AttemptEnd, BodyReturn, CancelEnd, LoopKillCode, TimeoutCancel};
+use super::dispatch::{AttemptEnd, BodyReturn, CancelEnd, TimeoutCancel};
 use super::pool::{MemoryLimit, TaskLimit};
+use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
 use super::shared_stop::*;
-use crate::broker::attempt_writes::RetryPlacement;
+use super::RetryPlacement;
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMs, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ResultEnvelopeText,
-    RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
-    TaskTimeoutMs,
+    BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, HostSeatReport,
+    LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    ProcessId, ReportedResult, RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd,
+    SharedResultFrame, StuckWork, TaskTimeoutMicros, HOST_SEAT_START_BOUND,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
@@ -29,14 +31,14 @@ fn run_ref(dispatch: u64) -> RunRef {
     }
 }
 
-fn timeout() -> TaskTimeoutMs {
-    TaskTimeoutMs::new(1_000).unwrap()
+fn timeout() -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(1_000_000).unwrap()
 }
 
 fn async_work() -> RunWork {
     RunWork::AsyncTask {
         timeout: timeout(),
-        grace: CancelGraceMs::new(500).unwrap(),
+        grace: CancelGraceMicros::new(500_000).unwrap(),
     }
 }
 
@@ -48,7 +50,7 @@ fn seat(dispatch: u64, work: RunWork, sent_at: Instant) -> SeatRun<()> {
     SeatRun {
         run: run_ref(dispatch),
         work,
-        sent_at,
+        clock: BodyClock::From(sent_at),
         report: RunStopReport::NotReported,
         attached: (),
     }
@@ -63,8 +65,8 @@ fn runs_with(seats: usize, entries: Vec<SeatRun<()>>) -> SeatRuns<()> {
 }
 
 fn returned() -> BodyEnd {
-    BodyEnd::Result(ResultEnvelopeText::new(
-        r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+    BodyEnd::Result(ReportedResult::of_envelope_text(
+        r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
     ))
 }
 
@@ -104,10 +106,10 @@ fn seen(cause: LossCause) -> SeenLoss {
     }
 }
 
-fn blocked_kill(holder: LoopHolder) -> ChildKill {
-    ChildKill::BlockedLoop {
+fn blocked_by(holder: LoopHolder) -> BlockedLoop {
+    BlockedLoop {
         holder,
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     }
 }
@@ -115,76 +117,6 @@ fn blocked_kill(holder: LoopHolder) -> ChildKill {
 // ---------------------------------------------------------------------------
 // Verdicts at a kill
 // ---------------------------------------------------------------------------
-
-#[test]
-fn the_holder_of_a_blocked_loop_retries_isolated() {
-    let holder = run_ref(1);
-    let kill = blocked_kill(LoopHolder::Run(holder));
-    assert_eq!(
-        verdict_at_kill(&kill, holder.dispatch, DeadlineState::Pending),
-        KillVerdict::Verdict(KilledRunVerdict::BlockedTheLoop {
-            blocked_ms: 5_200,
-            location: BlockedWhere::cut("app/tasks.py:12"),
-        })
-    );
-    for deadline in [DeadlineState::Passed, DeadlineState::Culprit] {
-        assert_eq!(
-            verdict_at_kill(&kill, holder.dispatch, deadline),
-            KillVerdict::Verdict(KilledRunVerdict::TimedOutAtKill {
-                retry: RetryPlacement::Isolated
-            })
-        );
-    }
-}
-
-#[test]
-fn every_other_run_gets_the_verdict_of_its_deadline() {
-    let neighbour = run_ref(2).dispatch;
-    let named = blocked_kill(LoopHolder::Run(run_ref(1)));
-    let unknown = blocked_kill(LoopHolder::Unknown);
-    for kill in [&named, &unknown, &ChildKill::NoNamedKill] {
-        assert_eq!(
-            verdict_at_kill(kill, neighbour, DeadlineState::Culprit),
-            KillVerdict::Verdict(KilledRunVerdict::TimedOutAtKill {
-                retry: RetryPlacement::Isolated
-            })
-        );
-        assert_eq!(
-            verdict_at_kill(kill, neighbour, DeadlineState::Passed),
-            KillVerdict::Verdict(KilledRunVerdict::TimedOutAtKill {
-                retry: RetryPlacement::SameClass
-            })
-        );
-    }
-    assert_eq!(
-        verdict_at_kill(&named, neighbour, DeadlineState::Pending),
-        KillVerdict::Verdict(KilledRunVerdict::BesideBlockedLoop {
-            holder_task_id: run_ref(1).task_id,
-            blocked_ms: 5_200,
-        })
-    );
-    assert_eq!(
-        verdict_at_kill(&unknown, neighbour, DeadlineState::Pending),
-        KillVerdict::CrashPath
-    );
-    assert_eq!(
-        verdict_at_kill(&ChildKill::NoNamedKill, neighbour, DeadlineState::Pending),
-        KillVerdict::CrashPath
-    );
-}
-
-#[test]
-fn only_the_culprit_of_a_kill_past_deadlines_retries_isolated() {
-    let culprit = run_ref(3);
-    assert_eq!(
-        culprit_retry(culprit, culprit.dispatch),
-        RetryPlacement::Isolated
-    );
-    assert_eq!(
-        culprit_retry(culprit, run_ref(4).dispatch),
-        RetryPlacement::SameClass
-    );
-}
 
 // ---------------------------------------------------------------------------
 // Stop reports
@@ -219,7 +151,8 @@ fn an_async_run_reports_its_stop_in_order() {
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
         })
-        .unwrap();
+        .unwrap()
+        .ended();
     assert_eq!(
         end,
         AttemptEnd::TimedOut {
@@ -328,8 +261,9 @@ fn a_return_with_left_work_keeps_what_it_returned() {
             rss: RssReading::Unreadable,
             child: ChildAfterFrame::ServesOn,
         })
-        .unwrap();
-    assert_eq!(end, AttemptEnd::returned(body_return()));
+        .unwrap()
+        .ended();
+    assert_eq!(end, AttemptEnd::returned(body_return()).into_attempt());
 }
 
 #[test]
@@ -365,12 +299,12 @@ fn a_thread_run_is_out_of_time_once_its_deadline_is_reported() {
 }
 
 #[test]
-fn a_blocked_loop_names_its_holder_once() {
+fn a_blocked_loop_names_its_holder_also_when_the_run_ended_before_the_report() {
     let now = Instant::now();
-    let mut runs = runs_with(2, vec![seat(1, async_work(), now)]);
+    let runs = runs_with(2, vec![seat(1, async_work(), now)]);
     let frame = |culprit| LoopBlockedFrame {
         culprit,
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     };
     let other_task = RunRef {
@@ -378,28 +312,42 @@ fn a_blocked_loop_names_its_holder_once() {
         task_id: Uuid::from_u128(77),
     };
     assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Run(other_task)))
+        runs.blocked_loop(frame(LoopCulprit::Run(other_task)))
             .unwrap_err()
             .why,
         OutOfTurn::AnotherTask
     );
+    for (culprit, holder) in [
+        (LoopCulprit::Run(run_ref(1)), LoopHolder::Run(run_ref(1))),
+        (LoopCulprit::Run(run_ref(5)), LoopHolder::Run(run_ref(5))),
+        (LoopCulprit::Unknown, LoopHolder::Unknown),
+    ] {
+        assert_eq!(
+            runs.blocked_loop(frame(culprit)),
+            Ok(blocked_by(holder)),
+            "{culprit:?}"
+        );
+    }
+}
+
+/// A blocked loop that names a wake-up has that wake-up as its holder.
+#[test]
+fn a_blocked_loop_names_the_wake_up_that_held_it() {
+    let now = Instant::now();
+    let runs = runs_with(2, vec![seat(1, async_work(), now)]);
+    let workflow_run_id = Uuid::from_u128(500);
+    let frame = LoopBlockedFrame {
+        culprit: LoopCulprit::WakeUp {
+            dispatch: DispatchNumber::new(9).expect("a dispatch number"),
+            workflow_run_id,
+        },
+        blocked_micros: 5200000,
+        location: BlockedWhere::cut("app/tasks.py:12"),
+    };
+
     assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Run(run_ref(1)))),
-        Ok(LoopBlockStep::KillNow {
-            holder: LoopHolder::Run(run_ref(1))
-        })
-    );
-    assert_eq!(runs.kill(), &blocked_kill(LoopHolder::Run(run_ref(1))));
-    assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Unknown)),
-        Ok(LoopBlockStep::AlreadyKilled)
-    );
-    let mut ended = runs_with(1, vec![seat(1, async_work(), now)]);
-    assert_eq!(
-        ended.note_loop_blocked(&frame(LoopCulprit::Run(run_ref(5)))),
-        Ok(LoopBlockStep::KillNow {
-            holder: LoopHolder::Unknown
-        })
+        runs.blocked_loop(frame),
+        Ok(blocked_by(LoopHolder::WakeUp { workflow_run_id }))
     );
 }
 
@@ -438,6 +386,54 @@ fn a_child_closed_at_a_deadline_keeps_its_culprit() {
 // ---------------------------------------------------------------------------
 // Ends at a loss or a kill
 // ---------------------------------------------------------------------------
+
+/// The timeout of a thread run counts from the word that its seat is ready, and
+/// its first backstop moves with it.
+#[test]
+fn the_start_of_a_host_seat_does_not_count_against_the_timeout() {
+    let work = thread_work();
+    let sent_at = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::MIN);
+    runs.add(seat(1, work, sent_at));
+    let run = run_ref(1);
+    let state = |runs: &SeatRuns<()>, now| {
+        let seat = runs.get(run.dispatch).expect("the run is in flight");
+        deadline_state(seat, CloseCulprit::NotNamed, now)
+    };
+
+    let starting = runs.note_host_seat(run, HostSeatReport::Starting, sent_at);
+    let whole_run = first_backstop(work);
+    let bound = HOST_SEAT_START_BOUND + whole_run;
+    assert_eq!(starting, Ok(FirstRearm::NoEarlierThan(bound)));
+    let ready_at = sent_at + Duration::from_secs(20);
+    assert_eq!(state(&runs, ready_at), DeadlineState::Pending);
+
+    let ready = runs.note_host_seat(run, HostSeatReport::Ready, ready_at);
+    assert_eq!(ready, Ok(FirstRearm::NoEarlierThan(whole_run)));
+    let before = ready_at + Duration::from_millis(999);
+    assert_eq!(state(&runs, before), DeadlineState::Pending);
+    let after = ready_at + Duration::from_millis(1_000);
+    assert_eq!(state(&runs, after), DeadlineState::Passed);
+}
+
+#[test]
+fn a_host_seat_report_out_of_order_or_of_an_async_run_is_out_of_turn() {
+    let now = Instant::now();
+    let mut runs = SeatRuns::new(NonZeroUsize::new(2).unwrap());
+    runs.add(seat(1, thread_work(), now));
+    runs.add(seat(2, async_work(), now));
+    let why = |noted: Result<FirstRearm, FrameOutOfTurn>| noted.unwrap_err().why;
+
+    let ready_first = runs.note_host_seat(run_ref(1), HostSeatReport::Ready, now);
+    assert_eq!(why(ready_first), OutOfTurn::StepOutOfOrder);
+    let _starting = runs
+        .note_host_seat(run_ref(1), HostSeatReport::Starting, now)
+        .expect("the first report of a run");
+    let twice = runs.note_host_seat(run_ref(1), HostSeatReport::Starting, now);
+    assert_eq!(why(twice), OutOfTurn::StepOutOfOrder);
+    let of_async = runs.note_host_seat(run_ref(2), HostSeatReport::Starting, now);
+    assert_eq!(why(of_async), OutOfTurn::NoSuchStep);
+}
 
 #[test]
 fn the_deadline_state_comes_from_the_report_the_clock_and_the_closer() {
@@ -481,169 +477,6 @@ fn the_deadline_state_comes_from_the_report_the_clock_and_the_closer() {
     );
 }
 
-#[test]
-fn a_run_of_a_lost_child_gets_the_verdict_of_its_kill() {
-    let sent_at = Instant::now();
-    let now = sent_at + Duration::from_millis(500);
-    let pending = seat(2, async_work(), sent_at);
-    let mut past = seat(3, async_work(), sent_at);
-    past.report = RunStopReport::DeadlineReported;
-    let holder = seat(1, async_work(), sent_at);
-    let kill = blocked_kill(LoopHolder::Run(holder.run));
-    let killed = seen(LossCause::KilledByParent);
-
-    match end_at_loss(&holder, &kill, CloseCulprit::NotNamed, killed, now) {
-        AttemptEnd::KilledForLoop { code, retry, .. } => {
-            assert_eq!(code, LoopKillCode::TaskBlockedLoop);
-            assert_eq!(retry, RetryPlacement::Isolated);
-        }
-        other => panic!("expected the blocked-loop verdict, got {other:?}"),
-    }
-    match end_at_loss(&pending, &kill, CloseCulprit::NotNamed, killed, now) {
-        AttemptEnd::KilledForLoop {
-            code,
-            retry,
-            reason,
-        } => {
-            assert_eq!(code, LoopKillCode::NeighbourBlockedLoop);
-            assert_eq!(retry, RetryPlacement::SameClass);
-            assert!(reason.as_str().contains("pid=4242"), "{reason}");
-        }
-        other => panic!("expected the neighbour verdict, got {other:?}"),
-    }
-    assert_eq!(
-        end_at_loss(&past, &kill, CloseCulprit::NotNamed, killed, now),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    assert!(matches!(
-        end_at_loss(
-            &pending,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::NotNamed,
-            killed,
-            now
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-}
-
-#[test]
-fn a_death_the_worker_did_not_cause_takes_the_crash_path() {
-    let sent_at = Instant::now();
-    let mut past = seat(1, thread_work(), sent_at);
-    past.report = RunStopReport::DeadlineReported;
-    let died = seen(LossCause::ChildDied);
-    assert!(matches!(
-        end_at_loss(
-            &past,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(past.run),
-            died,
-            sent_at
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-    let mut leftover = seat(2, async_work(), sent_at);
-    leftover.report = RunStopReport::LeftoverCancelReported {
-        returned: body_return(),
-    };
-    for cause in [LossCause::ChildDied, LossCause::KilledByParent] {
-        assert_eq!(
-            end_at_loss(
-                &leftover,
-                &ChildKill::NoNamedKill,
-                CloseCulprit::NotNamed,
-                seen(cause),
-                sent_at
-            ),
-            AttemptEnd::returned(body_return())
-        );
-    }
-    assert!(matches!(
-        LossSight::of(loss(LossCause::KilledByParent, ChildExit::ExitUnknown)),
-        LossSight::NotSeen(_)
-    ));
-}
-
-#[test]
-fn a_kill_past_deadlines_isolates_only_the_culprit() {
-    let sent_at = Instant::now();
-    let mut culprit = seat(1, thread_work(), sent_at);
-    culprit.report = RunStopReport::DeadlineReported;
-    let mut other = seat(2, thread_work(), sent_at);
-    other.report = RunStopReport::DeadlineReported;
-    let reason = CloseReason::AtDeadline {
-        culprit: culprit.run,
-    };
-    assert_eq!(
-        end_past_deadlines(&culprit, SharedChildKind::Thread, reason),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::Isolated,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    assert_eq!(
-        end_past_deadlines(&other, SharedChildKind::Thread, reason),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    let mut stuck = seat(3, async_work(), sent_at);
-    stuck.report = RunStopReport::StuckReported;
-    assert_eq!(
-        end_past_deadlines(&stuck, SharedChildKind::Async, CloseReason::SecondCancel),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::Isolated,
-            cancel: TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    let mut leftover = seat(4, async_work(), sent_at);
-    leftover.report = RunStopReport::LeftoverStuckReported {
-        returned: body_return(),
-    };
-    assert_eq!(
-        end_past_deadlines(&leftover, SharedChildKind::Async, CloseReason::LeftoverWork),
-        AttemptEnd::returned(body_return())
-    );
-}
-
-#[test]
-#[should_panic(expected = "had time left")]
-fn a_kill_past_deadlines_of_a_run_with_time_left_is_a_defect() {
-    let run = seat(1, async_work(), Instant::now());
-    let _ = end_past_deadlines(&run, SharedChildKind::Async, CloseReason::SecondCancel);
-}
-
-#[test]
-fn a_late_exit_after_the_first_backstop_is_a_timeout_or_a_crash() {
-    let killed = seen(LossCause::KilledByParent);
-    assert_eq!(
-        end_at_late_backstop_exit(thread_work(), run_ref(1), killed),
-        AttemptEnd::TimedOut {
-            timeout: timeout(),
-            retry: RetryPlacement::SameClass,
-            cancel: TimeoutCancel::NoSignal,
-            seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
-        }
-    );
-    assert!(matches!(
-        end_at_late_backstop_exit(RunWork::Refusal, run_ref(2), killed),
-        AttemptEnd::Crashed { .. }
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // Backstops
 // ---------------------------------------------------------------------------
@@ -653,43 +486,32 @@ fn the_backstops_keep_their_times() {
     assert_eq!(LOOP_BLOCK_REPORT_WAIT, Duration::from_secs(5));
     assert_eq!(SHARED_BACKSTOP_MARGIN, Duration::from_secs(10));
     assert_eq!(SHARED_STUCK_BACKSTOP, Duration::from_millis(10_300));
-    assert_eq!(SHARED_REFUSAL_BACKSTOP, Duration::from_secs(155));
+    assert_eq!(SHARED_REFUSAL_BACKSTOP, Duration::from_secs(10));
     assert_eq!(first_backstop(async_work()), Duration::from_millis(11_500));
     assert_eq!(first_backstop(thread_work()), Duration::from_secs(11));
-    assert_eq!(first_backstop(RunWork::Refusal), Duration::from_secs(155));
+    assert_eq!(first_backstop(RunWork::Refusal), Duration::from_secs(10));
 }
 
-/// Python `TestRefusalBound::test_the_refusal_backstop_comes_after_the_writes_and_a_block_report`:
-/// the refusal backstop is the longest bound of the writes of a refusal in
-/// a child of any kind, each start attempt and the finalizing marker with
-/// the end of a cancelled statement, and the margin. A refusal whose writes
-/// end within the bound of its child kind never meets it.
+/// Refusals execute zero child-side database writes in protocol v11 (the
+/// parent began the attempt before dispatch), so the refusal backstop equals
+/// [`SHARED_BACKSTOP_MARGIN`] to leave room for a blocked-loop report.
 #[test]
-fn the_refusal_backstop_comes_after_the_refusal_writes() {
-    use crate::broker::child_writes::{
-        CHILD_STATEMENT_BOUND, CHILD_WRITE_CHECKOUT_WAIT, FINALIZING_MARKER_END,
-        PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_END,
-    };
-    use crate::db::CANCEL_REQUEST_BOUND;
-
-    let attempts = START_ATTEMPT_END * PRE_START_CONFIRM_ATTEMPTS;
-    let async_child_writes = attempts + FINALIZING_MARKER_END;
-    let thread_child_writes =
-        attempts + CHILD_WRITE_CHECKOUT_WAIT + CHILD_STATEMENT_BOUND + CANCEL_REQUEST_BOUND;
-    assert_eq!(
-        SHARED_REFUSAL_BACKSTOP,
-        async_child_writes.max(thread_child_writes) + SHARED_BACKSTOP_MARGIN
-    );
-    for writes in [async_child_writes, thread_child_writes] {
-        assert!(SHARED_REFUSAL_BACKSTOP > writes, "{writes:?}");
-    }
+fn the_refusal_backstop_leaves_room_for_a_block_report() {
+    assert_eq!(SHARED_REFUSAL_BACKSTOP, SHARED_BACKSTOP_MARGIN);
+    assert!(SHARED_REFUSAL_BACKSTOP > Duration::ZERO);
 }
 
 #[test]
 fn a_backstop_kills_only_a_child_that_did_not_report_the_due_step() {
     let at = Instant::now();
-    let first = Backstop::First { at };
-    let stuck = Backstop::Stuck { at };
+    let first = Backstop::First {
+        at,
+        hold: ReceptionHold::NotHeld,
+    };
+    let stuck = Backstop::Stuck {
+        at,
+        hold: ReceptionHold::NotHeld,
+    };
     assert_eq!(
         backstop_step(first, async_work(), &RunStopReport::DeadlineReported),
         BackstopStep::KillChild
@@ -714,6 +536,25 @@ fn a_backstop_kills_only_a_child_that_did_not_report_the_due_step() {
     );
     assert_eq!(
         backstop_step(first, thread_work(), &RunStopReport::DeadlineReported),
+        BackstopStep::WaitForEnd
+    );
+    // A stop does not remove the time limit of a thread run: its deadline is
+    // the due step after the stop too.
+    let cause = StopCause::OperatorCancel;
+    assert_eq!(
+        backstop_step(
+            first,
+            thread_work(),
+            &RunStopReport::CancelReported { cause }
+        ),
+        BackstopStep::KillChild
+    );
+    assert_eq!(
+        backstop_step(
+            first,
+            thread_work(),
+            &RunStopReport::CancelDeadlineReported { cause }
+        ),
         BackstopStep::WaitForEnd
     );
     assert_eq!(
@@ -755,41 +596,32 @@ fn a_task_goes_to_the_open_child_with_the_fewest_runs() {
 }
 
 #[test]
-fn a_shared_child_recycles_by_task_count_per_seat_or_memory() {
-    let seats = NonZeroUsize::new(4).unwrap();
-    let per_seat = TaskLimit::After(NonZeroU64::new(100).unwrap());
-    let memory = MemoryLimit::AtMb(NonZeroU64::new(512).unwrap());
-    let rss = |mb| RssReading::Mb(RssMb::new(mb).unwrap());
+fn a_shared_child_recycles_by_task_count_per_child_or_exact_memory_bytes() {
+    let per_child = TaskLimit::After(NonZeroU64::new(100).unwrap());
+    let limit_bytes = 512 * 1_048_576 + 1;
+    let memory = MemoryLimit::AtBytes(NonZeroU64::new(limit_bytes).unwrap());
+    let rss_bytes = |bytes: u64| RssReading::Mb(RssMb::new(bytes as f64 / 1_048_576.0).unwrap());
+    // Per child process: 99 serves on, 100 closes (NOT multiplied by seats).
     assert_eq!(
-        shared_recycle(
-            per_seat,
-            MemoryLimit::Off,
-            seats,
-            399,
-            RssReading::Unreadable
-        ),
+        shared_recycle(per_child, MemoryLimit::Off, 99, RssReading::Unreadable),
         Recycle::ServeOn
     );
     assert_eq!(
-        shared_recycle(
-            per_seat,
-            MemoryLimit::Off,
-            seats,
-            400,
-            RssReading::Unreadable
-        ),
+        shared_recycle(per_child, MemoryLimit::Off, 100, RssReading::Unreadable),
         Recycle::Close(CloseReason::TaskCount)
     );
+    // Exact byte boundary: 512 MiB is 1 byte below 512 MiB + 1 byte -> serves on;
+    // 512 MiB + 1 byte reaches the limit -> closes.
     assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, rss(512.0)),
+        shared_recycle(TaskLimit::Off, memory, 1, rss_bytes(512 * 1_048_576)),
+        Recycle::ServeOn
+    );
+    assert_eq!(
+        shared_recycle(TaskLimit::Off, memory, 1, rss_bytes(limit_bytes)),
         Recycle::Close(CloseReason::MemoryLimit)
     );
     assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, rss(511.9)),
-        Recycle::ServeOn
-    );
-    assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, RssReading::Unreadable),
+        shared_recycle(TaskLimit::Off, memory, 1, RssReading::Unreadable),
         Recycle::ServeOn
     );
 }

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// The failure code of a rerun: in a transaction of the client's own
 /// handle, or in a transaction that the caller owns.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "history", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -30,15 +30,12 @@ pub enum RerunErrorCode {
     /// The idempotency key of the command is not a valid idempotency key.
     /// Nothing was written.
     IdempotencyKeyRefused,
-    /// The task id source refused to mint the id of the new task. Nothing
-    /// was written.
-    IdMintRefused,
-    /// The database records another client family, or none. Nothing was
-    /// written.
+    /// A check before the write refused the rerun: the id of the new task
+    /// could not be minted. Nothing was written. The text of the send's
+    /// member of the same failure.
+    ValidationFailed,
+    /// The database records another client family. Nothing was written.
     ClientFamilyMismatch,
-    /// The family row holds a value that is not a client family: corrupt
-    /// stored data. Nothing was written.
-    UnknownStoredFamily,
     /// A row or stored data broke the rerun's contract. Nothing committed;
     /// the same call meets it again.
     ContractViolation,

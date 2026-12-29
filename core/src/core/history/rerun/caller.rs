@@ -8,8 +8,10 @@
 //!   cast on each parameter, and every value and column has a built-in type
 //!   ([`CallerType`]), so the caller's driver infers nothing and needs no
 //!   type extension.
-//! - [`CallerTransaction`]: the one method a transaction needs, to run one
-//!   such statement and give its one row. The Rust client implements it for
+//! - [`CallerTransaction`]: the two methods a transaction needs, to run one
+//!   such statement and give its result in the shape that the statement
+//!   declares ([`RowShape`], [`CallerResult`]), and to classify its driver
+//!   error by SQLSTATE ([`SqlStateOf`]). The Rust client implements it for
 //!   `tokio_postgres::Transaction` and `sqlx::Transaction<'_, Postgres>`.
 //!   The core's own [`Transaction`] implements it here, so the core's own
 //!   path needs no adapter.
@@ -22,9 +24,10 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
+use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::db::{
-    ParameterBinder, ParameterType, Row, StatementBound, StatementFailure, Transaction,
-    TypedStatement,
+    NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
+    TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -39,7 +42,18 @@ pub enum CallerType {
     Bytea,
     Uuid,
     Timestamptz,
+    Int2Array,
+    Int4Array,
+    Int8Array,
+    TextArray,
+    ByteaArray,
+    UuidArray,
+    TimestamptzArray,
 }
+
+/// The most elements of one array value of a caller statement: the longest
+/// list that any call binds is a wait of [`WAIT_MEMBER_MAXIMUM`] members.
+pub const CALLER_ARRAY_ELEMENTS_MAXIMUM: usize = WAIT_MEMBER_MAXIMUM;
 
 impl CallerType {
     /// The SQL name, as the casts of the statement text spell it.
@@ -57,11 +71,18 @@ impl CallerType {
             Self::Bytea => ParameterType::Bytea,
             Self::Uuid => ParameterType::Uuid,
             Self::Timestamptz => ParameterType::Timestamptz,
+            Self::Int2Array => ParameterType::Int2Array,
+            Self::Int4Array => ParameterType::Int4Array,
+            Self::Int8Array => ParameterType::Int8Array,
+            Self::TextArray => ParameterType::TextArray,
+            Self::ByteaArray => ParameterType::ByteaArray,
+            Self::UuidArray => ParameterType::UuidArray,
+            Self::TimestamptzArray => ParameterType::TimestamptzArray,
         }
     }
 
     /// The caller type of a parameter type, or `None` for a type that a
-    /// caller statement does not use (floats, JSON, arrays).
+    /// caller statement does not use (floats, JSON, bool and JSON arrays).
     fn of_parameter(parameter: ParameterType) -> Option<Self> {
         match parameter {
             ParameterType::Bool => Some(Self::Bool),
@@ -72,19 +93,19 @@ impl CallerType {
             ParameterType::Bytea => Some(Self::Bytea),
             ParameterType::Uuid => Some(Self::Uuid),
             ParameterType::Timestamptz => Some(Self::Timestamptz),
+            ParameterType::Int2Array => Some(Self::Int2Array),
+            ParameterType::Int4Array => Some(Self::Int4Array),
+            ParameterType::Int8Array => Some(Self::Int8Array),
+            ParameterType::TextArray => Some(Self::TextArray),
+            ParameterType::ByteaArray => Some(Self::ByteaArray),
+            ParameterType::UuidArray => Some(Self::UuidArray),
+            ParameterType::TimestamptzArray => Some(Self::TimestamptzArray),
             ParameterType::Float4
             | ParameterType::Float8
             | ParameterType::Json
             | ParameterType::Jsonb
             | ParameterType::BoolArray
-            | ParameterType::Int2Array
-            | ParameterType::Int4Array
-            | ParameterType::Int8Array
             | ParameterType::Float8Array
-            | ParameterType::TextArray
-            | ParameterType::ByteaArray
-            | ParameterType::UuidArray
-            | ParameterType::TimestamptzArray
             | ParameterType::JsonbArray => None,
         }
     }
@@ -101,6 +122,13 @@ pub enum StatementValue {
     Bytea(Vec<u8>),
     Uuid(Uuid),
     Timestamptz(DateTime<Utc>),
+    Int2Array(Vec<i16>),
+    Int4Array(Vec<i32>),
+    Int8Array(Vec<i64>),
+    TextArray(Vec<String>),
+    ByteaArray(Vec<Vec<u8>>),
+    UuidArray(Vec<Uuid>),
+    TimestamptzArray(Vec<DateTime<Utc>>),
     /// SQL `NULL` of this type.
     Null(CallerType),
 }
@@ -117,7 +145,37 @@ impl StatementValue {
             Self::Bytea(_) => CallerType::Bytea,
             Self::Uuid(_) => CallerType::Uuid,
             Self::Timestamptz(_) => CallerType::Timestamptz,
+            Self::Int2Array(_) => CallerType::Int2Array,
+            Self::Int4Array(_) => CallerType::Int4Array,
+            Self::Int8Array(_) => CallerType::Int8Array,
+            Self::TextArray(_) => CallerType::TextArray,
+            Self::ByteaArray(_) => CallerType::ByteaArray,
+            Self::UuidArray(_) => CallerType::UuidArray,
+            Self::TimestamptzArray(_) => CallerType::TimestamptzArray,
             Self::Null(value_type) => *value_type,
+        }
+    }
+
+    /// The number of elements of an array value, or `None` for a value that
+    /// is not an array. Pure.
+    pub fn array_elements(&self) -> Option<usize> {
+        match self {
+            Self::Int2Array(values) => Some(values.len()),
+            Self::Int4Array(values) => Some(values.len()),
+            Self::Int8Array(values) => Some(values.len()),
+            Self::TextArray(values) => Some(values.len()),
+            Self::ByteaArray(values) => Some(values.len()),
+            Self::UuidArray(values) => Some(values.len()),
+            Self::TimestamptzArray(values) => Some(values.len()),
+            Self::Bool(_)
+            | Self::Int2(_)
+            | Self::Int4(_)
+            | Self::Int8(_)
+            | Self::Text(_)
+            | Self::Bytea(_)
+            | Self::Uuid(_)
+            | Self::Timestamptz(_)
+            | Self::Null(_) => None,
         }
     }
 }
@@ -160,6 +218,132 @@ pub enum CallerStatementRefused {
         statement: &'static str,
         position: usize,
     },
+    #[error(
+        "statement `{statement}` parameter ${position} is an array of {given} elements; an \
+         array has at most {CALLER_ARRAY_ELEMENTS_MAXIMUM}"
+    )]
+    ArrayTooLong {
+        statement: &'static str,
+        position: usize,
+        given: usize,
+    },
+}
+
+/// The most rows that a statement of a caller transaction gives.
+pub const CALLER_ROWS_MAXIMUM: usize = BATCH_ITEM_MAXIMUM;
+
+/// Why a row bound is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a caller statement gives at most {CALLER_ROWS_MAXIMUM} rows; the bound is {given}")]
+pub struct RowBoundRefused {
+    pub given: usize,
+}
+
+/// The most rows that a statement may give: 1 to [`CALLER_ROWS_MAXIMUM`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowBound(u16);
+
+impl RowBound {
+    /// The bound `rows`.
+    ///
+    /// Errors: [`RowBoundRefused`] for 0 or more than [`CALLER_ROWS_MAXIMUM`].
+    pub fn new(rows: usize) -> Result<Self, RowBoundRefused> {
+        match u16::try_from(rows) {
+            Ok(small) if small >= 1 && usize::from(small) <= CALLER_ROWS_MAXIMUM => Ok(Self(small)),
+            Ok(_) | Err(_) => Err(RowBoundRefused { given: rows }),
+        }
+    }
+
+    /// The bound as a count.
+    pub const fn get(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// How many rows a statement gives: declared by the statement, so the bound
+/// is in the statement and not in a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowShape {
+    /// A write: the count of rows affected only.
+    NoRows,
+    /// Exactly one row.
+    One,
+    /// 0 to n rows.
+    AtMost(RowBound),
+}
+
+/// The rows of a statement of shape [`RowShape::AtMost`]: at most its bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedRows(Vec<CallerRow>);
+
+impl BoundedRows {
+    /// The rows `rows` of a statement with the bound `bound`.
+    ///
+    /// Errors: [`CallerRowRefused::MoreRowsThanBound`] when there are more.
+    pub fn new(
+        statement: &'static str,
+        bound: RowBound,
+        rows: Vec<CallerRow>,
+    ) -> Result<Self, CallerRowRefused> {
+        match rows.len() > bound.get() {
+            true => Err(CallerRowRefused::MoreRowsThanBound {
+                statement,
+                bound: bound.get(),
+                given: rows.len(),
+            }),
+            false => Ok(Self(rows)),
+        }
+    }
+
+    /// The rows, in the order of the statement.
+    pub fn rows(&self) -> &[CallerRow] {
+        &self.0
+    }
+}
+
+/// What a statement gave, in the shape that it declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerResult {
+    /// [`RowShape::NoRows`]: the count of rows affected.
+    Affected(u64),
+    /// [`RowShape::One`]: the row.
+    One(CallerRow),
+    /// [`RowShape::AtMost`]: the rows.
+    Rows(BoundedRows),
+}
+
+impl CallerResult {
+    /// The result itself when it has the shape that `statement` declares.
+    ///
+    /// Errors: [`CallerRowRefused::ResultOfAnotherShape`] when a driver gave
+    /// another shape, and [`CallerRowRefused::MoreRowsThanBound`] when it
+    /// gave more rows than the bound.
+    pub fn in_shape_of(
+        self,
+        statement: &CallerStatement,
+    ) -> Result<CallerResult, CallerRowRefused> {
+        let declared = statement.shape();
+        match (&self, declared) {
+            (CallerResult::Affected(_), RowShape::NoRows)
+            | (CallerResult::One(_), RowShape::One) => Ok(self),
+            (CallerResult::Rows(rows), RowShape::AtMost(bound)) => {
+                match rows.rows().len() > bound.get() {
+                    true => Err(CallerRowRefused::MoreRowsThanBound {
+                        statement: statement.name(),
+                        bound: bound.get(),
+                        given: rows.rows().len(),
+                    }),
+                    false => Ok(self),
+                }
+            }
+            (CallerResult::Affected(_) | CallerResult::One(_) | CallerResult::Rows(_), _) => {
+                Err(CallerRowRefused::ResultOfAnotherShape {
+                    statement: statement.name(),
+                    declared,
+                })
+            }
+        }
+    }
 }
 
 /// One core statement for a transaction that the caller owns: the frozen
@@ -168,11 +352,13 @@ pub enum CallerStatementRefused {
 #[derive(Debug, Clone)]
 pub struct CallerStatement {
     name: &'static str,
-    statement: &'static TypedStatement,
+    /// The statement as the core declared it, for the core's own path.
+    statement: TypedStatement,
     sql: String,
     named_sql: String,
     parameters: Vec<StatementValue>,
     columns: &'static [CallerColumn],
+    shape: RowShape,
 }
 
 /// Two caller statements are equal when their name, text, values and
@@ -183,22 +369,38 @@ impl PartialEq for CallerStatement {
             && self.sql == other.sql
             && self.parameters == other.parameters
             && self.columns == other.columns
+            && self.shape == other.shape
     }
 }
 
 impl Eq for CallerStatement {}
 
 impl CallerStatement {
-    /// `statement` with `parameters`, read as `columns`.
+    /// `statement` with `parameters`, read as `columns`, giving exactly one
+    /// row ([`RowShape::One`]).
+    ///
+    /// Errors: as [`CallerStatement::with_shape`].
+    pub fn new(
+        statement: &TypedStatement,
+        parameters: Vec<StatementValue>,
+        columns: &'static [CallerColumn],
+    ) -> Result<Self, CallerStatementRefused> {
+        Self::with_shape(statement, parameters, columns, RowShape::One)
+    }
+
+    /// `statement` with `parameters`, read as `columns`, giving its result in
+    /// the shape `shape`.
     ///
     /// Errors: [`CallerStatementRefused`] when the values do not fit the
     /// declared parameters (count, then type, in order), when a declared
-    /// type is not a [`CallerType`], or when the text names a parameter it
-    /// does not declare.
-    pub fn new(
-        statement: &'static TypedStatement,
+    /// type is not a [`CallerType`], when an array has more than
+    /// [`CALLER_ARRAY_ELEMENTS_MAXIMUM`] elements, or when the text names a
+    /// parameter it does not declare.
+    pub fn with_shape(
+        statement: &TypedStatement,
         parameters: Vec<StatementValue>,
         columns: &'static [CallerColumn],
+        shape: RowShape,
     ) -> Result<Self, CallerStatementRefused> {
         let declared = statement.parameter_types();
         if declared.len() != parameters.len() {
@@ -228,16 +430,26 @@ impl CallerStatement {
                 }
                 Some(_) => {}
             }
+            if let Some(given) = value.array_elements() {
+                if given > CALLER_ARRAY_ELEMENTS_MAXIMUM {
+                    return Err(CallerStatementRefused::ArrayTooLong {
+                        statement: statement.name(),
+                        position,
+                        given,
+                    });
+                }
+            }
         }
         let sql = positional_sql(statement)?;
         let named_sql = named_bind_sql(statement)?;
         Ok(Self {
             name: statement.name(),
-            statement,
+            statement: statement.clone(),
             sql,
             named_sql,
             parameters,
             columns,
+            shape,
         })
     }
 
@@ -258,11 +470,6 @@ impl CallerStatement {
         &self.named_sql
     }
 
-    /// The frozen statement, for the statement log of the core's own path.
-    pub(crate) fn typed_statement(&self) -> &'static TypedStatement {
-        self.statement
-    }
-
     /// One value per parameter: `$1` is the first.
     pub fn parameters(&self) -> &[StatementValue] {
         &self.parameters
@@ -272,10 +479,15 @@ impl CallerStatement {
     pub fn columns(&self) -> &'static [CallerColumn] {
         self.columns
     }
+
+    /// How many rows the statement gives.
+    pub fn shape(&self) -> RowShape {
+        self.shape
+    }
 }
 
 /// The text of `statement` with a cast on each `$n` that has none, outside
-/// quoted literals: `$1` becomes `$1::uuid`. Pure.
+/// quoted literals and quoted identifiers: `$1` becomes `$1::uuid`. Pure.
 ///
 /// Errors: [`CallerStatementRefused::UndeclaredParameter`] for a `$n` past
 /// the declared parameters, or `$0`.
@@ -296,7 +508,7 @@ pub fn named_bind(position: usize) -> String {
 }
 
 /// The text of `statement` for a driver with named binds (SQLAlchemy
-/// `text()`): each `$n` outside quoted literals becomes
+/// `text()`): each `$n` outside quoted literals and quoted identifiers becomes
 /// `CAST(:p<n> AS <type>)`, so the driver infers no type. A cast that the
 /// text writes after `$n` stays and applies to the cast value. Pure.
 ///
@@ -311,8 +523,34 @@ pub fn named_bind_sql(statement: &TypedStatement) -> Result<String, CallerStatem
     })
 }
 
-/// The text of `statement` with each `$n` outside quoted literals replaced
-/// by `placeholder(n, declared type, whether "::" follows)`. Pure.
+/// Where a character of a statement text stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextPart {
+    /// SQL code: a `$n` here is a parameter.
+    Code,
+    /// Inside a quoted literal (`'...'`).
+    Literal,
+    /// Inside a quoted identifier (`"..."`), such as a schema name that a
+    /// configuration chose.
+    QuotedIdentifier,
+}
+
+impl TextPart {
+    /// The part after `character`: a quote opens or closes its own part. A
+    /// doubled quote closes and opens again, so it stays inside. Pure.
+    fn after(self, character: char) -> TextPart {
+        match (self, character) {
+            (TextPart::Code, '\'') => TextPart::Literal,
+            (TextPart::Code, '"') => TextPart::QuotedIdentifier,
+            (TextPart::Literal, '\'') | (TextPart::QuotedIdentifier, '"') => TextPart::Code,
+            (part, _) => part,
+        }
+    }
+}
+
+/// The text of `statement` with each `$n` in its code (outside quoted
+/// literals and quoted identifiers) replaced by `placeholder(n, declared
+/// type, whether "::" follows)`. Pure.
 ///
 /// Errors: [`CallerStatementRefused::UndeclaredParameter`] for a `$n` past
 /// the declared parameters, or `$0`.
@@ -323,46 +561,42 @@ fn render_parameters(
     let sql = statement.sql();
     let declared = statement.parameter_types();
     let mut text = String::with_capacity(sql.len() + declared.len() * 24);
-    let mut in_literal = false;
+    let mut part = TextPart::Code;
     let mut chars = sql.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
-        match (in_literal, character) {
-            (true, '\'') | (false, '\'') => {
-                in_literal = !in_literal;
-                text.push(character);
-            }
-            (false, '$') => {
-                let start = index + 1;
-                let mut end = start;
-                while let Some((at, digit)) = chars.peek().copied() {
-                    if !digit.is_ascii_digit() {
-                        break;
-                    }
-                    end = at + 1;
-                    let _digit = chars.next();
-                }
-                if end == start {
-                    text.push(character);
-                    continue;
-                }
-                let position: usize = sql[start..end]
-                    .parse()
-                    .expect("a run of ASCII digits reads as a parameter number");
-                let parameter = position
-                    .checked_sub(1)
-                    .and_then(|slot| declared.get(slot))
-                    .ok_or(CallerStatementRefused::UndeclaredParameter {
-                        statement: statement.name(),
-                        position,
-                    })?;
-                text.push_str(&placeholder(
-                    position,
-                    *parameter,
-                    sql[end..].starts_with("::"),
-                ));
-            }
-            (true, _) | (false, _) => text.push(character),
+        if part != TextPart::Code || character != '$' {
+            part = part.after(character);
+            text.push(character);
+            continue;
         }
+        let start = index + 1;
+        let mut end = start;
+        while let Some((at, digit)) = chars.peek().copied() {
+            if !digit.is_ascii_digit() {
+                break;
+            }
+            end = at + 1;
+            let _digit = chars.next();
+        }
+        if end == start {
+            text.push(character);
+            continue;
+        }
+        let position: usize = sql[start..end]
+            .parse()
+            .expect("a run of ASCII digits reads as a parameter number");
+        let parameter = position
+            .checked_sub(1)
+            .and_then(|slot| declared.get(slot))
+            .ok_or(CallerStatementRefused::UndeclaredParameter {
+                statement: statement.name(),
+                position,
+            })?;
+        text.push_str(&placeholder(
+            position,
+            *parameter,
+            sql[end..].starts_with("::"),
+        ));
     }
     Ok(text)
 }
@@ -395,6 +629,17 @@ pub enum CallerRowRefused {
         column: &'static str,
         declared: CallerType,
         given: CallerType,
+    },
+    #[error("statement `{statement}` declares the shape {declared:?}; the driver gave another")]
+    ResultOfAnotherShape {
+        statement: &'static str,
+        declared: RowShape,
+    },
+    #[error("statement `{statement}` gives at most {bound} rows; the driver gave {given}")]
+    MoreRowsThanBound {
+        statement: &'static str,
+        bound: usize,
+        given: usize,
     },
 }
 
@@ -449,20 +694,135 @@ impl CallerRow {
 }
 
 /// A transaction that the caller owns. It runs one caller statement and
-/// gives its one row; it does not commit.
+/// gives its result in the declared shape; it does not commit.
 pub trait CallerTransaction: Send {
-    /// The error of the caller's driver: the statement failed, or the
-    /// result was not one row of the declared columns.
+    /// The error of the caller's driver: the statement failed.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Run `statement` (its [`CallerStatement::sql`] with its
-    /// [`CallerStatement::parameters`]) in this transaction, and give its
-    /// one row, with one value per [`CallerStatement::columns`], decoded as
-    /// the declared type (SQL `NULL` as [`StatementValue::Null`]).
-    fn query_one(
+    /// Runs `statement` (its [`CallerStatement::sql`] with its
+    /// [`CallerStatement::parameters`]) in this transaction and gives its
+    /// result in the shape that [`CallerStatement::shape`] declares, decoded
+    /// as the declared column types (SQL `NULL` as [`StatementValue::Null`]).
+    /// The core checks the shape of the answer
+    /// ([`CallerResult::in_shape_of`]): a driver answer of another shape is
+    /// refused there.
+    fn run(
         &mut self,
         statement: &CallerStatement,
-    ) -> impl Future<Output = Result<CallerRow, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<CallerResult, Self::Error>> + Send;
+
+    /// The SQLSTATE of a driver error that this transaction gave. Pure: it
+    /// reads `error` and runs nothing.
+    fn sql_state(error: &Self::Error) -> SqlStateOf;
+}
+
+/// Why a text is not a SQLSTATE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SqlStateCodeRefused {
+    /// The text is not five bytes long.
+    #[error("a SQLSTATE has {SQL_STATE_LENGTH} bytes; the text has {given_bytes}")]
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an
+    /// uppercase letter.
+    #[error("byte {position} of a SQLSTATE must be an ASCII digit or an uppercase letter")]
+    InvalidByte { position: usize },
+}
+
+/// The length of a SQLSTATE.
+const SQL_STATE_LENGTH: usize = 5;
+
+/// The length of a SQLSTATE class (its first characters).
+const SQL_STATE_CLASS_LENGTH: usize = 2;
+
+/// A five-character PostgreSQL SQLSTATE, such as `42P01`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SqlStateCode([u8; SQL_STATE_LENGTH]);
+
+impl SqlStateCode {
+    /// Parse `text`.
+    ///
+    /// Errors: [`SqlStateCodeRefused`] when `text` is not five ASCII digits
+    /// or uppercase letters.
+    pub fn parse(text: &str) -> Result<Self, SqlStateCodeRefused> {
+        let bytes: [u8; SQL_STATE_LENGTH] =
+            text.as_bytes()
+                .try_into()
+                .map_err(|_| SqlStateCodeRefused::WrongLength {
+                    given_bytes: text.len(),
+                })?;
+        match bytes
+            .iter()
+            .position(|byte| !(byte.is_ascii_digit() || byte.is_ascii_uppercase()))
+        {
+            None => Ok(Self(bytes)),
+            Some(position) => Err(SqlStateCodeRefused::InvalidByte { position }),
+        }
+    }
+
+    /// The five characters.
+    pub fn as_str(&self) -> &str {
+        // Every byte is ASCII, checked by `parse`, the only constructor.
+        std::str::from_utf8(&self.0).expect("a SqlStateCode holds ASCII bytes only")
+    }
+
+    /// The class: the first two characters (`40` is a serialization failure
+    /// or a deadlock, `08` a connection failure).
+    pub fn class(&self) -> &str {
+        &self.as_str()[..SQL_STATE_CLASS_LENGTH]
+    }
+}
+
+impl std::fmt::Display for SqlStateCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The stored form is the five characters.
+impl serde::Serialize for SqlStateCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SqlStateCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// What a driver error says about SQLSTATE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlStateOf {
+    /// The server refused the statement with this SQLSTATE.
+    Database(SqlStateCode),
+    /// The server refused the statement, and the driver gave no SQLSTATE.
+    DatabaseCodeAbsent,
+    /// The server refused the statement, and the driver's code is not five
+    /// ASCII digits or uppercase letters. The caller still holds the driver
+    /// error with the text.
+    DatabaseCodeMalformed,
+    /// The connection of the transaction is gone, and the driver gave no
+    /// SQLSTATE: the driver reports its connection closed or broken after
+    /// the error. The server rolls back the transaction of a lost
+    /// connection.
+    ConnectionLost,
+    /// The error did not come from a server reply, and the connection is
+    /// not known to be gone (encoding, decoding, another driver failure).
+    NotADatabaseError,
+}
+
+impl SqlStateOf {
+    /// The classification of a server error whose driver code text is
+    /// `code`. Pure.
+    pub fn of_database_error_code(code: Option<&str>) -> Self {
+        match code.map(SqlStateCode::parse) {
+            Some(Ok(state)) => Self::Database(state),
+            Some(Err(_)) => Self::DatabaseCodeMalformed,
+            None => Self::DatabaseCodeAbsent,
+        }
+    }
 }
 
 /// Why a caller statement failed on the core's own transaction.
@@ -474,26 +834,125 @@ pub enum OwnTransactionError {
     RowDecode(#[from] RowDecodeError),
 }
 
+/// The core's own transaction with the deadline of its unit of work: every
+/// statement of the rerun runs within that one deadline.
+pub(crate) struct OwnTransaction<'t, 'c> {
+    transaction: &'t mut Transaction<'c>,
+    deadline: WorkDeadline,
+}
+
+impl<'t, 'c> OwnTransaction<'t, 'c> {
+    /// `transaction`, whose statements run within `deadline`, the deadline
+    /// that its unit built before its checkout.
+    pub(crate) fn new(
+        transaction: &'t mut Transaction<'c>,
+        deadline: WorkDeadline,
+    ) -> OwnTransaction<'t, 'c> {
+        OwnTransaction {
+            transaction,
+            deadline,
+        }
+    }
+}
+
 /// The core's own path: its transaction runs the statement with the core's
 /// typed parameters (the frozen text, not the cast text: the core's driver
-/// sends the types).
-impl CallerTransaction for Transaction<'_> {
+/// sends the types), within the deadline of its unit.
+impl CallerTransaction for OwnTransaction<'_, '_> {
     type Error = OwnTransactionError;
 
-    async fn query_one(
+    async fn run(
         &mut self,
         statement: &CallerStatement,
-    ) -> Result<CallerRow, OwnTransactionError> {
+    ) -> Result<CallerResult, OwnTransactionError> {
         let mut binder = statement.statement.bind();
         for value in statement.parameters() {
             binder = bind_value(binder, value);
         }
         let bound = binder.finish();
-        let rows = self
-            .query(&bound, StatementBound::ConnectionTimeouts)
-            .await?;
-        let row = one_row(rows, statement.statement)?;
-        Ok(decode_row(&row, statement)?)
+        match statement.shape() {
+            RowShape::NoRows => {
+                let affected = self.transaction.execute(&bound, self.deadline).await?;
+                Ok(CallerResult::Affected(affected))
+            }
+            RowShape::One => {
+                let rows = self.transaction.query(&bound, self.deadline).await?;
+                let row = one_row(rows, &statement.statement)?;
+                Ok(CallerResult::One(decode_row(&row, statement)?))
+            }
+            RowShape::AtMost(bound_rows) => {
+                let rows = self.transaction.query(&bound, self.deadline).await?;
+                let mut decoded = Vec::with_capacity(rows.len().min(bound_rows.get()));
+                for row in &rows {
+                    decoded.push(decode_row(row, statement)?);
+                }
+                let bounded =
+                    BoundedRows::new(statement.name(), bound_rows, decoded).map_err(|refused| {
+                        RowDecodeError::Shape {
+                            statement: statement.name(),
+                            reason: refused.to_string(),
+                        }
+                    })?;
+                Ok(CallerResult::Rows(bounded))
+            }
+        }
+    }
+
+    fn sql_state(error: &OwnTransactionError) -> SqlStateOf {
+        match error {
+            OwnTransactionError::Statement(failure) => failure_sql_state(failure),
+            OwnTransactionError::RowDecode(_) => SqlStateOf::NotADatabaseError,
+        }
+    }
+}
+
+/// The SQLSTATE of a statement failure that carries a server error; a lost,
+/// closed or discarded connection is `ConnectionLost`. A statement that the
+/// core did not send because the transaction is aborted has the SQLSTATE that
+/// the server gives such a statement: the body of a database step can go on
+/// after a failed statement or a refused call. The `NotSentCause::Checkout`
+/// arm is `NotADatabaseError` by design: a transaction that runs this
+/// statement has passed its checkout.
+fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
+    let database = |code: &str| SqlStateOf::of_database_error_code(Some(code));
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            database(cause.server_error().code().code())
+        }
+        StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::SessionTerminated(error),
+            ..
+        } => database(error.code().code()),
+        StatementFailure::NotSent {
+            cause: NotSentCause::PrepareFailed(error),
+            ..
+        } => match error.code() {
+            Some(code) => database(code.code()),
+            None => SqlStateOf::NotADatabaseError,
+        },
+        StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::ConnectionLost(_),
+            ..
+        }
+        | StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded,
+            ..
+        } => SqlStateOf::ConnectionLost,
+        StatementFailure::NotSent {
+            cause: NotSentCause::TransactionAborted { .. },
+            ..
+        } => database(IN_FAILED_SQL_TRANSACTION),
+        StatementFailure::OutcomeUnknown {
+            cause:
+                UnknownOutcomeCause::DriverFailed(_)
+                | UnknownOutcomeCause::NoReplyWithinBound { .. }
+                | UnknownOutcomeCause::ReplicationWaitCancelled,
+            ..
+        }
+        | StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(_),
+            ..
+        } => SqlStateOf::NotADatabaseError,
     }
 }
 
@@ -505,6 +964,13 @@ static NULL_TEXT: Option<String> = None;
 static NULL_BYTEA: Option<Vec<u8>> = None;
 static NULL_UUID: Option<Uuid> = None;
 static NULL_TIMESTAMPTZ: Option<DateTime<Utc>> = None;
+static NULL_INT2_ARRAY: Option<Vec<i16>> = None;
+static NULL_INT4_ARRAY: Option<Vec<i32>> = None;
+static NULL_INT8_ARRAY: Option<Vec<i64>> = None;
+static NULL_TEXT_ARRAY: Option<Vec<String>> = None;
+static NULL_BYTEA_ARRAY: Option<Vec<Vec<u8>>> = None;
+static NULL_UUID_ARRAY: Option<Vec<Uuid>> = None;
+static NULL_TIMESTAMPTZ_ARRAY: Option<Vec<DateTime<Utc>>> = None;
 
 /// Bind one value with the Rust type of its caller type.
 fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> ParameterBinder<'a> {
@@ -517,6 +983,13 @@ fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> Par
         StatementValue::Bytea(value) => binder.value(value),
         StatementValue::Uuid(value) => binder.value(value),
         StatementValue::Timestamptz(value) => binder.value(value),
+        StatementValue::Int2Array(value) => binder.value(value),
+        StatementValue::Int4Array(value) => binder.value(value),
+        StatementValue::Int8Array(value) => binder.value(value),
+        StatementValue::TextArray(value) => binder.value(value),
+        StatementValue::ByteaArray(value) => binder.value(value),
+        StatementValue::UuidArray(value) => binder.value(value),
+        StatementValue::TimestamptzArray(value) => binder.value(value),
         StatementValue::Null(CallerType::Bool) => binder.value(&NULL_BOOL),
         StatementValue::Null(CallerType::Int2) => binder.value(&NULL_INT2),
         StatementValue::Null(CallerType::Int4) => binder.value(&NULL_INT4),
@@ -525,6 +998,13 @@ fn bind_value<'a>(binder: ParameterBinder<'a>, value: &'a StatementValue) -> Par
         StatementValue::Null(CallerType::Bytea) => binder.value(&NULL_BYTEA),
         StatementValue::Null(CallerType::Uuid) => binder.value(&NULL_UUID),
         StatementValue::Null(CallerType::Timestamptz) => binder.value(&NULL_TIMESTAMPTZ),
+        StatementValue::Null(CallerType::Int2Array) => binder.value(&NULL_INT2_ARRAY),
+        StatementValue::Null(CallerType::Int4Array) => binder.value(&NULL_INT4_ARRAY),
+        StatementValue::Null(CallerType::Int8Array) => binder.value(&NULL_INT8_ARRAY),
+        StatementValue::Null(CallerType::TextArray) => binder.value(&NULL_TEXT_ARRAY),
+        StatementValue::Null(CallerType::ByteaArray) => binder.value(&NULL_BYTEA_ARRAY),
+        StatementValue::Null(CallerType::UuidArray) => binder.value(&NULL_UUID_ARRAY),
+        StatementValue::Null(CallerType::TimestamptzArray) => binder.value(&NULL_TIMESTAMPTZ_ARRAY),
     }
 }
 
@@ -584,13 +1064,278 @@ fn decode_column(
             .try_get::<_, Option<DateTime<Utc>>>(column.name)
             .map_err(refused)?
             .map(StatementValue::Timestamptz),
+        CallerType::Int2Array => row
+            .try_get::<_, Option<Vec<i16>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int2Array),
+        CallerType::Int4Array => row
+            .try_get::<_, Option<Vec<i32>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int4Array),
+        CallerType::Int8Array => row
+            .try_get::<_, Option<Vec<i64>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::Int8Array),
+        CallerType::TextArray => row
+            .try_get::<_, Option<Vec<String>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::TextArray),
+        CallerType::ByteaArray => row
+            .try_get::<_, Option<Vec<Vec<u8>>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::ByteaArray),
+        CallerType::UuidArray => row
+            .try_get::<_, Option<Vec<Uuid>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::UuidArray),
+        CallerType::TimestamptzArray => row
+            .try_get::<_, Option<Vec<DateTime<Utc>>>>(column.name)
+            .map_err(refused)?
+            .map(StatementValue::TimestamptzArray),
     };
     Ok(value.unwrap_or(null))
+}
+
+/// The result column of a caller statement that may write a task: the id of
+/// the caller's transaction, `pg_current_xact_id_if_assigned()` read as
+/// `bigint`, NULL when the transaction has none. The function in the FROM
+/// clause runs before the select list, so a statement that wrote has an id.
+pub(crate) const CALLER_TRANSACTION_COLUMN: &str = "caller_transaction_id";
+
+/// The id of a transaction that the caller owns: its `xid8`, read as
+/// `bigint`. Frozen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CallerTransactionId(i64);
+
+impl CallerTransactionId {
+    /// Constructs a caller transaction id from PostgreSQL's `pg_current_xact_id()::text::bigint`.
+    pub(crate) const fn from_i64(id: i64) -> Self {
+        Self(id)
+    }
+
+    /// The id as the statement of the commit watch binds it.
+    pub(crate) fn as_i64(self) -> i64 {
+        self.0
+    }
+
+    /// The id `id`, for a test that builds a row or a watch by hand.
+    #[cfg(test)]
+    pub(crate) fn for_test(id: i64) -> Self {
+        Self(id)
+    }
+}
+
+/// The id in the column [`CALLER_TRANSACTION_COLUMN`] of `row`:
+/// `Some` for a transaction with an id, `None` for one without.
+///
+/// Errors: [`CallerRowRefused`] when `statement` has no such column, or the
+/// row does not fit the columns of `statement`.
+pub(crate) fn caller_transaction(
+    statement: &CallerStatement,
+    row: &CallerRow,
+) -> Result<Option<CallerTransactionId>, CallerRowRefused> {
+    match row.value(statement, CALLER_TRANSACTION_COLUMN)? {
+        StatementValue::Int8(id) => Ok(Some(CallerTransactionId(*id))),
+        StatementValue::Null(_) => Ok(None),
+        other @ (StatementValue::Bool(_)
+        | StatementValue::Int2(_)
+        | StatementValue::Int4(_)
+        | StatementValue::Text(_)
+        | StatementValue::Bytea(_)
+        | StatementValue::Uuid(_)
+        | StatementValue::Timestamptz(_)
+        | StatementValue::Int2Array(_)
+        | StatementValue::Int4Array(_)
+        | StatementValue::Int8Array(_)
+        | StatementValue::TextArray(_)
+        | StatementValue::ByteaArray(_)
+        | StatementValue::UuidArray(_)
+        | StatementValue::TimestamptzArray(_)) => Err(CallerRowRefused::TypeMismatch {
+            statement: statement.name(),
+            column: CALLER_TRANSACTION_COLUMN,
+            declared: CallerType::Int8,
+            given: other.caller_type(),
+        }),
+    }
+}
+
+/// What the caller's transaction owes at its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwedAtCommit {
+    /// The statements owe notices (`perennial_owe_notice`) in the caller's
+    /// transaction `0`: the doorbells of the runs that they wrote, the
+    /// arrival of a limited run ([`RunsToArrive`]), or the
+    /// relay notice of the command that they held. A drain sends them after
+    /// its commit.
+    Notices(CallerTransactionId),
+    /// The statements owe no notice in `perennial_notice_outbox`: they wrote
+    /// no run that a notice announces and held no command, or they wrote an
+    /// outbox row of a separate app database, whose relay wakes by its own
+    /// notice or poll.
+    Nothing,
+}
+
+/// Whether the statements wrote a limited run that a worker arrives at its run
+/// limit (state 7): a run of a caller's transaction, which takes no place of
+/// its limit before the commit, or a delayed run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunsToArrive {
+    /// They did. The transaction owes the notice of an arrival: a worker reads
+    /// the due time of the run at it, and arrives the run when it is due.
+    SomeWait,
+    /// They did not.
+    NoneWaits,
+}
+
+impl RunsToArrive {
+    /// Of `runs_in_state_7`, the written runs that wait for their arrival. Pure.
+    pub(crate) fn among<R>(mut runs_in_state_7: impl Iterator<Item = R>) -> Self {
+        match runs_in_state_7.next() {
+            Some(_first) => Self::SomeWait,
+            None => Self::NoneWaits,
+        }
+    }
+}
+
+/// The answer of a call in a transaction that the caller owns, with what
+/// that transaction owes at its commit. Only the dispatch of a call in the
+/// caller's transaction (`operations::caller::dispatch_caller`) gives the
+/// answer out: it starts the watch that sends the owed notices once the
+/// caller's transaction commits. A call on a transaction that the core
+/// commits itself (a database step) gives the answer out with
+/// [`CallerCommit::committed_by_the_core`]. Frozen.
+#[must_use = "dispatch_caller gives the answer and watches the caller's commit"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerCommit<T> {
+    answer: T,
+    owed: OwedAtCommit,
+}
+
+impl<T> CallerCommit<T> {
+    /// `answer`, whose transaction owes `owed` at its commit.
+    pub(crate) fn new(answer: T, owed: OwedAtCommit) -> Self {
+        Self { answer, owed }
+    }
+
+    /// The answer and what the transaction owes.
+    pub(crate) fn into_parts(self) -> (T, OwedAtCommit) {
+        (self.answer, self.owed)
+    }
+
+    /// The answer of a call on a transaction that the core commits itself
+    /// (the transaction of a database step). No caller's commit is watched;
+    /// the commit of the database step pokes the notice pump at once.
+    pub(crate) fn committed_by_the_core(self) -> T {
+        self.answer
+    }
+
+    /// The answer converted by `convert`, with what the transaction owes
+    /// kept.
+    pub(crate) fn map<U>(self, convert: impl FnOnce(T) -> U) -> CallerCommit<U> {
+        CallerCommit {
+            answer: convert(self.answer),
+            owed: self.owed,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::AbortedBy;
+
+    /// A SQLSTATE is five digits or uppercase letters; anything else is
+    /// refused, and the class is the first two characters.
+    #[test]
+    fn sql_state_parses_five_valid_characters_only() {
+        let state = SqlStateCode::parse("40001").unwrap();
+        assert_eq!((state.as_str(), state.class()), ("40001", "40"));
+        for text in ["", "4000", "400011", "4000a", "40 01", "abcde", "400\u{e9}"] {
+            assert!(SqlStateCode::parse(text).is_err(), "{text:?}");
+        }
+        // Four characters, five bytes: the length check passes, the byte check
+        // refuses the first byte of the two-byte character.
+        assert_eq!(
+            SqlStateCode::parse("400\u{e9}"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 3 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("abcde"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 0 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("4000a"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 4 })
+        );
+    }
+
+    /// Each outcome of the code text has its own variant.
+    #[test]
+    fn database_error_code_text_maps_to_its_variant() {
+        assert_eq!(
+            SqlStateOf::of_database_error_code(Some("42883")),
+            SqlStateOf::Database(SqlStateCode::parse("42883").unwrap())
+        );
+        assert_eq!(
+            SqlStateOf::of_database_error_code(Some("bad")),
+            SqlStateOf::DatabaseCodeMalformed
+        );
+        assert_eq!(
+            SqlStateOf::of_database_error_code(None),
+            SqlStateOf::DatabaseCodeAbsent
+        );
+    }
+
+    /// The core's own transaction: a row decode failure is no server reply.
+    #[test]
+    fn own_transaction_row_decode_failure_is_not_a_database_error() {
+        let error = OwnTransactionError::RowDecode(RowDecodeError::NoRow { statement: "s" });
+        assert_eq!(
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+            SqlStateOf::NotADatabaseError
+        );
+    }
+
+    /// The core's own transaction: a closed or discarded connection is a
+    /// lost connection, the one variant after which every client retries the
+    /// whole transaction.
+    #[test]
+    fn own_transaction_closed_connection_is_a_lost_connection() {
+        for cause in [
+            NotSentCause::ConnectionClosed,
+            NotSentCause::ConnectionDiscarded,
+        ] {
+            let error = OwnTransactionError::Statement(StatementFailure::NotSent {
+                statement: "s",
+                cause,
+            });
+            assert_eq!(
+                <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+                SqlStateOf::ConnectionLost
+            );
+        }
+    }
+
+    /// The transaction of a database step: a statement that the core does not
+    /// send because the transaction is aborted answers as PostgreSQL answers a
+    /// statement of an aborted transaction.
+    #[test]
+    fn own_transaction_aborted_before_has_the_sqlstate_of_the_server() {
+        let refused_statement = AbortedBy::Statement {
+            name: "earlier",
+            state: SqlStateOf::of_database_error_code(Some("23505")),
+        };
+        for by in [refused_statement, AbortedBy::RefusedCall] {
+            let error = OwnTransactionError::Statement(StatementFailure::NotSent {
+                statement: "s",
+                cause: NotSentCause::TransactionAborted { by },
+            });
+            assert_eq!(
+                <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+                SqlStateOf::of_database_error_code(Some("25P02"))
+            );
+        }
+    }
 
     static READ: TypedStatement = TypedStatement::new(
         "caller_read",
@@ -652,14 +1397,14 @@ mod tests {
         assert!(built.named_sql().contains("CAST(:p1 AS uuid)"));
     }
 
-    /// The first statement of a rerun renders with a cast on both of its
-    /// parameters.
+    // Deferred to task-path phase (reads rerun_first_statement from operations).
+    #[cfg(any())]
     #[test]
     fn the_rerun_source_read_renders_positionally() {
         let read = super::super::operations::rerun_first_statement();
         let text = positional_sql(read).expect("the statement declares its parameters");
         assert!(
-            text.ends_with("FROM horsies_rerun_source_read($1::uuid, $2::text)"),
+            text.ends_with("FROM perennial_rerun_source_read($1::uuid, $2::text)"),
             "{text}"
         );
     }
@@ -707,6 +1452,31 @@ mod tests {
                 position: 1,
                 declared: "jsonb",
             })
+        );
+    }
+
+    /// A `$n` inside a quoted identifier (a schema name that a configuration
+    /// chose, quotes doubled) is a part of the name, not a parameter; a quote
+    /// of one kind inside a part of the other kind does not end that part.
+    #[test]
+    fn a_dollar_number_in_a_quoted_identifier_stays_as_it_is() {
+        let statement = TypedStatement::with_text(
+            "quoted_schema",
+            "INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) VALUES ($1, 'say \"$2\"')".to_owned(),
+            &[ParameterType::Uuid],
+        );
+        assert_eq!(
+            positional_sql(&statement),
+            Ok(
+                "INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) VALUES ($1::uuid, 'say \"$2\"')"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            named_bind_sql(&statement),
+            Ok("INSERT INTO \"app$1 \"\"x'$2\".outbox (id, note) \
+                 VALUES (CAST(:p1 AS uuid), 'say \"$2\"')"
+                .to_owned())
         );
     }
 
@@ -764,4 +1534,28 @@ mod tests {
             })
         );
     }
+}
+
+#[cfg(test)]
+mod contract_tests;
+
+/// Builds `statement` with a `NULL` of each declared parameter type,
+/// `columns` and `shape`, for the tests that check the declared columns of
+/// every caller statement against its prepared row. Test only.
+#[cfg(test)]
+pub(crate) fn with_ignored_parameters(
+    statement: &TypedStatement,
+    columns: &'static [CallerColumn],
+    shape: RowShape,
+) -> Result<CallerStatement, CallerStatementRefused> {
+    let parameters = statement
+        .parameter_types()
+        .iter()
+        .map(|parameter| {
+            let value_type = CallerType::of_parameter(*parameter)
+                .expect("a caller statement uses only caller parameter types");
+            StatementValue::Null(value_type)
+        })
+        .collect();
+    CallerStatement::with_shape(statement, parameters, columns, shape)
 }

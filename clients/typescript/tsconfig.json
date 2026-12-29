@@ -5,8 +5,9 @@
     { "path": "./eslint-plugin" },
     { "path": "./examples" },
     { "path": "./examples/showcase" },
-    { "path": "./horsies" },
+    { "path": "./perennial" },
     { "path": "./lint" },
-    { "path": "./tests" }
+    { "path": "./tests" },
+    { "path": "./tests/outside-programs" }
   ]
 }

@@ -2,8 +2,9 @@
 //!
 //! It enables an event when the target has a route and the level snapshot
 //! lets the level through, reads the `message` field as the record's message
-//! and every other field as a [`RecordField`], and pushes the record into
-//! the sink. Spans are never enabled, so span context is not forwarded.
+//! and every other field as a [`RecordField`] (an id field in the text form
+//! of the API, [`field_in_api_form`]), and pushes the record into the sink.
+//! Spans are never enabled, so span context is not forwarded.
 
 use std::fmt::{self, Write as _};
 use std::num::NonZeroU64;
@@ -19,8 +20,8 @@ use tracing::{Event, Metadata, Subscriber};
 use super::levels::RecordLevel;
 use super::names::route;
 use super::{
-    current_thread_name, CoreLogRecord, FieldValue, LogSink, RecordField, RecordSource, CUT_MARK,
-    MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
+    current_thread_name, field_in_api_form, CoreLogRecord, FieldValue, LogSink, RecordField,
+    RecordSource, CUT_MARK, MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
 };
 
 /// The name of the field that holds the text of an event.
@@ -86,7 +87,7 @@ impl Subscriber for CoreSubscriber {
             logger,
             level: RecordLevel::from_tracing(*metadata.level()),
             message: read.message,
-            fields: read.fields,
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
             source,
             created: SystemTime::now(),
             thread_name: current_thread_name(),
@@ -111,6 +112,10 @@ impl Subscriber for CoreSubscriber {
 ///   after the bound is the mark alone. Formatting stops at the bound.
 /// - At most [`MAX_RECORD_FIELDS`] fields are kept: the first ones that the
 ///   event records.
+/// - The bound counts the value of an id field as the event gives it. Its
+///   text form of the API (at most 33 bytes) is shorter than the UUID text of
+///   a run id; a worker id given as a number stays outside the bound, as
+///   every number does.
 struct EventFields {
     message: String,
     fields: Vec<RecordField>,
@@ -272,7 +277,7 @@ mod tests {
     fn the_message_is_the_text_alone_and_each_other_field_keeps_its_type() {
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 read = "schedule state",
                 bound = 10_000_usize,
                 signed = -3_i64,
@@ -315,10 +320,78 @@ mod tests {
         );
     }
 
+    /// A log query by `run.id.to_text()` finds the record: the id fields of
+    /// the core hold the text form of the API on the Python `LogRecord`.
+    #[test]
+    fn each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay() {
+        let task_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+        let workflow_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+        let record = record_of(|| {
+            tracing::warn!(
+                target: "perennial.worker",
+                workflow_run_id = %workflow_run,
+                task_run_id = %task_run,
+                attempt = 2_i64,
+                worker_id = 3_i32,
+                cause = "closed",
+                "a write failed"
+            );
+        });
+
+        let text_of = |value: Result<String, perennial_core::text_forms::TextFormError>| {
+            value.expect("an id has a text form")
+        };
+        assert_eq!(
+            record.fields,
+            vec![
+                text_field(
+                    "workflow_run_id",
+                    &text_of(perennial_core::text_forms::WorkflowRunIdText(workflow_run).to_text()),
+                ),
+                text_field(
+                    "task_run_id",
+                    &text_of(perennial_core::text_forms::TaskRunIdText(task_run).to_text()),
+                ),
+                RecordField {
+                    name: "attempt",
+                    value: FieldValue::Signed(2),
+                },
+                text_field(
+                    "worker_id",
+                    &text_of(perennial_core::text_forms::WorkerIdText(3).to_text()),
+                ),
+                text_field("cause", "closed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_id_field_that_names_no_id_keeps_its_value() {
+        let record = record_of(|| {
+            tracing::warn!(
+                target: "perennial.worker",
+                task_run_id = "not-an-id",
+                worker_id = 4_294_967_296_i64,
+                "a write failed"
+            );
+        });
+
+        assert_eq!(
+            record.fields,
+            vec![
+                text_field("task_run_id", "not-an-id"),
+                RecordField {
+                    name: "worker_id",
+                    value: FieldValue::Signed(4_294_967_296),
+                },
+            ]
+        );
+    }
+
     #[test]
     fn an_event_with_no_other_field_has_no_fields() {
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", "the listener reconnected");
+            tracing::warn!(target: "perennial.monitoring", "the listener reconnected");
         });
 
         assert_eq!(record.message, "the listener reconnected");
@@ -331,7 +404,7 @@ mod tests {
         // falls inside a character.
         let long = "€".repeat(MAX_RECORD_TEXT_BYTES);
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", detail = "late", "{long}");
+            tracing::warn!(target: "perennial.monitoring", detail = "late", "{long}");
         });
 
         assert_eq!(
@@ -350,7 +423,7 @@ mod tests {
         let message = "m".repeat(MAX_RECORD_TEXT_BYTES - 4);
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 detail = "abcdefgh",
                 count = 3_u64,
                 "{message}"
@@ -374,7 +447,7 @@ mod tests {
     fn fields_past_the_field_bound_are_left_out() {
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 f00 = 0_u64, f01 = 1_u64, f02 = 2_u64, f03 = 3_u64, f04 = 4_u64,
                 f05 = 5_u64, f06 = 6_u64, f07 = 7_u64, f08 = 8_u64, f09 = 9_u64,
                 f10 = 10_u64, f11 = 11_u64, f12 = 12_u64, f13 = 13_u64, f14 = 14_u64,
@@ -399,7 +472,7 @@ mod tests {
     #[test]
     fn a_typed_message_field_is_the_text_of_its_value() {
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", message = 42_u64);
+            tracing::warn!(target: "perennial.monitoring", message = 42_u64);
         });
 
         assert_eq!(record.message, "42");

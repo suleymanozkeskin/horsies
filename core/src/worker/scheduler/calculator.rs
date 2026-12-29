@@ -2,15 +2,493 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use std::collections::HashSet;
 
+use crate::catalog::InvalidCallCode;
+use crate::check::CheckProblemCode;
 use crate::core::config::schedule::{
     expand_enum_field, expand_numeric_field, signed_domain, CRON_DAY_OF_MONTH, CRON_HOUR,
     CRON_MINUTE, CRON_MONTH_FIRST, CRON_MONTH_LAST, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST,
 };
+use crate::core::config::schedule::{parse_interval_text, IntervalTextRefused};
 use crate::core::config::{
-    CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule, IntervalSchedule,
-    MonthlySchedule, SchedulePattern, WeeklySchedule,
+    CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
+    IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
 };
+use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, FIRE_TIMES_READ_MAXIMUM};
 use crate::manifest_schema::IntBound;
+
+/// Maximum UTF-8 byte length of a five-field cron expression, as a program
+/// writes it.
+pub const CRON_EXPRESSION_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
+
+/// Maximum UTF-8 byte length of the stored form of a pattern, its JSON text
+/// (the CHECK of `perennial_schedule_definitions.pattern`).
+///
+/// The stored form of each cron expression of [`CRON_EXPRESSION_MAX_BYTES`]
+/// bytes fits: the longest term for its size is a weekday range such as `3-3,`,
+/// four bytes with a stored form of 70 bytes, so the longest stored form has
+/// less than 5,000 bytes.
+pub const STORED_PATTERN_MAX_BYTES: usize = 8_192;
+
+/// Maximum UTF-8 byte length of stored `perennial_schedule_definitions.time_zone`.
+pub const SCHEDULE_TIMEZONE_MAX_BYTES: usize = 64;
+
+/// Invalid IANA timezone name error returned by non-panicking schedule calculators.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid IANA timezone name {timezone:?}")]
+pub struct InvalidTimezone {
+    pub timezone: String,
+}
+
+/// Refusal parsing or formatting a stored schedule pattern string.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SchedulePatternTextError {
+    /// A cron expression above [`CRON_EXPRESSION_MAX_BYTES`], a JSON text above
+    /// [`STORED_PATTERN_MAX_BYTES`], or an empty text.
+    #[error("schedule pattern text must be 1..={maximum} UTF-8 bytes, got {actual_bytes}")]
+    LengthOutOfRange { actual_bytes: usize, maximum: usize },
+    /// A five-field cron expression that has no cron form: a wrong number of
+    /// fields, an empty term, or a term that is not a number, a range or a
+    /// step. A number outside its range is [`Self::Invalid`].
+    #[error("invalid schedule pattern: {reason}")]
+    CronMalformed { reason: String },
+    /// An interval with a part below a second.
+    #[error("invalid schedule pattern: {reason}")]
+    IntervalNotWholeSeconds { reason: String },
+    /// Another broken rule of the pattern (a number outside its range, an
+    /// empty weekday list, a text that is no pattern).
+    #[error("invalid schedule pattern: {reason}")]
+    Invalid { reason: String },
+}
+
+impl SchedulePatternTextError {
+    pub const fn invalid_call_code(&self) -> InvalidCallCode {
+        match self {
+            Self::LengthOutOfRange { .. } => InvalidCallCode::TextSizeOutOfRange,
+            Self::CronMalformed { .. }
+            | Self::IntervalNotWholeSeconds { .. }
+            | Self::Invalid { .. } => InvalidCallCode::TextFormMalformed,
+        }
+    }
+
+    /// The check code of this refusal. Pure.
+    pub const fn check_code(&self) -> CheckProblemCode {
+        match self {
+            Self::LengthOutOfRange { .. } | Self::Invalid { .. } => {
+                CheckProblemCode::ValueOutOfBound
+            }
+            Self::CronMalformed { .. } => CheckProblemCode::CronExpressionMalformed,
+            Self::IntervalNotWholeSeconds { .. } => CheckProblemCode::DurationNotWholeSeconds,
+        }
+    }
+}
+
+/// The refusal of a pattern that parsed and broke a rule: an interval with a
+/// part below a second is [`SchedulePatternTextError::IntervalNotWholeSeconds`].
+fn broken_rule_of(pattern: &SchedulePattern, reason: String) -> SchedulePatternTextError {
+    match pattern {
+        SchedulePattern::Interval(interval) if interval.every.subsec_nanos() != 0 => {
+            SchedulePatternTextError::IntervalNotWholeSeconds { reason }
+        }
+        SchedulePattern::Interval(_)
+        | SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => SchedulePatternTextError::Invalid { reason },
+    }
+}
+
+/// The two members of an interval pattern text that decide its refusal; any
+/// other member is ignored.
+#[derive(serde::Deserialize)]
+struct IntervalPatternProbe {
+    kind: String,
+    every: String,
+}
+
+/// The refusal of a pattern text in the JSON form that did not parse: an
+/// interval whose `every` text has a fraction is
+/// [`SchedulePatternTextError::IntervalNotWholeSeconds`].
+fn refusal_of_json_text(text: &str, parse_error: &serde_json::Error) -> SchedulePatternTextError {
+    let fraction = serde_json::from_str::<IntervalPatternProbe>(text)
+        .ok()
+        .filter(|probe| probe.kind == "interval")
+        .and_then(|probe| parse_interval_text(&probe.every).err())
+        .filter(|refused| matches!(refused, IntervalTextRefused::Fraction { .. }));
+    match fraction {
+        Some(refused) => SchedulePatternTextError::IntervalNotWholeSeconds {
+            reason: refused.to_string(),
+        },
+        None => SchedulePatternTextError::Invalid {
+            reason: parse_error.to_string(),
+        },
+    }
+}
+
+/// Refusal computing preview fire times via [`fire_times_between`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FireTimesError {
+    #[error("invalid schedule pattern: {reason}")]
+    InvalidPattern { reason: String },
+    #[error(transparent)]
+    InvalidTimezone(#[from] InvalidTimezone),
+    #[error("fire_times end {end} must be >= start {start}")]
+    EndBeforeStart {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    #[error("fire_times limit {limit} must be between 1 and {FIRE_TIMES_READ_MAXIMUM}")]
+    LimitOutOfRange { limit: usize },
+    #[error("the interval fire times from the anchor {anchor} to {start} do not fit a time")]
+    AnchorOutOfRange {
+        anchor: DateTime<Utc>,
+        start: DateTime<Utc>,
+    },
+}
+
+impl FireTimesError {
+    pub const fn invalid_call_code(&self) -> InvalidCallCode {
+        match self {
+            Self::InvalidPattern { .. } => InvalidCallCode::TextFormMalformed,
+            Self::InvalidTimezone(_) => InvalidCallCode::TimeZoneMissing,
+            Self::EndBeforeStart { .. } => InvalidCallCode::WindowEndsBeforeStart,
+            Self::LimitOutOfRange { .. } => InvalidCallCode::CountOutOfRange,
+            Self::AnchorOutOfRange { .. } => InvalidCallCode::DurationOutOfRange,
+        }
+    }
+}
+
+/// Planned catch-up and slot-fire batch for an active schedule tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueSlotsPlan {
+    /// Fire times skipped in this pass (beyond `catch_up`).
+    pub skipped: i32,
+    /// Ordered oldest-first slots to fire in this transaction (`<= max_batch`).
+    pub slots_to_fire: Vec<DateTime<Utc>>,
+    /// Next `perennial_schedule_state.next_fire_at` to persist after this batch.
+    pub next_fire_at: DateTime<Utc>,
+}
+
+/// Validate an IANA timezone name (`1..=64` UTF-8 bytes and known to `chrono_tz`).
+pub fn parse_timezone(timezone: &str) -> Result<Tz, InvalidTimezone> {
+    if timezone.is_empty() || timezone.len() > SCHEDULE_TIMEZONE_MAX_BYTES {
+        return Err(InvalidTimezone {
+            timezone: timezone.to_owned(),
+        });
+    }
+    timezone.parse::<Tz>().map_err(|_| InvalidTimezone {
+        timezone: timezone.to_owned(),
+    })
+}
+
+/// Serialize a validated [`SchedulePattern`] to its compact canonical JSON text
+/// (at most [`STORED_PATTERN_MAX_BYTES`]) for
+/// `perennial_schedule_definitions.pattern`.
+pub fn canonical_pattern_text(
+    pattern: &SchedulePattern,
+) -> Result<String, SchedulePatternTextError> {
+    pattern
+        .validate()
+        .map_err(|reason| broken_rule_of(pattern, reason))?;
+    let text = serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
+        reason: err.to_string(),
+    })?;
+    pattern_length_in_bound(&text, STORED_PATTERN_MAX_BYTES)?;
+    Ok(text)
+}
+
+/// Checks that `text` has 1 to `maximum` bytes. Pure.
+fn pattern_length_in_bound(text: &str, maximum: usize) -> Result<(), SchedulePatternTextError> {
+    match text.is_empty() || text.len() > maximum {
+        true => Err(SchedulePatternTextError::LengthOutOfRange {
+            actual_bytes: text.len(),
+            maximum,
+        }),
+        false => Ok(()),
+    }
+}
+
+/// Parse a schedule pattern from either canonical JSON (`{"kind":...}`) or
+/// standard 5-field crontab text (`min hour dom month dow`) and validate it.
+/// The JSON text has the bound of the stored form, the crontab text the bound
+/// of an expression.
+pub fn parse_schedule_pattern(text: &str) -> Result<SchedulePattern, SchedulePatternTextError> {
+    let trimmed = text.trim();
+    let pattern = if trimmed.starts_with('{') {
+        pattern_length_in_bound(text, STORED_PATTERN_MAX_BYTES)?;
+        serde_json::from_str::<SchedulePattern>(trimmed)
+            .map_err(|err| refusal_of_json_text(trimmed, &err))?
+    } else {
+        pattern_length_in_bound(text, CRON_EXPRESSION_MAX_BYTES)?;
+        SchedulePattern::Cron(parse_five_field_cron(trimmed).map_err(cron_malformed)?)
+    };
+    pattern
+        .validate()
+        .map_err(|reason| broken_rule_of(&pattern, reason))?;
+    Ok(pattern)
+}
+
+/// Moves the refusal of the cron parser to the cron variant.
+fn cron_malformed(refusal: SchedulePatternTextError) -> SchedulePatternTextError {
+    match refusal {
+        SchedulePatternTextError::Invalid { reason } => {
+            SchedulePatternTextError::CronMalformed { reason }
+        }
+        other @ (SchedulePatternTextError::LengthOutOfRange { .. }
+        | SchedulePatternTextError::CronMalformed { .. }
+        | SchedulePatternTextError::IntervalNotWholeSeconds { .. }) => other,
+    }
+}
+
+fn parse_five_field_cron(expr: &str) -> Result<CronSchedule, SchedulePatternTextError> {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err(SchedulePatternTextError::Invalid {
+            reason: format!(
+                "expected 5 whitespace-separated cron fields, got {}",
+                fields.len()
+            ),
+        });
+    }
+    let minute = parse_cron_numeric_list(fields[0], "minute")?;
+    let hour = parse_cron_numeric_list(fields[1], "hour")?;
+    let dom_wild = fields[2] == "*";
+    let dow_wild = fields[4] == "*";
+    let month = parse_cron_month_list(fields[3])?;
+    let day = match (dom_wild, dow_wild) {
+        (true, true) => DaySelector::EveryDay,
+        (false, true) => DaySelector::ByMonthDay {
+            day_of_month: parse_cron_numeric_list(fields[2], "day_of_month")?,
+        },
+        (true, false) => DaySelector::ByWeekday {
+            day_of_week: parse_cron_weekday_list(fields[4])?,
+        },
+        (false, false) => DaySelector::EitherDay {
+            day_of_month: parse_cron_numeric_list(fields[2], "day_of_month")?,
+            day_of_week: parse_cron_weekday_list(fields[4])?,
+        },
+    };
+    Ok(CronSchedule {
+        minute,
+        hour,
+        month,
+        day,
+    })
+}
+
+fn parse_cron_numeric_list(
+    raw: &str,
+    field: &str,
+) -> Result<Vec<CronNumericTerm>, SchedulePatternTextError> {
+    let mut terms = Vec::new();
+    let mut single_values = Vec::new();
+    for part in raw.split(',') {
+        if part.is_empty() {
+            return Err(SchedulePatternTextError::Invalid {
+                reason: format!("empty term in cron {field} field"),
+            });
+        }
+        if part == "*" {
+            terms.push(CronNumericTerm::Every);
+        } else if let Some(step_str) = part.strip_prefix("*/") {
+            let step: u32 = step_str
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid step {part:?} in cron {field} field"),
+                })?;
+            terms.push(CronNumericTerm::Step { step });
+        } else if part.contains('-') || part.contains('/') {
+            let (range_part, step) = match part.split_once('/') {
+                Some((r, s)) => {
+                    let parsed_step: u32 =
+                        s.parse().map_err(|_| SchedulePatternTextError::Invalid {
+                            reason: format!("invalid step {part:?} in cron {field} field"),
+                        })?;
+                    (r, parsed_step)
+                }
+                None => (part, 1),
+            };
+            let Some((start_s, end_s)) = range_part.split_once('-') else {
+                return Err(SchedulePatternTextError::Invalid {
+                    reason: format!("invalid range {part:?} in cron {field} field"),
+                });
+            };
+            let start: i64 = start_s
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid range start {part:?} in cron {field} field"),
+                })?;
+            let end: i64 = end_s
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid range end {part:?} in cron {field} field"),
+                })?;
+            terms.push(CronNumericTerm::Range { start, end, step });
+        } else {
+            let val: i64 = part
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid integer {part:?} in cron {field} field"),
+                })?;
+            single_values.push(val);
+        }
+    }
+    if !single_values.is_empty() {
+        terms.push(CronNumericTerm::Values {
+            values: single_values,
+        });
+    }
+    Ok(terms)
+}
+
+fn parse_cron_month_token(tok: &str) -> Result<Month, SchedulePatternTextError> {
+    match tok.to_ascii_lowercase().as_str() {
+        "1" | "jan" | "january" => Ok(Month::January),
+        "2" | "feb" | "february" => Ok(Month::February),
+        "3" | "mar" | "march" => Ok(Month::March),
+        "4" | "apr" | "april" => Ok(Month::April),
+        "5" | "may" => Ok(Month::May),
+        "6" | "jun" | "june" => Ok(Month::June),
+        "7" | "jul" | "july" => Ok(Month::July),
+        "8" | "aug" | "august" => Ok(Month::August),
+        "9" | "sep" | "september" => Ok(Month::September),
+        "10" | "oct" | "october" => Ok(Month::October),
+        "11" | "nov" | "november" => Ok(Month::November),
+        "12" | "dec" | "december" => Ok(Month::December),
+        _ => Err(SchedulePatternTextError::Invalid {
+            reason: format!("invalid cron month token {tok:?}"),
+        }),
+    }
+}
+
+fn parse_cron_month_list(raw: &str) -> Result<Vec<CronEnumTerm<Month>>, SchedulePatternTextError> {
+    let mut terms = Vec::new();
+    let mut values = Vec::new();
+    for part in raw.split(',') {
+        if part.is_empty() {
+            return Err(SchedulePatternTextError::Invalid {
+                reason: "empty term in cron month field".to_owned(),
+            });
+        }
+        if part == "*" {
+            terms.push(CronEnumTerm::Every);
+        } else if let Some(step_str) = part.strip_prefix("*/") {
+            let step: u32 = step_str
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid month step {part:?}"),
+                })?;
+            terms.push(CronEnumTerm::EnumStep { step });
+        } else if part.contains('-') || part.contains('/') {
+            let (range_part, step) = match part.split_once('/') {
+                Some((r, s)) => (
+                    r,
+                    s.parse::<u32>()
+                        .map_err(|_| SchedulePatternTextError::Invalid {
+                            reason: format!("invalid month step {part:?}"),
+                        })?,
+                ),
+                None => (part, 1),
+            };
+            let Some((start_s, end_s)) = range_part.split_once('-') else {
+                return Err(SchedulePatternTextError::Invalid {
+                    reason: format!("invalid month range {part:?}"),
+                });
+            };
+            terms.push(CronEnumTerm::EnumRange {
+                start: parse_cron_month_token(start_s)?,
+                end: parse_cron_month_token(end_s)?,
+                step,
+            });
+        } else {
+            values.push(parse_cron_month_token(part)?);
+        }
+    }
+    if !values.is_empty() {
+        terms.push(CronEnumTerm::EnumValues { values });
+    }
+    Ok(terms)
+}
+
+/// The weekday range `start`-`end` with `step`, as its tokens name it.
+///
+/// `0-7` names the Sunday at both ends of a week: every day, or each
+/// `step`-th day from Sunday on.
+fn cron_weekday_range(
+    (start_text, end_text): (&str, &str),
+    step: u32,
+) -> Result<CronEnumTerm<Weekday>, SchedulePatternTextError> {
+    let start = parse_cron_weekday_token(start_text)?;
+    let end = parse_cron_weekday_token(end_text)?;
+    let whole_week = start == Weekday::Sunday && start_text != "7" && end_text == "7";
+    Ok(match whole_week {
+        true => CronEnumTerm::EnumStep { step },
+        false => CronEnumTerm::EnumRange { start, end, step },
+    })
+}
+
+fn parse_cron_weekday_token(tok: &str) -> Result<Weekday, SchedulePatternTextError> {
+    // Classic crontab numbers: 0 or 7 = Sunday, 1 = Monday .. 6 = Saturday.
+    match tok.to_ascii_lowercase().as_str() {
+        "1" | "mon" | "monday" => Ok(Weekday::Monday),
+        "2" | "tue" | "tuesday" => Ok(Weekday::Tuesday),
+        "3" | "wed" | "wednesday" => Ok(Weekday::Wednesday),
+        "4" | "thu" | "thursday" => Ok(Weekday::Thursday),
+        "5" | "fri" | "friday" => Ok(Weekday::Friday),
+        "6" | "sat" | "saturday" => Ok(Weekday::Saturday),
+        "0" | "7" | "sun" | "sunday" => Ok(Weekday::Sunday),
+        _ => Err(SchedulePatternTextError::Invalid {
+            reason: format!("invalid cron weekday token {tok:?}"),
+        }),
+    }
+}
+
+fn parse_cron_weekday_list(
+    raw: &str,
+) -> Result<Vec<CronEnumTerm<Weekday>>, SchedulePatternTextError> {
+    let mut terms = Vec::new();
+    let mut values = Vec::new();
+    for part in raw.split(',') {
+        if part.is_empty() {
+            return Err(SchedulePatternTextError::Invalid {
+                reason: "empty term in cron day_of_week field".to_owned(),
+            });
+        }
+        if part == "*" {
+            terms.push(CronEnumTerm::Every);
+        } else if let Some(step_str) = part.strip_prefix("*/") {
+            let step: u32 = step_str
+                .parse()
+                .map_err(|_| SchedulePatternTextError::Invalid {
+                    reason: format!("invalid weekday step {part:?}"),
+                })?;
+            terms.push(CronEnumTerm::EnumStep { step });
+        } else if part.contains('-') || part.contains('/') {
+            let (range_part, step) = match part.split_once('/') {
+                Some((r, s)) => (
+                    r,
+                    s.parse::<u32>()
+                        .map_err(|_| SchedulePatternTextError::Invalid {
+                            reason: format!("invalid weekday step {part:?}"),
+                        })?,
+                ),
+                None => (part, 1),
+            };
+            let Some((start_s, end_s)) = range_part.split_once('-') else {
+                return Err(SchedulePatternTextError::Invalid {
+                    reason: format!("invalid weekday range {part:?}"),
+                });
+            };
+            terms.push(cron_weekday_range((start_s, end_s), step)?);
+        } else {
+            values.push(parse_cron_weekday_token(part)?);
+        }
+    }
+    if !values.is_empty() {
+        terms.push(CronEnumTerm::EnumValues { values });
+    }
+    Ok(terms)
+}
 
 /// One 400-year Gregorian cycle, as an exclusive day-offset bound. The calendar
 /// repeats identically every 146097 days, so any satisfiable cron schedule
@@ -25,35 +503,448 @@ const DAILY_SCAN_DAYS: i64 = 8;
 const WEEKLY_SCAN_DAYS: i64 = 15;
 const MONTHLY_SCAN_MONTHS: u32 = 24;
 
+/// Calculate the next run time for a schedule pattern after a given reference time,
+/// returning an error instead of panicking if `timezone` is unknown.
+pub fn try_next_run_at(
+    pattern: &SchedulePattern,
+    after: DateTime<Utc>,
+    timezone: &str,
+) -> Result<Option<DateTime<Utc>>, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
+    Ok(next_run_at_tz(pattern, after, tz))
+}
+
+fn next_run_at_tz(
+    pattern: &SchedulePattern,
+    after: DateTime<Utc>,
+    tz: Tz,
+) -> Option<DateTime<Utc>> {
+    FireTimeRule::of(pattern).next_after(after, tz)
+}
+
+/// A pattern made ready for many reads of its next fire time: the terms of a
+/// cron pattern are expanded once, not at each fire time of a walk.
+enum FireTimeRule<'a> {
+    Interval(&'a IntervalSchedule),
+    Hourly(&'a HourlySchedule),
+    Daily(&'a DailySchedule),
+    Weekly(&'a WeeklySchedule),
+    Monthly(&'a MonthlySchedule),
+    Cron(CronFields),
+}
+
+impl<'a> FireTimeRule<'a> {
+    fn of(pattern: &'a SchedulePattern) -> Self {
+        match pattern {
+            SchedulePattern::Interval(interval) => Self::Interval(interval),
+            SchedulePattern::Hourly(hourly) => Self::Hourly(hourly),
+            SchedulePattern::Daily(daily) => Self::Daily(daily),
+            SchedulePattern::Weekly(weekly) => Self::Weekly(weekly),
+            SchedulePattern::Monthly(monthly) => Self::Monthly(monthly),
+            SchedulePattern::Cron(cron) => Self::Cron(CronFields::of(cron)),
+        }
+    }
+
+    /// The first fire time strictly after `after`, or none when the pattern
+    /// gives none. Pure.
+    fn next_after(&self, after: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
+        let local = after.with_timezone(&tz);
+        match self {
+            Self::Interval(interval) => next_interval(interval, after),
+            Self::Hourly(hourly) => next_hourly(hourly, local, tz),
+            Self::Daily(daily) => next_daily(daily, local, tz),
+            Self::Weekly(weekly) => next_weekly(weekly, local, tz),
+            Self::Monthly(monthly) => next_monthly(monthly, local, tz),
+            Self::Cron(fields) => fields.next_after(local, tz),
+        }
+    }
+}
+
 /// Calculate the next run time for a schedule pattern after a given reference time.
 ///
 /// Panics if `timezone` is not a valid IANA timezone name. Callers must
-/// validate timezones upfront via `ScheduleConfig::validate()`.
+/// validate timezones upfront via `ScheduleConfig::validate()` or use
+/// [`try_next_run_at`].
 pub fn next_run_at(
     pattern: &SchedulePattern,
     after: DateTime<Utc>,
     timezone: &str,
 ) -> Option<DateTime<Utc>> {
     let tz: Tz = timezone.parse().expect("timezone validated at config time");
-    let local = after.with_timezone(&tz);
+    next_run_at_tz(pattern, after, tz)
+}
 
+/// Truncate a UTC timestamp down to its whole-second floor (`subsec_nanos == 0`).
+pub fn floor_to_whole_second(ts: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(ts.timestamp(), 0).unwrap_or(ts)
+}
+
+/// Compute the initial `next_fire_at` strictly after `db_now` for a newly
+/// registered or pattern-updated schedule.
+///
+/// For `Interval` patterns (`every >= 1s`), anchors at `floor_to_whole_second(db_now)`
+/// so every interval slot falls on an exact whole second (zero sub-millisecond loss
+/// in UUIDv7 fire IDs) while staying strictly greater than `db_now`.
+pub fn initial_next_fire_at(
+    pattern: &SchedulePattern,
+    db_now: DateTime<Utc>,
+    timezone: &str,
+) -> Result<Option<DateTime<Utc>>, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
     match pattern {
-        SchedulePattern::Interval(interval) => next_interval(interval, after),
-        SchedulePattern::Hourly(hourly) => next_hourly(hourly, local, tz),
-        SchedulePattern::Daily(daily) => next_daily(daily, local, tz),
-        SchedulePattern::Weekly(weekly) => next_weekly(weekly, local, tz),
-        SchedulePattern::Monthly(monthly) => next_monthly(monthly, local, tz),
-        SchedulePattern::Cron(cron) => next_cron(cron, local, tz),
+        SchedulePattern::Interval(interval) => {
+            let anchor = floor_to_whole_second(db_now);
+            Ok(next_interval(interval, anchor))
+        }
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => Ok(next_run_at_tz(pattern, db_now, tz)),
     }
+}
+
+/// Compute up to `limit` (`1..=10,000`) fire times of `pattern` in `timezone`
+/// falling within `[start, end)`, ordered ascending.
+pub fn fire_times_between(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    limit: usize,
+) -> Result<Vec<DateTime<Utc>>, FireTimesError> {
+    pattern
+        .validate()
+        .map_err(|reason| FireTimesError::InvalidPattern { reason })?;
+    let tz = parse_timezone(timezone)?;
+    if end < start {
+        return Err(FireTimesError::EndBeforeStart { start, end });
+    }
+    if limit == 0 || limit > FIRE_TIMES_READ_MAXIMUM {
+        return Err(FireTimesError::LimitOutOfRange { limit });
+    }
+    if start == end {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::with_capacity(limit.min(64));
+    match pattern {
+        SchedulePattern::Interval(interval) => {
+            let Ok(step) = chrono::Duration::from_std(interval.every) else {
+                return Ok(out);
+            };
+            if step.is_zero() {
+                return Ok(out);
+            }
+            let mut cur = start;
+            while cur < end && out.len() < limit {
+                out.push(cur);
+                let Some(next) = cur.checked_add_signed(step) else {
+                    break;
+                };
+                cur = next;
+            }
+        }
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => {
+            let rule = FireTimeRule::of(pattern);
+            let mut cursor = start - chrono::Duration::nanoseconds(1);
+            while out.len() < limit {
+                let Some(next) = rule.next_after(cursor, tz) else {
+                    break;
+                };
+                if next >= end {
+                    break;
+                }
+                out.push(next);
+                cursor = next;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Like [`fire_times_between`], for a stored schedule: the fire times of an
+/// `Interval` pattern are `anchor + k × every` for `k >= 0`, where `anchor` is
+/// the first fire time of the schedule (the first registration, or the last
+/// change of its pattern or time zone), so they do not move with `start`.
+/// The fire times of every other pattern do not depend on the anchor. Pure.
+///
+/// Errors: [`FireTimesError`], as [`fire_times_between`];
+/// [`FireTimesError::AnchorOutOfRange`] when `start` is so far after
+/// `anchor` that the first fire time at or after `start` does not fit a time.
+pub fn fire_times_after_anchor(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    anchor: DateTime<Utc>,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    limit: usize,
+) -> Result<Vec<DateTime<Utc>>, FireTimesError> {
+    let (start, end) = window;
+    let SchedulePattern::Interval(interval) = pattern else {
+        return fire_times_between(pattern, timezone, start, end, limit);
+    };
+    // The checks of `fire_times_between`, on the window that this call keeps.
+    let checked = fire_times_between(pattern, timezone, start, start, limit)?;
+    drop(checked);
+    if end < start {
+        return Err(FireTimesError::EndBeforeStart { start, end });
+    }
+    let Ok(step) = chrono::Duration::from_std(interval.every) else {
+        return Ok(Vec::new());
+    };
+    let step_micros = match step.num_microseconds() {
+        Some(micros) if micros > 0 => micros,
+        Some(_) | None => return Ok(Vec::new()),
+    };
+    let out_of_range = || FireTimesError::AnchorOutOfRange { anchor, start };
+    let first = match start <= anchor {
+        true => anchor,
+        false => {
+            let behind = (start - anchor)
+                .num_microseconds()
+                .ok_or_else(out_of_range)?;
+            let steps = behind.div_euclid(step_micros) + i64::from(behind % step_micros != 0);
+            let skipped = step.checked_mul(i32::try_from(steps).map_err(|_| out_of_range())?);
+            anchor
+                .checked_add_signed(skipped.ok_or_else(out_of_range)?)
+                .ok_or_else(out_of_range)?
+        }
+    };
+    let mut times = Vec::with_capacity(limit.min(64));
+    let mut current = first;
+    while current < end && times.len() < limit {
+        times.push(current);
+        match current.checked_add_signed(step) {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Ok(times)
+}
+
+/// Check whether `fire_time` is an exact fire time of `pattern` in `timezone`.
+///
+/// Schedules fire on whole seconds only. For `Interval` patterns, when
+/// `interval_anchor` (typically `perennial_schedule_state.next_fire_at`) is
+/// supplied, verifies that `fire_time` aligns to an exact integer multiple of
+/// `interval.every` from that anchor.
+pub fn is_fire_time_of_pattern(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    fire_time: DateTime<Utc>,
+    interval_anchor: Option<DateTime<Utc>>,
+) -> Result<bool, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
+    if fire_time.timestamp_subsec_nanos() != 0 {
+        return Ok(false);
+    }
+    match pattern {
+        SchedulePattern::Interval(interval) => {
+            if interval.validate().is_err() {
+                return Ok(false);
+            }
+            let Some(anchor) = interval_anchor else {
+                return Ok(true);
+            };
+            let every_us = i128::from(interval.every.as_secs()) * 1_000_000;
+            if every_us <= 0 {
+                return Ok(false);
+            }
+            let diff_us = diff_micros_i128(fire_time, anchor);
+            Ok(diff_us.rem_euclid(every_us) == 0)
+        }
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => {
+            let probe = fire_time - chrono::Duration::seconds(1);
+            Ok(next_run_at_tz(pattern, probe, tz) == Some(fire_time))
+        }
+    }
+}
+
+fn diff_micros_i128(later: DateTime<Utc>, earlier: DateTime<Utc>) -> i128 {
+    let secs = i128::from(later.timestamp()) - i128::from(earlier.timestamp());
+    let sub_us =
+        i128::from(later.timestamp_subsec_micros()) - i128::from(earlier.timestamp_subsec_micros());
+    secs * 1_000_000 + sub_us
+}
+
+fn saturating_i128_to_i32(v: i128) -> i32 {
+    if v <= 0 {
+        0
+    } else if v >= i128::from(i32::MAX) {
+        i32::MAX
+    } else {
+        v as i32
+    }
+}
+
+/// Plan the due slots to fire and the skipped count for an active schedule
+/// (`firing_state = 1`) whose locked `current_next_fire_at <= db_now`.
+///
+/// - A fire time that passed while the schedule was paused is a due fire time
+///   like any other: it waits for the resume, and `catch_up` decides which of
+///   the missed times fire.
+/// - Among remaining due fire times (`<= db_now`), only the newest `catch_up`
+///   (`>= 1`, unbounded upper cap) are eligible to fire; older ones are counted
+///   in `skipped`.
+/// - Emits at most `max_batch` (`>= 1`) slots oldest-first and sets `next_fire_at`
+///   to the slot immediately following the emitted batch so large catch-up
+///   windows drain cleanly across bounded transactions without re-skipping.
+pub fn compute_due_slots(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    current_next_fire_at: DateTime<Utc>,
+    catch_up: i32,
+    db_now: DateTime<Utc>,
+    max_batch: usize,
+) -> Result<Option<DueSlotsPlan>, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
+    if current_next_fire_at > db_now {
+        return Ok(None);
+    }
+    let catch_up_i128 = i128::from(catch_up.max(1));
+    let batch_cap = max_batch.max(1);
+
+    if let SchedulePattern::Interval(interval) = pattern {
+        let every_secs = interval.every.as_secs();
+        let every_us = i128::from(every_secs) * 1_000_000;
+        let Ok(step) = chrono::Duration::from_std(interval.every) else {
+            return Ok(None);
+        };
+        if every_us <= 0 || step.is_zero() {
+            return Ok(None);
+        }
+
+        let elapsed_us = diff_micros_i128(db_now, current_next_fire_at);
+        let total_due: i128 = (elapsed_us / every_us) + 1;
+
+        let eligible = total_due;
+        let beyond_catch_up = (eligible - catch_up_i128).max(0);
+        let total_skipped = beyond_catch_up;
+        let remaining_to_fire = eligible - beyond_catch_up;
+        let emit_count = remaining_to_fire.min(batch_cap as i128) as usize;
+
+        let mut slots_to_fire = Vec::with_capacity(emit_count);
+        for offset in 0..emit_count {
+            let idx = total_skipped + (offset as i128);
+            let delta_secs = idx.saturating_mul(i128::from(every_secs));
+            let Some(delta_i64) = i64::try_from(delta_secs).ok() else {
+                break;
+            };
+            let Some(slot) =
+                current_next_fire_at.checked_add_signed(chrono::Duration::seconds(delta_i64))
+            else {
+                break;
+            };
+            slots_to_fire.push(slot);
+        }
+        let next_idx = total_skipped + (slots_to_fire.len() as i128);
+        let next_delta_secs = next_idx.saturating_mul(i128::from(every_secs));
+        let next_fire_at = i64::try_from(next_delta_secs)
+            .ok()
+            .and_then(|s| current_next_fire_at.checked_add_signed(chrono::Duration::seconds(s)))
+            .unwrap_or(db_now + step);
+
+        return Ok(Some(DueSlotsPlan {
+            skipped: saturating_i128_to_i32(total_skipped),
+            slots_to_fire,
+            next_fire_at,
+        }));
+    }
+
+    // Calendar patterns (Hourly, Daily, Weekly, Monthly, Cron): O(1) extra memory
+    // two-pointer walk across arbitrary catch_up bounds.
+    let mut cursor = current_next_fire_at;
+
+    if cursor > db_now {
+        return Ok(Some(DueSlotsPlan {
+            skipped: 0,
+            slots_to_fire: Vec::new(),
+            next_fire_at: cursor,
+        }));
+    }
+
+    let rule = FireTimeRule::of(pattern);
+    let mut tail = cursor;
+    let mut eligible_count: i128 = 0;
+    let mut skipped_catch_up: i128 = 0;
+    let mut after_all_due = cursor;
+
+    while cursor <= db_now {
+        eligible_count += 1;
+        if eligible_count > catch_up_i128 {
+            skipped_catch_up += 1;
+            let Some(next_tail) = rule.next_after(tail, tz) else {
+                return Ok(None);
+            };
+            tail = next_tail;
+        }
+        let Some(next) = rule.next_after(cursor, tz) else {
+            return Ok(None);
+        };
+        cursor = next;
+        after_all_due = next;
+    }
+
+    let remaining_to_fire = eligible_count - skipped_catch_up;
+    let emit_count = remaining_to_fire.min(batch_cap as i128) as usize;
+    let mut slots_to_fire = Vec::with_capacity(emit_count);
+    let mut emit_cursor = tail;
+    for _ in 0..emit_count {
+        slots_to_fire.push(emit_cursor);
+        let Some(next) = rule.next_after(emit_cursor, tz) else {
+            return Ok(None);
+        };
+        emit_cursor = next;
+    }
+    let next_fire_at = if emit_count == 0 {
+        after_all_due
+    } else {
+        emit_cursor
+    };
+
+    Ok(Some(DueSlotsPlan {
+        skipped: saturating_i128_to_i32(skipped_catch_up),
+        slots_to_fire,
+        next_fire_at,
+    }))
 }
 
 /// The instant `interval.every` after `after`; none for a length of zero,
 /// which the config refuses, or a length that `chrono` cannot hold.
 fn next_interval(interval: &IntervalSchedule, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
     match chrono::Duration::from_std(interval.every) {
-        Ok(length) if !length.is_zero() => Some(after + length),
+        Ok(length) if !length.is_zero() => after.checked_add_signed(length),
         Ok(_zero) => None,
         Err(_out_of_range) => None,
+    }
+}
+
+/// The next fire time of `pattern` in `timezone` strictly after `at`, or none
+/// when the pattern gives none (an invalid interval length or a calendar time
+/// that cannot be represented).
+///
+/// Errors: [`InvalidTimezone`] for a time zone that is not a known IANA name.
+pub fn next_fire_time_after(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    at: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, InvalidTimezone> {
+    let tz = parse_timezone(timezone)?;
+    match pattern {
+        SchedulePattern::Interval(interval) => Ok(next_interval(interval, at)),
+        SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => Ok(next_run_at_tz(pattern, at, tz)),
     }
 }
 
@@ -183,8 +1074,8 @@ fn expand_cron_numeric(terms: &[CronNumericTerm], field: IntBound) -> HashSet<i6
 /// Build a per-date predicate from a [`DaySelector`].
 ///
 /// Term sets are expanded once here (not per candidate day). Weekday ordinals
-/// use Monday=0..Sunday=6 (`num_days_from_monday`), matching the model layer's
-/// `CronOrdinal`; day-of-month uses the calendar day.
+/// use Sunday=0..Saturday=6 (`num_days_from_sunday`), matching the model
+/// layer's `CronOrdinal`; day-of-month uses the calendar day.
 fn build_day_matcher(day: &DaySelector) -> Box<dyn Fn(NaiveDate) -> bool> {
     match day {
         DaySelector::EveryDay => Box::new(|_| true),
@@ -194,7 +1085,7 @@ fn build_day_matcher(day: &DaySelector) -> Box<dyn Fn(NaiveDate) -> bool> {
         }
         DaySelector::ByWeekday { day_of_week } => {
             let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
-            Box::new(move |date| dow.contains(&(date.weekday().num_days_from_monday() as i64)))
+            Box::new(move |date| dow.contains(&(date.weekday().num_days_from_sunday() as i64)))
         }
         DaySelector::EitherDay {
             day_of_month,
@@ -204,7 +1095,7 @@ fn build_day_matcher(day: &DaySelector) -> Box<dyn Fn(NaiveDate) -> bool> {
             let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
             Box::new(move |date| {
                 dom.contains(&(date.day() as i64))
-                    || dow.contains(&(date.weekday().num_days_from_monday() as i64))
+                    || dow.contains(&(date.weekday().num_days_from_sunday() as i64))
             })
         }
         DaySelector::BothDays {
@@ -215,55 +1106,100 @@ fn build_day_matcher(day: &DaySelector) -> Box<dyn Fn(NaiveDate) -> bool> {
             let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
             Box::new(move |date| {
                 dom.contains(&(date.day() as i64))
-                    && dow.contains(&(date.weekday().num_days_from_monday() as i64))
+                    && dow.contains(&(date.weekday().num_days_from_sunday() as i64))
             })
         }
     }
 }
 
-/// Calculate next run for a cron-style schedule.
-///
-/// Scans forward day by day (bounded by one Gregorian cycle), resolving each
-/// candidate wall-clock time via `from_local_datetime(..).earliest()` so DST
-/// gaps (nonexistent local times) are skipped. Fires at second :00.
-fn next_cron(cron: &CronSchedule, local: DateTime<Tz>, tz: Tz) -> Option<DateTime<Utc>> {
-    let mut minutes: Vec<i64> = expand_cron_numeric(&cron.minute, CRON_MINUTE)
-        .into_iter()
-        .collect();
-    minutes.sort_unstable();
-    let mut hours: Vec<i64> = expand_cron_numeric(&cron.hour, CRON_HOUR)
-        .into_iter()
-        .collect();
-    hours.sort_unstable();
-    let month_set = expand_enum_field(&cron.month, CRON_MONTH_FIRST, CRON_MONTH_LAST);
-    let day_matches = build_day_matcher(&cron.day);
+/// The fields of a cron pattern, expanded over their domains.
+struct CronFields {
+    /// Ascending.
+    minutes: Vec<u32>,
+    /// Ascending.
+    hours: Vec<u32>,
+    months: HashSet<i64>,
+    day_matches: Box<dyn Fn(NaiveDate) -> bool>,
+}
 
-    let base_date = local.date_naive();
-    for day_offset in 0..MAX_CRON_SCAN_DAYS {
-        let candidate_date = base_date + chrono::Duration::days(day_offset);
-        if !month_set.contains(&(candidate_date.month() as i64)) {
-            continue;
-        }
-        if !day_matches(candidate_date) {
-            continue;
-        }
-        for &hour in &hours {
-            for &minute in &minutes {
-                let Some(naive) = candidate_date.and_hms_opt(hour as u32, minute as u32, 0) else {
-                    continue;
-                };
-                let Some(candidate) = tz.from_local_datetime(&naive).earliest() else {
-                    continue;
-                };
-                if candidate <= local {
-                    continue;
-                }
-                return Some(candidate.with_timezone(&Utc));
-            }
+impl CronFields {
+    fn of(cron: &CronSchedule) -> Self {
+        Self {
+            minutes: ascending(expand_cron_numeric(&cron.minute, CRON_MINUTE)),
+            hours: ascending(expand_cron_numeric(&cron.hour, CRON_HOUR)),
+            months: expand_enum_field(&cron.month, CRON_MONTH_FIRST, CRON_MONTH_LAST),
+            day_matches: build_day_matcher(&cron.day),
         }
     }
 
-    None
+    /// The first fire time after `local`, or none in a whole Gregorian cycle.
+    ///
+    /// Scans forward day by day, resolving each candidate wall-clock time via
+    /// `from_local_datetime(..).earliest()` so DST gaps (nonexistent local
+    /// times) are skipped. Fires at second :00.
+    fn next_after(&self, local: DateTime<Tz>, tz: Tz) -> Option<DateTime<Utc>> {
+        let first_date = local.date_naive();
+        for day_offset in 0..MAX_CRON_SCAN_DAYS {
+            let date = first_date + chrono::Duration::days(day_offset);
+            if !self.months.contains(&i64::from(date.month())) || !(self.day_matches)(date) {
+                continue;
+            }
+            // On the day of `local`, a wall-clock time before that of `local`
+            // is no later instant: a repeated time counts by its first pass.
+            let from = match day_offset {
+                0 => (local.hour(), local.minute()),
+                _ => (0, 0),
+            };
+            if let Some(found) = self.first_on(date, from, local, tz) {
+                return Some(found.with_timezone(&Utc));
+            }
+        }
+        None
+    }
+
+    /// The first fire time on `date` at or after the hour and minute `from`
+    /// that is after `local`.
+    fn first_on(
+        &self,
+        date: NaiveDate,
+        from: (u32, u32),
+        local: DateTime<Tz>,
+        tz: Tz,
+    ) -> Option<DateTime<Tz>> {
+        let (from_hour, from_minute) = from;
+        for &hour in self.hours.iter().filter(|hour| **hour >= from_hour) {
+            for &minute in self
+                .minutes
+                .iter()
+                .filter(|minute| hour > from_hour || **minute >= from_minute)
+            {
+                let candidate = date
+                    .and_hms_opt(hour, minute, 0)
+                    .and_then(|naive| tz.from_local_datetime(&naive).earliest())
+                    .filter(|candidate| *candidate > local);
+                if candidate.is_some() {
+                    return candidate;
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The values of a cron field in ascending order.
+///
+/// Panics on a value below zero: the domain of each numeric field starts at
+/// zero or above, and the expansion keeps values of the domain only.
+fn ascending(values: HashSet<i64>) -> Vec<u32> {
+    let mut ascending: Vec<u32> = values
+        .into_iter()
+        .map(|value| {
+            u32::try_from(value)
+                .unwrap_or_else(|_| panic!("a cron field holds {value}, outside its domain"))
+        })
+        .collect();
+    ascending.sort_unstable();
+    ascending
 }
 
 /// Determine whether a schedule should fire at the given check time.
@@ -803,5 +1739,443 @@ mod tests {
                 vector.name
             );
         }
+    }
+
+    #[test]
+    fn fire_times_between_bounds_and_dst() {
+        let daily = SchedulePattern::Daily(DailySchedule {
+            time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+        });
+        let start = utc(2026, 3, 7, 14, 0, 0); // 09:00 EST
+        let end = utc(2026, 3, 10, 13, 0, 0); // 09:00 EDT (exclusive)
+        let times = fire_times_between(&daily, "America/New_York", start, end, 10).unwrap();
+        assert_eq!(
+            times,
+            vec![
+                utc(2026, 3, 7, 14, 0, 0),
+                utc(2026, 3, 8, 13, 0, 0),
+                utc(2026, 3, 9, 13, 0, 0),
+            ]
+        );
+
+        // Limit bounds (1..=FIRE_TIMES_READ_MAXIMUM) and window order.
+        assert!(matches!(
+            fire_times_between(&daily, "UTC", start, end, 0),
+            Err(FireTimesError::LimitOutOfRange { limit: 0 })
+        ));
+        assert!(matches!(
+            fire_times_between(&daily, "UTC", start, end, FIRE_TIMES_READ_MAXIMUM + 1),
+            Err(FireTimesError::LimitOutOfRange { .. })
+        ));
+        assert!(matches!(
+            fire_times_between(&daily, "UTC", end, start, 5),
+            Err(FireTimesError::EndBeforeStart { .. })
+        ));
+        assert!(fire_times_between(&daily, "UTC", start, start, 5)
+            .unwrap()
+            .is_empty());
+
+        // Interval 1s and > 365 days both work cleanly.
+        let one_sec = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(1),
+        });
+        let sec_times = fire_times_between(
+            &one_sec,
+            "UTC",
+            utc(2026, 1, 1, 0, 0, 0),
+            utc(2026, 1, 1, 0, 0, 4),
+            10,
+        )
+        .unwrap();
+        assert_eq!(sec_times.len(), 4);
+        assert_eq!(sec_times[0], utc(2026, 1, 1, 0, 0, 0));
+        assert_eq!(sec_times[3], utc(2026, 1, 1, 0, 0, 3));
+
+        let long_interval = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(400 * 86_400),
+        });
+        let next_long = initial_next_fire_at(&long_interval, utc(2026, 1, 1, 0, 0, 0), "UTC")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            next_long,
+            utc(2026, 1, 1, 0, 0, 0) + chrono::Duration::days(400)
+        );
+    }
+
+    #[test]
+    fn the_fire_times_of_an_interval_count_from_the_anchor_of_the_schedule() {
+        let every_seven_minutes = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(7 * 60),
+        });
+        let anchor = utc(2026, 1, 1, 12, 0, 0);
+        let start = utc(2026, 1, 1, 12, 20, 0);
+        let end = utc(2026, 1, 1, 12, 45, 0);
+        // From the start of the call, the fire times would be 12:20, 12:27, ...
+        let from_start = fire_times_between(&every_seven_minutes, "UTC", start, end, 10).unwrap();
+        assert_eq!(from_start[0], utc(2026, 1, 1, 12, 20, 0));
+        // From the anchor, they are 12:21, 12:28, 12:35 and 12:42.
+        let from_anchor =
+            fire_times_after_anchor(&every_seven_minutes, "UTC", anchor, (start, end), 10).unwrap();
+        assert_eq!(
+            from_anchor,
+            vec![
+                utc(2026, 1, 1, 12, 21, 0),
+                utc(2026, 1, 1, 12, 28, 0),
+                utc(2026, 1, 1, 12, 35, 0),
+                utc(2026, 1, 1, 12, 42, 0),
+            ]
+        );
+        // A start before the anchor starts at the anchor.
+        let before = fire_times_after_anchor(
+            &every_seven_minutes,
+            "UTC",
+            anchor,
+            (utc(2026, 1, 1, 11, 0, 0), utc(2026, 1, 1, 12, 8, 0)),
+            10,
+        )
+        .unwrap();
+        assert_eq!(before, vec![anchor, utc(2026, 1, 1, 12, 7, 0)]);
+        // Another pattern does not read the anchor.
+        let daily = SchedulePattern::Daily(DailySchedule {
+            time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+        });
+        assert_eq!(
+            fire_times_after_anchor(&daily, "UTC", anchor, (start, end), 10).unwrap(),
+            fire_times_between(&daily, "UTC", start, end, 10).unwrap()
+        );
+        assert!(matches!(
+            fire_times_after_anchor(&every_seven_minutes, "UTC", anchor, (end, start), 10),
+            Err(FireTimesError::EndBeforeStart { .. })
+        ));
+    }
+
+    #[test]
+    fn is_fire_time_of_pattern_validates_calendar_and_interval_slots() {
+        let hourly = SchedulePattern::Hourly(HourlySchedule {
+            minute: 15,
+            second: 0,
+        });
+        assert!(is_fire_time_of_pattern(&hourly, "UTC", utc(2026, 5, 1, 10, 15, 0), None).unwrap());
+        assert!(
+            !is_fire_time_of_pattern(&hourly, "UTC", utc(2026, 5, 1, 10, 16, 0), None).unwrap()
+        );
+        // Sub-second timestamp is never a valid fire time.
+        let subsec = utc(2026, 5, 1, 10, 15, 0) + chrono::Duration::milliseconds(500);
+        assert!(!is_fire_time_of_pattern(&hourly, "UTC", subsec, None).unwrap());
+
+        // Interval anchored alignment.
+        let every_30 = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(30),
+        });
+        let anchor = utc(2026, 5, 1, 10, 0, 10);
+        assert!(is_fire_time_of_pattern(
+            &every_30,
+            "UTC",
+            utc(2026, 5, 1, 10, 0, 40),
+            Some(anchor)
+        )
+        .unwrap());
+        assert!(is_fire_time_of_pattern(
+            &every_30,
+            "UTC",
+            utc(2026, 5, 1, 9, 59, 40),
+            Some(anchor)
+        )
+        .unwrap());
+        assert!(!is_fire_time_of_pattern(
+            &every_30,
+            "UTC",
+            utc(2026, 5, 1, 10, 0, 25),
+            Some(anchor)
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn compute_due_slots_handles_large_catch_up_and_batching() {
+        let one_sec = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(1),
+        });
+        let start = utc(2026, 6, 1, 0, 0, 0);
+        // 60,000 due slots (start..=start+59,999s), catch_up = 50_000, max_batch = 100.
+        let db_now = start + chrono::Duration::seconds(59_999);
+        let plan = compute_due_slots(&one_sec, "UTC", start, 50_000, db_now, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.skipped, 10_000);
+        assert_eq!(plan.slots_to_fire.len(), 100);
+        assert_eq!(
+            plan.slots_to_fire[0],
+            start + chrono::Duration::seconds(10_000)
+        );
+        assert_eq!(
+            plan.slots_to_fire[99],
+            start + chrono::Duration::seconds(10_099)
+        );
+        assert_eq!(plan.next_fire_at, start + chrono::Duration::seconds(10_100));
+
+        // Second batch continues cleanly with 0 additional skips.
+        let plan2 = compute_due_slots(&one_sec, "UTC", plan.next_fire_at, 50_000, db_now, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan2.skipped, 0);
+        assert_eq!(
+            plan2.slots_to_fire[0],
+            start + chrono::Duration::seconds(10_100)
+        );
+    }
+
+    #[test]
+    fn parse_schedule_pattern_supports_json_and_five_field_cron() {
+        let json = canonical_pattern_text(&SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(1),
+        }))
+        .unwrap();
+        assert_eq!(json, r#"{"kind":"interval","every":"PT1S"}"#);
+        let parsed = parse_schedule_pattern(&json).unwrap();
+        assert!(matches!(
+            parsed,
+            SchedulePattern::Interval(IntervalSchedule { every }) if every == Duration::from_secs(1)
+        ));
+
+        let cron = parse_schedule_pattern("15 */4 * * *").unwrap();
+        assert_eq!(
+            try_next_run_at(&cron, utc(2026, 7, 1, 4, 15, 0), "UTC").unwrap(),
+            Some(utc(2026, 7, 1, 8, 15, 0))
+        );
+    }
+
+    /// Ordinary expressions of 11 to 22 bytes whose stored form has more than
+    /// 255 bytes.
+    const EXPRESSIONS_WITH_A_LONG_STORED_FORM: [&str; 5] = [
+        "0 0 1-7 * 1",
+        "*/10 6-9,16-19 * * 1-5",
+        "0 7 * 1-6,9-12 1-5",
+        "0 22 * 11,12 5,6",
+        "0 9 1,15 * 1-5",
+    ];
+
+    #[test]
+    fn the_stored_form_of_an_ordinary_cron_expression_reads_back_as_the_same_pattern() {
+        for expression in EXPRESSIONS_WITH_A_LONG_STORED_FORM {
+            let pattern = parse_schedule_pattern(expression).expect(expression);
+            let stored = canonical_pattern_text(&pattern).expect(expression);
+            assert!(stored.len() > CRON_EXPRESSION_MAX_BYTES, "{stored}");
+            assert_eq!(parse_schedule_pattern(&stored), Ok(pattern));
+        }
+    }
+
+    /// The expression of [`CRON_EXPRESSION_MAX_BYTES`] bytes with the longest
+    /// stored form: as many one-day ranges of the longest weekday name as fit.
+    #[test]
+    fn the_longest_stored_form_of_a_cron_expression_fits_its_bound() {
+        let expression = format!("0 0 * * {}", ["3-3"; 62].join(","));
+        assert_eq!(expression.len(), CRON_EXPRESSION_MAX_BYTES);
+        let pattern = parse_schedule_pattern(&expression).expect("the bound is inclusive");
+        let stored = canonical_pattern_text(&pattern).expect("the stored form fits");
+        assert!(stored.len() < 5_000, "{} bytes", stored.len());
+        assert_eq!(parse_schedule_pattern(&stored), Ok(pattern));
+    }
+
+    #[test]
+    fn an_expression_and_a_stored_form_have_their_own_bounds() {
+        let above = |actual_bytes, maximum| {
+            Err(SchedulePatternTextError::LengthOutOfRange {
+                actual_bytes,
+                maximum,
+            })
+        };
+        let expression = format!("0 0 * * *{}", " ".repeat(CRON_EXPRESSION_MAX_BYTES));
+        assert_eq!(
+            parse_schedule_pattern(&expression),
+            above(expression.len(), CRON_EXPRESSION_MAX_BYTES)
+        );
+        assert_eq!(
+            parse_schedule_pattern(""),
+            above(0, CRON_EXPRESSION_MAX_BYTES)
+        );
+        let interval = r#"{"kind":"interval","every":"PT1S"}"#;
+        let spaces = " ".repeat(STORED_PATTERN_MAX_BYTES - interval.len());
+        assert!(parse_schedule_pattern(&format!("{interval}{spaces}")).is_ok());
+        assert_eq!(
+            parse_schedule_pattern(&format!("{interval}{spaces} ")),
+            above(STORED_PATTERN_MAX_BYTES + 1, STORED_PATTERN_MAX_BYTES)
+        );
+    }
+
+    /// The weekdays on which `0 0 * * <field>` fires, from Sunday
+    /// 2026-06-07 to Saturday 2026-06-13, by their names in a crontab.
+    fn weekdays_that_fire(field: &str) -> Vec<&'static str> {
+        let pattern = parse_schedule_pattern(&format!("0 0 * * {field}"))
+            .unwrap_or_else(|refused| panic!("{field}: {refused}"));
+        let week = (utc(2026, 6, 7, 0, 0, 0), utc(2026, 6, 14, 0, 0, 0));
+        fire_times_between(&pattern, "UTC", week.0, week.1, 7)
+            .unwrap_or_else(|refused| panic!("{field}: {refused}"))
+            .into_iter()
+            .map(|at| match at.weekday() {
+                chrono::Weekday::Sun => "sun",
+                chrono::Weekday::Mon => "mon",
+                chrono::Weekday::Tue => "tue",
+                chrono::Weekday::Wed => "wed",
+                chrono::Weekday::Thu => "thu",
+                chrono::Weekday::Fri => "fri",
+                chrono::Weekday::Sat => "sat",
+            })
+            .collect()
+    }
+
+    /// The weekday field counts as a crontab does: 0 is Sunday, 6 is
+    /// Saturday, 7 is the Sunday that ends the week. A step counts from the
+    /// start of its range, and `*` starts on Sunday.
+    #[test]
+    fn a_cron_weekday_field_counts_from_sunday_and_ends_on_the_sunday_seven() {
+        let every_day = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+        let cases: [(&str, &[&str]); 18] = [
+            ("*/2", &["sun", "tue", "thu", "sat"]),
+            ("*/3", &["sun", "wed", "sat"]),
+            ("*/1", &every_day),
+            ("0-4", &["sun", "mon", "tue", "wed", "thu"]),
+            ("sun-thu", &["sun", "mon", "tue", "wed", "thu"]),
+            ("0-6", &every_day),
+            ("0-6/2", &["sun", "tue", "thu", "sat"]),
+            ("0-7", &every_day),
+            ("0-7/3", &["sun", "wed", "sat"]),
+            ("1-7", &every_day),
+            ("1-7/2", &["sun", "mon", "wed", "fri"]),
+            ("1-5", &["mon", "tue", "wed", "thu", "fri"]),
+            ("1-5/2", &["mon", "wed", "fri"]),
+            ("5-7", &["sun", "fri", "sat"]),
+            ("sat-sun", &["sun", "sat"]),
+            ("sun-sun", &["sun"]),
+            ("7", &["sun"]),
+            ("0,3", &["sun", "wed"]),
+        ];
+        for (field, expected) in cases {
+            assert_eq!(weekdays_that_fire(field), expected, "{field}");
+        }
+    }
+
+    #[test]
+    fn a_cron_weekday_range_that_ends_before_it_starts_is_refused() {
+        for field in ["fri-mon", "5-1", "6-2"] {
+            let refused = parse_schedule_pattern(&format!("0 0 * * {field}"));
+            assert!(
+                matches!(&refused, Err(SchedulePatternTextError::Invalid { reason }) if reason.contains("wrap-around")),
+                "{field}: {refused:?}"
+            );
+        }
+    }
+
+    /// The first fire time of `fields` after `after`, with every wall-clock
+    /// time of each day judged from midnight on: the plain reading of the rule.
+    fn next_cron_from_midnight(
+        fields: &CronFields,
+        after: DateTime<Utc>,
+        tz: Tz,
+    ) -> Option<DateTime<Utc>> {
+        let first_date = after.with_timezone(&tz).date_naive();
+        for day_offset in 0..366 {
+            let date = first_date + chrono::Duration::days(day_offset);
+            if !fields.months.contains(&i64::from(date.month())) || !(fields.day_matches)(date) {
+                continue;
+            }
+            for hour in &fields.hours {
+                for minute in &fields.minutes {
+                    let instant = date
+                        .and_hms_opt(*hour, *minute, 0)
+                        .and_then(|naive| tz.from_local_datetime(&naive).earliest())
+                        .map(|instant| instant.with_timezone(&Utc))
+                        .filter(|instant| *instant > after);
+                    if instant.is_some() {
+                        return instant;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Each start is some hours before a clock change of its zone. The reads
+    /// start at every third minute over five hours, so also inside both passes
+    /// of the hour that a change repeats.
+    #[test]
+    fn a_cron_read_around_a_clock_change_gives_the_fire_time_of_the_plain_reading() {
+        let before_a_change = [
+            ("Europe/Berlin", utc(2026, 3, 28, 22, 0, 17)),
+            ("Europe/Berlin", utc(2026, 10, 24, 22, 0, 17)),
+            ("America/New_York", utc(2026, 11, 1, 3, 0, 17)),
+            ("Australia/Lord_Howe", utc(2026, 4, 4, 13, 0, 17)),
+        ];
+        let texts = [
+            "* * * * *",
+            "*/20 1-3 * * *",
+            "30 2 * * 0",
+            "5,50 */2 * * *",
+        ];
+        for text in texts {
+            let pattern = parse_schedule_pattern(text).expect("a cron text");
+            let SchedulePattern::Cron(cron) = &pattern else {
+                panic!("{text} is a cron pattern");
+            };
+            let fields = CronFields::of(cron);
+            for (zone, start) in before_a_change {
+                let tz = parse_timezone(zone).expect("a zone");
+                for step in 0..100 {
+                    let after = start + chrono::Duration::minutes(3 * step);
+                    assert_eq!(
+                        next_run_at_tz(&pattern, after, tz),
+                        next_cron_from_midnight(&fields, after, tz),
+                        "{text} in {zone} after {after}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The plan of a schedule reads each missed fire time inside the fire
+    /// transaction, which holds the state row of the schedule and ends at the
+    /// pool timeout (30 seconds by default). A schedule of each minute that
+    /// missed thirty days still plans in half of that time.
+    #[test]
+    fn the_plan_of_thirty_days_of_missed_minutes_fits_in_its_fire_transaction() {
+        let half_of_the_transaction = Duration::from_secs(15);
+        let from = utc(2026, 1, 1, 0, 0, 0);
+        let db_now = from + chrono::Duration::days(30);
+        let (planned, answer) = std::sync::mpsc::channel();
+        // A thread of its own: the test ends at its limit and not with the plan.
+        let _planner = std::thread::spawn(move || {
+            let each_minute = parse_schedule_pattern("* * * * *").expect("a cron text");
+            let plan = compute_due_slots(&each_minute, "Europe/Berlin", from, 1, db_now, 32);
+            let _received = planned.send(plan);
+        });
+        let plan = answer
+            .recv_timeout(half_of_the_transaction)
+            .expect("the plan is ready in half of the time of its transaction")
+            .expect("a zone")
+            .expect("due fire times");
+        assert_eq!(plan.skipped, 30 * 24 * 60);
+        assert_eq!(
+            plan.slots_to_fire,
+            vec![db_now],
+            "the newest missed fire time fires"
+        );
+        assert_eq!(plan.next_fire_at, db_now + chrono::Duration::minutes(1));
+    }
+
+    /// A window that ends before it starts and an interval whose fire times
+    /// overflow from the anchor are two causes: two codes.
+    #[test]
+    fn a_window_that_ends_before_it_starts_and_an_overflowing_anchor_answer_two_codes() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(
+            FireTimesError::EndBeforeStart { start, end }.invalid_call_code(),
+            InvalidCallCode::WindowEndsBeforeStart
+        );
+        assert_eq!(
+            FireTimesError::AnchorOutOfRange { anchor: end, start }.invalid_call_code(),
+            InvalidCallCode::DurationOutOfRange
+        );
     }
 }

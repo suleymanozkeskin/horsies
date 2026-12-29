@@ -1,147 +1,119 @@
 ---
 title: Autovacuum Tuning
 section: shared
-summary: Per-table autovacuum settings for the high-churn horsies tables, and the queries that verify vacuum keeps up.
-related: [../internals/database-schema]
+summary: The per-table autovacuum settings that the Perennial schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up.
+related: [../configuration/remote-postgres, ../internals/database-schema, deployment-topology]
 tags: [operations, autovacuum, postgres, maintenance]
 ---
 
 # Autovacuum Tuning
 
-horsies ships no autovacuum configuration and never alters vacuum behavior.
-The settings on this page are PostgreSQL storage parameters, applied and
-owned by the operator on their own database. This page exists because the
-PostgreSQL defaults are sized for tables that change slowly, and
-`horsies_tasks` is not such a table.
+The queue tables of Perennial are rewritten many times between a send and an end. Every rewrite leaves a dead row. PostgreSQL removes dead rows with autovacuum. The default trigger of autovacuum (50 dead rows plus 20 % of the live rows) is too slow for a table that churns.
 
-## Why and When
+## Client Forms
 
-PostgreSQL triggers autovacuum on a table when dead tuples exceed
-`autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × reltuples`.
-The defaults are `50` and `0.2`: a table must accumulate dead tuples equal
-to roughly 20% of its row count before vacuum starts.
+The schema and the server setting are the same for every client. Only the command that reads the setting differs.
 
-`horsies_tasks` churns faster than that trigger assumes:
+| Python | TypeScript | Rust |
+|--------|------------|------|
+| `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` (the binary calls `perennial::cli::run(client)`) |
 
-- Every task row is rewritten several times between enqueue and terminal
-  state — claim, start, finalize each produce a dead tuple under MVCC.
-- A terminal task row leaves `horsies_tasks` when its record moves to the
-  history archive, which leaves a dead tuple per finished task.
+The same check is a call: `app.ops.check_live()` in Python, `app.ops.checkLive()` in TypeScript, `app.ops().check_live()` in Rust. The commands in the text of this page are the Python commands.
 
-Dead tuples are proportional to throughput, not to table size. A 1M-row
-table waits for ~200k dead tuples before vacuum runs; in
-the meantime the dead tuples sit in exactly the pages and indexes the claim
-path reads, and index-only scans fall back to heap fetches as the visibility
-map goes stale.
+## What the Schema Sets
 
-Tune when `horsies_tasks` holds more than ~10⁵ rows or the dead-tuple ratio
-from the monitoring query below stays above a few percent between vacuums.
+The Perennial schema sets the storage parameters of its tables when it installs them. You do not run `ALTER TABLE` yourself. The tables with a fixed vacuum trigger (`autovacuum_vacuum_scale_factor = 0`, `autovacuum_vacuum_threshold = 1000`, unless the table says otherwise) are:
 
-## How To
+| Table | `fillfactor` | Trigger |
+|-------|--------------|---------|
+| `perennial_attempt_queue` | 80 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_wake_up_queue` | 70 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_workflow_run_inbox` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_feed_pending` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_workflow_run_open_waits`, `perennial_workflow_run_quarantines`, `perennial_workflow_run_ready_steps`, `perennial_run_change_waiters`, `perennial_run_change_notices`, `perennial_operator_commands` | 100 | 1,000 dead rows |
+| `perennial_caller_commands` | 90 | 1,000 dead rows |
+| `perennial_idempotency_keys` | 100 | 10,000 dead rows |
 
-Set per-table storage parameters. `ALTER TABLE ... SET` takes a
-`SHARE UPDATE EXCLUSIVE` lock, which does not block reads or writes; no
-restart is required and the settings persist in the database.
+Tables that are updated in place and stay small (`perennial_workers`, `perennial_queue_permit_stripes`, `perennial_run_limit_keys`, `perennial_run_limit_places`, `perennial_feed_readers`, `perennial_feed_counter`) have a lower `fillfactor` (50 to 70) so that updates stay on the same page.
 
-For tables up to a few million rows, shrink the scale factor so the trigger
-tracks churn instead of table size:
+The fact tables (task runs, workflow runs, steps) are partitioned by retention class and by time. Their leaves get their storage parameters when the partition manager creates them. See [Retention Config](/perennial/configuration/retention-config/).
 
-```sql
-ALTER TABLE horsies_tasks SET (
-    autovacuum_vacuum_scale_factor = 0.01,
-    autovacuum_vacuum_threshold = 1000,
-    autovacuum_analyze_scale_factor = 0.01,
-    autovacuum_analyze_threshold = 1000
-);
-```
+## What You Set
 
-For larger tables, a proportional trigger still stretches as history
-accumulates: 1% of 50M rows is 500k dead tuples. Switch to a fixed
-threshold so vacuum cadence is set by churn alone:
+The PostgreSQL default of `autovacuum_naptime`, 1 min, is enough for the loads in the two tables. It is the time between two vacuum passes of a database. A shorter time removes ended rows earlier. A claim does not get cheaper with it, because a claim skips the index entries of ended tasks. Each automatic `ANALYZE` makes the sessions plan their statements again, so a short time costs planning.
 
-```sql
-ALTER TABLE horsies_tasks SET (
-    autovacuum_vacuum_scale_factor = 0,
-    autovacuum_vacuum_threshold = 10000,
-    autovacuum_analyze_scale_factor = 0,
-    autovacuum_analyze_threshold = 10000
-);
-```
+The table compares 1 s with 1 min: PostgreSQL 18, one worker, tasks only, 10 minutes for each load, no old open transaction on the server.
 
-Pick the threshold from write volume: a value near a few minutes of task
-throughput keeps dead-tuple ratio low without running vacuum continuously.
+| Measurement | 1 s | 1 min |
+|-------------|-----|-------|
+| Pages of one claim at 250 tasks/s | 25 | 25 |
+| Pages of one claim at 30 tasks/s | 18 | 19 |
+| Most dead rows in `perennial_attempt_queue` at 250 tasks/s | 2,533 | 38,608 |
+| Most dead rows in `perennial_attempt_queue` at 30 tasks/s | 1,039 | 5,379 |
+| Largest size of `perennial_attempt_queue` at 250 tasks/s | 0.4 MiB | 5.3 MiB |
+| Pages of one scan of `perennial_feed_pending` at 250 tasks/s | 14 | 181 |
+| Planning time for each task, one task at a time, one every 30 ms | 0.388 ms | 0.052 ms |
 
-The same recipe applies to the other horsies tables when they churn at
-comparable rates — `horsies_task_attempts`, `horsies_workflows`, and
-`horsies_workflow_tasks` under heavy workflow use, `horsies_heartbeats` and
-`horsies_worker_states` under large worker fleets.
+The same comparison for durable functions: one worker with 8 shared async children, 96 open runs with 10 queued steps each, 5 minutes for each setting, about 107,000 steps.
 
-To revert to the PostgreSQL defaults:
+| Measurement | 1 s | 1 min |
+|-------------|-----|-------|
+| Pages of one claim of wake-ups (about 3 wake-ups) | 86 | 80 |
+| Pages of one claim of tasks (about 17 tasks) | 406 | 361 |
+| Plans that the server makes for each queued step | 9.3 | 7.7 |
 
-```sql
-ALTER TABLE horsies_tasks RESET (
-    autovacuum_vacuum_scale_factor,
-    autovacuum_vacuum_threshold,
-    autovacuum_analyze_scale_factor,
-    autovacuum_analyze_threshold
-);
-```
+## Verify That Vacuum Keeps Up
 
-## Verifying Vacuum Keeps Up
-
-Dead-tuple ratio and last-vacuum age, from the statistics collector:
+The dead-row ratio and the age of the last autovacuum, from the statistics of the server:
 
 ```sql
 SELECT relname,
        n_live_tup,
        n_dead_tup,
-       round(n_dead_tup::numeric / NULLIF(n_live_tup + n_dead_tup, 0), 3)
-           AS dead_ratio,
+       round(n_dead_tup::numeric / NULLIF(n_live_tup + n_dead_tup, 0), 3) AS dead_ratio,
        last_autovacuum,
        now() - last_autovacuum AS autovacuum_age
 FROM pg_stat_user_tables
-WHERE relname LIKE 'horsies_%'
+WHERE schemaname = 'perennial' AND relname LIKE 'perennial_%'
 ORDER BY n_dead_tup DESC;
 ```
 
-Healthy: `dead_ratio` oscillates below the configured trigger and
-`autovacuum_age` stays within minutes-to-hours of the expected cadence. A
-`dead_ratio` that sits above the trigger with an old `last_autovacuum` means
-autovacuum is starved (cost limits, too few workers) or dead tuples cannot
-be removed because a long-running transaction pins the xmin horizon — check
-`pg_stat_activity` for old `xact_start` values.
+A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. `perennial check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
 
-Visibility-map freshness, which determines whether index-only scans avoid
-heap fetches:
+## Old Transactions on the Same Server
+
+An open transaction that has written something makes the claims slower until it ends, also when it is in **another** database of the same PostgreSQL server. PostgreSQL marks the index entry of an ended task as dead only when no such transaction is older than the end of the task. Until then each claim reads the entries of the ended tasks again.
+
+The read that finds 10 waiting tasks beside 15,000 ended ones touches 467 pages, and 13,207 pages while such a transaction is open (PostgreSQL 18.7, no vacuum in between). After the transaction ends, the next claim marks the entries. No action is needed on the tables.
+
+`perennial check app:app --live` prints the oldest one on its `[TRANSACTION]` line, with its database and its age. This query finds the oldest open transactions of the whole server:
 
 ```sql
-SELECT c.relname,
-       c.relpages,
-       c.relallvisible,
-       round(c.relallvisible::numeric / NULLIF(c.relpages, 0), 3)
-           AS all_visible_ratio
-FROM pg_class c
-JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = current_schema()
-  AND c.relname LIKE 'horsies_%'
-ORDER BY c.relpages DESC;
+SELECT datname, pid, usename, state,
+       now() - xact_start AS open_for,
+       backend_xid IS NOT NULL AS has_written
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+  AND xact_start IS NOT NULL
+  AND pid <> pg_backend_pid()
+ORDER BY xact_start
+LIMIT 5;
 ```
 
-`all_visible_ratio` near 1.0 means the visibility map covers the table and
-index-only scans stay index-only. A ratio that decays between vacuums and
-recovers after each one is normal; a ratio that stays low signals the same
-starvation causes as above. Both `relallvisible` and `relpages` are updated
-by vacuum and analyze, so read them as of the last vacuum, not as live
-values.
+A role without `pg_read_all_stats` sees no times for the sessions of other roles. `idle_in_transaction_session_timeout` ends a transaction that waits for its client. It does not end a statement that still runs; `statement_timeout` of the role that sends it does.
+
+## Storage Parameters of a Table
+
+The storage parameters of a table, as the server holds them:
+
+```sql
+SELECT c.relname, c.reloptions
+FROM pg_class AS c
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = 'perennial' AND c.relname = 'perennial_attempt_queue';
+```
 
 ## Things to Avoid
 
-**Don't run `VACUUM FULL` on a live broker database.** It takes an
-`ACCESS EXCLUSIVE` lock and rewrites the table, blocking claims, finalizes,
-and retention for the duration. Plain `VACUUM` (which autovacuum runs) never
-blocks DML.
-
-**Don't disable autovacuum to "reduce load".** Dead tuples then accumulate
-until every claim-path scan pays for them, and the eventual wraparound
-vacuum is forced and aggressive. Lower the trigger instead, so each vacuum
-run is small.
+- Do not run `VACUUM FULL` on a live Perennial database. It takes an `ACCESS EXCLUSIVE` lock and blocks claims and ends for its duration.
+- Do not disable autovacuum to reduce load. Dead rows then accumulate in the pages that the claim path reads.

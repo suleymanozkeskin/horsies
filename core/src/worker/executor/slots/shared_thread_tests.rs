@@ -2,6 +2,8 @@
 //! so the first deadline closes its child, and the child is killed once no
 //! run in it has time left.
 
+use super::scripted::seat_end_of;
+use crate::catalog::SeatEndCode;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -15,29 +17,29 @@ use super::scripted::{
     input, isolated_config, isolated_init, layout, process_ended, read_frame, reported, run_ref,
     send, send_later, serving, shared_async_init, shared_config, shared_result,
     shared_result_with_rss, shared_thread_init, shared_timed_out, shell, short_of_descriptors,
-    start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_ms, until,
+    start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_micros, until,
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     ChildFrame, ParentFrame, RefusalReason, RssMb, RssReading, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
-use crate::worker::runner_beats::LiveDispatches;
 
-const SHORT_MS: u64 = 1_000;
+const SHORT_MICROS: u64 = 1_000_000;
 
 fn long_work() -> SharedWork {
-    thread_work(60_000)
+    thread_work(60_000_000)
 }
 
 fn short_work() -> SharedWork {
-    thread_work(SHORT_MS)
+    thread_work(SHORT_MICROS)
 }
 
 fn thread_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedThread)
+    task(number, ExecutionMode::SharedThread)
 }
 
 fn thread_pool(
@@ -84,15 +86,15 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
 
 /// The timeout of a run at a kill of its child: no start reached the worker.
-fn timed_out(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
+fn timed_out(micros: u64, retry: RetryPlacement) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(milliseconds),
+        timeout: timeout_micros(micros),
         retry,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -101,9 +103,9 @@ fn timed_out(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
 
 /// The timeout of a run that its child ended at the deadline, with the
 /// start of the scripted `shared_result` frame.
-fn timed_out_in_child(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
+fn timed_out_in_child(micros: u64, retry: RetryPlacement) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(milliseconds),
+        timeout: timeout_micros(micros),
         retry,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
@@ -241,7 +243,7 @@ async fn thread_tasks_spread_over_the_open_children_by_their_runs() {
 /// their kind, each with its own seats.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_kind_of_shared_child_takes_only_its_own_tasks() {
-    let async_task = task(1, ExecutionClass::SharedAsync);
+    let async_task = task(1, ExecutionMode::SharedAsync);
     let thread = thread_task(2);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(0, 1, 1)));
@@ -272,7 +274,7 @@ async fn each_kind_of_shared_child_takes_only_its_own_tasks() {
     let async_answer = submit_shared(
         &async_pool,
         &async_task,
-        super::scripted::async_work(60_000, 1_000),
+        super::scripted::async_work(60_000_000, 1_000_000),
     );
     let thread_answer = submit_shared(&threads, &thread, long_work());
 
@@ -304,7 +306,7 @@ async fn async_work_routed_to_the_thread_pool_is_a_defect() {
     let _ = pool.submit(
         &thread_task(1),
         input(),
-        super::scripted::async_work(60_000, 1_000),
+        super::scripted::async_work(60_000_000, 1_000_000),
     );
 }
 
@@ -314,7 +316,7 @@ async fn async_work_routed_to_the_thread_pool_is_a_defect() {
 
 /// Python `TestRecycle::test_a_child_closes_after_its_tasks_per_seat`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_thread_child_closes_after_its_tasks_per_seat() {
+async fn a_thread_child_closes_after_its_tasks_per_child() {
     let dir = TestDir::new();
     let tasks: Vec<ClaimedTask> = (1..=4).map(thread_task).collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
@@ -328,7 +330,7 @@ async fn a_thread_child_closes_after_its_tasks_per_seat() {
     let script = children(&dir, 2, &actions, 2);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_thread_init(2))
     };
     let (pool, board) = thread_pool(&spawner, 1, config);
@@ -371,7 +373,7 @@ async fn a_thread_child_above_its_memory_limit_is_replaced() {
     let script = children(&dir, 2, &actions, 1);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        memory_per_child: MemoryLimit::AtMb(NonZeroU64::MIN),
+        memory_per_child: MemoryLimit::AtBytes(NonZeroU64::new(1_048_576).unwrap()),
         ..shared_config(shell(&script), shared_thread_init(2))
     };
     let (pool, _board) = thread_pool(&spawner, 1, config);
@@ -392,12 +394,17 @@ async fn a_thread_child_above_its_memory_limit_is_replaced() {
 // Deadlines
 // ---------------------------------------------------------------------------
 
-/// Python `TestDeadline::test_a_deadline_closes_the_child_and_a_neighbour_with_time_left_finishes`:
-/// the first deadline closes the child, which counts its runs and takes no
-/// new task; the kill waits for the neighbour, and the run whose deadline
-/// closed the child times out with an isolated retry.
+/// Python `TestDeadline::test_a_deadline_closes_the_child_and_a_neighbour_with_time_left_finishes`,
+/// with the replacement that spawns while the child drains: the first
+/// deadline closes the thread child, which drains with its two runs beside
+/// a replacement; the claim counts the runs of the drained child and the
+/// seats of the replacement. A task submitted then runs on the replacement
+/// before the neighbour ends; the kill waits for the neighbour, and the run
+/// whose deadline closed the child ends stuck with an isolated retry. No
+/// third child boots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deadline_closes_the_thread_child_and_its_neighbour_finishes_first() {
+async fn a_deadline_drains_the_thread_child_beside_a_replacement_and_its_neighbour_finishes_first()
+{
     let dir = TestDir::new();
     let late = thread_task(1);
     let neighbour = thread_task(2);
@@ -419,26 +426,36 @@ async fn a_deadline_closes_the_thread_child_and_its_neighbour_finishes_first() {
     );
     let first_child = serving(&board, 0).await;
     let late_answer = submit_shared(&pool, &late, short_work());
-    let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
+    let mut neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     until(
-        "the child closes at the deadline",
+        "the child drains at the deadline beside its replacement",
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
-        || matches!(board.phase(0), SlotPhase::Closing { .. }),
+        || {
+            matches!(
+                board.draining_child(0),
+                DrainingChild::Draining {
+                    pid,
+                    runs: 2,
+                    stuck: 1,
+                    ..
+                } if pid == first_child
+            )
+        },
     )
     .await;
-    let mut later_answer = submit_shared(&pool, &later, long_work());
-
-    assert_eq!(shared_capacity(&pool.service()), 2);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(not_answered(&mut later_answer));
+    assert_eq!(shared_capacity(&pool.service()), 5);
+    assert_eq!(
+        answer_of(submit_shared(&pool, &later, long_work())).await,
+        reported(3)
+    );
+    assert!(not_answered(&mut neighbour_answer));
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(
-        answer_of(late_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(late_answer).await, &late),
+        SeatEndCode::StuckChildKilled
     );
-    assert_eq!(answer_of(later_answer).await, reported(3));
     ended(first_child.as_pid_t()).await;
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
@@ -472,15 +489,15 @@ async fn the_kill_waits_for_the_last_deadline_in_the_thread_child() {
     let started = Instant::now();
 
     let first_answer = submit_shared(&pool, &first, short_work());
-    let second_answer = submit_shared(&pool, &second, thread_work(2_500));
+    let second_answer = submit_shared(&pool, &second, thread_work(2_500_000));
 
     assert_eq!(
-        answer_of(first_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(first_answer).await, &first),
+        SeatEndCode::StuckChildKilled
     );
     assert_eq!(
-        answer_of(second_answer).await,
-        timed_out(2_500, RetryPlacement::SameClass)
+        seat_end_of(&answer_of(second_answer).await, &second),
+        SeatEndCode::StuckChildKilled
     );
     assert!(started.elapsed() >= Duration::from_millis(2_500));
     stop_shared(pool, spawner).await;
@@ -536,7 +553,7 @@ async fn a_thread_run_that_ends_after_its_deadline_times_out_and_the_child_retir
 
     assert_eq!(
         answer_of(late_answer).await,
-        timed_out_in_child(SHORT_MS, RetryPlacement::SameClass)
+        timed_out_in_child(SHORT_MICROS, RetryPlacement::SameClass)
     );
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(
@@ -580,9 +597,10 @@ async fn a_refusal_on_a_thread_seat_ends_with_its_result_and_keeps_the_child_ope
 
 /// Python `TestDeadline::test_the_backstop_kills_a_child_frozen_by_the_gil`:
 /// a child that reports nothing is killed by the backstop of the run past
-/// its deadline; its neighbour, with time left, takes the crash path.
+/// its deadline: that run is stuck, and its neighbour, with time left, ends
+/// as the neighbour of a stuck run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_takes_the_crash_path() {
+async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_ends_as_a_neighbour() {
     let frozen = thread_task(1);
     let neighbour = thread_task(2);
     let script = format!(
@@ -602,21 +620,23 @@ async fn the_backstop_kills_a_frozen_thread_child_and_its_neighbour_takes_the_cr
     let neighbour_answer = submit_shared(&pool, &neighbour, long_work());
 
     assert_eq!(
-        answer_of(frozen_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::SameClass)
+        seat_end_of(&answer_of(frozen_answer).await, &frozen),
+        SeatEndCode::StuckChildKilled
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant
+    );
     stop_shared(pool, spawner).await;
 }
 
 /// Python `TestDeadline::test_the_backstop_leaves_a_child_that_reported_the_deadline`
 /// and `TestStop::test_the_task_that_closed_the_child_retries_isolated_at_the_drain`:
 /// the backstop passes a child that reported the deadline; the drain
-/// deadline of the stop kills it, the run that closed it keeps its
-/// isolated retry, and the neighbour takes the crash path.
+/// deadline of the stop kills it, and both runs end lost at the worker's
+/// stop (never blamed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_that_reported_the_deadline_survives_the_backstop_and_the_drain_kill_isolates_the_closer(
-) {
+async fn a_child_that_reported_the_deadline_survives_the_backstop_and_ends_at_the_drain_kill() {
     let closer = thread_task(1);
     let neighbour = thread_task(2);
     let script = format!(
@@ -650,10 +670,13 @@ async fn a_child_that_reported_the_deadline_survives_the_backstop_and_the_drain_
         }
     );
     assert_eq!(
-        answer_of(closer_answer).await,
-        timed_out(SHORT_MS, RetryPlacement::Isolated)
+        seat_end_of(&answer_of(closer_answer).await, &closer),
+        SeatEndCode::WorkerShutdownDrainBound
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::WorkerShutdownDrainBound
+    );
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 

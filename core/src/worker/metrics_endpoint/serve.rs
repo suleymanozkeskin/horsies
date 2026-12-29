@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -12,11 +12,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use super::{RunningEndpoint, TELEMETRY_PART_DOWN};
+use super::RunningEndpoint;
 use crate::telemetry::endpoint::{
     bind_endpoint, metrics_response, serve_endpoint, ENDPOINT_REQUEST_TIMEOUT,
 };
@@ -28,10 +28,13 @@ use crate::worker::probes::{ProbeStatus, WorkerProbes};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
 /// The name of the thread of the endpoint.
-const ENDPOINT_THREAD_NAME: &str = "horsies-metrics-endpoint";
+const ENDPOINT_THREAD_NAME: &str = "perennial-metrics-endpoint";
 
 /// The content type of a probe answer.
 const PROBE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+
+/// The answer of `GET /metrics` before the worker is registered.
+const NO_METRICS_YET: &str = "no metrics yet: the worker starts\n";
 
 /// The longest the stop of a worker waits for its endpoint thread: the
 /// server gives its connections [`ENDPOINT_REQUEST_TIMEOUT`] to end, then
@@ -39,24 +42,38 @@ const PROBE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 const ENDPOINT_THREAD_STOP_BOUND: Duration =
     ENDPOINT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(5));
 
-/// The endpoint of `--metrics-listen`: its address, the registry it serves,
+/// The endpoint of the worker metrics port: its address, the registry it serves,
 /// the state that the probes read, and the state of the endpoint.
 pub(crate) struct ListenEndpoint {
     address: ListenAddress,
-    registry: Arc<Registry>,
+    /// Set once the worker is registered: the metrics carry its id.
+    registry: OnceLock<Arc<Registry>>,
     probes: WorkerProbes,
     state: EndpointCell,
 }
 
 impl ListenEndpoint {
-    /// The endpoint of `address` that serves `registry`, before its start.
-    pub(crate) fn new(address: ListenAddress, registry: Arc<Registry>) -> Self {
+    /// The endpoint of `address`, before its start. It answers the probes; the
+    /// metrics follow with [`Self::serve_registry`].
+    pub(crate) fn new(address: ListenAddress) -> Self {
         Self {
             address,
-            registry,
+            registry: OnceLock::new(),
             probes: WorkerProbes::starting(),
             state: EndpointCell::new(),
         }
+    }
+
+    /// Serves `registry` at `GET /metrics` from now on.
+    ///
+    /// # Panics
+    ///
+    /// At a second call: one worker has one registry.
+    pub(crate) fn serve_registry(&self, registry: Arc<Registry>) {
+        assert!(
+            self.registry.set(registry).is_ok(),
+            "the metrics endpoint of a worker got a second registry"
+        );
     }
 
     pub(crate) fn probes(&self) -> &WorkerProbes {
@@ -68,29 +85,9 @@ impl ListenEndpoint {
         self.state.read()
     }
 
-    /// The endpoint member of the `telemetry` column
-    /// ([`super::telemetry_json`]). Pure apart from the read of the state.
-    pub(crate) fn state_json(&self) -> serde_json::Value {
-        let host = self.address.host();
-        let port = self.address.port();
-        match self.state() {
-            EndpointState::Binding => {
-                serde_json::json!({ "state": "binding", "host": host, "port": port })
-            }
-            EndpointState::Serving { local } => serde_json::json!({
-                "state": "serving",
-                "host": host,
-                "port": port,
-                "local_address": local.to_string(),
-            }),
-            EndpointState::Down(down) => serde_json::json!({
-                "state": TELEMETRY_PART_DOWN,
-                "host": host,
-                "port": port,
-                "cause": down.cause.json(),
-                "down_since": down.since.to_rfc3339_opts(SecondsFormat::Micros, false),
-            }),
-        }
+    #[cfg(test)]
+    pub(crate) fn registry(&self) -> &Arc<Registry> {
+        self.registry.get().expect("the endpoint has its registry")
     }
 }
 
@@ -128,28 +125,6 @@ pub(crate) enum EndpointDownCause {
     ThreadRefused { detail: String },
     /// The runtime of the endpoint thread did not build. Not retried.
     RuntimeRefused { detail: String },
-}
-
-impl EndpointDownCause {
-    /// The `cause` member of a down endpoint. Pure.
-    fn json(&self) -> serde_json::Value {
-        match self {
-            Self::BindFailed {
-                detail,
-                failed_binds,
-            } => serde_json::json!({
-                "kind": "bind_failed",
-                "detail": detail,
-                "failed_binds": failed_binds.get(),
-            }),
-            Self::ThreadRefused { detail } => {
-                serde_json::json!({ "kind": "thread_refused", "detail": detail })
-            }
-            Self::RuntimeRefused { detail } => {
-                serde_json::json!({ "kind": "runtime_refused", "detail": detail })
-            }
-        }
-    }
 }
 
 /// The state of an endpoint, shared by its thread and the snapshot loop.
@@ -362,7 +337,10 @@ fn worker_router(endpoint: Arc<ListenEndpoint>) -> Router {
 }
 
 async fn serve_metrics(State(endpoint): State<Arc<ListenEndpoint>>) -> Response {
-    metrics_response(render(&endpoint.registry))
+    match endpoint.registry.get() {
+        Some(registry) => metrics_response(render(registry)),
+        None => probe_response(ProbeStatus::Fail, NO_METRICS_YET.to_owned()),
+    }
 }
 
 async fn serve_livez(State(endpoint): State<Arc<ListenEndpoint>>) -> Response {

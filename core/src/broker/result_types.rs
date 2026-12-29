@@ -1,28 +1,24 @@
 /// Typed error types for PostgresBroker operations.
 ///
-/// Mirrors Python's `clients/python/horsies/core/brokers/result_types.py`.
+/// Mirrors Python's `clients/python/perennial/core/brokers/result_types.py`.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::broker::class_coverage::ClassReadRefused;
-use crate::broker::health::WorkerStateUnreadable;
-use crate::broker::process_listener::ListenError;
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
 use crate::core::history::enqueue::SendPart;
-use crate::core::history::reads::detail::TaskAbsenceReason;
-use crate::core::{TaskInfo, TaskStatus};
+use crate::core::TaskStatus;
 use crate::error_catalog::ErrorEnum;
 use crate::failure_cause::FailureCause;
 
 /// Categorized broker operation failure codes.
 ///
-/// The nine operation codes from `SCHEMA_INIT_FAILED` to
+/// The eight operation codes from `SCHEMA_INIT_FAILED` to
 /// `LISTENER_SUBSCRIBE_FAILED` share one variant, `DatabaseOperationFailed`.
 /// A client produces `NO_DATABASE` and `NO_TYPE_AVAILABLE`; only a client
 /// with a sync call form produces `ASYNC_CONTEXT`.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "broker", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -36,7 +32,6 @@ pub enum DatabaseErrorCode {
     TaskInfoQueryFailed,
     MonitoringQueryFailed,
     DatabasePingFailed,
-    WorkerPingFailed,
     CleanupFailed,
     CloseFailed,
     ListenerStartFailed,
@@ -79,12 +74,15 @@ impl std::fmt::Display for DatabaseErrorCode {
 /// [`DatabaseOperationError::OperationFailed`], that keeps the code
 /// (`DatabaseOperationFailedCode`, a subset of `DatabaseErrorCode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is the name of a 0.8 database error code that a client reads"
+)]
 pub enum DatabaseOperationFailedCode {
     SchemaInitFailed,
     TaskInfoQueryFailed,
     MonitoringQueryFailed,
     DatabasePingFailed,
-    WorkerPingFailed,
     CleanupFailed,
     CloseFailed,
     ListenerStartFailed,
@@ -93,12 +91,11 @@ pub enum DatabaseOperationFailedCode {
 
 impl DatabaseOperationFailedCode {
     /// Every member, in Python's order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::SchemaInitFailed,
         Self::TaskInfoQueryFailed,
         Self::MonitoringQueryFailed,
         Self::DatabasePingFailed,
-        Self::WorkerPingFailed,
         Self::CleanupFailed,
         Self::CloseFailed,
         Self::ListenerStartFailed,
@@ -112,7 +109,6 @@ impl DatabaseOperationFailedCode {
             Self::TaskInfoQueryFailed => DatabaseErrorCode::TaskInfoQueryFailed,
             Self::MonitoringQueryFailed => DatabaseErrorCode::MonitoringQueryFailed,
             Self::DatabasePingFailed => DatabaseErrorCode::DatabasePingFailed,
-            Self::WorkerPingFailed => DatabaseErrorCode::WorkerPingFailed,
             Self::CleanupFailed => DatabaseErrorCode::CleanupFailed,
             Self::CloseFailed => DatabaseErrorCode::CloseFailed,
             Self::ListenerStartFailed => DatabaseErrorCode::ListenerStartFailed,
@@ -122,7 +118,7 @@ impl DatabaseOperationFailedCode {
 }
 
 /// The failure of a broker operation: one variant per Python class of
-/// `clients/python/horsies/core/brokers/result_types.py`, each with the facts of its
+/// `clients/python/perennial/core/brokers/result_types.py`, each with the facts of its
 /// state only. Carried inside `Err(...)` of a [`DatabaseResult`]. Each
 /// variant's doc is its Python class doc (`ErrorCatalog`).
 ///
@@ -138,7 +134,7 @@ impl DatabaseOperationFailedCode {
 /// `retryable` never clears. The constructors of the operation codes build
 /// Python's message of each operation; [`Self::enqueue_error`] decides the
 /// code of a failed enqueue.
-#[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]
+#[derive(Debug, perennial_core_derive::ErrorCatalog, perennial_core_derive::ErrorClassValues)]
 #[error_catalog(
     module = "broker_errors",
     code = "DatabaseErrorCode",
@@ -285,8 +281,8 @@ pub enum DatabaseOperationError {
     },
     /// The broker has no listener, so the operation cannot run. Nothing ran.
     ///
-    /// A broker of ``SchemaMode.ASSUME_INITIALIZED`` has no listener. Every
-    /// call that needs one returns this error for that broker.
+    /// A connection that holds no listener (the connection of a wake-up child)
+    /// answers every call that needs one with this error.
     #[error_class(
         class = "DatabaseListenerDisabled",
         code = "ListenerDisabled",
@@ -489,16 +485,7 @@ impl DatabaseOperationError {
         )
     }
 
-    /// `MONITORING_QUERY_FAILED` of the class read `operation` that stored
-    /// data or a bound refused, not retryable (Python: `{operation} refused:
-    /// {refused}`). Pure.
-    pub fn monitoring_query_refused(operation: &str, refused: ClassReadRefused) -> Self {
-        Self::operation_failed(
-            DatabaseOperationFailedCode::MonitoringQueryFailed,
-            format!("{operation} refused: {refused}"),
-            BrokerOperationSource::ClassRead(refused),
-        )
-    }
+    // Deferred to observability phase: `monitoring_query_refused`.
 
     /// `DATABASE_PING_FAILED`: the ping met `error` (Python: `ping_database failed:
     /// {error}`). Pure.
@@ -510,155 +497,12 @@ impl DatabaseOperationError {
         )
     }
 
-    /// `WORKER_PING_FAILED`: the step `step` of the ping met `source`, with
-    /// the step's Python message ([`WorkerPingStep::message`]). Pure.
-    pub fn worker_ping_failed(step: WorkerPingStep, source: BrokerOperationSource) -> Self {
-        Self::operation_failed(
-            DatabaseOperationFailedCode::WorkerPingFailed,
-            step.message(&source),
-            source,
-        )
-    }
-
     /// `INVALID_INPUT`: a check of the core refused an argument before
     /// anything ran; `message` names the argument and the rule. Pure.
     pub fn invalid_input(message: String) -> Self {
         Self::InvalidInput {
             message,
             cause: BrokerRefusalCause::Check,
-        }
-    }
-
-    /// The class of a failed enqueue of the task `task_name`: the code that
-    /// Python's broker gave `error`, with its message and its cause. Pure.
-    ///
-    /// - The core refused the send before any statement: by the refused
-    ///   part ([`Self::enqueue_refused`]).
-    /// - A value that does not serialize, or a reservation window out of
-    ///   range: `INVALID_INPUT` with the error's text and no exception (a
-    ///   check of the core).
-    /// - The task id holds another command or key: `PAYLOAD_MISMATCH` with
-    ///   the error's text.
-    /// - Another task holds the key with another command:
-    ///   `IDEMPOTENCY_KEY_CONFLICT` with the error's text and the owner.
-    /// - The conflicting row was gone before the compare: `ENQUEUE_FAILED`,
-    ///   not retryable, with the error's text (Python's) and no exception:
-    ///   the broker found it by a data check.
-    /// - Every other error: [`Self::enqueue_failed`].
-    pub fn enqueue_error(task_name: &str, error: BrokerError) -> Self {
-        match error {
-            BrokerError::EnqueueContract(refusal) => Self::enqueue_refused(task_name, &refusal),
-            BrokerError::Serialization(_) | BrokerError::InvalidIdempotencyReservationWindow(_) => {
-                Self::InvalidInput {
-                    message: error.to_string(),
-                    cause: BrokerRefusalCause::Check,
-                }
-            }
-            BrokerError::PayloadMismatch { .. } => Self::PayloadMismatch {
-                message: error.to_string(),
-            },
-            BrokerError::IdempotencyKeyConflict {
-                task_id: owner_task_id,
-                ..
-            } => Self::IdempotencyKeyConflict {
-                message: error.to_string(),
-                owner_task_id,
-            },
-            BrokerError::EnqueueConflictUnverifiable { .. } => Self::EnqueueFailed {
-                message: error.to_string(),
-                retryable: false,
-                cause: Box::new(BrokerCheckCause::Check),
-            },
-            BrokerError::InvalidWorkflowNodeStatus
-            | BrokerError::IncompleteTaskHistoryCutover
-            | BrokerError::InvalidStatus(_)
-            | BrokerError::InvalidExecutionClass(_)
-            | BrokerError::ConnectionFailed(_)
-            | BrokerError::InvalidConnectionSettings(_)
-            | BrokerError::RetentionClassKey(_)
-            | BrokerError::ClientFamilyMismatch { .. }
-            | BrokerError::UnknownStoredFamily(_)
-            | BrokerError::SchemaRefused(_)
-            | BrokerError::InstallLock(_)
-            | BrokerError::InstallCoverage(_)
-            | BrokerError::ListenerClosed
-            | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
-            | BrokerError::InvalidClaimArgument(_)
-            | BrokerError::ClaimContract(_)
-            | BrokerError::Statement(_)
-            | BrokerError::PoolSettings(_)
-            | BrokerError::RowDecode(_)
-            | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
-        }
-    }
-
-    /// `INVALID_INPUT` (the input, or a fact of the call that the input
-    /// carries) or `INVALID_TASK_OPTIONS`, by the part that the core refused
-    /// before any statement. Nothing was written. Pure.
-    ///
-    /// A rule of the version-1 command or of the scoped idempotency key has
-    /// Python's message (`enqueue input refused for {task_name}: {rule}`,
-    /// `idempotency key refused for {task_name}: {rule}`) and the rule as
-    /// the cause (Python: `ValueError`). A text that does not read as JSON
-    /// has the reader's error as the cause (Python: `SerializationError`),
-    /// and a rule that refused a value that reads has no exception; both
-    /// have the text of the core's error.
-    pub fn enqueue_refused(task_name: &str, refusal: &EnqueueRefusal) -> Self {
-        let message = match &refusal.cause {
-            EnqueueRefusalCause::JsonUnreadable(_) | EnqueueRefusalCause::RuleRefused => {
-                BrokerError::EnqueueContract(refusal.clone()).to_string()
-            }
-            EnqueueRefusalCause::CommandRuleRefused(rule) => {
-                format!("enqueue input refused for {task_name}: {rule}")
-            }
-            EnqueueRefusalCause::KeyRuleRefused(rule) => {
-                format!("idempotency key refused for {task_name}: {rule}")
-            }
-        };
-        let cause = BrokerRefusalCause::of_enqueue_refusal(&refusal.cause);
-        match refusal.part {
-            SendPart::Input => Self::InvalidInput { message, cause },
-            SendPart::TaskOptions => Self::InvalidTaskOptions { message, cause },
-        }
-    }
-
-    /// `ENQUEUE_FAILED` of the task `task_name` with `error`: Python's
-    /// message (`Failed to enqueue task {task_name}: {error}`), the error's
-    /// retry rule, and the error as the cause. The row may or may not
-    /// exist. Pure.
-    pub fn enqueue_failed(task_name: &str, error: BrokerError) -> Self {
-        Self::EnqueueFailed {
-            message: format!("Failed to enqueue task {task_name}: {error}"),
-            retryable: error.is_retryable(),
-            cause: Box::new(BrokerCheckCause::Error(error)),
-        }
-    }
-}
-
-/// A step of a worker ping that can fail, with the start of Python's
-/// message of its `WORKER_PING_FAILED`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkerPingStep {
-    /// The NOTIFY of the ping (or the connect before it).
-    Notify,
-    /// The subscription of the reply channel.
-    ReplySubscribe,
-    /// The encode of the ping request.
-    PayloadEncode,
-    /// The wait for the replies.
-    ReplyWait,
-}
-
-impl WorkerPingStep {
-    /// Python's message of a failure of this step with the cause `source`.
-    /// Pure.
-    pub fn message(self, source: &dyn std::fmt::Display) -> String {
-        match self {
-            Self::Notify => format!("ping_workers failed: {source}"),
-            Self::ReplySubscribe => format!("ping_workers reply subscribe failed: {source}"),
-            Self::PayloadEncode => format!("ping_workers payload encode failed: {source}"),
-            Self::ReplyWait => format!("ping_workers reply wait failed: {source}"),
         }
     }
 }
@@ -672,18 +516,7 @@ pub enum BrokerOperationSource {
     /// A connect, a statement or a row decode of the broker failed.
     #[error(transparent)]
     Broker(#[from] BrokerError),
-    /// A class read met stored data that it cannot decide on, or a bound
-    /// that it reached. The same rows give the same answer.
-    #[error(transparent)]
-    ClassRead(#[from] ClassReadRefused),
-    /// A stored worker snapshot row does not read. The same row gives the
-    /// same answer.
-    #[error(transparent)]
-    Snapshot(#[from] WorkerStateUnreadable),
-    /// The broker's listener refused the reply subscription of a worker
-    /// ping.
-    #[error(transparent)]
-    Listen(#[from] ListenError),
+    // Deferred to observability phase: `ClassRead`, `Snapshot`.
     /// The task was absent from the live table and live in the history read
     /// on each of the `passes` reads of a task info: a send of the id
     /// committed between the two statements every time. A later read can
@@ -694,9 +527,8 @@ pub enum BrokerOperationSource {
     )]
     TaskInfoMoved { task_id: Uuid, passes: u32 },
     /// A client could not read an argument as the value that the operation
-    /// takes (Python: the exception of the conversion, for example the
-    /// window of a worker ping that is not a number of seconds). The text is
-    /// the client's. The same argument gives the same failure.
+    /// takes (Python: the exception of the conversion). The text is the
+    /// client's. The same argument gives the same failure.
     #[error("{0}")]
     ArgumentUnreadable(String),
 }
@@ -708,8 +540,7 @@ impl BrokerOperationSource {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Broker(error) => error.is_retryable(),
-            Self::Listen(error) => error.is_retryable(),
-            Self::ClassRead(_) | Self::Snapshot(_) | Self::ArgumentUnreadable(_) => false,
+            Self::ArgumentUnreadable(_) => false,
             Self::TaskInfoMoved { .. } => true,
         }
     }
@@ -846,54 +677,7 @@ impl StoredEnvelopeText {
     }
 }
 
-/// What a raw result read found: the record of the task, or why neither
-/// the live table nor the task history holds it.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RawResultRead {
-    Found(RawResultRecord),
-    /// `reason` tells a task that retention can have removed from an id
-    /// that no retained history held.
-    Absent {
-        reason: TaskAbsenceReason,
-    },
-}
-
-#[cfg(test)]
-impl RawResultRead {
-    /// The record of a read that found the task. Panics on an absent task.
-    pub(crate) fn expect_found(self) -> RawResultRecord {
-        match self {
-            Self::Found(record) => record,
-            Self::Absent { reason } => panic!("the task is absent: {}", reason.as_str()),
-        }
-    }
-
-    pub(crate) fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent { .. })
-    }
-}
-
-/// What a task info read found: the info of the task, or why neither the
-/// live table nor the task history holds it.
-#[derive(Debug, Clone)]
-pub enum TaskInfoRead {
-    /// Boxed: the info is many times larger than the reason. The stored
-    /// result is the envelope text as stored, with no typed decode.
-    Found(Box<TaskInfo<StoredEnvelopeText>>),
-    /// `reason` as in [`RawResultRead::Absent`].
-    Absent { reason: TaskAbsenceReason },
-}
-
-#[cfg(test)]
-impl TaskInfoRead {
-    /// The info of a read that found the task. Panics on an absent task.
-    pub(crate) fn expect_found(self) -> TaskInfo<StoredEnvelopeText> {
-        match self {
-            Self::Found(info) => *info,
-            Self::Absent { reason } => panic!("the task is absent: {}", reason.as_str()),
-        }
-    }
-}
+// Deferred to task-path phase: `RawResultRead` and `TaskInfoRead`.
 
 #[cfg(test)]
 mod tests {
@@ -927,11 +711,11 @@ mod tests {
         let cases = [
             (
                 DatabaseOperationError::operation_failed(
-                    DatabaseOperationFailedCode::WorkerPingFailed,
+                    DatabaseOperationFailedCode::DatabasePingFailed,
                     message(),
                     BrokerOperationSource::Broker(BrokerError::ListenerClosed),
                 ),
-                DatabaseErrorCode::WorkerPingFailed,
+                DatabaseErrorCode::DatabasePingFailed,
             ),
             (
                 DatabaseOperationError::EnqueueFailed {
@@ -1052,14 +836,6 @@ mod tests {
                 DatabaseErrorCode::DatabasePingFailed,
                 "ping_database failed: connection failed: refused".to_owned(),
             ),
-            (
-                DatabaseOperationError::worker_ping_failed(
-                    WorkerPingStep::Notify,
-                    BrokerOperationSource::Broker(refused()),
-                ),
-                DatabaseErrorCode::WorkerPingFailed,
-                "ping_workers failed: connection failed: refused".to_owned(),
-            ),
         ];
         for (error, code, message) in cases {
             assert_eq!(error.code(), code);
@@ -1072,37 +848,15 @@ mod tests {
         assert!(std::error::Error::source(&refused_argument).is_none());
     }
 
-    /// Python's message of each failing step of a worker ping.
-    #[test]
-    fn each_worker_ping_step_has_python_s_message() {
-        assert_eq!(
-            WorkerPingStep::Notify.message(&"x"),
-            "ping_workers failed: x"
-        );
-        assert_eq!(
-            WorkerPingStep::ReplySubscribe.message(&"x"),
-            "ping_workers reply subscribe failed: x"
-        );
-        assert_eq!(
-            WorkerPingStep::PayloadEncode.message(&"x"),
-            "ping_workers payload encode failed: x"
-        );
-        assert_eq!(
-            WorkerPingStep::ReplyWait.message(&"x"),
-            "ping_workers reply wait failed: x"
-        );
-    }
-
     /// The operation codes are Python's `DatabaseOperationFailedCode`, in its
     /// order.
     #[test]
-    fn the_operation_codes_are_the_nine_of_python() {
+    fn the_operation_codes_are_the_eight_of_python() {
         let codes = [
             DatabaseOperationFailedCode::SchemaInitFailed,
             DatabaseOperationFailedCode::TaskInfoQueryFailed,
             DatabaseOperationFailedCode::MonitoringQueryFailed,
             DatabaseOperationFailedCode::DatabasePingFailed,
-            DatabaseOperationFailedCode::WorkerPingFailed,
             DatabaseOperationFailedCode::CleanupFailed,
             DatabaseOperationFailedCode::CloseFailed,
             DatabaseOperationFailedCode::ListenerStartFailed,
@@ -1116,7 +870,6 @@ mod tests {
                 "TASK_INFO_QUERY_FAILED",
                 "MONITORING_QUERY_FAILED",
                 "DATABASE_PING_FAILED",
-                "WORKER_PING_FAILED",
                 "CLEANUP_FAILED",
                 "CLOSE_FAILED",
                 "LISTENER_START_FAILED",
@@ -1152,7 +905,6 @@ mod tests {
             DatabaseErrorCode::TaskInfoQueryFailed,
             DatabaseErrorCode::MonitoringQueryFailed,
             DatabaseErrorCode::DatabasePingFailed,
-            DatabaseErrorCode::WorkerPingFailed,
             DatabaseErrorCode::CleanupFailed,
             DatabaseErrorCode::CloseFailed,
             DatabaseErrorCode::ListenerStartFailed,

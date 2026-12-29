@@ -2,16 +2,16 @@
 //! app (`PostgresConfig`).
 //!
 //! The Rust client and the TypeScript addon resolve their app config through
-//! this module. Python builds the same manifest from its own config types and
-//! uses the same reservation window value ([`ReservationWindowMicros::DEFAULT`]).
+//! this module. Python builds the same manifest from its own config types.
 
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::socket::input::SocketValueRefused;
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::core::{PostgresConfig, SessionDatabase as ConfigSessionDatabase};
 
 use super::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    ReservationWindowMicros, SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
+    SendManifest, SessionDatabase,
 };
 
 /// The URL scheme that the core's connection layer reads.
@@ -57,42 +57,40 @@ impl DatabaseSettingRefused {
     }
 
     /// The catalog code of the refusal.
-    pub fn code(&self) -> HorsiesErrorCode {
+    pub(crate) fn code(&self) -> EngineErrorCode {
         match self {
             Self::PoolSize { .. } | Self::MaxOverflow { .. } => {
-                HorsiesErrorCode::ConfigInvalidDatabasePool
+                EngineErrorCode::ConfigInvalidDatabasePool
             }
-            Self::Socket(_) => HorsiesErrorCode::ConfigInvalidKeepalive,
+            Self::Socket(_) => EngineErrorCode::ConfigInvalidKeepalive,
         }
     }
 }
 
-/// The producer manifest of the broker settings `config` with the schema
-/// mode `schema`, or every refusal, in field order: `pool_size`,
+/// The producer manifest of the broker settings `config` and the declared
+/// `app_databases`, or every refusal, in field order: `pool_size`,
 /// `max_overflow`, the keepalives, the user timeout.
 ///
 /// Pure: no I/O. It does not run `PostgresConfig::validate`; the refusals
 /// are the bounds that the manifest adds to it, and the socket bounds that
-/// it shares. The send section holds the default reservation window
-/// ([`ReservationWindowMicros::DEFAULT`]).
+/// it shares.
 pub fn producer_manifest(
     config: &PostgresConfig,
-    schema: SchemaMode,
+    app_databases: &AppDatabases,
 ) -> Result<ProducerManifest, Vec<DatabaseSettingRefused>> {
     Ok(ProducerManifest {
         manifest_version: ManifestVersion::CURRENT,
         database: database_manifest(config)?,
-        schema,
         send: send_manifest(config),
+        app_databases: app_databases.manifest(),
     })
 }
 
-/// The send section of a manifest: the rerun-input default of `config` and
-/// the default reservation window. Pure.
+/// The send section of a manifest: the rerun-input default of `config`.
+/// Pure.
 pub fn send_manifest(config: &PostgresConfig) -> SendManifest {
     SendManifest {
         retain_rerun_input_default: config.retain_rerun_input_default,
-        idempotency_reservation_window: ReservationWindowMicros::DEFAULT,
     }
 }
 
@@ -142,11 +140,10 @@ fn database_manifest(
             Ok(DatabaseManifest {
                 database_url: core_database_url(&config.database_url),
                 session_database: session_database_manifest(config),
-                pgbouncer_transaction_mode: config.pgbouncer_transaction_mode,
                 pool_pre_ping: config.pool_pre_ping,
                 pool_size,
                 max_overflow,
-                pool_timeout_seconds: WholeSeconds::from_secs(config.pool_timeout_seconds),
+                pool_timeout_micros: config.pool_timeout,
                 pool_recycle: config.pool_recycle,
                 echo: config.echo,
                 tcp_keepalives,
@@ -166,96 +163,69 @@ fn database_manifest(
 #[cfg(test)]
 mod tests {
     use crate::core::config::socket::input::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-    use crate::core::history::identity::keys::IDEMPOTENCY_WINDOW_DEFAULT_MICROS;
     use crate::manifest::{parse_producer_manifest, PoolRecycle};
 
     use super::*;
-
-    const ONE_DAY_MICROS: u64 = 86_400_000_000;
 
     fn broker(url: &str) -> PostgresConfig {
         PostgresConfig::from_database_url(url)
     }
 
     #[test]
-    fn the_default_window_is_one_day_and_the_window_of_the_broker() {
-        assert_eq!(ReservationWindowMicros::DEFAULT.get(), ONE_DAY_MICROS);
-        assert_eq!(
-            i64::try_from(ReservationWindowMicros::DEFAULT.get()),
-            Ok(IDEMPOTENCY_WINDOW_DEFAULT_MICROS)
-        );
-        assert_eq!(
-            ReservationWindowMicros::try_from(ONE_DAY_MICROS),
-            Ok(ReservationWindowMicros::DEFAULT)
-        );
-    }
-
-    #[test]
     fn the_core_parser_reads_the_built_manifest_back() {
-        for schema in [
-            SchemaMode::MigrateAndValidate,
-            SchemaMode::ObserveOnly,
-            SchemaMode::AssumeInitialized,
-        ] {
-            let manifest =
-                producer_manifest(&broker("postgresql://app@db.example/horsies"), schema)
-                    .expect("the settings are inside the bounds");
-            let text = serde_json::to_string(&manifest).expect("a manifest writes as JSON");
-            assert_eq!(parse_producer_manifest(&text), Ok(manifest.clone()));
-            assert_eq!(manifest.schema, schema);
-        }
+        let manifest = producer_manifest(
+            &broker("postgresql://app@db.example/perennial"),
+            &AppDatabases::none(),
+        )
+        .expect("the settings are inside the bounds");
+        let text = serde_json::to_string(&manifest).expect("a manifest writes as JSON");
+        assert_eq!(parse_producer_manifest(&text), Ok(manifest.clone()));
     }
 
     #[test]
     fn the_manifest_holds_the_config_values() {
         let config = PostgresConfig {
             session_database: ConfigSessionDatabase::Separate {
-                url: "postgres://app@session.example/horsies".to_owned(),
+                url: "postgres://app@session.example/perennial".to_owned(),
             },
-            pgbouncer_transaction_mode: true,
             pool_size: 7,
             max_overflow: 0,
-            pool_timeout_seconds: 0,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_micros(0),
             pool_recycle: PoolRecycle::Never,
             retain_rerun_input_default: true,
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
-            ..broker("postgres://app@pool.example/horsies")
+            ..broker("postgres://app@pool.example/perennial")
         };
-        let manifest = producer_manifest(&config, SchemaMode::MigrateAndValidate)
+        let manifest = producer_manifest(&config, &AppDatabases::none())
             .expect("the settings are inside the bounds");
         let database = &manifest.database;
         assert_eq!(
             database.database_url.expose(),
-            "postgresql://app@pool.example/horsies"
+            "postgresql://app@pool.example/perennial"
         );
         assert_eq!(
             database.session_database,
             SessionDatabase::Separate {
-                url: core_database_url("postgresql://app@session.example/horsies")
+                url: core_database_url("postgresql://app@session.example/perennial")
             }
         );
-        assert!(database.pgbouncer_transaction_mode);
         assert_eq!(database.pool_size.get(), 7);
         assert_eq!(database.max_overflow.get(), 0);
-        assert_eq!(database.pool_timeout_seconds.get(), 0);
+        assert_eq!(database.pool_timeout_micros.get(), 0);
         assert_eq!(database.pool_recycle, PoolRecycle::Never);
         assert!(manifest.send.retain_rerun_input_default);
-        assert_eq!(
-            manifest.send.idempotency_reservation_window,
-            ReservationWindowMicros::DEFAULT
-        );
     }
 
     #[test]
     fn the_short_scheme_becomes_the_core_scheme() {
         assert_eq!(
-            core_database_url("postgres://app:secret@db/horsies").expose(),
-            "postgresql://app:secret@db/horsies"
+            core_database_url("postgres://app:secret@db/perennial").expose(),
+            "postgresql://app:secret@db/perennial"
         );
         assert_eq!(
-            core_database_url("postgresql://app@db/horsies").expose(),
-            "postgresql://app@db/horsies"
+            core_database_url("postgresql://app@db/perennial").expose(),
+            "postgresql://app@db/perennial"
         );
     }
 
@@ -265,25 +235,25 @@ mod tests {
             (
                 PostgresConfig {
                     pool_size: 0,
-                    ..broker("postgresql://db/horsies")
+                    ..broker("postgresql://db/perennial")
                 },
                 "pool_size",
             ),
             (
                 PostgresConfig {
                     max_overflow: 10_001,
-                    ..broker("postgresql://db/horsies")
+                    ..broker("postgresql://db/perennial")
                 },
                 "max_overflow",
             ),
         ] {
-            let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
+            let refused = producer_manifest(&config, &AppDatabases::none())
                 .expect_err("the value is outside the bounds");
             assert_eq!(refused.len(), 1);
             assert_eq!(refused[0].field(), field);
             assert_eq!(
                 refused[0].code(),
-                HorsiesErrorCode::ConfigInvalidDatabasePool
+                EngineErrorCode::ConfigInvalidDatabasePool
             );
             assert!(refused[0]
                 .to_string()
@@ -294,14 +264,14 @@ mod tests {
     #[test]
     fn a_socket_value_outside_its_bound_is_refused_with_the_keepalive_code() {
         let config = PostgresConfig {
-            tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
-            ..broker("postgresql://db/horsies")
+            tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
+            ..broker("postgresql://db/perennial")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-            .expect_err("zero milliseconds are outside the bound");
+        let refused = producer_manifest(&config, &AppDatabases::none())
+            .expect_err("zero microseconds are outside the bound");
         assert_eq!(refused.len(), 1);
-        assert_eq!(refused[0].field(), "tcp_user_timeout.milliseconds");
-        assert_eq!(refused[0].code(), HorsiesErrorCode::ConfigInvalidKeepalive);
+        assert_eq!(refused[0].field(), "tcp_user_timeout.microseconds");
+        assert_eq!(refused[0].code(), EngineErrorCode::ConfigInvalidKeepalive);
     }
 
     #[test]
@@ -309,15 +279,15 @@ mod tests {
         let config = PostgresConfig {
             pool_size: 0,
             max_overflow: 10_001,
-            tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
-            ..broker("postgresql://db/horsies")
+            tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
+            ..broker("postgresql://db/perennial")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
+        let refused = producer_manifest(&config, &AppDatabases::none())
             .expect_err("three values are outside their bounds");
         let fields: Vec<&str> = refused.iter().map(DatabaseSettingRefused::field).collect();
         assert_eq!(
             fields,
-            ["pool_size", "max_overflow", "tcp_user_timeout.milliseconds"]
+            ["pool_size", "max_overflow", "tcp_user_timeout.microseconds"]
         );
     }
 
@@ -325,9 +295,9 @@ mod tests {
     fn a_refusal_names_the_bound_and_never_the_value() {
         let config = PostgresConfig {
             pool_size: 123_456,
-            ..broker("postgresql://db/horsies")
+            ..broker("postgresql://db/perennial")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
+        let refused = producer_manifest(&config, &AppDatabases::none())
             .expect_err("the value is outside the bounds");
         assert!(!refused[0].cause().contains("123456"));
     }

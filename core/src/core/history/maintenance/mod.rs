@@ -1,5 +1,4 @@
-//! Coverage, pruning, and archive-gate ownership.
+//! Partition coverage, close, drop, and open-leaf analysis maintenance passes.
 
 pub mod coverage;
-pub(crate) mod coverage_functions;
 pub mod pruning;

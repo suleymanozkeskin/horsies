@@ -1,35 +1,24 @@
 //! The result envelope vectors (`result_envelope.json`) through the core.
 //!
-//! The core reads every envelope (`read_task_result_text`, and the typed
-//! read `task_result_from_json_str`) and writes the envelope of a task error
-//! (`TaskError`'s `Serialize`, through the codec's
-//! `task_result_to_json_string`). The envelope of an ok value is written by
-//! the child host from the value's text (`child_host` vector tests). The
-//! child host and the sub-workflow child build give a dependent each
-//! envelope as stored.
+//! Verifies every golden envelope text through `read_task_result_text` and
+//! `task_result_from_json_str`, every error encoding through
+//! `task_result_to_json_string`, and every refused text.
 
 use serde::Deserialize;
 use serde_json::Value;
-use uuid::Uuid;
 
 use super::{task_error_of, vector_file};
 use crate::core::codec::{task_result_from_json_str, task_result_to_json_string};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
-use crate::core::workflow::node::SubWorkflowParameters;
-use crate::core::TaskRegistry;
 use crate::core::TaskResult;
-use crate::worker::execution::build_task_input;
-use crate::workflow_engine::child_spec::ChildSpecRequest;
-use crate::workflow_engine::start_statement::{merged_child_input, NodeInput};
-use crate::workflow_engine::steps::ChildStartSource;
 
 #[derive(Deserialize)]
 pub(crate) struct ResultEnvelopeForm {
     pub(crate) vectors: Vec<ResultVector>,
+    returned_outputs: Vec<ReturnedOutput>,
     refused_texts: Vec<RefusedText>,
 }
 
-/// A vector: an `ok` value or an `err` notation, and Python's text.
 #[derive(Deserialize)]
 pub(crate) struct ResultVector {
     pub(crate) name: String,
@@ -38,15 +27,35 @@ pub(crate) struct ResultVector {
     pub(crate) text: String,
 }
 
-/// A text that every reader refuses. `refusal` is `envelope` when the shape
-/// of the envelope is refused, `ok value` when the decode of its `ok` slot
-/// is: `read_task_result_text` reads the shape and keeps the `ok` slot as
-/// text, as Python's `validate_task_result_envelope`.
 #[derive(Deserialize)]
 struct RefusedText {
     name: String,
     text: String,
     refusal: String,
+}
+
+/// The text of an output that a body returned, and what the core does with it.
+#[derive(Deserialize)]
+struct ReturnedOutput {
+    name: String,
+    text: String,
+    judged: Judged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Judged {
+    Stored,
+    Refused,
+}
+
+impl Judged {
+    fn of<T, E>(verdict: &Result<T, E>) -> Self {
+        match verdict {
+            Ok(_) => Self::Stored,
+            Err(_) => Self::Refused,
+        }
+    }
 }
 
 pub(crate) fn form() -> ResultEnvelopeForm {
@@ -74,13 +83,12 @@ fn each_text_reads_back_to_its_slot() {
             .unwrap_or_else(|refused| panic!("{name}: the core refused Python's text: {refused}"));
         match (read, &vector.err) {
             (TaskResultText::Ok(raw), None) => {
-                // The ok slot is the text between `"ok":` and `,"err":null}`.
                 let expected = vector
                     .text
                     .strip_prefix(r#"{"__h_task_result__":true,"ok":"#)
                     .and_then(|rest| rest.strip_suffix(r#","err":null}"#))
                     .unwrap_or_else(|| panic!("{name}: Python's ok envelope has another layout"));
-                assert_eq!(raw.get(), expected, "{name}");
+                assert_eq!(raw, expected, "{name}");
             }
             (TaskResultText::Err(error), Some(notation)) => assert_eq!(
                 error,
@@ -132,77 +140,36 @@ fn each_refused_text_is_refused_by_the_reads() {
     }
 }
 
-/// The text of an `args_from` entry around `envelope`, as the engine stores
-/// it in a node input (Python `core/workflows/engine.py:891-896`).
-fn args_from_entry(envelope: &str) -> String {
-    format!(
-        r#"{{"__h_taskresult_envelope__":true,"source_task_name":"produce","source_definition_key":null,"inner":{envelope}}}"#
-    )
-}
-
-/// The child host gives a dependent task each envelope as stored, as an
-/// `args_from` member and as a result of the workflow context
-/// (`build_task_input`): an integer outside the `i64` and `u64` range
-/// (`ok_u128_max`, `ok_i128_below_i64`) reaches the task as Python reads it.
+/// A task, an inline step, a database step and a workflow have one judge of their outputs, whatever client wrote them.
 #[test]
-fn the_child_host_passes_each_envelope_as_stored() {
-    let workflow_id = Uuid::nil();
-    for vector in form().vectors {
-        let envelope = vector.text.as_str();
-        let input = format!(
-            r#"{{"dep":{},"__h_workflow_ctx__":{{"workflow_id":"{workflow_id}","task_index":1,"task_name":"consume","results_by_id":{{"source":{envelope}}},"task_name_by_id":{{"source":"produce"}}}}}}"#,
-            args_from_entry(envelope),
-        );
+fn each_returned_output_is_judged_the_same_for_every_kind_of_body() {
+    use crate::core::task::ResultBlocks;
+    use crate::host::{returned_step_output, returned_workflow_output, HostBodyEnd};
 
-        let built = build_task_input(&input, true, &TaskRegistry::new())
-            .unwrap_or_else(|refused| panic!("{}: the child host refused: {refused}", vector.name));
-
-        assert_eq!(
-            String::from_utf8(built).expect("the task input is UTF-8"),
-            format!(
-                r#"{{"dep":{envelope},"workflow_context":{{"workflow_id":"{workflow_id}","task_index":1,"task_name":"consume","results_by_id":{{"source":{envelope}}},"summaries_by_id":{{}}}}}}"#
-            ),
-            "{}",
-            vector.name
-        );
-    }
-}
-
-/// The sub-workflow child build gives the child's builder each envelope as
-/// stored, as an `args_from` member (`merged_child_input`).
-#[test]
-fn the_child_build_passes_each_envelope_as_stored() {
-    for vector in form().vectors {
-        let request = ChildSpecRequest {
-            parent_workflow_id: Uuid::nil(),
-            parent_workflow_name: "parent".to_owned(),
-            task_index: 1,
-            child_depth: 1,
-            definition_key: Some("app.child".to_owned()),
-            params: SubWorkflowParameters::Given,
-            node_input: "{}".to_owned(),
-            args_from: Some(r#"{"dep": 0}"#.to_owned()),
-            sources: vec![ChildStartSource {
-                task_index: 0,
-                node_id: Some("source".to_owned()),
-                status: "COMPLETED".to_owned(),
-                task_name: "produce".to_owned(),
-                definition_key: None,
-                result: Some(vector.text.clone()),
-            }],
-        };
-
-        match merged_child_input(&request) {
-            Ok(NodeInput::Input(input)) => assert_eq!(
-                input.text(),
-                format!(r#"{{"dep":{}}}"#, vector.text),
-                "{}",
-                vector.name
-            ),
-            Ok(NodeInput::NodeFails(error)) => {
-                panic!("{}: the child build failed the node: {error}", vector.name)
-            }
-            Err(error) => panic!("{}: the child build failed: {error}", vector.name),
+    for output in form().returned_outputs {
+        let name = output.name.as_str();
+        let bytes = || output.text.clone().into_bytes();
+        let task = ResultBlocks::from_vec(bytes()).check_output();
+        assert_eq!(Judged::of(&task), output.judged, "{name}: {task:?}");
+        let mut in_blocks = ResultBlocks::new();
+        for part in output.text.as_bytes().chunks(7) {
+            in_blocks.append(part).expect("under the bound");
         }
+        assert_eq!(
+            Judged::of(&in_blocks.check_output()),
+            output.judged,
+            "{name}"
+        );
+        assert_eq!(
+            Judged::of(&returned_step_output(bytes())),
+            output.judged,
+            "{name}"
+        );
+        let workflow = match returned_workflow_output(bytes()) {
+            HostBodyEnd::Returned(_) => Judged::Stored,
+            HostBodyEnd::ReturnRefused { .. } => Judged::Refused,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(workflow, output.judged, "{name}");
     }
 }

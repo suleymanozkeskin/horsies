@@ -89,7 +89,7 @@ fn bad_returned() -> Vec<Value> {
 }
 
 fn returned_result() -> BodyEnd {
-    BodyEnd::Result(envelope(r#"{"x":1}"#))
+    BodyEnd::Result(value(r#"{"x":1}"#))
 }
 
 /// Malformed forms of the `started_at` of a frame that ends a run: the
@@ -184,23 +184,32 @@ fn a_timed_out_seat_end_carries_no_body() {
 /// Python `TestChildKindPool::test_a_shared_run_frame_is_refused_by_the_child_decoder`.
 #[test]
 fn the_child_decoder_refuses_a_parent_frame() {
-    let shared_run = encode_parent_frame(&ParentFrame::SharedRun(SharedRunFrame {
-        dispatch: DispatchNumber::new(7).unwrap(),
-        task_id: task_id(T1),
-        task_name: "t".to_owned(),
-        queue_name: default_queue(),
-        attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: "w".to_owned(),
-        claimed_at: claim_time(),
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: SharedWork::AsyncTask {
-            timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),
-            cancel_grace_ms: CancelGraceMs::new(5_000).unwrap(),
+    let shared_run = encode_parent_frame(&ParentFrame::SharedRun {
+        run: SharedRunFrame {
+            dispatch: DispatchNumber::new(7).unwrap(),
+            task_id: task_id(T1),
+            task_name: "t".to_owned(),
+            queue_name: default_queue(),
+            attempt: AttemptNumber::SMALLEST,
+            max_retries: crate::events::MaxRetries::SMALLEST,
+            worker_id: 1,
+            claim_generation: 7,
+            begun_at: claim_time(),
+            retention_class_id: 1,
+            tree_root: uuid::Uuid::from_u128(0x7007),
+            operation_chain_root: uuid::Uuid::from_u128(0x7007),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
+            work: SharedWork::AsyncTask {
+                timeout_micros: TaskTimeoutMicros::new(30_000_000).unwrap(),
+                cancel_grace_micros: CancelGraceMicros::new(5_000_000).unwrap(),
+            },
+            input: TaskInputText::new("{}".to_owned()),
+            trace: crate::events::RunTrace::NoCarrier,
         },
-        input: TaskInputText::new("{}".to_owned()),
-        trace: crate::events::RunTrace::NoCarrier,
-    }))
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    })
     .unwrap()
     .to_bytes();
     let decoded = decode_child_bytes(&shared_run);
@@ -250,12 +259,33 @@ fn every_stuck_report_field_is_checked() {
     ));
 }
 
+/// A report of 12 live tasks names 10 of them: one name is not enough.
+#[test]
+fn a_stuck_report_whose_names_do_not_fit_its_count_is_refused() {
+    let ten: Vec<String> = (0..MAX_LEFTOVER_TASK_NAMES)
+        .map(|at| format!("job_{at}"))
+        .collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let frame = child_bytes(&ChildFrame::RunStuck(RunStuckFrame {
+        run: run_ref(3, T1),
+        work: StuckWork::new(12, 0, names(&ten)).unwrap(),
+    }));
+    assert!(decode_child_bytes(&frame).is_ok());
+    assert_each_change_refused(
+        &frame,
+        &[
+            ("names", Some(json!(["job_0"]))),
+            ("names", Some(json!([]))),
+        ],
+    );
+}
+
 /// Python `TestChildKindPool::test_every_blocked_loop_field_is_checked`.
 #[test]
 fn every_blocked_loop_field_is_checked() {
     let frame = child_bytes(&ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit: LoopCulprit::Unknown,
-        blocked_ms: 5000,
+        blocked_micros: 5000000,
         location: BlockedWhere::new("x".to_owned()).unwrap(),
     }));
     assert_each_change_refused(
@@ -268,8 +298,8 @@ fn every_blocked_loop_field_is_checked() {
             ),
             ("culprit", Some(json!({"kind": "run", "dispatch": 3}))),
             ("culprit", Some(json!({"kind": "other"}))),
-            ("blocked_ms", Some(json!(-1))),
-            ("blocked_ms", Some(json!(1.5))),
+            ("blocked_micros", Some(json!(-1))),
+            ("blocked_micros", Some(json!(1.5))),
             (
                 "where",
                 Some(json!("x".repeat(MAX_BLOCKED_WHERE_CHARS + 1))),
@@ -469,7 +499,7 @@ fn the_ready_frame_carries_each_rss_reading() {
 fn a_result_body_that_is_not_utf8_is_refused() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("x")),
+        end: RunEnd::Result(value("1")),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -479,7 +509,13 @@ fn a_result_body_that_is_not_utf8_is_refused() {
     }));
     let (meta, _) = meta_text_and_body(&frame);
     assert_eq!(
-        malformed_child(&framed(&meta, &[0xff])),
+        malformed_child(&framed(&meta, b"\0\xff")),
+        MalformedFrame::ValueRefused(StrictJsonError::NotUtf8 { offset: 0 }),
+    );
+    let of_an_error = meta.replace(r#""end":{"kind":"value"}"#, r#""end":{"kind":"error"}"#);
+    assert_ne!(of_an_error, meta, "the frame carries an error now");
+    assert_eq!(
+        malformed_child(&framed(&of_an_error, &[0xff])),
         MalformedFrame::BodyNotUtf8 { valid_up_to: 0 },
     );
 }
@@ -490,9 +526,11 @@ fn a_result_body_that_is_not_utf8_is_refused() {
 fn every_boot_cause_round_trips_with_any_detail() {
     let mut causes = vec![
         ReportedBootCause::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed,
         ReportedBootCause::ChildPoolSetupFailed,
         ReportedBootCause::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused,
+        ReportedBootCause::StartHookFailed,
     ];
     causes.extend(ShortageErrno::ALL.map(ReportedBootCause::ResourceShortage));
     for cause in causes {
@@ -512,6 +550,29 @@ fn every_boot_cause_round_trips_with_any_detail() {
             );
         }
     }
+}
+
+/// The report of a failed start hook is a boot failure with a cause of its
+/// own, and its detail is the cause of the hook.
+#[test]
+fn the_report_of_a_failed_start_hook_has_a_cause_of_its_own() {
+    let frame = child_bytes(&ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::new("StartHookFailed".to_owned()).unwrap(),
+        detail: BootDetail::new("it panicked: no cache".to_owned()).unwrap(),
+    }));
+    assert_eq!(
+        meta_text_and_body(&frame),
+        (
+            concat!(
+                r#"{"kind":"boot_failed","cause":{"kind":"start_hook_failed"},"#,
+                r#""error_name":"StartHookFailed","#,
+                r#""detail":"it panicked: no cache"}"#,
+            )
+            .to_owned(),
+            Vec::new(),
+        )
+    );
 }
 
 /// Python `TestMalformedMetadata::test_both_decoders_refuse`.
@@ -550,7 +611,7 @@ fn both_decoders_refuse_metadata_that_is_not_a_frame() {
 fn every_result_field_is_checked() {
     let frame = child_bytes(&ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("x")),
+        end: RunEnd::Result(value("1")),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -630,7 +691,8 @@ fn every_boot_failed_field_is_checked() {
 #[test]
 fn a_number_that_is_not_finite_is_not_json() {
     let decoded = decode_child_frame(
-        br#"{"kind":"ready","protocol":4,"pid":1,"rss_mb":NaN}"#,
+        format!(r#"{{"kind":"ready","protocol":{PROTOCOL_VERSION},"pid":1,"rss_mb":NaN}}"#)
+            .as_bytes(),
         Vec::new(),
     );
     assert!(

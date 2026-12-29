@@ -1,0 +1,7 @@
+{
+  "include": ["."],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "strict",
+  "reportUnusedCallResult": "error",
+  "reportUnusedCoroutine": "error"
+}

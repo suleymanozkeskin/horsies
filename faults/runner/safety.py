@@ -2,18 +2,18 @@
 
 Rules:
 - Executing any database/fault proof requires an explicit opt-in:
-  ``--i-understand-this-drops-databases`` or ``HORSIES_FAULTS_OPT_IN=1``.
+  ``--i-understand-this-drops-databases`` or ``PERENNIAL_FAULTS_OPT_IN=1``.
 - The disposable PostgreSQL server URL is read ONLY from
-  ``HORSIES_TEST_DATABASE_URL`` and the transaction pooler ONLY from
-  ``HORSIES_TEST_DATABASE_URL_TRANSACTION``.
+  ``PERENNIAL_TEST_DATABASE_URL`` and the transaction pooler ONLY from
+  ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION``.
 - Before any database statement runs, ``probe_server_disposability`` connects
-  to ``HORSIES_TEST_DATABASE_URL``'s server and refuses (exit 2) when the
+  to ``PERENNIAL_TEST_DATABASE_URL``'s server and refuses (exit 2) when the
   server holds any database other than ``postgres``, ``template0``,
-  ``template1``, and ``<prefix>*`` (default ``horsies_test_``, configurable
-  only via ``HORSIES_TEST_DATABASE_PREFIX``).
+  ``template1``, and ``<prefix>*`` (default ``perennial_test_``, configurable
+  only via ``PERENNIAL_TEST_DATABASE_PREFIX``).
 - ``DATABASE_URL``, ``DB_PASSWORD``, ``HORSES_E2E_DB_URL``, ``.env`` files, and
   ``localhost`` defaults are NEVER read or synthesized.
-- ``HORSIES_PGBOUNCER_TEST`` and ``HORSIES_TEST_DATABASE_URL_TRANSACTION`` are
+- ``PERENNIAL_PGBOUNCER_TEST`` and ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION`` are
   stripped from every child process unless that entry explicitly requires
   ``pgbouncer``.
 - ``--resolve-only`` executes nothing and needs neither opt-in nor database URLs.
@@ -22,7 +22,9 @@ Rules:
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -34,16 +36,15 @@ from urllib.parse import urlsplit, urlunsplit
 from faults.runner.model import Err, ManifestEntry, Ok, Outcome, Requirement, RunnerKind
 
 OPT_IN_FLAG: Final = '--i-understand-this-drops-databases'
-OPT_IN_ENV: Final = 'HORSIES_FAULTS_OPT_IN'
+OPT_IN_ENV: Final = 'PERENNIAL_FAULTS_OPT_IN'
 OPT_IN_TRUE_VALUE: Final = '1'
 
-TEST_DB_URL_ENV: Final = 'HORSIES_TEST_DATABASE_URL'
-PGBOUNCER_TX_URL_ENV: Final = 'HORSIES_TEST_DATABASE_URL_TRANSACTION'
-PGBOUNCER_GATE_ENV: Final = 'HORSIES_PGBOUNCER_TEST'
-DATABASE_PREFIX_ENV: Final = 'HORSIES_TEST_DATABASE_PREFIX'
-DEFAULT_DATABASE_PREFIX: Final = 'horsies_test_'
-NATIVE_ADDON_PATH_ENV: Final = 'HORSIES_NATIVE_ADDON_PATH'
-PARITY_RUST_BIN_ENV: Final = 'HORSIES_PARITY_RUST_BIN'
+TEST_DB_URL_ENV: Final = 'PERENNIAL_TEST_DATABASE_URL'
+PGBOUNCER_TX_URL_ENV: Final = 'PERENNIAL_TEST_DATABASE_URL_TRANSACTION'
+PGBOUNCER_GATE_ENV: Final = 'PERENNIAL_PGBOUNCER_TEST'
+DATABASE_PREFIX_ENV: Final = 'PERENNIAL_TEST_DATABASE_PREFIX'
+DEFAULT_DATABASE_PREFIX: Final = 'perennial_test_'
+NATIVE_ADDON_PATH_ENV: Final = 'PERENNIAL_NATIVE_ADDON_PATH'
 
 ALLOWED_SYSTEM_DATABASES: Final[frozenset[str]] = frozenset(
     {'postgres', 'template0', 'template1'},
@@ -55,9 +56,9 @@ FORBIDDEN_ENV_VARS: Final[tuple[str, ...]] = (
     'DATABASE_URL',
     'DB_PASSWORD',
     'HORSES_E2E_DB_URL',
-    'HORSIES_TEST_DATABASE_URL_DIRECT',
-    'HORSIES_STMT_PGBOUNCER_STATEMENT',
-    'HORSIES_STMT_PGBOUNCER_TRANSACTION',
+    'PERENNIAL_TEST_DATABASE_URL_DIRECT',
+    'PERENNIAL_STMT_PGBOUNCER_STATEMENT',
+    'PERENNIAL_STMT_PGBOUNCER_TRANSACTION',
     PGBOUNCER_GATE_ENV,
 )
 
@@ -127,7 +128,7 @@ def _non_blank(env: Mapping[str, str], name: str) -> str | None:
 def resolve_database_prefix(
     env: Mapping[str, str],
 ) -> Outcome[str, InvalidDatabasePrefixError]:
-    """Validate ``HORSIES_TEST_DATABASE_PREFIX`` (default ``horsies_test_``). Pure."""
+    """Validate ``PERENNIAL_TEST_DATABASE_PREFIX`` (default ``perennial_test_``). Pure."""
     raw = env.get(DATABASE_PREFIX_ENV, '')
     if raw == '':
         return Ok(DEFAULT_DATABASE_PREFIX)
@@ -299,6 +300,29 @@ def _query_server_databases_via_venv_python(
     return Ok(parsed)
 
 
+def _query_server_databases_via_psql(admin_url: str) -> Outcome[list[str], str]:
+    psql = shutil.which('psql')
+    if psql is None:
+        return Err('psql is not installed')
+    env = dict(os.environ)
+    env['PGCONNECT_TIMEOUT'] = '10'
+    try:
+        proc = subprocess.run(
+            [psql, admin_url, '-AtX', '-c', 'SELECT datname FROM pg_database ORDER BY datname'],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=DISPOSABILITY_PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return Err(f'psql disposability probe failed: {exc}')
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return Err(f'psql disposability probe failed (exit {proc.returncode}): {detail}')
+    return Ok([line.strip() for line in proc.stdout.splitlines() if line.strip()])
+
+
 def probe_server_disposability(
     test_database_url: str,
     *,
@@ -315,25 +339,29 @@ def probe_server_disposability(
             if repo_root is not None
             else None
         )
-        if venv_python is None or not venv_python.is_file() or str(venv_python) == sys.executable:
-            return Err(
-                ServerDisposabilityProbeError(
-                    server_label=server_label,
-                    message=(
-                        f'Cannot run server disposability probe against {server_label}: '
-                        'psycopg is not installed in the active Python environment'
+        if venv_python is not None and venv_python.is_file() and str(venv_python) != sys.executable:
+            sub_res = _query_server_databases_via_venv_python(admin_url, venv_python=venv_python)
+            if isinstance(sub_res, Err):
+                return Err(
+                    ServerDisposabilityProbeError(
+                        server_label=server_label,
+                        message=f'Server disposability probe failed for {server_label}: {sub_res.error}',
                     ),
-                ),
-            )
-        sub_res = _query_server_databases_via_venv_python(admin_url, venv_python=venv_python)
-        if isinstance(sub_res, Err):
-            return Err(
-                ServerDisposabilityProbeError(
-                    server_label=server_label,
-                    message=f'Server disposability probe failed for {server_label}: {sub_res.error}',
-                ),
-            )
-        names = sub_res.value
+                )
+            names = sub_res.value
+        else:
+            psql_res = _query_server_databases_via_psql(admin_url)
+            if isinstance(psql_res, Err):
+                return Err(
+                    ServerDisposabilityProbeError(
+                        server_label=server_label,
+                        message=(
+                            f'Cannot run server disposability probe against {server_label}: '
+                            f'psycopg is not installed and {psql_res.error}'
+                        ),
+                    ),
+                )
+            names = psql_res.value
     except Exception as exc:
         return Err(
             ServerDisposabilityProbeError(
@@ -356,10 +384,10 @@ def sanitized_subprocess_env(
 ) -> dict[str, str]:
     """Build a child-process environment stripped of forbidden fallback and pooler-leak variables. Pure.
 
-    ``HORSIES_PGBOUNCER_TEST`` and ``HORSIES_TEST_DATABASE_URL_TRANSACTION`` are
+    ``PERENNIAL_PGBOUNCER_TEST`` and ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION`` are
     always stripped unless ``enable_pgbouncer_gate`` is ``True`` (set strictly
     for entries that declare ``requires = ["pgbouncer"]``). This prevents
-    Python's ``suite_database_url()`` from bypassing fresh ``horsies_test_*``
+    Python's ``suite_database_url()`` from bypassing fresh ``perennial_test_*``
     session databases for non-PgBouncer suites.
     """
     clean = {k: v for k, v in base_env.items() if k not in FORBIDDEN_ENV_VARS}

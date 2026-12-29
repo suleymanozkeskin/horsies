@@ -1,796 +1,1538 @@
-//! The owner-gone step of the reaper: the liveness read of each pass, the
-//! memory of when and at which generation each worker was first read
-//! without its liveness lock, and the recovery of the RUNNING and CLAIMED
-//! rows of a worker judged gone.
+//! Two-read monotonic beat-count worker death declaration and crash-resumable
+//! unreaped worker reaper.
 //!
-//! - Each pass reads the owners of CLAIMED and RUNNING rows whose liveness
-//!   lock no session holds, each with the generation of its latest
-//!   acquisition (`horsies_unheld_worker_owners`). The read takes no lock.
-//! - A worker writes a new generation at each acquisition of its lock, and
-//!   counts the acquisition only after that write committed. Two reads at
-//!   least the gone span apart that return an owner at one generation judge
-//!   it ([`crate::worker::liveness::OWNER_GONE_SPAN`]: the worker's regain
-//!   bound plus a margin), when no read of this reaper between them found
-//!   its lock held or returned another generation. A read of the
-//!   generations after the later read (`horsies_worker_liveness_generations`)
-//!   must still find that generation: a read takes the generation from its
-//!   snapshot, which comes before its read of the lock table.
-//! - Such an owner is gone. A live worker takes its lock again within its
-//!   regain bound, or it fails closed before the margin ends, so one loss of
-//!   a live worker cannot span the two reads. Each regain between them
-//!   commits a new generation, so two losses with a regain between them do
-//!   not count as one loss. An owner with no recorded generation is never
-//!   judged.
-//! - With stale running recovery on, each RUNNING row of a gone owner goes
-//!   through `horsies_finish_stale_attempt` with the evidence `OWNER_GONE`;
-//!   with the stale claim requeue on, its CLAIMED rows go through
-//!   `horsies_requeue_stale_claims` with the same evidence. Each statement
-//!   judges again under the row lock that the row still belongs to the
-//!   owner: at the claim generation that the scan read (RUNNING), or claimed
-//!   before the owner was first read unheld (CLAIMED).
-//! - The memory belongs to one reaper loop, in its process.
-//! - At each retention sweep the reaper deletes the liveness rows of ended
-//!   workers ([`forget_ended_workers`]). A deleted row judges no owner gone.
+//! - [`OwnerDeathTracker`] judges worker death purely on the reaper's local
+//!   monotonic clock (`Instant`), making it completely immune to PostgreSQL
+//!   clock steps. A live worker whose `beat_count` remains unchanged across
+//!   reads spanning at least the death span that this worker registered
+//!   (`perennial_workers.death_span`) is declared dead via a compare-and-swap on
+//!   `perennial_workers`. The settings of the reaping worker play no part: a
+//!   worker with slow beats is healthy beside a reaper with fast ones.
+//!   `UPDATE perennial_workers SET dead_at = greatest(perennial_now(), alive_at)
+//!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
+//!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
+//! - [`reap_unreaped_workers`] reads `perennial_workers_unreaped`
+//!   (`dead_at IS NOT NULL AND reaped_at IS NULL`) and releases the claimed
+//!   `perennial_attempt_queue` entries at once (atomically returning held queue
+//!   and cluster permits, and owing the notice of each released route). The
+//!   begun work of the dead worker waits for the settle span that this worker
+//!   registered (`perennial_workers.settle_span`), counted by [`DeadWorkerClock`]:
+//!   a worker that still runs has that time to learn of its death and to kill
+//!   its children, so no retry begins beside them. Then the pass delegates the
+//!   begun and stop-requested attempts (`state IN (3, 5)`) to an optional
+//!   [`DeadWorkerEntryReleaser`] hook and releases the wake-ups. (A wake-up that
+//!   was claimed and never began goes back at once, in the claim expiry pass.)
+//!   Once zero entries remain for the dead worker it atomically deletes its
+//!   `perennial_worker_workflow_versions` rows and marks
+//!   `reaped_at = greatest(perennial_now(), dead_at)`. One pass reaps every dead
+//!   worker, each on its own: a release that fails keeps its entries with the
+//!   dead worker for the next pass and stops no other release.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
-use super::{after_stale_attempt, candidate_log, stale_retry, StaleRecovery};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::stale_recovery::{
-    finish_stale_attempt, forget_ended_worker_liveness, read_liveness_generations,
-    read_unheld_owners, requeue_gone_owner_pass, scan_gone_owner_running, FinishStaleAttempt,
-    GoneOwner, GoneOwnerCandidate, LivenessGeneration, OwnerClaim, OwnerGeneration, OwnerListReach,
-    RecoveredTask, RecoveryBatch, StaleClaimsRequeuePass, StaleEvidence, UnheldOwnerRead,
-    STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS, STALE_RUNNING_SCAN_BATCH, UNHELD_OWNER_BATCH,
+use crate::broker::core_rows::{
+    column, count_column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::BrokerError;
-use crate::core::codec::task_result_to_json_string;
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::python_text::python_isoformat_utc;
-use crate::core::{OperationalCode, TaskError, TaskErrorKind, TaskResult};
-use crate::db::CorePool;
-use crate::log_targets::STALE_RUNNING_PASS;
-use crate::telemetry::labels::RecoveryAction;
-use crate::telemetry::worker::WorkerTelemetry;
-
-/// Liveness rows that one sweep of [`forget_ended_workers`] deletes at most.
-const LIVENESS_FORGET_BATCH: RecoveryBatch = match RecoveryBatch::new(1_000) {
-    Some(batch) => batch,
-    None => panic!("1000 rows is a recovery batch"),
+use crate::core::defaults::END_BATCH_MAXIMUM;
+use crate::db::{
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
 
-/// Owners whose first unheld read one reaper keeps at most. A read that
-/// would pass it clears the memory first: a judgement then only comes later,
-/// never earlier.
-const MAX_REMEMBERED_OWNERS: usize = 10_000;
+#[cfg(test)]
+mod tests;
 
-/// The first read of a run of reads that found an owner's lock free at one
-/// generation.
+/// Default maximum unreaped dead workers that one read takes. Engine tuning:
+/// a pass reads until no dead worker is left, whatever the size of a read.
+pub const DEFAULT_REAP_WORKERS_PER_READ: i64 = 16;
+
+/// Default maximum queue entries that one step of a reap takes: one read, or
+/// one release transaction. Engine tuning: a smaller count holds the row locks
+/// of a release for less time and takes more round trips.
+pub const DEFAULT_REAP_ENTRIES_PER_STEP: i64 = 256;
+
+/// Upper bound on workers remembered by one [`OwnerDeathTracker`]. If exceeded,
+/// memory is cleared so judgement is only delayed, never accelerated.
+const MAX_TRACKED_WORKERS: usize = 100_000;
+
+static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
+    "read_live_workers",
+    "SELECT worker_id, beat_count, extract(epoch FROM death_span)::float8 AS death_span_seconds \
+     FROM perennial.perennial_workers \
+     WHERE dead_at IS NULL AND stopped_at IS NULL \
+     ORDER BY worker_id",
+    &[],
+);
+
+/// The compare-and-swap of one death. It owes the notice to the dead worker: a
+/// worker that still runs then sends a beat at once, which tells it that it is
+/// dead.
+static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
+    "declare_worker_dead_cas",
+    "WITH dead AS ( \
+         UPDATE perennial.perennial_workers \
+         SET dead_at = greatest(perennial.perennial_now(), alive_at) \
+         WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
+         RETURNING worker_id, dead_at \
+     ) \
+     SELECT dead.dead_at, \
+            perennial.perennial_owe_notice('perennial_worker_' || dead.worker_id, 'declared_dead') \
+     FROM dead",
+    &[ParameterType::Int4, ParameterType::Int8],
+);
+
+static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
+    "select_unreaped_workers",
+    "SELECT worker_id, extract(epoch FROM settle_span)::float8 AS settle_span_seconds \
+     FROM perennial.perennial_workers \
+     WHERE dead_at IS NOT NULL AND reaped_at IS NULL AND worker_id > $1 \
+     ORDER BY worker_id \
+     LIMIT $2",
+    &[ParameterType::Int4, ParameterType::Int8],
+);
+
+/// Picks up to `$2` claimed (`state = 2`) attempts belonging to dead worker
+/// `$1` via the unbounded lease index (`claimed_at IS NOT NULL`) and locks
+/// them in ascending `task_run_id` order.
+static LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "lock_dead_worker_claimed_attempts",
+    "SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
+     FROM perennial.perennial_attempt_queue q \
+     WHERE q.task_run_id = ANY(ARRAY( \
+         SELECT a.task_run_id \
+         FROM perennial.perennial_attempt_queue a \
+         WHERE a.claimed_at IS NOT NULL \
+           AND a.lease_until >= '-infinity'::timestamptz \
+           AND a.lease_until <= 'infinity'::timestamptz \
+           AND a.worker_id = $1 \
+           AND a.state = 2 \
+         ORDER BY a.lease_until, a.task_run_id \
+         LIMIT $2 \
+     )) \
+       AND q.worker_id = $1 \
+       AND q.state = 2 \
+     ORDER BY q.task_run_id \
+     FOR UPDATE OF q",
+    &[ParameterType::Int4, ParameterType::Int8],
+);
+
+static RELEASE_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "release_dead_worker_claimed_attempts",
+    "UPDATE perennial.perennial_attempt_queue \
+     SET state = 1, \
+         worker_id = NULL, \
+         claimed_at = NULL, \
+         claim_generation = NULL, \
+         lease_until = NULL, \
+         queue_stripe = NULL, \
+         cluster_stripe = NULL \
+     WHERE task_run_id = ANY($1) \
+       AND worker_id = $2 \
+       AND state = 2",
+    &[ParameterType::UuidArray, ParameterType::Int4],
+);
+
+/// Scans up to `$2` begun or stop-requested (`state IN (3, 5)`) attempt entries
+/// held by dead worker `$1` via the unbounded lease index, without the task
+/// runs `$3`.
+static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "scan_dead_worker_begun_attempts",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM perennial.perennial_attempt_queue \
+     WHERE claimed_at IS NOT NULL \
+       AND lease_until >= '-infinity'::timestamptz \
+       AND lease_until <= 'infinity'::timestamptz \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+       AND task_run_id <> ALL($3::uuid[]) \
+     ORDER BY lease_until, task_run_id \
+     LIMIT $2",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Reads the begun or stop-requested (`state IN (3, 5)`) attempt entries of
+/// the task runs `$2` that worker `$1` holds, by their key.
+static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
+    "read_begun_attempts_of_runs",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM perennial.perennial_attempt_queue \
+     WHERE task_run_id = ANY($2) \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+     ORDER BY task_run_id",
+    &[ParameterType::Int4, ParameterType::UuidArray],
+);
+
+/// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
+/// `$1` via `perennial_wake_up_queue_claimed_by_worker` in ascending
+/// `workflow_run_id` order, after the workflow run `$3`.
+static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
+    "scan_dead_worker_claimed_wake_ups",
+    "SELECT workflow_run_id, retention_class_id, claim_generation, \
+            route_id, queue_stripe, cluster_stripe \
+     FROM perennial.perennial_wake_up_queue \
+     WHERE worker_id = $1 AND state = 2 AND workflow_run_id > $3 \
+     ORDER BY workflow_run_id \
+     LIMIT $2",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Uuid,
+    ],
+);
+
+static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
+    "reaper_release_wake_up",
+    "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
+static RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
+    "release_dead_worker_claimed_wake_ups",
+    "UPDATE perennial.perennial_wake_up_queue \
+     SET state = 1, \
+         worker_id = NULL, \
+         claimed_at = NULL, \
+         claim_generation = NULL, \
+         queue_stripe = NULL, \
+         cluster_stripe = NULL \
+     WHERE workflow_run_id = ANY($1) \
+       AND worker_id = $2 \
+       AND state = 2",
+    &[ParameterType::UuidArray, ParameterType::Int4],
+);
+
+/// Returns the permits that released entries held (their route, queue stripe
+/// and cluster stripe) and answers how many.
+static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
+    "return_held_permits",
+    "WITH held(route_id, queue_stripe, cluster_stripe) AS ( \
+         SELECT * FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
+     ), \
+     permits AS MATERIALIZED ( \
+         SELECT s.pool_id, s.stripe, count(*)::int4 AS returned \
+         FROM ( \
+             SELECT p.pool_id, h.queue_stripe AS stripe \
+             FROM held h \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = h.route_id \
+             JOIN perennial.perennial_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
+             WHERE h.queue_stripe IS NOT NULL \
+             UNION ALL \
+             SELECT p.pool_id, h.cluster_stripe AS stripe \
+             FROM held h \
+             JOIN perennial.perennial_queue_permit_pools p ON p.kind = 2 \
+             WHERE h.cluster_stripe IS NOT NULL \
+         ) s \
+         GROUP BY s.pool_id, s.stripe \
+     ) \
+     SELECT coalesce(sum(m.returned), 0)::int8 AS returned, \
+            perennial.perennial_return_permits( \
+                array_agg(m.pool_id), array_agg(m.stripe), array_agg(m.returned) \
+            ) \
+     FROM permits m",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+    ],
+);
+
+/// Owes one notice for each route in `$1`: its entries wait again, and a
+/// returned permit is a capacity change.
+static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
+    "owe_released_route_notices",
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id, r.route_id::text) \
+     FROM (SELECT DISTINCT u.route_id FROM unnest($1::int4[]) AS u(route_id) ORDER BY 1) r",
+    &[ParameterType::Int4Array],
+);
+
+static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
+    "mark_worker_reaped_if_empty",
+    "UPDATE perennial.perennial_workers \
+     SET reaped_at = greatest(perennial.perennial_now(), dead_at) \
+     WHERE worker_id = $1 \
+       AND dead_at IS NOT NULL \
+       AND reaped_at IS NULL \
+       AND NOT EXISTS ( \
+           SELECT 1 FROM perennial.perennial_attempt_queue \
+           WHERE claimed_at IS NOT NULL AND worker_id = $1 \
+       ) \
+       AND NOT EXISTS ( \
+           SELECT 1 FROM perennial.perennial_wake_up_queue \
+           WHERE worker_id = $1 \
+       ) \
+     RETURNING reaped_at",
+    &[ParameterType::Int4],
+);
+
+static DELETE_REAPED_WORKER_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
+    "delete_reaped_worker_workflow_versions",
+    "DELETE FROM perennial.perennial_worker_workflow_versions \
+     WHERE worker_id = $1",
+    &[ParameterType::Int4],
+);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FirstUnheldRead {
-    /// The end of the read: the latest instant at which it can have found
-    /// the lock free.
-    ended: Instant,
-    /// The database time of the read. Only rows that the owner claimed
-    /// before it are recovered by the owner's evidence.
-    read_at: DateTime<Utc>,
-    /// The owner's generation at the read. Every read of the run returned
-    /// the owner at this generation.
-    generation: LivenessGeneration,
+struct ObservedWorker {
+    beat_count: i64,
+    first_observed_at: Instant,
 }
 
-/// An owner that two reads at least the span apart found unheld at one
-/// generation. It is gone when a read of the generations after the later
-/// read still finds that generation ([`UnheldOwners::confirm`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct JudgedOwner {
-    pub(crate) worker_id: String,
-    pub(crate) generation: LivenessGeneration,
-    /// The database time of the first read of the run.
-    pub(crate) unheld_since: DateTime<Utc>,
+/// One live worker as a reaper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveWorker {
+    pub worker_id: i32,
+    pub beat_count: i64,
+    /// The time that `beat_count` may stand still before the worker is dead, as
+    /// the worker registered it.
+    pub death_span: Duration,
 }
 
-/// When this reaper first read each owner's liveness lock free, in the run
-/// of its reads that found it free at one generation.
-#[derive(Debug, Default)]
-pub(crate) struct UnheldOwners {
-    first_read: BTreeMap<String, FirstUnheldRead>,
+/// Pure local monotonic clock tracker judging live workers stalled past
+/// their own death span.
+///
+/// Completely immune to PostgreSQL wall-clock steps: only changes in a
+/// worker's integer `beat_count` reset its observation timer.
+#[derive(Debug, Clone, Default)]
+pub struct OwnerDeathTracker {
+    observed: BTreeMap<i32, ObservedWorker>,
 }
 
-impl UnheldOwners {
-    /// Record one liveness read that started at `started` and ended at
-    /// `ended`, and return the owners it judges: each owner of the read at a
-    /// recorded generation whose run at that generation began with a read
-    /// that ended at least `span` before `started`.
+impl OwnerDeathTracker {
+    /// A tracker that observed no worker yet. It takes a worker as stalled once
+    /// its `beat_count` stays unchanged for at least the death span of that
+    /// worker on the local monotonic clock.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of live peer workers currently tracked.
+    pub fn tracked_count(&self) -> usize {
+        self.observed.len()
+    }
+
+    /// Removes `worker_id` from the observation map (for example after it has
+    /// been declared dead).
+    pub fn forget_worker(&mut self, worker_id: i32) {
+        let _removed = self.observed.remove(&worker_id);
+    }
+
+    /// Feeds one snapshot of the live workers read at local monotonic instant
+    /// `now`, excluding `self_worker_id`.
     ///
-    /// An owner that the read covered and did not return was held at the
-    /// read (or owns no row any more): its run ends. A cut read covers the
-    /// owners up to its last one, in worker id order (byte order, as the
-    /// read's C collation), so the run of an owner past the cut goes on. An
-    /// owner returned at another generation took its lock again since the
-    /// first read of its run: a new run starts at this read. An owner
-    /// returned with no recorded generation has no run.
-    pub(crate) fn record(
+    /// - Updates `(beat_count, first_observed_at = now)` whenever a worker is
+    ///   newly seen or its `beat_count` changed.
+    /// - Prunes any worker no longer present in `live_rows`.
+    /// - Returns `(worker_id, stalled_beat_count)` for every live peer whose
+    ///   `beat_count` has stayed unchanged for at least its `death_span`.
+    pub fn observe_live_workers(
         &mut self,
-        read: &UnheldOwnerRead,
-        started: Instant,
-        ended: Instant,
-        span: Duration,
-    ) -> Vec<JudgedOwner> {
-        let returned: BTreeMap<&str, OwnerGeneration> = read
-            .owners
+        live_rows: &[LiveWorker],
+        now: Instant,
+        self_worker_id: Option<i32>,
+    ) -> Vec<(i32, i64)> {
+        let live_ids: HashSet<i32> = live_rows
             .iter()
-            .map(|owner| (owner.worker_id.as_str(), owner.generation))
+            .map(|live| live.worker_id)
+            .filter(|&worker_id| self_worker_id != Some(worker_id))
             .collect();
-        let covered_through: Option<&str> = match read.reach {
-            OwnerListReach::Complete => None,
-            OwnerListReach::Cut => read.owners.last().map(|owner| owner.worker_id.as_str()),
-        };
-        self.first_read
-            .retain(|worker_id, first| match returned.get(worker_id.as_str()) {
-                Some(OwnerGeneration::Recorded(generation)) => *generation == first.generation,
-                Some(OwnerGeneration::NotRecorded) => false,
-                None => covered_through.is_some_and(|last| worker_id.as_str() > last),
-            });
-        if self.first_read.len().saturating_add(read.owners.len()) > MAX_REMEMBERED_OWNERS {
-            self.first_read.clear();
-        }
-        let mut judged = Vec::new();
-        for owner in &read.owners {
-            let generation = match owner.generation {
-                OwnerGeneration::Recorded(generation) => generation,
-                OwnerGeneration::NotRecorded => continue,
-            };
-            let first =
-                *self
-                    .first_read
-                    .entry(owner.worker_id.clone())
-                    .or_insert(FirstUnheldRead {
-                        ended,
-                        read_at: owner.read_at,
-                        generation,
-                    });
-            if started.saturating_duration_since(first.ended) >= span {
-                judged.push(JudgedOwner {
-                    worker_id: owner.worker_id.clone(),
-                    generation,
-                    unheld_since: first.read_at,
-                });
-            }
-        }
-        judged
-    }
+        self.observed
+            .retain(|worker_id, _| live_ids.contains(worker_id));
 
-    /// The judged owners that are gone: each one whose generation in
-    /// `current`, read after the read that judged it, is still its judged
-    /// generation. The run of every other judged owner ends: it took its
-    /// lock again, or its liveness row was deleted, after that read.
-    pub(crate) fn confirm(
-        &mut self,
-        judged: Vec<JudgedOwner>,
-        current: &BTreeMap<String, LivenessGeneration>,
-    ) -> Vec<GoneOwner> {
-        let mut gone = Vec::with_capacity(judged.len());
-        for owner in judged {
-            match current.get(&owner.worker_id) {
-                Some(generation) if *generation == owner.generation => gone.push(GoneOwner {
-                    worker_id: owner.worker_id,
-                    generation: owner.generation,
-                    unheld_since: owner.unheld_since,
-                }),
-                Some(_) | None => {
-                    let _ended: Option<FirstUnheldRead> = self.first_read.remove(&owner.worker_id);
-                }
-            }
+        if self.observed.len().saturating_add(live_ids.len()) > MAX_TRACKED_WORKERS {
+            self.observed.clear();
         }
-        gone
-    }
 
-    /// The owners whose run of unheld reads goes on, for tests.
-    #[cfg(test)]
-    pub(crate) fn remembered(&self) -> Vec<String> {
-        self.first_read.keys().cloned().collect()
-    }
-}
-
-/// What one owner-gone step did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OwnerGoneStep {
-    /// Owners that the step judged gone.
-    pub(crate) gone_owners: u64,
-    /// RUNNING rows of gone owners whose crash retry or failure committed.
-    pub(crate) running_recovered: u64,
-    /// CLAIMED rows of gone owners that went back to PENDING.
-    pub(crate) claims_requeued: u64,
-}
-
-/// One owner-gone step on `pool`: the liveness read, the judgement of
-/// `memory` with `span`, the read of the generations of the judged owners
-/// (only when the read judged one), then for each gone owner the recovery
-/// of its RUNNING rows (with `fail_stale_running`) and of its CLAIMED
-/// rows (with `requeue_stale_claimed`). Each statement runs alone on
-/// `pool` as reserved work and commits alone. A recovery statement that
-/// fails is logged, and the step goes on with the next one. Each row whose
-/// recovery committed is told to `telemetry` (`RunningRetried`,
-/// `RunningFailed`, `ClaimRequeued`).
-///
-/// Errors: the [`BrokerError`] of the liveness read (the memory is
-/// unchanged) or of the read of the generations (the memory holds the
-/// liveness read; the next pass judges again). Nothing was written.
-pub(crate) async fn owner_gone_step(
-    pool: &CorePool,
-    log: StatementLog,
-    config: &RecoveryConfig,
-    memory: &mut UnheldOwners,
-    span: Duration,
-    telemetry: &WorkerTelemetry,
-) -> Result<OwnerGoneStep, BrokerError> {
-    let started = Instant::now();
-    let read = read_unheld_owners(pool, log, UNHELD_OWNER_BATCH).await?;
-    let ended = Instant::now();
-    let judged = memory.record(&read, started, ended, span);
-    let gone = match judged.is_empty() {
-        true => Vec::new(),
-        false => {
-            let worker_ids: Vec<String> =
-                judged.iter().map(|owner| owner.worker_id.clone()).collect();
-            let current = read_liveness_generations(pool, log, &worker_ids).await?;
-            memory.confirm(judged, &current)
-        }
-    };
-    let mut step = OwnerGoneStep {
-        gone_owners: u64::try_from(gone.len()).unwrap_or(u64::MAX),
-        running_recovered: 0,
-        claims_requeued: 0,
-    };
-    for owner in &gone {
-        tracing::warn!(
-            target: STALE_RUNNING_PASS,
-            worker_id = %owner.worker_id,
-            generation = %owner.generation,
-            unheld_since = %owner.unheld_since,
-            "worker {} is gone: its liveness lock is free since {}, at generation {}",
-            owner.worker_id,
-            owner.unheld_since,
-            owner.generation,
-        );
-        if config.fail_stale_running {
-            step.running_recovered += recover_gone_owner_running(pool, log, owner, telemetry).await;
-        }
-        if config.requeue_stale_claimed {
-            step.claims_requeued += requeue_gone_owner_claims(pool, log, owner, telemetry).await;
-        }
-    }
-    Ok(step)
-}
-
-/// Delete one batch of liveness rows of ended workers on `pool`
-/// (`horsies_forget_ended_worker_liveness`): rows of workers that own no
-/// CLAIMED or RUNNING row and whose liveness lock no session holds, at most
-/// [`LIVENESS_FORGET_BATCH`]. The statement runs alone as reserved work and
-/// commits alone; a full batch leaves the rest to the next sweep.
-///
-/// Returns the number of rows deleted.
-///
-/// Errors: the statement's [`BrokerError`]; nothing was deleted, or the
-/// outcome is unknown.
-pub(crate) async fn forget_ended_workers(
-    pool: &CorePool,
-    log: StatementLog,
-) -> Result<u32, BrokerError> {
-    forget_ended_worker_liveness(pool, log, LIVENESS_FORGET_BATCH).await
-}
-
-/// Recover the RUNNING rows of a gone owner: at most one scan batch per
-/// step; the rest is read again at the next pass, where the owner is still
-/// gone. Returns the rows whose crash retry or failure committed, each
-/// told to `telemetry`.
-async fn recover_gone_owner_running(
-    pool: &CorePool,
-    log: StatementLog,
-    owner: &GoneOwner,
-    telemetry: &WorkerTelemetry,
-) -> u64 {
-    let candidates = match scan_gone_owner_running(pool, log, owner, STALE_RUNNING_SCAN_BATCH).await
-    {
-        Ok(candidates) => candidates,
-        Err(error) => {
-            tracing::error!(
-                target: STALE_RUNNING_PASS,
-                worker_id = %owner.worker_id,
-                %error,
-                "Reaper failed to read the RUNNING tasks of gone worker {}: {error}",
-                owner.worker_id,
-            );
-            return 0;
-        }
-    };
-    let mut recovered: u64 = 0;
-    for candidate in &candidates {
-        let attempt = candidate_log(&candidate.facts);
-        let command = match gone_owner_attempt_command(candidate, owner) {
-            Ok(command) => command,
-            Err(error) => {
-                tracing::error!(
-                    target: STALE_RUNNING_PASS,
-                    task_id = %candidate.facts.task_id,
-                    attempt = attempt.attempt.get(),
-                    trace_id = attempt.trace_id.log_field(),
-                    %error,
-                    "Failed to serialize crash result for task {}: {error}",
-                    candidate.facts.task_id,
-                );
+        let mut stalled = Vec::new();
+        for &LiveWorker {
+            worker_id,
+            beat_count,
+            death_span,
+        } in live_rows
+        {
+            if self_worker_id == Some(worker_id) {
                 continue;
             }
-        };
-        match finish_stale_attempt(pool, log, &command).await {
-            Ok(outcome) => match after_stale_attempt(pool, log, &command, attempt, outcome).await {
-                StaleRecovery::Recovered(action) => {
-                    recovered += 1;
-                    let facts = &candidate.facts;
-                    telemetry.task_recovered(
-                        facts.task_id,
-                        &facts.task_name,
-                        &facts.queue_name,
-                        action,
+            match self.observed.get_mut(&worker_id) {
+                Some(entry) if entry.beat_count == beat_count => {
+                    if now.saturating_duration_since(entry.first_observed_at) >= death_span {
+                        stalled.push((worker_id, beat_count));
+                    }
+                }
+                Some(entry) => {
+                    entry.beat_count = beat_count;
+                    entry.first_observed_at = now;
+                }
+                None => {
+                    self.observed.insert(
+                        worker_id,
+                        ObservedWorker {
+                            beat_count,
+                            first_observed_at: now,
+                        },
                     );
                 }
-                StaleRecovery::NotRecovered => {}
-            },
+            }
+        }
+        stalled.sort_unstable_by_key(|&(worker_id, _)| worker_id);
+        stalled
+    }
+}
+
+/// One dead worker that no reaper finished, as a reaper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnreapedWorker {
+    worker_id: i32,
+    /// The time from the declaration of the death to the settlement of the
+    /// begun work, as the worker registered it.
+    settle_span: Duration,
+}
+
+/// Since when one reaper knows each dead worker, on its own monotonic clock.
+///
+/// The count starts at the first read that finds the worker dead, so at or after
+/// the declaration: a step of a database clock never shortens the settle span.
+/// Each reaper counts on its own; one that starts later settles later.
+#[derive(Debug, Clone, Default)]
+pub struct DeadWorkerClock {
+    known: BTreeMap<i32, KnownDeadWorker>,
+}
+
+/// One dead worker that a reaper knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KnownDeadWorker {
+    /// When the first read that found it dead answered.
+    first_read_at: Instant,
+    settle_span: Duration,
+}
+
+/// When the settle span of a dead worker ends next, as one reaper counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextSettlement {
+    /// No settle span is open.
+    NoneOpen,
+    /// The earliest end of an open settle span.
+    At(Instant),
+}
+
+impl DeadWorkerClock {
+    /// A clock that knows no dead worker yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes that a read which answered at `read_at` found `worker` dead, and
+    /// gives whether its begun work is settled now.
+    fn begun_work_at(&mut self, worker: UnreapedWorker, read_at: Instant) -> BegunWork {
+        let known = *self
+            .known
+            .entry(worker.worker_id)
+            .or_insert(KnownDeadWorker {
+                first_read_at: read_at,
+                settle_span: worker.settle_span,
+            });
+        match read_at.saturating_duration_since(known.first_read_at) >= known.settle_span {
+            true => BegunWork::Settled,
+            false => BegunWork::WaitsForTheSettleSpan,
+        }
+    }
+
+    /// The earliest end of a settle span that is open at `now`. A span that ended
+    /// is not named again: when its pass failed, the next regular pass settles the
+    /// work. A span past the range of the clock never ends. Pure.
+    pub fn next_settlement_after(&self, now: Instant) -> NextSettlement {
+        self.known
+            .values()
+            .filter_map(|known| known.first_read_at.checked_add(known.settle_span))
+            .filter(|ends_at| *ends_at > now)
+            .min()
+            .map_or(NextSettlement::NoneOpen, NextSettlement::At)
+    }
+
+    /// Forgets each worker that is not in `unreaped`: its entries are gone.
+    fn keep_only(&mut self, unreaped: &HashSet<i32>) {
+        self.known
+            .retain(|worker_id, _| unreaped.contains(worker_id));
+    }
+}
+
+/// What a pass does with the begun work of a dead worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BegunWork {
+    /// The settle span of the worker did not pass yet: its begun attempts and
+    /// wake-ups stay with it.
+    WaitsForTheSettleSpan,
+    /// The settle span passed: the pass ends its begun attempts and releases
+    /// its wake-ups.
+    Settled,
+}
+
+/// When a reap pass settles the begun work of a dead worker.
+pub enum SettleRule<'a> {
+    /// After the settle span of the worker, counted by `clock`. `now` is the
+    /// instant at which the pass starts.
+    AfterTheSettleSpan {
+        clock: &'a mut DeadWorkerClock,
+        now: Instant,
+    },
+    /// At once, as if the settle span of every dead worker had passed.
+    #[cfg(test)]
+    AtOnce,
+}
+
+impl SettleRule<'_> {
+    /// Whether the begun work of `worker`, found dead by a read that answered
+    /// `after_start` after the pass started, is settled now.
+    fn begun_work_of(&mut self, worker: UnreapedWorker, after_start: Duration) -> BegunWork {
+        match self {
+            Self::AfterTheSettleSpan { clock, now } => {
+                clock.begun_work_at(worker, *now + after_start)
+            }
+            #[cfg(test)]
+            Self::AtOnce => BegunWork::Settled,
+        }
+    }
+
+    /// Ends a pass that read every dead worker: `unreaped`.
+    fn end_pass(&mut self, unreaped: &HashSet<i32>) {
+        match self {
+            Self::AfterTheSettleSpan { clock, .. } => clock.keep_only(unreaped),
+            #[cfg(test)]
+            Self::AtOnce => {}
+        }
+    }
+}
+
+/// Record of one worker declared dead by the reaper compare-and-swap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeadWorkerDeclared {
+    pub worker_id: i32,
+    pub stalled_beat_count: i64,
+    pub dead_at: DateTime<Utc>,
+}
+
+/// Reads all live workers (`dead_at IS NULL AND stopped_at IS NULL`), feeds `tracker` at local
+/// monotonic instant `now`, and runs the compare-and-swap death declaration
+/// for every peer stalled past its own death span, each on its own.
+///
+/// Errors: the read failed; or a declaration failed: the first failure, after
+/// every stalled peer was tried. The peers declared before and after it stay
+/// declared, and the tracker keeps the peer that was not declared.
+pub async fn declare_stalled_workers_dead(
+    pool: &CorePool,
+    log: StatementLog,
+    tracker: &mut OwnerDeathTracker,
+    now: Instant,
+    self_worker_id: Option<i32>,
+) -> Result<Vec<DeadWorkerDeclared>, BrokerError> {
+    let read_stmt = &READ_LIVE_WORKERS;
+    let read_bound = read_stmt.bind().finish();
+    log.log(read_stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &read_bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+
+    let mut live_rows = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let worker_id: i32 = column(row, read_stmt, "worker_id")?;
+        let beat_count: i64 = column(row, read_stmt, "beat_count")?;
+        let death_span: f64 = column(row, read_stmt, "death_span_seconds")?;
+        live_rows.push(LiveWorker {
+            worker_id,
+            beat_count,
+            // A span past the range of a duration holds for ever.
+            death_span: Duration::try_from_secs_f64(death_span).unwrap_or(Duration::MAX),
+        });
+    }
+
+    let stalled = tracker.observe_live_workers(&live_rows, now, self_worker_id);
+    let mut declared = Vec::new();
+    let mut first_failure = None;
+    for (worker_id, stalled_beat_count) in stalled {
+        match declare_dead(pool, log, worker_id, stalled_beat_count).await {
+            Ok(Some(dead)) => {
+                tracker.forget_worker(worker_id);
+                declared.push(dead);
+            }
+            Ok(None) => {}
+            Err(error) if reaches_no_database(&error) => return Err(error),
             Err(error) => {
-                tracing::error!(
-                    target: STALE_RUNNING_PASS,
-                    task_id = %candidate.facts.task_id,
-                    attempt = attempt.attempt.get(),
-                    trace_id = attempt.trace_id.log_field(),
-                    worker_id = %owner.worker_id,
-                    %error,
-                    "Reaper failed to recover task {} of gone worker {}: {error}",
-                    candidate.facts.task_id,
-                    owner.worker_id,
-                );
+                let _first = first_failure.get_or_insert(error);
             }
         }
     }
-    recovered
+    match first_failure {
+        None => Ok(declared),
+        Some(error) => Err(error),
+    }
 }
 
-/// Requeue the CLAIMED rows of a gone owner; returns the rows requeued,
-/// with those of the batches before a failure. Each row of each committed
-/// batch is told to `telemetry` as `ClaimRequeued`.
-async fn requeue_gone_owner_claims(
+/// The compare-and-swap of one death: `None` when the worker wrote a beat, was
+/// declared dead or stopped meanwhile.
+async fn declare_dead(
     pool: &CorePool,
     log: StatementLog,
-    owner: &GoneOwner,
-    telemetry: &WorkerTelemetry,
-) -> u64 {
-    let told = |requeued: &[RecoveredTask]| {
-        telemetry.tasks_recovered(requeued, RecoveryAction::ClaimRequeued);
+    worker_id: i32,
+    stalled_beat_count: i64,
+) -> Result<Option<DeadWorkerDeclared>, BrokerError> {
+    let statement = &DECLARE_WORKER_DEAD_CAS;
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&stalled_beat_count)
+        .finish();
+    log.log(statement);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
     };
-    match requeue_gone_owner_pass(pool, log, owner, told).await {
-        Ok(StaleClaimsRequeuePass::Drained { requeued }) => requeued,
-        Ok(StaleClaimsRequeuePass::BoundReached { requeued }) => {
-            tracing::warn!(
-                worker_id = %owner.worker_id,
-                requeued,
-                batches = STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
-                "the requeue of a gone worker's claims reached its per-pass bound; the next pass \
-                 goes on",
-            );
-            requeued
-        }
-        Err(failed) => {
-            tracing::error!(
-                worker_id = %owner.worker_id,
-                error = %failed,
-                "Reaper failed to requeue the claims of gone worker {}: {failed}",
-                owner.worker_id,
-            );
-            failed.requeued_before
+    let dead_at: DateTime<Utc> = column(&row, statement, "dead_at")?;
+    tracing::warn!(
+        worker_id,
+        stalled_beat_count,
+        dead_at = %dead_at,
+        "reaper declared worker {worker_id} dead at beat_count {stalled_beat_count}",
+    );
+    Ok(Some(DeadWorkerDeclared {
+        worker_id,
+        stalled_beat_count,
+        dead_at,
+    }))
+}
+
+/// Whether `error` says that no statement reaches the database, so the next
+/// worker of a pass meets it too. Every other failure belongs to the rows of
+/// its own statement. Pure.
+fn reaches_no_database(error: &BrokerError) -> bool {
+    matches!(
+        error,
+        BrokerError::Statement(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(_) | NotSentCause::ConnectionClosed,
+            ..
+        })
+    )
+}
+
+/// The sizes of the reads and of the release transactions of a reap pass. A
+/// pass reads and releases until nothing is left, whatever the sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReapWorkersOptions {
+    /// The most unreaped dead workers that one read takes.
+    pub max_workers_per_read: i64,
+    /// The most queue entries of a dead worker that one step takes: one read,
+    /// or one release transaction of claimed attempts.
+    pub max_entries_per_step: i64,
+}
+
+impl Default for ReapWorkersOptions {
+    fn default() -> Self {
+        Self {
+            max_workers_per_read: DEFAULT_REAP_WORKERS_PER_READ,
+            max_entries_per_step: DEFAULT_REAP_ENTRIES_PER_STEP,
         }
     }
 }
 
-/// The statement for one RUNNING row of a gone owner: the evidence
-/// `OWNER_GONE` with the row's claim generation, the retry that the task's
-/// policy admits for `WORKER_CRASHED`, and the crash result and reason.
+/// Begun (`state = 3`) or stop-requested (`state = 5`) attempt entry owned by
+/// a dead worker, passed to [`DeadWorkerEntryReleaser`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadWorkerBegunAttempt {
+    pub task_run_id: Uuid,
+    pub workflow_run_id: Option<Uuid>,
+    pub worker_id: i32,
+    pub state: i16,
+    pub attempt: i16,
+    pub claim_generation: i64,
+    pub route_id: i32,
+    pub task_name_id: i32,
+    pub origin: i16,
+    pub stop_cause: Option<i16>,
+    pub retention_class_id: i16,
+    pub queue_stripe: Option<i16>,
+    pub cluster_stripe: Option<i16>,
+    pub run_limit_id: Option<i32>,
+    pub limit_key_digest: Option<Uuid>,
+}
+
+/// Extension hook invoked by [`reap_unreaped_workers`] for begun or
+/// stop-requested (`state IN (3, 5)`) attempt entries owned by a dead worker.
 ///
-/// Errors: the crash result does not serialize.
-pub(crate) fn gone_owner_attempt_command(
-    candidate: &GoneOwnerCandidate,
-    owner: &GoneOwner,
-) -> Result<FinishStaleAttempt, serde_json::Error> {
-    let facts = &candidate.facts;
-    let error_code = OperationalCode::WorkerCrashed.to_string();
-    let unheld_since = python_isoformat_utc(owner.unheld_since);
-    let failed_reason =
-        format!("Worker process crashed (its liveness lock is free since {unheld_since})");
-    let task_error = TaskError {
-        exception: None,
-        error_code: OperationalCode::WorkerCrashed.into(),
-        message: Some(failed_reason.clone()),
-        kind: TaskErrorKind::Plain,
-        data: Some(crate::core::codec::JsonText::of_engine_value(
-            &serde_json::json!({
-                "liveness_lock_free_since": unheld_since,
-                "worker_pid": facts.worker_pid,
-                "worker_hostname": facts.worker_hostname,
-                "worker_id": facts.claimed_by_worker_id,
-                "started_at": python_isoformat_utc(facts.started_at),
-                "detected_at": python_isoformat_utc(facts.db_now),
-            }),
-        )),
+/// The attempt end-batch writer plugs in here to terminalize or retry lost
+/// attempts (and return their permits and limit places) while leaving claimed
+/// attempt and wake-up release to the reaper core.
+pub trait DeadWorkerEntryReleaser: Send + Sync {
+    fn release_begun_attempts<'a>(
+        &'a self,
+        pool: &'a CorePool,
+        log: StatementLog,
+        worker_id: i32,
+        entries: &'a [DeadWorkerBegunAttempt],
+    ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>>;
+}
+
+/// What a pass did for a single dead worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerReapOutcome {
+    pub worker_id: i32,
+    pub begun_work: BegunWork,
+    pub claimed_attempts_released: u64,
+    pub begun_attempts_handled: u64,
+    pub claimed_wake_ups_released: u64,
+    pub permits_returned: u64,
+    pub workflow_versions_deleted: u64,
+    /// Set once no entries remain for `worker_id` and `reaped_at` committed.
+    pub reaped_at: Option<DateTime<Utc>>,
+}
+
+impl WorkerReapOutcome {
+    const fn nothing_done(worker_id: i32, begun_work: BegunWork) -> Self {
+        Self {
+            worker_id,
+            begun_work,
+            claimed_attempts_released: 0,
+            begun_attempts_handled: 0,
+            claimed_wake_ups_released: 0,
+            permits_returned: 0,
+            workflow_versions_deleted: 0,
+            reaped_at: None,
+        }
+    }
+
+    /// Whether the pass changed a row of the worker. Pure.
+    pub const fn did_work(&self) -> bool {
+        self.claimed_attempts_released > 0
+            || self.begun_attempts_handled > 0
+            || self.claimed_wake_ups_released > 0
+            || self.reaped_at.is_some()
+    }
+}
+
+/// Aggregate report of one [`reap_unreaped_workers`] pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReapWorkersReport {
+    pub workers: Vec<WorkerReapOutcome>,
+    /// The releases that failed: their entries stay with their dead worker,
+    /// and the next pass tries them again.
+    pub failed_releases: FailedReleases,
+}
+
+/// The releases of a pass that failed for a cause of their own: how many, and
+/// the first one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedReleases {
+    count: u64,
+    first: Option<FailedRelease>,
+}
+
+/// One release that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedRelease {
+    pub worker_id: i32,
+    /// What was not released, and why.
+    pub cause: String,
+}
+
+impl FailedReleases {
+    /// How many releases failed.
+    pub const fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The first release that failed.
+    pub const fn first(&self) -> Option<&FailedRelease> {
+        self.first.as_ref()
+    }
+
+    /// Records that the release of `entries` of the dead worker `worker_id`
+    /// failed. The pass goes on with the other entries and workers.
+    ///
+    /// Errors: `error`, when no statement reaches the database: every later
+    /// release meets it too.
+    fn record(
+        &mut self,
+        worker_id: i32,
+        entries: &str,
+        error: BrokerError,
+    ) -> Result<(), BrokerError> {
+        if reaches_no_database(&error) {
+            return Err(error);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.first.is_none() {
+            self.first = Some(FailedRelease {
+                worker_id,
+                cause: format!("{entries}: {error}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl ReapWorkersReport {
+    pub fn total_reaped_workers(&self) -> usize {
+        self.workers
+            .iter()
+            .filter(|outcome| outcome.reaped_at.is_some())
+            .count()
+    }
+
+    pub fn total_claimed_attempts_released(&self) -> u64 {
+        self.workers
+            .iter()
+            .map(|outcome| outcome.claimed_attempts_released)
+            .sum()
+    }
+
+    pub fn total_begun_attempts_handled(&self) -> u64 {
+        self.workers
+            .iter()
+            .map(|outcome| outcome.begun_attempts_handled)
+            .sum()
+    }
+
+    pub fn total_claimed_wake_ups_released(&self) -> u64 {
+        self.workers
+            .iter()
+            .map(|outcome| outcome.claimed_wake_ups_released)
+            .sum()
+    }
+
+    pub fn total_permits_returned(&self) -> u64 {
+        self.workers
+            .iter()
+            .map(|outcome| outcome.permits_returned)
+            .sum()
+    }
+}
+
+/// What the reap of every dead worker of a pass shares.
+#[derive(Clone, Copy)]
+struct Reaper<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    /// The most entries that one step takes, 1 or more.
+    max_entries_per_step: i64,
+    release_hook: Option<&'a dyn DeadWorkerEntryReleaser>,
+}
+
+/// Reaps every dead worker of `perennial_workers_unreaped`, in ascending worker
+/// id: its claimed attempts wait again at once; when `settle` says that its
+/// begun work is settled, its begun attempts end through `release_hook` and its
+/// wake-ups wait again; and a worker that holds no entry any more is marked
+/// reaped.
+///
+/// Each worker is reaped on its own, and so is each release: one that fails is
+/// in [`ReapWorkersReport::failed_releases`] and the pass goes on. A dead worker
+/// gains no entry (its claims and its death are serial on its worker row), so
+/// the pass ends. A pass that is cut loses nothing: the next pass of any
+/// worker reads the same rows.
+///
+/// Errors: the read of the dead workers failed, or no statement reaches the
+/// database. The releases before it stay.
+pub async fn reap_dead_workers(
+    pool: &CorePool,
+    log: StatementLog,
+    options: ReapWorkersOptions,
+    release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+    mut settle: SettleRule<'_>,
+) -> Result<ReapWorkersReport, BrokerError> {
+    let started = Instant::now();
+    let workers_per_read = options.max_workers_per_read.max(1);
+    let reaper = Reaper {
+        pool,
+        log,
+        max_entries_per_step: options.max_entries_per_step.max(1),
+        release_hook,
     };
-    let result_json = task_result_to_json_string(&TaskResult::<()>::Err(task_error))?;
-    Ok(FinishStaleAttempt {
-        task_id: facts.task_id,
-        evidence: StaleEvidence::OwnerGone(OwnerClaim {
-            worker_id: owner.worker_id.clone(),
-            claimed_at: candidate.claimed_at,
-        }),
-        retry: stale_retry(facts, &error_code),
-        result_json,
-        error_code,
-        failed_reason: failed_reason.clone(),
-        attempt_message: failed_reason.clone(),
-        attempt_reason: failed_reason,
+    let mut report = ReapWorkersReport::default();
+    // The first worker id of the sequence is 1.
+    let mut after = 0;
+    let mut unreaped = HashSet::new();
+    loop {
+        let workers = read_unreaped_workers(pool, log, after, workers_per_read).await?;
+        let after_start = started.elapsed();
+        for &worker in &workers {
+            let _new = unreaped.insert(worker.worker_id);
+            let begun_work = settle.begun_work_of(worker, after_start);
+            let outcome = WorkerReapOutcome::nothing_done(worker.worker_id, begun_work);
+            let outcome = reap_dead_worker(reaper, outcome, &mut report.failed_releases).await?;
+            report.workers.push(outcome);
+        }
+        match workers.last() {
+            Some(last) if read_was_full(workers.len(), workers_per_read) => after = last.worker_id,
+            Some(_) | None => {
+                settle.end_pass(&unreaped);
+                return Ok(report);
+            }
+        }
+    }
+}
+
+/// [`reap_dead_workers`] for workers whose settle span passed.
+#[cfg(test)]
+pub(crate) async fn reap_unreaped_workers(
+    pool: &CorePool,
+    log: StatementLog,
+    options: ReapWorkersOptions,
+    release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+) -> Result<ReapWorkersReport, BrokerError> {
+    reap_dead_workers(pool, log, options, release_hook, SettleRule::AtOnce).await
+}
+
+/// Whether a read of at most `limit` rows that gave `rows` rows can have left
+/// rows behind. Pure.
+fn read_was_full(rows: usize, limit: i64) -> bool {
+    i64::try_from(rows).is_ok_and(|rows| rows >= limit)
+}
+
+/// The next `limit` unreaped dead workers after the worker id `after`.
+async fn read_unreaped_workers(
+    pool: &CorePool,
+    log: StatementLog,
+    after: i32,
+    limit: i64,
+) -> Result<Vec<UnreapedWorker>, BrokerError> {
+    let statement = &SELECT_UNREAPED_WORKERS;
+    let bound = statement.bind().value(&after).value(&limit).finish();
+    log.log(statement);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let mut workers = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let settle_span: f64 = column(row, statement, "settle_span_seconds")?;
+        workers.push(UnreapedWorker {
+            worker_id: column(row, statement, "worker_id")?,
+            // A span past the range of a duration holds for ever.
+            settle_span: Duration::try_from_secs_f64(settle_span).unwrap_or(Duration::MAX),
+        });
+    }
+    Ok(workers)
+}
+
+/// Reaps the dead worker of `outcome`: its claimed attempts, its begun work when
+/// that is settled, then the reaped mark, which matches only a worker with no
+/// entry.
+///
+/// Errors: no statement reaches the database. Every other failure is recorded
+/// in `failed` and the next part runs.
+async fn reap_dead_worker(
+    reaper: Reaper<'_>,
+    mut outcome: WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<WorkerReapOutcome, BrokerError> {
+    let worker_id = outcome.worker_id;
+    release_claimed_attempts(reaper, &mut outcome, failed).await?;
+    match outcome.begun_work {
+        BegunWork::WaitsForTheSettleSpan => {}
+        BegunWork::Settled => {
+            settle_begun_attempts(reaper, &mut outcome, failed).await?;
+            release_claimed_wake_ups(reaper, &mut outcome, failed).await?;
+        }
+    }
+    match finalize_reaped_worker_if_empty(reaper.pool, reaper.log, worker_id).await {
+        Ok((reaped_at, workflow_versions_deleted)) => {
+            outcome.reaped_at = reaped_at;
+            outcome.workflow_versions_deleted = workflow_versions_deleted;
+        }
+        Err(error) => failed.record(worker_id, "the reaped mark", error)?,
+    }
+    Ok(outcome)
+}
+
+/// Returns the claimed (`state = 2`) attempts of the dead worker to waiting,
+/// one transaction for each read, until a read finds the last of them.
+async fn release_claimed_attempts(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    loop {
+        let released = release_claimed_attempts_batch(
+            reaper.pool,
+            reaper.log,
+            worker_id,
+            reaper.max_entries_per_step,
+        )
+        .await;
+        let batch = match released {
+            Ok(batch) => batch,
+            Err(error) => return failed.record(worker_id, "the claimed attempts", error),
+        };
+        outcome.claimed_attempts_released = outcome
+            .claimed_attempts_released
+            .saturating_add(batch.released);
+        outcome.permits_returned = outcome.permits_returned.saturating_add(batch.permits);
+        if !read_was_full(batch.read, reaper.max_entries_per_step) {
+            return Ok(());
+        }
+    }
+}
+
+/// Hands the begun and stop-requested (`state IN (3, 5)`) attempts of the dead
+/// worker to the hook, at most [`END_BATCH_MAXIMUM`] in one call. An attempt that
+/// the hook did not end is not read again in this pass.
+async fn settle_begun_attempts(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let mut tried: Vec<Uuid> = Vec::new();
+    loop {
+        let scanned = scan_begun_attempts_batch(
+            reaper.pool,
+            reaper.log,
+            worker_id,
+            reaper.max_entries_per_step,
+            &tried,
+        )
+        .await;
+        let entries = match scanned {
+            Ok(entries) => entries,
+            Err(error) => return failed.record(worker_id, "the read of the begun attempts", error),
+        };
+        let Some(hook) = reaper.release_hook else {
+            if !entries.is_empty() {
+                tracing::debug!(
+                    worker_id,
+                    begun_count = entries.len(),
+                    "dead worker {worker_id} still holds {} begun/stop-requested attempt(s) \
+                     with no entry releaser attached; keeping reaped_at NULL",
+                    entries.len(),
+                );
+            }
+            return Ok(());
+        };
+        for batch in entries.chunks(END_BATCH_MAXIMUM) {
+            settle_begun_batch(reaper, hook, batch, outcome, failed).await?;
+        }
+        if !read_was_full(entries.len(), reaper.max_entries_per_step) {
+            return Ok(());
+        }
+        tried.extend(entries.iter().map(|entry| entry.task_run_id));
+    }
+}
+
+/// Ends the begun attempts in `batch` through `hook`. A batch that is refused
+/// for good is ended one attempt at a time, so one attempt that no end
+/// accepts keeps no other attempt begun.
+async fn settle_begun_batch(
+    reaper: Reaper<'_>,
+    hook: &dyn DeadWorkerEntryReleaser,
+    batch: &[DeadWorkerBegunAttempt],
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let whole = hook
+        .release_begun_attempts(reaper.pool, reaper.log, worker_id, batch)
+        .await;
+    match whole {
+        Ok(handled) => {
+            outcome.begun_attempts_handled = outcome.begun_attempts_handled.saturating_add(handled);
+            return Ok(());
+        }
+        Err(error) if batch.len() > 1 && !error.is_retryable() && !reaches_no_database(&error) => {}
+        Err(error) => {
+            let entries = format!("{} begun attempt(s)", batch.len());
+            return failed.record(worker_id, &entries, error);
+        }
+    }
+    for entry in batch {
+        let alone = hook
+            .release_begun_attempts(
+                reaper.pool,
+                reaper.log,
+                worker_id,
+                std::slice::from_ref(entry),
+            )
+            .await;
+        match alone {
+            Ok(handled) => {
+                outcome.begun_attempts_handled =
+                    outcome.begun_attempts_handled.saturating_add(handled);
+            }
+            Err(error) => {
+                let entry = format!("the begun attempt of task run {}", entry.task_run_id);
+                failed.record(worker_id, &entry, error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Releases the claimed (`state = 2`) wake-ups of the dead worker, one
+/// transaction for each, in ascending run id.
+async fn release_claimed_wake_ups(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let mut after = Uuid::nil();
+    loop {
+        let scanned = scan_claimed_wake_ups(reaper, worker_id, after).await;
+        let claimed = match scanned {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                return failed.record(worker_id, "the read of the claimed wake-ups", error)
+            }
+        };
+        for wake_up in &claimed {
+            match release_claimed_wake_up(reaper, worker_id, wake_up).await {
+                Ok(done) => {
+                    outcome.claimed_wake_ups_released = outcome
+                        .claimed_wake_ups_released
+                        .saturating_add(done.released);
+                    outcome.permits_returned =
+                        outcome.permits_returned.saturating_add(done.permits);
+                }
+                Err(error) => {
+                    let run = format!("the wake-up of workflow run {}", wake_up.workflow_run_id);
+                    failed.record(worker_id, &run, error)?;
+                }
+            }
+        }
+        match claimed.last() {
+            Some(last) if read_was_full(claimed.len(), reaper.max_entries_per_step) => {
+                after = last.workflow_run_id;
+            }
+            Some(_) | None => return Ok(()),
+        }
+    }
+}
+
+/// One release transaction of claimed attempts.
+struct ClaimedAttemptsBatch {
+    /// The entries that the transaction locked.
+    read: usize,
+    released: u64,
+    permits: u64,
+}
+
+async fn release_claimed_attempts_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    limit: i64,
+) -> Result<ClaimedAttemptsBatch, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+
+    let lock_stmt = &LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS;
+    let lock_bound = lock_stmt.bind().value(&worker_id).value(&limit).finish();
+    let locked = query_in(&mut tx, log, &lock_bound, deadline).await?;
+
+    if locked.is_empty() {
+        tx.commit(deadline).await?;
+        return Ok(ClaimedAttemptsBatch {
+            read: 0,
+            released: 0,
+            permits: 0,
+        });
+    }
+
+    let mut ids = Vec::with_capacity(locked.len());
+    let mut route_ids = Vec::with_capacity(locked.len());
+    let mut queue_stripes: Vec<Option<i16>> = Vec::with_capacity(locked.len());
+    let mut cluster_stripes: Vec<Option<i16>> = Vec::with_capacity(locked.len());
+    for row in &locked {
+        ids.push(column::<Uuid>(row, lock_stmt, "task_run_id")?);
+        route_ids.push(column::<i32>(row, lock_stmt, "route_id")?);
+        queue_stripes.push(column::<Option<i16>>(row, lock_stmt, "queue_stripe")?);
+        cluster_stripes.push(column::<Option<i16>>(row, lock_stmt, "cluster_stripe")?);
+    }
+
+    let rel_stmt = &RELEASE_DEAD_WORKER_CLAIMED_ATTEMPTS;
+    let rel_bound = rel_stmt.bind().value(&ids).value(&worker_id).finish();
+    let released = execute_in(&mut tx, log, &rel_bound, deadline).await?;
+
+    let permits = return_held_permits_in(
+        &mut tx,
+        log,
+        &route_ids,
+        &queue_stripes,
+        &cluster_stripes,
+        deadline,
+    )
+    .await?;
+    owe_route_notices_in(&mut tx, log, &route_ids, deadline).await?;
+
+    tx.commit(deadline).await?;
+    Ok(ClaimedAttemptsBatch {
+        read: locked.len(),
+        released,
+        permits,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::broker::stale_recovery::{StaleCandidate, StaleRetry, UnheldOwner};
-    use chrono::TimeZone;
-    use uuid::Uuid;
+async fn scan_begun_attempts_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    limit: i64,
+    without: &[Uuid],
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let stmt = &SCAN_DEAD_WORKER_BEGUN_ATTEMPTS;
+    let bound = stmt
+        .bind()
+        .value(&worker_id)
+        .value(&limit)
+        .value(&without)
+        .finish();
+    log.log(stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
 
-    const SPAN: Duration = Duration::from_secs(75);
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
 
-    fn at(seconds: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(1_800_000_000 + seconds, 0)
-            .single()
-            .expect("a valid test time")
+/// The begun and stop-requested attempt entries of the task runs `runs` that
+/// `worker_id` holds. Reads only.
+///
+/// Errors: [`BrokerError`] when the statement or the decode of a row failed.
+pub(crate) async fn read_begun_attempts_of_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    runs: &[Uuid],
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let stmt = &READ_BEGUN_ATTEMPTS_OF_RUNS;
+    let bound = stmt.bind().value(&worker_id).value(&runs).finish();
+    log.log(stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// The begun attempts in `rows` of the statement `stmt`, held by `worker_id`.
+fn begun_attempts_of_rows(
+    rows: &[Row],
+    stmt: &TypedStatement,
+    worker_id: i32,
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        entries.push(DeadWorkerBegunAttempt {
+            task_run_id: column(row, stmt, "task_run_id")?,
+            workflow_run_id: column(row, stmt, "workflow_run_id")?,
+            worker_id,
+            state: column(row, stmt, "state")?,
+            attempt: column(row, stmt, "attempt")?,
+            claim_generation: column(row, stmt, "claim_generation")?,
+            route_id: column(row, stmt, "route_id")?,
+            task_name_id: column(row, stmt, "task_name_id")?,
+            origin: column(row, stmt, "origin")?,
+            stop_cause: column(row, stmt, "stop_cause")?,
+            retention_class_id: column(row, stmt, "retention_class_id")?,
+            queue_stripe: column(row, stmt, "queue_stripe")?,
+            cluster_stripe: column(row, stmt, "cluster_stripe")?,
+            run_limit_id: column(row, stmt, "run_limit_id")?,
+            limit_key_digest: column(row, stmt, "limit_key_digest")?,
+        });
     }
+    Ok(entries)
+}
 
-    fn recorded(generation: i64) -> OwnerGeneration {
-        OwnerGeneration::Recorded(LivenessGeneration(generation))
+/// One claimed wake-up entry of a dead worker.
+struct DeadWorkerClaimedWakeUp {
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    claim_generation: i64,
+    route_id: i32,
+    queue_stripe: Option<i16>,
+    cluster_stripe: Option<i16>,
+}
+
+/// What the release of one claimed wake-up did.
+struct WakeUpReleased {
+    /// The entries released: 1, or 0 when the entry left the dead worker
+    /// meanwhile or the release answered `QUARANTINED` or `DEFECT`.
+    released: u64,
+    permits: u64,
+}
+
+/// The next claimed wake-ups of the dead worker after the run `after`.
+async fn scan_claimed_wake_ups(
+    reaper: Reaper<'_>,
+    worker_id: i32,
+    after: Uuid,
+) -> Result<Vec<DeadWorkerClaimedWakeUp>, BrokerError> {
+    let statement = &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS;
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&reaper.max_entries_per_step)
+        .value(&after)
+        .finish();
+    reaper.log.log(statement);
+    let rows = reaper
+        .pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            reaper.pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let mut claimed = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let workflow_run_id: Uuid = column(row, statement, "workflow_run_id")?;
+        let claim_generation: Option<i64> = column(row, statement, "claim_generation")?;
+        // A claimed entry holds its generation (CHECK
+        // perennial_wake_up_queue_generation_by_state).
+        let Some(claim_generation) = claim_generation else {
+            return Err(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!(
+                    "the claimed wake-up entry of workflow run {workflow_run_id} has no claim \
+                     generation"
+                ),
+            }
+            .into());
+        };
+        claimed.push(DeadWorkerClaimedWakeUp {
+            workflow_run_id,
+            retention_class_id: column(row, statement, "retention_class_id")?,
+            claim_generation,
+            route_id: column(row, statement, "route_id")?,
+            queue_stripe: column(row, statement, "queue_stripe")?,
+            cluster_stripe: column(row, statement, "cluster_stripe")?,
+        });
     }
+    Ok(claimed)
+}
 
-    /// A read at database time `seconds` that returns `owners`, each with
-    /// its generation.
-    fn read(
-        owners: &[(&str, OwnerGeneration)],
-        seconds: i64,
-        reach: OwnerListReach,
-    ) -> UnheldOwnerRead {
-        UnheldOwnerRead {
-            owners: owners
-                .iter()
-                .map(|(worker_id, generation)| UnheldOwner {
-                    worker_id: (*worker_id).to_owned(),
-                    generation: *generation,
-                    read_at: at(seconds),
-                })
-                .collect(),
-            reach,
+/// Releases one claimed wake-up in a transaction of its own.
+///
+/// Errors: a failed statement; nothing of the release committed, unless the
+/// commit has an unknown outcome.
+async fn release_claimed_wake_up(
+    reaper: Reaper<'_>,
+    worker_id: i32,
+    wake_up: &DeadWorkerClaimedWakeUp,
+) -> Result<WakeUpReleased, BrokerError> {
+    let Reaper { pool, log, .. } = reaper;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &REAPER_RELEASE_WAKE_UP, deadline).await?;
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    tx.watch_spans(wake_up.workflow_run_id, wake_up.retention_class_id);
+
+    let release = REAPER_RELEASE_WAKE_UP
+        .bind()
+        .value(&wake_up.workflow_run_id)
+        .value(&wake_up.retention_class_id)
+        .value(&worker_id)
+        .value(&wake_up.claim_generation)
+        .finish();
+    let answered = query_in(&mut tx, log, &release, deadline).await?;
+    // A select of one function call: one row always.
+    let status: String = column(
+        &one_row(answered, &REAPER_RELEASE_WAKE_UP)?,
+        &REAPER_RELEASE_WAKE_UP,
+        "status",
+    )?;
+    let done = match decode_release_outcome(REAPER_RELEASE_WAKE_UP.name(), &status)? {
+        WakeUpReleaseOutcome::Released
+        | WakeUpReleaseOutcome::Suspended
+        | WakeUpReleaseOutcome::AlreadyEnded => WakeUpReleased {
+            released: 1,
+            permits: u64::from(wake_up.queue_stripe.is_some())
+                + u64::from(wake_up.cluster_stripe.is_some()),
+        },
+        WakeUpReleaseOutcome::RunAbsent => {
+            release_wake_up_of_absent_run_in(&mut tx, log, worker_id, wake_up, deadline).await?
         }
+        // Not counted as a release of this pass: another claim holds the
+        // entry or it is gone; `QUARANTINED` and `DEFECT` keep what the
+        // release function wrote.
+        WakeUpReleaseOutcome::Quarantined
+        | WakeUpReleaseOutcome::LostClaim
+        | WakeUpReleaseOutcome::WakeUpAbsent
+        | WakeUpReleaseOutcome::Defect => WakeUpReleased {
+            released: 0,
+            permits: 0,
+        },
+    };
+    tx.commit(deadline).await?;
+    Ok(done)
+}
+
+/// Returns the entry of a wake-up whose run row is absent (a synthetic entry,
+/// or one whose leaf was purged) to waiting, with its permits and its notice.
+async fn release_wake_up_of_absent_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    worker_id: i32,
+    wake_up: &DeadWorkerClaimedWakeUp,
+    deadline: WorkDeadline,
+) -> Result<WakeUpReleased, BrokerError> {
+    let ids = [wake_up.workflow_run_id];
+    let ids: &[Uuid] = &ids;
+    let release = RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS
+        .bind()
+        .value(&ids)
+        .value(&worker_id)
+        .finish();
+    let released = execute_in(tx, log, &release, deadline).await?;
+    if released == 0 {
+        return Ok(WakeUpReleased {
+            released: 0,
+            permits: 0,
+        });
     }
+    let permits = return_held_permits_in(
+        tx,
+        log,
+        &[wake_up.route_id],
+        &[wake_up.queue_stripe],
+        &[wake_up.cluster_stripe],
+        deadline,
+    )
+    .await?;
+    owe_route_notices_in(tx, log, &[wake_up.route_id], deadline).await?;
+    Ok(WakeUpReleased { released, permits })
+}
 
-    fn judged_ids(judged: &[JudgedOwner]) -> Vec<&str> {
-        judged
-            .iter()
-            .map(|owner| owner.worker_id.as_str())
-            .collect()
+/// Returns the queue and cluster permits that released entries held, inside
+/// `tx`: entry `i` has the route `route_ids[i]` and the stripes at `i`. Answers
+/// how many.
+async fn return_held_permits_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    route_ids: &[i32],
+    queue_stripes: &[Option<i16>],
+    cluster_stripes: &[Option<i16>],
+    deadline: WorkDeadline,
+) -> Result<u64, BrokerError> {
+    let has_any_permit =
+        queue_stripes.iter().any(Option::is_some) || cluster_stripes.iter().any(Option::is_some);
+    if !has_any_permit {
+        return Ok(0);
     }
+    let statement = &RETURN_HELD_PERMITS;
+    let bound = statement
+        .bind()
+        .value(&route_ids)
+        .value(&queue_stripes)
+        .value(&cluster_stripes)
+        .finish();
+    let row = one_row(query_in(tx, log, &bound, deadline).await?, statement)?;
+    let returned: i64 = column(&row, statement, "returned")?;
+    Ok(count_column(statement.name(), "returned", returned)?)
+}
 
-    /// The first read of an owner judges nothing; a read at least the span
-    /// after the end of the first one, at the same generation, judges it,
-    /// with the database time of the first read as its claim bound.
-    #[test]
-    fn an_owner_unheld_in_two_reads_a_span_apart_at_one_generation_is_judged() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
+/// Owes the claim wake of each route in `route_ids` inside `tx`.
+async fn owe_route_notices_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    route_ids: &[i32],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let bound = OWE_ROUTE_NOTICES.bind().value(&route_ids).finish();
+    let _owed = query_in(tx, log, &bound, deadline).await?;
+    Ok(())
+}
 
-        let first = memory.record(
-            &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
-            start,
-            start + Duration::from_millis(5),
-            SPAN,
-        );
-        let early = start + SPAN;
-        let too_early = memory.record(
-            &read(&[("w-a", recorded(4))], 75, OwnerListReach::Complete),
-            early,
-            early,
-            SPAN,
-        );
-        let late = start + Duration::from_millis(5) + SPAN;
-        let judged = memory.record(
-            &read(&[("w-a", recorded(4))], 76, OwnerListReach::Complete),
-            late,
-            late,
-            SPAN,
-        );
+/// Atomically verifies zero attempt/wake-up entries remain for `worker_id`,
+/// marks `reaped_at = greatest(perennial_now(), dead_at)`, and deletes the
+/// worker's rows from `perennial_worker_workflow_versions` inside one
+/// transaction.
+async fn finalize_reaped_worker_if_empty(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+) -> Result<(Option<DateTime<Utc>>, u64), BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &MARK_WORKER_REAPED_IF_EMPTY, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
-        assert!(first.is_empty());
-        assert!(
-            too_early.is_empty(),
-            "the span counts from the end of the first read"
-        );
-        assert_eq!(
-            judged,
-            vec![JudgedOwner {
-                worker_id: "w-a".to_owned(),
-                generation: LivenessGeneration(4),
-                unheld_since: at(0),
-            }]
-        );
-    }
+    let mark_stmt = &MARK_WORKER_REAPED_IF_EMPTY;
+    let mark_bound = mark_stmt.bind().value(&worker_id).finish();
+    let rows = query_in(&mut tx, log, &mark_bound, deadline).await?;
 
-    /// The sequence of #1923: the first read finds the lock free (loss 1),
-    /// the worker takes it again with a new generation and loses it again
-    /// (loss 2), and a read a span later finds it free. The later read
-    /// returns the new generation, so it judges nothing and starts a new
-    /// run; the owner is judged only a span after that read.
-    #[test]
-    fn a_new_generation_between_two_reads_starts_the_run_again() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
+    let Some(row) = first_row(rows) else {
+        tx.commit(deadline).await?;
+        return Ok((None, 0));
+    };
+    let reaped_at: DateTime<Utc> = column(&row, mark_stmt, "reaped_at")?;
 
-        let _loss_one = memory.record(
-            &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
-            start,
-            start,
-            SPAN,
-        );
-        let loss_two_at = start + SPAN;
-        let loss_two = memory.record(
-            &read(&[("w-a", recorded(9))], 75, OwnerListReach::Complete),
-            loss_two_at,
-            loss_two_at,
-            SPAN,
-        );
-        let later = loss_two_at + SPAN;
-        let judged = memory.record(
-            &read(&[("w-a", recorded(9))], 150, OwnerListReach::Complete),
-            later,
-            later,
-            SPAN,
-        );
+    let del_stmt = &DELETE_REAPED_WORKER_WORKFLOW_VERSIONS;
+    let del_bound = del_stmt.bind().value(&worker_id).finish();
+    let deleted = execute_in(&mut tx, log, &del_bound, deadline).await?;
 
-        assert!(
-            loss_two.is_empty(),
-            "a regain between the two reads changed the generation"
-        );
-        assert_eq!(
-            judged,
-            vec![JudgedOwner {
-                worker_id: "w-a".to_owned(),
-                generation: LivenessGeneration(9),
-                unheld_since: at(75),
-            }]
-        );
-    }
+    tx.commit(deadline).await?;
+    tracing::info!(
+        worker_id,
+        workflow_versions_deleted = deleted,
+        reaped_at = %reaped_at,
+        "reaper finished reaping dead worker {worker_id}",
+    );
+    Ok((Some(reaped_at), deleted))
+}
 
-    /// An owner with no liveness row has no generation to judge by: no run
-    /// starts, and a run whose owner lost its row ends.
-    #[test]
-    fn an_owner_with_no_recorded_generation_is_never_judged() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
-
-        let _first = memory.record(
-            &read(
-                &[("w-a", OwnerGeneration::NotRecorded), ("w-b", recorded(2))],
-                0,
-                OwnerListReach::Complete,
-            ),
-            start,
-            start,
-            SPAN,
-        );
-        let late = start + SPAN;
-        let judged = memory.record(
-            &read(
-                &[
-                    ("w-a", OwnerGeneration::NotRecorded),
-                    ("w-b", OwnerGeneration::NotRecorded),
-                ],
-                75,
-                OwnerListReach::Complete,
-            ),
-            late,
-            late,
-            SPAN,
-        );
-
-        assert!(judged.is_empty(), "{judged:?}");
-        assert!(memory.remembered().is_empty());
-    }
-
-    /// A read that finds the lock held again (the owner is not in a complete
-    /// list) ends the run: the next unheld read starts a new one, even at
-    /// the same generation.
-    #[test]
-    fn a_read_that_finds_the_lock_held_starts_the_run_again() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
-
-        let _first = memory.record(
-            &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
-            start,
-            start,
-            SPAN,
-        );
-        let held = start + Duration::from_secs(30);
-        let _held = memory.record(&read(&[], 30, OwnerListReach::Complete), held, held, SPAN);
-        let again = start + Duration::from_secs(60);
-        let _again = memory.record(
-            &read(&[("w-a", recorded(4))], 60, OwnerListReach::Complete),
-            again,
-            again,
-            SPAN,
-        );
-        let late = start + SPAN + Duration::from_secs(10);
-        let judged = memory.record(
-            &read(&[("w-a", recorded(4))], 85, OwnerListReach::Complete),
-            late,
-            late,
-            SPAN,
-        );
-
-        assert!(
-            judged.is_empty(),
-            "the new run started 60 s after the first read"
-        );
-        let later = again + SPAN;
-        let judged = memory.record(
-            &read(&[("w-a", recorded(4))], 135, OwnerListReach::Complete),
-            later,
-            later,
-            SPAN,
-        );
-        assert_eq!(judged_ids(&judged), vec!["w-a"]);
-        assert_eq!(judged[0].unheld_since, at(60));
-    }
-
-    /// A cut read covers the owners up to its last one: an owner before the
-    /// cut that it did not return ends its run, an owner past the cut keeps
-    /// it.
-    #[test]
-    fn a_cut_read_ends_only_the_runs_that_it_covered() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
-        let _first = memory.record(
-            &read(
-                &[
-                    ("w-a", recorded(1)),
-                    ("w-b", recorded(2)),
-                    ("w-d", recorded(3)),
-                ],
-                0,
-                OwnerListReach::Complete,
-            ),
-            start,
-            start,
-            SPAN,
-        );
-
-        let next = start + Duration::from_secs(30);
-        let _cut = memory.record(
-            &read(
-                &[("w-a", recorded(1)), ("w-c", recorded(5))],
-                30,
-                OwnerListReach::Cut,
-            ),
-            next,
-            next,
-            SPAN,
-        );
-
-        assert_eq!(memory.remembered(), vec!["w-a", "w-c", "w-d"]);
-    }
-
-    /// The read of the generations after the judging read keeps only the
-    /// owners still at their judged generation: an owner that took its lock
-    /// again since, or whose row was deleted, is not gone, and its run ends.
-    #[test]
-    fn only_an_owner_still_at_its_judged_generation_is_gone() {
-        let mut memory = UnheldOwners::default();
-        let start = Instant::now();
-        let owners = [
-            ("w-a", recorded(1)),
-            ("w-b", recorded(2)),
-            ("w-c", recorded(3)),
-        ];
-        let _first = memory.record(
-            &read(&owners, 0, OwnerListReach::Complete),
-            start,
-            start,
-            SPAN,
-        );
-        let late = start + SPAN;
-        let judged = memory.record(
-            &read(&owners, 75, OwnerListReach::Complete),
-            late,
-            late,
-            SPAN,
-        );
-        let current = BTreeMap::from([
-            ("w-a".to_owned(), LivenessGeneration(1)),
-            ("w-b".to_owned(), LivenessGeneration(7)),
-        ]);
-
-        let gone = memory.confirm(judged, &current);
-
-        assert_eq!(
-            gone,
-            vec![GoneOwner {
-                worker_id: "w-a".to_owned(),
-                generation: LivenessGeneration(1),
-                unheld_since: at(0),
-            }]
-        );
-        assert_eq!(memory.remembered(), vec!["w-a"]);
-    }
-
-    /// The command for a RUNNING row of a gone owner fences on the owner and
-    /// the claim generation that the scan read, carries the crash code, and
-    /// names the time the owner's lock was first read free.
-    #[test]
-    fn the_command_of_a_gone_owner_fences_on_its_claim_and_names_the_free_lock() {
-        let claimed_at = at(-10);
-        let candidate = GoneOwnerCandidate {
-            facts: StaleCandidate {
-                task_id: Uuid::from_u128(7),
-                task_name: "gone.task".to_owned(),
-                queue_name: "default".to_owned(),
-                trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
-                retry_count: 0,
-                max_retries: 0,
-                task_options: None,
-                good_until: None,
-                claimed_by_worker_id: Some("w-a".to_owned()),
-                worker_pid: Some(41),
-                worker_hostname: Some("host-a".to_owned()),
-                worker_process_name: Some("worker".to_owned()),
-                started_at: at(-5),
-                db_now: at(80),
-            },
-            claimed_at,
-        };
-        let owner = GoneOwner {
-            worker_id: "w-a".to_owned(),
-            generation: LivenessGeneration(3),
-            unheld_since: at(0),
-        };
-
-        let command =
-            gone_owner_attempt_command(&candidate, &owner).expect("the crash result encodes");
-
-        let reason = format!(
-            "Worker process crashed (its liveness lock is free since {})",
-            python_isoformat_utc(at(0))
-        );
-        assert_eq!(command.task_id, Uuid::from_u128(7));
-        assert_eq!(
-            command.evidence,
-            StaleEvidence::OwnerGone(OwnerClaim {
-                worker_id: "w-a".to_owned(),
-                claimed_at,
+async fn checkout_reserved(
+    pool: &CorePool,
+    first: &TypedStatement,
+    deadline: WorkDeadline,
+) -> Result<crate::db::PooledConnection, BrokerError> {
+    pool.checkout_before(CheckoutClass::Reserved, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: first.name(),
+                cause: NotSentCause::Checkout(cause),
             })
-        );
-        assert_eq!(command.retry, StaleRetry::NoRetry);
-        assert_eq!(command.error_code, "WORKER_CRASHED");
-        assert_eq!(command.failed_reason, reason);
-        assert_eq!(command.attempt_message, reason);
-        assert!(
-            command.result_json.contains("liveness_lock_free_since"),
-            "{}",
-            command.result_json
-        );
-    }
+        })
 }

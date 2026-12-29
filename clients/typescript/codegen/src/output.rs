@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use crate::package_version::{self, PackageVersion};
 use crate::ts_text::GENERATED_HEADER;
 use crate::{
-    catalogs, constants, error_catalogs, error_detail, events, manifest, monitoring_models,
-    producer_metrics, retention_class, task_code, wire_json,
+    catalogs, check_rules, defaults, events, producer_metrics, reason_codes, wire_common,
+    wire_context, wire_ops, wire_test_runtime,
 };
 
 /// The folder of the generated modules, inside the package folder.
@@ -48,6 +48,15 @@ impl GeneratedFile {
 pub fn catalog_file(stem: &str, text: String) -> GeneratedFile {
     GeneratedFile {
         relative_path: Path::new(CATALOG_FOLDER).join(format!("{stem}.{MODULE_EXTENSION}")),
+        text,
+    }
+}
+
+/// The module at `relative_path` of the package folder with `text`. For a module that lives next to hand-written
+/// code outside [`CATALOG_FOLDER`]; `write` never removes such a module. Pure.
+pub fn package_file(relative_path: &str, text: String) -> GeneratedFile {
+    GeneratedFile {
+        relative_path: PathBuf::from(relative_path),
         text,
     }
 }
@@ -124,17 +133,15 @@ pub struct WriteReport {
 pub fn render_all() -> Vec<GeneratedFile> {
     [
         catalogs::generated_files(),
-        task_code::generated_files(),
-        error_detail::generated_files(),
-        retention_class::generated_files(),
-        error_catalogs::generated_files(),
-        wire_json::generated_files(),
-        manifest::generated_files(),
-        constants::generated_files(),
+        check_rules::generated_files(),
+        defaults::generated_files(),
+        wire_common::generated_files(),
+        wire_ops::generated_files(),
+        wire_context::generated_files(),
+        wire_test_runtime::generated_files(),
         events::generated_files(),
         producer_metrics::generated_files(),
-        manifest::schedule_pattern_files(),
-        monitoring_models::generated_files(),
+        reason_codes::generated_files(),
     ]
     .into_iter()
     .flatten()
@@ -278,7 +285,7 @@ mod tests {
     /// A fresh, empty folder under the system temp folder for one test.
     fn scratch_folder(test: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!(
-            "horsies-typescript-codegen-{test}-{}",
+            "perennial-typescript-codegen-{test}-{}",
             std::process::id()
         ));
         let _absent_is_fine = std::fs::remove_dir_all(&folder);
@@ -326,12 +333,25 @@ mod tests {
                 "{} ends with one newline",
                 file.relative_path().display()
             );
-            assert!(file.relative_path().starts_with(CATALOG_FOLDER));
+            assert!(file.relative_path().starts_with("src/"));
         }
     }
 
     #[test]
-    fn the_output_set_is_every_module_of_the_catalog_folder() {
+    fn only_the_reason_codes_module_is_outside_the_catalog_folder() {
+        let outside: Vec<PathBuf> = render_all()
+            .iter()
+            .map(|file| file.relative_path().to_path_buf())
+            .filter(|path| !path.starts_with(CATALOG_FOLDER))
+            .collect();
+        assert_eq!(
+            outside,
+            vec![PathBuf::from(reason_codes::REASON_CODES_PATH)]
+        );
+    }
+
+    #[test]
+    fn the_output_set_is_every_module_of_the_catalog_folder_and_the_reason_codes() {
         let stems: BTreeSet<String> = render_all()
             .iter()
             .map(|file| {
@@ -343,40 +363,16 @@ mod tests {
             })
             .collect();
         let expected: BTreeSet<String> = [
-            "broker",
-            "broker_bounds",
-            "broker_errors",
-            "codec_bounds",
-            "error_codes",
-            "error_detail",
-            "event_bounds",
+            "catalog",
+            "check_rules",
+            "defaults",
             "events",
-            "exit_codes",
-            "history",
-            "manifest",
-            "monitoring",
-            "monitoring_bounds",
-            "monitoring_errors",
-            "monitoring_models",
             "producer_metrics",
-            "retention_class",
-            "schedule_defaults",
-            "schedule_pattern",
-            "scheduler_manifest",
-            "send_bounds",
-            "status",
-            "task_code",
-            "task_codes",
-            "task_send",
-            "task_send_errors",
-            "wire_json",
-            "worker_manifest",
-            "workflow_bounds",
-            "workflow_handle",
-            "workflow_handle_errors",
-            "workflow_spec",
-            "workflow_start",
-            "workflow_start_errors",
+            "reason_codes",
+            "wire_common",
+            "wire_context",
+            "wire_ops",
+            "wire_test_runtime",
         ]
         .into_iter()
         .map(str::to_owned)

@@ -8,7 +8,7 @@ import { defineConfig } from 'vite';
 /**
  * The SPA is served from an arbitrary mount path (`/`, `/monitoring`, …), so
  * asset URLs are emitted relative and resolve against the `<base href>` the
- * server injects alongside `window.__HORSIES_UI__`.
+ * server injects alongside `window.__PERENNIAL_UI__`.
  */
 export default defineConfig({
   base: './',
@@ -19,15 +19,14 @@ export default defineConfig({
     },
   },
   build: {
-    // The committed build that horsies-core embeds and serves for both
-    // clients. It lives outside the Vite root, hence the explicit empty.
-    outDir: '../core/webui-dist',
-    emptyOutDir: true,
+    // Ignored by git. `scripts/write-core-dist.mjs` brings the committed build
+    // that perennial-core embeds, `core/webui-dist`, to the same content.
+    outDir: 'dist',
   },
   server: {
     port: 5273,
     proxy: {
-      // `horsies web --database-url …` running alongside the dev server.
+      // `perennial web --database-url …` running alongside the dev server.
       '/api': {
         target: 'http://127.0.0.1:8600',
         changeOrigin: true,
@@ -38,6 +37,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: false,
     setupFiles: ['./src/test/setup.ts'],
+    // Above the bound of one wait (`src/test/setup.ts`), so that a hang names the text that it waited for.
+    testTimeout: 30_000,
     include: [
       'src/**/*.test.ts',
       'src/**/*.test.tsx',

@@ -1,0 +1,130 @@
+{
+  "form": "The error envelope that a step end and a workflow end store (`result_or_error` and the step outcome envelope): the bytes 'HSTE' 0x01, the code (u32 big-endian length, UTF-8), a flag 0/1 and the message (u32 length, UTF-8) when 1, a flag 0/1 and the stored data (u32 length, codec framed bytes) when 1. The text of a vector is the lowercase hex of its bytes. The core writes each code that a workflow or step end carries; the clients map a code to its result class (SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, ...).",
+  "vectors": [
+    {
+      "name": "end_join_not_met_with_data",
+      "code": "END_JOIN_NOT_MET",
+      "message": "the end join was not met",
+      "data_stored_hex": "007b226e6f646573223a5b312c325d7d",
+      "envelope_hex": "485354450100000010454e445f4a4f494e5f4e4f545f4d4554010000001874686520656e64206a6f696e20776173206e6f74206d65740100000010007b226e6f646573223a5b312c325d7d",
+      "note": "a graph run whose end join failed (WorkflowFailureCause END_JOIN_NOT_MET)"
+    },
+    {
+      "name": "failed_by_operator_with_the_operator_reason",
+      "code": "FAILED_BY_OPERATOR",
+      "message": "operator: stop this run",
+      "data_stored_hex": null,
+      "envelope_hex": "4853544501000000124641494c45445f42595f4f50455241544f5201000000176f70657261746f723a2073746f7020746869732072756e00",
+      "note": "the fail command of an operator"
+    },
+    {
+      "name": "failed_by_run",
+      "code": "FAILED_BY_RUN",
+      "message": "the run failed",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000000d4641494c45445f42595f52554e010000000e7468652072756e206661696c656400",
+      "note": ""
+    },
+    {
+      "name": "stopped_by_workflow_code",
+      "code": "STOPPED_BY_WORKFLOW_CODE",
+      "message": null,
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001853544f505045445f42595f574f524b464c4f575f434f44450000",
+      "note": "a step that the workflow code stopped"
+    },
+    {
+      "name": "cancelled_by_workflow_ending",
+      "code": "CANCELLED_BY_WORKFLOW_ENDING",
+      "message": "the workflow is ending",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001c43414e43454c4c45445f42595f574f524b464c4f575f454e44494e47010000001674686520776f726b666c6f7720697320656e64696e6700",
+      "note": "a step that the ending of its run cancelled"
+    },
+    {
+      "name": "value_too_large_to_record",
+      "code": "VALUE_TOO_LARGE_TO_RECORD",
+      "message": "recorded value size 3000 exceeds limit 1024",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001956414c55455f544f4f5f4c415247455f544f5f5245434f5244010000002b7265636f726465642076616c75652073697a6520333030302065786365656473206c696d6974203130323400",
+      "note": "a recorded value over the stored limit"
+    },
+    {
+      "name": "value_too_large_to_publish",
+      "code": "VALUE_TOO_LARGE_TO_PUBLISH",
+      "message": "published value \"status\" size 3000 exceeds limit 1024",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001a56414c55455f544f4f5f4c415247455f544f5f5055424c49534801000000357075626c69736865642076616c75652022737461747573222073697a6520333030302065786365656473206c696d6974203130323400",
+      "note": "a published value over the stored limit"
+    },
+    {
+      "name": "deadline_passed_before_attempt",
+      "code": "DEADLINE_PASSED_BEFORE_ATTEMPT",
+      "message": null,
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001e444541444c494e455f5041535345445f4245464f52455f415454454d50540000",
+      "note": "DeadlineCause"
+    },
+    {
+      "name": "workflow_run_deadline_passed",
+      "code": "WORKFLOW_RUN_DEADLINE_PASSED",
+      "message": "the run deadline passed",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000001c574f524b464c4f575f52554e5f444541444c494e455f50415353454401000000177468652072756e20646561646c696e652070617373656400",
+      "note": "DeadlineCause of a workflow run"
+    },
+    {
+      "name": "custom_code_with_codec_framed_data",
+      "code": "PAYMENT_DECLINED",
+      "message": "card refused",
+      "data_stored_hex": "017f7e7d",
+      "envelope_hex": "4853544501000000105041594d454e545f4445434c494e4544010000000c6361726420726566757365640100000004017f7e7d",
+      "note": "the data is codec framed (header 0x01) and stays opaque"
+    },
+    {
+      "name": "message_with_text_outside_ascii",
+      "code": "STEP_FAILED",
+      "message": "échec: 失败",
+      "data_stored_hex": null,
+      "envelope_hex": "48535445010000000b535445505f4641494c4544010000000ec3a9636865633a20e5a4b1e8b4a500",
+      "note": "UTF-8 text is stored as its bytes"
+    }
+  ],
+  "refused_envelopes": [
+    {
+      "name": "magic_missing",
+      "hex": "4853544502000000015801000000016d01000000020064",
+      "refusal": "missing HSTE v1 header"
+    },
+    {
+      "name": "empty",
+      "hex": "",
+      "refusal": "missing HSTE v1 header"
+    },
+    {
+      "name": "code_length_runs_past_the_end",
+      "hex": "485354450100000032616263",
+      "refusal": "error code"
+    },
+    {
+      "name": "message_flag_is_not_zero_or_one",
+      "hex": "4853544501000000015802",
+      "refusal": "invalid has_message flag 2"
+    },
+    {
+      "name": "data_flag_is_not_zero_or_one",
+      "hex": "485354450100000001580003",
+      "refusal": "invalid has_data flag 3"
+    },
+    {
+      "name": "trailing_bytes",
+      "hex": "4853544501000000015801000000016d0100000002006400",
+      "refusal": "trailing 1 bytes in HSTE envelope"
+    },
+    {
+      "name": "code_is_not_utf8",
+      "hex": "485354450100000002fffe0000",
+      "refusal": "error code is not valid UTF-8"
+    }
+  ]
+}

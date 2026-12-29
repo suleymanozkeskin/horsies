@@ -1,1117 +1,768 @@
-//! Join rules and composed DAG shapes, driven node by node through phase 2.
-//! Python: `clients/python/tests/integration/test_workflow_join.py` and
-//! `test_workflow_composed_patterns.py`.
-//!
-//! The nodes run on [`PORT_QUEUE`], which no worker claims, so a live task
-//! that a test leaves stays where it is.
+//! Live PostgreSQL tests for graph DAG joins (`AllOf`, `AnyOf`, `QuorumOf`),
+//! ended-tolerating edges, task-free join nodes, diamonds, fan-out slicing, and
+//! `g.end(output, completes_when)` evaluation.
 
-use uuid::Uuid;
+use serde_json::json;
 
-use super::support::{
-    args_from_inner, broker, claim_once, claim_pass, code, err, error_of, finish_node, node,
-    node_status, node_task_input, ok, required, run_node_task, shared_pool, spec, start, task_node,
-    worker_phase_one, worker_phase_two, workflow_status, IsolatedDatabase, NodeReport,
-    RunningNodeTask, PORT_QUEUE,
+use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
+use crate::catalog::{RunEndKind, WorkflowRunState};
+use crate::core::history::reads::DecodedValue;
+use crate::workflow_engine::args_merge::NodeInputBinding;
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::core::workflow::node::JoinType;
-use crate::core::{AnyNode, OnError, TaskResult, WorkflowSpec};
-use crate::test_support::child_specs::TestChildSpecs;
-use crate::test_support::sql::{self, TestPool};
+use crate::workflow_engine::port_tests::support::{
+    plain_stored, GraphTestHarness, TaskExecContext, TaskHandlerOutcome,
+};
 
-/// A task node at `index` that waits for `dependencies`.
-fn after(index: usize, dependencies: &[usize]) -> AnyNode {
-    let mut node = task_node(index, &format!("pattern_task_{index}"));
-    node.dependencies = dependencies.to_vec();
-    node
-}
+#[tokio::test]
+async fn diamond_dag_all_of_completes_with_final_output() {
+    let mut h = GraphTestHarness::default_harness().await;
 
-/// A node with `join` (and `min_success` for a quorum).
-fn joined(
-    index: usize,
-    dependencies: &[usize],
-    join: JoinType,
-    min_success: Option<i32>,
-) -> AnyNode {
-    let mut node = after(index, dependencies);
-    node.join = join;
-    node.min_success = min_success;
-    node
-}
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(10)));
+    h.on_task("t.b", |ctx| {
+        let v = ctx.plain_json()["src"].as_i64().unwrap();
+        TaskHandlerOutcome::ok_json(&json!(v + 1))
+    });
+    h.on_task("t.c", |ctx| {
+        let v = ctx.plain_json()["src"].as_i64().unwrap();
+        TaskHandlerOutcome::ok_json(&json!(v * 2))
+    });
+    h.on_task("t.d", |ctx| {
+        let j = ctx.plain_json();
+        let sum = j["left"].as_i64().unwrap() + j["right"].as_i64().unwrap();
+        TaskHandlerOutcome::ok_json(&json!({"sum": sum}))
+    });
 
-async fn run(pool: &TestPool, workflow_spec: &WorkflowSpec) -> Uuid {
-    start(pool, workflow_spec, &TestChildSpecs::empty()).await
-}
+    h.register_builder("wf.main", 1, |_| {
+        let mut b = GraphTaskNodeSpec::new("t.b");
+        b.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "src".to_owned(),
+            source_step_seq: 1,
+        });
+        let mut c = GraphTaskNodeSpec::new("t.c");
+        c.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "src".to_owned(),
+            source_step_seq: 1,
+        });
+        let mut d = GraphTaskNodeSpec::new("t.d");
+        d.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "left".to_owned(),
+            source_step_seq: 2,
+        });
+        d.input_bindings.push(NodeInputBinding::NodeValue {
+            field: "right".to_owned(),
+            source_step_seq: 3,
+        });
 
-/// Finishes node `index` with success.
-async fn succeed(pool: &TestPool, workflow_id: Uuid, index: i32) {
-    let _task = finish_node(
-        pool,
-        workflow_id,
-        index,
-        &ok(serde_json::json!(index)),
-        &TestChildSpecs::empty(),
-    )
-    .await;
-}
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", b, vec![GraphEdge::succeeded(1)]),
+                GraphNodeSpec::task(3, "c", c, vec![GraphEdge::succeeded(1)]),
+                GraphNodeSpec::task(
+                    4,
+                    "d",
+                    d,
+                    vec![GraphEdge::succeeded(2), GraphEdge::succeeded(3)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(4), vec![GraphEdge::succeeded(4)]),
+        })
+    });
 
-/// Finishes node `index` with the failure `error_code`.
-async fn fail(pool: &TestPool, workflow_id: Uuid, index: i32, error_code: &str) {
-    let _task = finish_node(
-        pool,
-        workflow_id,
-        index,
-        &err(error_code, "failed"),
-        &TestChildSpecs::empty(),
-    )
-    .await;
-}
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 50).await;
 
-async fn assert_status(pool: &TestPool, workflow_id: Uuid, index: i32, expected: &str) {
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    assert_eq!(detail.run.end_kind, Some(RunEndKind::Completed));
     assert_eq!(
-        node_status(pool, workflow_id, index).await,
-        expected,
-        "node {index}"
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(br#"{"sum":31}"#.to_vec()))
     );
+    assert!(detail.failure.is_none());
+
+    h.teardown().await;
 }
 
-/// `test_workflow_join.py::TestOrJoin.test_any_join_runs_when_first_dep_succeeds`
 #[tokio::test]
-async fn join_any_is_enqueued_on_the_first_success() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_join",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                after(2, &[]),
-                joined(3, &[0, 1, 2], JoinType::Any, None),
+async fn any_of_join_fires_on_first_success_even_when_sibling_fails() {
+    let mut h = GraphTestHarness::default_harness().await;
+
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("fast_win")));
+    h.on_task("t.fail", |_| {
+        TaskHandlerOutcome::fail("USER_ERR", "slow fail")
+    });
+    h.on_task("t.c", |ctx| {
+        let outs = ctx.plain_json()["outs"].clone();
+        TaskHandlerOutcome::ok_json(&json!({"saw_outcomes": outs}))
+    });
+
+    h.register_builder("wf.main", 1, |_| {
+        let mut merge = GraphTaskNodeSpec::new("t.c");
+        merge.input_bindings.push(NodeInputBinding::JoinOutcomesOf {
+            field: "outs".to_owned(),
+            source_step_seqs: vec![1, 2],
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "ok_branch", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "bad_branch", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(
+                    3,
+                    "after_any",
+                    merge,
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
+                )
+                .with_join_rule(GraphJoinRule::AnyOf),
             ],
-        ),
-    )
-    .await;
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+        })
+    });
 
-    succeed(&pool, workflow_id, 0).await;
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 50).await;
 
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
 
-/// `TestOrJoin.test_any_join_stays_pending_while_possible`
-#[tokio::test]
-async fn join_any_stays_pending_while_a_success_is_possible() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_join_pending",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                joined(2, &[0, 1], JoinType::Any, None),
-            ],
-        ),
-    )
-    .await;
-
-    fail(&pool, workflow_id, 0, "FAIL").await;
-    assert_status(&pool, workflow_id, 2, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-}
-
-/// `TestOrJoin.test_any_join_single_dep_succeeds` and `.test_any_join_single_dep_fails`
-#[tokio::test]
-async fn join_any_with_one_dependency_follows_it() {
-    let pool = shared_pool().await;
-    let single = || {
-        spec(
-            "test_any_single",
-            vec![after(0, &[]), joined(1, &[0], JoinType::Any, None)],
+    let step_c = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("after_any".to_owned()),
+            None,
         )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found step after_any, got {other:?}"),
     };
-    let succeeded = run(&pool, &single()).await;
-    let failed = run(&pool, &single()).await;
+    assert_eq!(step_c.state, WorkflowStepState::Succeeded);
 
-    succeed(&pool, succeeded, 0).await;
-    fail(&pool, failed, 0, "FAIL").await;
-
-    assert_status(&pool, succeeded, 1, "ENQUEUED").await;
-    assert_status(&pool, failed, 1, "SKIPPED").await;
+    h.teardown().await;
 }
 
-/// `TestOrJoin.test_any_join_cascade_skips_downstream`
 #[tokio::test]
-async fn a_skipped_join_any_node_skips_its_join_all_dependent() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_cascade",
-            vec![
-                after(0, &[]),
-                joined(1, &[0], JoinType::Any, None),
-                after(2, &[1]),
+async fn quorum_of_and_task_free_join_node_succeed_at_quorum_and_skip_below_quorum() {
+    let mut h = GraphTestHarness::default_harness().await;
+
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(1)));
+    h.on_task("t.b", |_| TaskHandlerOutcome::ok_json(&json!(2)));
+    h.on_task("t.fail", |_| {
+        TaskHandlerOutcome::fail("USER_ERR", "branch 3 failed")
+    });
+    h.on_task("t.d", |_| {
+        TaskHandlerOutcome::ok_json(&json!("quorum_reached"))
+    });
+    h.on_task("t.e", |_| {
+        TaskHandlerOutcome::ok_json(&json!("should_skip"))
+    });
+
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "w1", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "w2", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::task(3, "w3", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                // Task-free join node needing 2 of 3 -> succeeds!
+                GraphNodeSpec::join(
+                    4,
+                    "quorum_gate",
+                    GraphJoinRule::QuorumOf { min_met: 2 },
+                    vec![
+                        GraphEdge::succeeded(1),
+                        GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
+                    ],
+                ),
+                // Downstream of quorum_gate -> runs and succeeds!
+                GraphNodeSpec::task(
+                    5,
+                    "after_quorum",
+                    GraphTaskNodeSpec::new("t.d"),
+                    vec![GraphEdge::succeeded(4)],
+                ),
+                // Separate strict AllOf over all 3 -> impossible once w3 fails -> SKIPPED!
+                GraphNodeSpec::task(
+                    6,
+                    "strict_all",
+                    GraphTaskNodeSpec::new("t.e"),
+                    vec![
+                        GraphEdge::succeeded(1),
+                        GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
+                    ],
+                ),
             ],
-        ),
-    )
-    .await;
+            // End requires after_quorum to succeed and strict_all merely to end (skipped satisfies ended).
+            end: GraphEndRule::all_of(Some(5), vec![GraphEdge::succeeded(5), GraphEdge::ended(6)]),
+        })
+    });
 
-    fail(&pool, workflow_id, 0, "FAIL").await;
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 50).await;
 
-    assert_status(&pool, workflow_id, 1, "SKIPPED").await;
-    assert_status(&pool, workflow_id, 2, "SKIPPED").await;
-}
-
-/// `TestOrJoin.test_any_join_idempotent_after_enqueue`
-#[tokio::test]
-async fn another_dependency_finishing_leaves_an_enqueued_join_any_node() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_idempotent",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                joined(2, &[0, 1], JoinType::Any, None),
-            ],
-        ),
-    )
-    .await;
-    succeed(&pool, workflow_id, 0).await;
-    let first_task = node(&pool, workflow_id, 2).await.task_id;
-
-    succeed(&pool, workflow_id, 1).await;
-
-    let joined_node = node(&pool, workflow_id, 2).await;
-    assert_eq!(joined_node.status, "ENQUEUED");
-    assert_eq!(joined_node.task_id, first_task, "one task for the node");
-}
-
-/// `TestOrJoin.test_any_join_out_of_order_completion`
-#[tokio::test]
-async fn join_any_is_enqueued_when_the_last_dependency_finishes_first() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_ooo",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                after(2, &[]),
-                joined(3, &[0, 1, 2], JoinType::Any, None),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// A join over nodes 0 and 1 whose context dependency is node 1: node 0
-/// meets the join, then node 1 fails. Returns the aggregator's status.
-async fn met_join_with_a_terminal_ctx_dependency(
-    name: &str,
-    join: JoinType,
-    min_success: Option<i32>,
-) -> String {
-    let pool = shared_pool().await;
-    let mut aggregator = joined(2, &[0, 1], join, min_success);
-    aggregator.workflow_context_from = Some(vec!["node_1".to_owned()]);
-    let workflow_id = run(
-        &pool,
-        &spec(name, vec![after(0, &[]), after(1, &[]), aggregator]),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "FAIL").await;
-
-    node_status(&pool, workflow_id, 2).await
-}
-
-/// `TestOrJoin.test_any_join_ctx_dep_fails`
-#[tokio::test]
-async fn join_any_proceeds_when_its_context_dependency_failed() {
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
     assert_eq!(
-        met_join_with_a_terminal_ctx_dependency("test_any_ctx_fail", JoinType::Any, None).await,
-        "ENQUEUED"
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(br#""quorum_reached""#.to_vec()))
     );
+
+    let gate = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("quorum_gate".to_owned()),
+            None,
+        )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found quorum_gate, got {other:?}"),
+    };
+    assert_eq!(gate.state, WorkflowStepState::Succeeded);
+
+    let strict = match h
+        .read_step(
+            run_id,
+            &StepSelector::ByNodeId("strict_all".to_owned()),
+            None,
+        )
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s,
+        other => panic!("expected Found strict_all, got {other:?}"),
+    };
+    assert_eq!(strict.state, WorkflowStepState::Skipped);
+
+    h.teardown().await;
 }
 
-/// `TestQuorumJoin.test_quorum_ctx_dep_fails`
 #[tokio::test]
-async fn a_met_quorum_proceeds_when_its_context_dependency_failed() {
-    assert_eq!(
-        met_join_with_a_terminal_ctx_dependency("test_quorum_ctx_fail", JoinType::Quorum, Some(1))
-            .await,
-        "ENQUEUED"
-    );
-}
-
-/// `TestOrJoin.test_any_join_ctx_dep_skipped`
-#[tokio::test]
-async fn join_any_proceeds_when_its_context_dependency_was_skipped() {
-    let pool = shared_pool().await;
-    let mut aggregator = joined(3, &[1, 2], JoinType::Any, None);
-    aggregator.workflow_context_from = Some(vec!["node_1".to_owned()]);
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "test_any_ctx_skip",
-            vec![after(0, &[]), after(1, &[0]), after(2, &[]), aggregator],
-        ),
-    )
-    .await;
-
-    fail(&pool, workflow_id, 0, "FAIL").await;
-    assert_status(&pool, workflow_id, 1, "SKIPPED").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// Three roots and a quorum aggregator (3) with `min_success`.
-fn quorum_of_three(name: &str, min_success: i32) -> WorkflowSpec {
-    spec(
-        name,
-        vec![
-            after(0, &[]),
-            after(1, &[]),
-            after(2, &[]),
-            joined(3, &[0, 1, 2], JoinType::Quorum, Some(min_success)),
-        ],
-    )
-}
-
-/// `TestQuorumJoin.test_quorum_runs_when_threshold_met`
-#[tokio::test]
-async fn quorum_is_enqueued_when_min_success_succeed() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &quorum_of_three("test_quorum", 2)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// `TestQuorumJoin.test_quorum_stays_pending_while_possible`
-#[tokio::test]
-async fn quorum_stays_pending_while_its_threshold_is_reachable() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &quorum_of_three("test_quorum_pending", 2)).await;
-
-    fail(&pool, workflow_id, 0, "FAIL").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// `TestQuorumJoin.test_quorum_min_success_equals_total_deps`
-#[tokio::test]
-async fn quorum_of_every_dependency_needs_all_to_succeed() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &quorum_of_three("test_quorum_all", 3)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// `TestQuorumJoin.test_quorum_min_success_one`
-#[tokio::test]
-async fn quorum_of_one_is_enqueued_on_the_first_success() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &quorum_of_three("test_quorum_one", 1)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// `TestQuorumJoin.test_quorum_cascade_skips_downstream`
-#[tokio::test]
-async fn an_unreachable_quorum_skips_itself_and_its_join_all_dependent() {
-    let pool = shared_pool().await;
-    let mut workflow_spec = quorum_of_three("test_quorum_cascade", 2);
-    workflow_spec.tasks.push(after(4, &[3]));
-    let workflow_id = run(&pool, &workflow_spec).await;
-
-    fail(&pool, workflow_id, 0, "FAIL").await;
-    fail(&pool, workflow_id, 1, "FAIL").await;
-
-    assert_status(&pool, workflow_id, 3, "SKIPPED").await;
-    assert_status(&pool, workflow_id, 4, "SKIPPED").await;
-}
-
-/// `TestQuorumJoin.test_quorum_exact_threshold_boundary`
-#[tokio::test]
-async fn quorum_waits_at_one_success_and_one_failure_and_promotes_on_the_second_success() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &quorum_of_three("test_quorum_boundary", 2)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    fail(&pool, workflow_id, 1, "FAIL").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-}
-
-/// A → [B, C] → D, with D built by `sink`.
-fn diamond(name: &str, sink: AnyNode) -> WorkflowSpec {
-    spec(
-        name,
-        vec![after(0, &[]), after(1, &[0]), after(2, &[0]), sink],
-    )
-}
-
-/// `test_workflow_composed_patterns.py::TestComposedPatterns.test_diamond_join_any_on_sink`
-#[tokio::test]
-async fn a_join_any_sink_is_enqueued_when_the_first_arm_succeeds() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &diamond("diamond_join_any", joined(3, &[1, 2], JoinType::Any, None)),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 3).await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestComposedPatterns.test_diamond_join_any_first_arm_fails`
-#[tokio::test]
-async fn a_join_any_sink_waits_after_a_failed_arm_and_runs_after_the_other() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &diamond(
-            "diamond_join_any_fail",
-            joined(3, &[1, 2], JoinType::Any, None),
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "ARM_FAIL").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 3).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestComposedPatterns.test_diamond_allow_failed_dependencies_on_sink`
-#[tokio::test]
-async fn an_allow_failed_dependencies_sink_gets_both_results_one_failed() {
-    let pool = shared_pool().await;
-    let mut sink = after(3, &[1, 2]);
-    sink.args_from.insert("b_result".to_owned(), 1);
-    sink.args_from.insert("c_result".to_owned(), 2);
-    sink.allow_failed_dependencies = true;
-    let workflow_id = run(&pool, &diamond("diamond_afd_args", sink)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "B_FAILED").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-
-    let input = node_task_input(&pool, workflow_id, 3).await;
-    assert_eq!(
-        code(error_of(&args_from_inner(&input, "b_result"))).as_deref(),
-        Some("B_FAILED")
-    );
-    assert!(matches!(
-        args_from_inner(&input, "c_result"),
-        TaskResult::Ok(_)
-    ));
-    succeed(&pool, workflow_id, 3).await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestComposedPatterns.test_fan_out_with_success_policy`
-#[tokio::test]
-async fn a_policy_that_requires_one_child_completes_when_the_others_fail() {
-    let pool = shared_pool().await;
-    let mut workflow_spec = spec(
-        "fan_out_success_policy",
-        vec![
-            after(0, &[]),
-            after(1, &[0]),
-            after(2, &[0]),
-            after(3, &[0]),
-        ],
-    );
-    workflow_spec.success_policy = Some(required(&[&[1]]));
-    let workflow_id = run(&pool, &workflow_spec).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-    fail(&pool, workflow_id, 2, "C_FAIL").await;
-    fail(&pool, workflow_id, 3, "D_FAIL").await;
-
-    assert_status(&pool, workflow_id, 2, "FAILED").await;
-    assert_status(&pool, workflow_id, 3, "FAILED").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestComposedPatterns.test_wide_fan_in_quorum_on_sink`
-#[tokio::test]
-async fn a_quorum_sink_is_enqueued_while_other_dependencies_still_run() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "wide_quorum",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[0]),
-                after(4, &[0]),
-                joined(5, &[1, 2, 3, 4], JoinType::Quorum, Some(2)),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 5, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 5, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 4, "ENQUEUED").await;
-    for index in [5, 3, 4] {
-        succeed(&pool, workflow_id, index).await;
-    }
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// A recovery node (`input_result` from `source`, `allow_failed_dependencies`).
-fn recovery(index: usize, source: usize) -> AnyNode {
-    let mut node = after(index, &[source]);
-    node.args_from.insert("input_result".to_owned(), source);
-    node.allow_failed_dependencies = true;
-    node
-}
-
-/// `TestComposedPatterns.test_mixed_dag_failure_with_recovery_branch`
-#[tokio::test]
-async fn a_recovery_branch_runs_after_a_failure_and_the_workflow_still_fails() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "mixed_recovery",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                recovery(3, 1),
-                after(4, &[2, 3]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "B_FAILED").await;
-    assert_status(&pool, workflow_id, 1, "FAILED").await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 3).await;
-    assert_status(&pool, workflow_id, 4, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 4).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestComposedPatterns.test_join_any_with_args_from_partial_terminal`
-#[tokio::test]
-async fn join_any_leaves_out_an_args_from_dependency_that_did_not_finish() {
-    let pool = shared_pool().await;
-    let mut sink = joined(3, &[1, 2], JoinType::Any, None);
-    sink.args_from.insert("b_result".to_owned(), 1);
-    sink.args_from.insert("c_result".to_owned(), 2);
-    let workflow_id = run(&pool, &diamond("join_any_args_partial", sink)).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    let input = node_task_input(&pool, workflow_id, 3).await;
-    assert!(input.get("b_result").is_some(), "{input}");
-    assert!(input.get("c_result").is_none(), "{input}");
-    succeed(&pool, workflow_id, 3).await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestComposedPatterns.test_recovery_branch_itself_fails`
-#[tokio::test]
-async fn a_failed_recovery_branch_skips_the_rest_of_the_chain() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "double_failure",
-            vec![
-                after(0, &[]),
-                recovery(1, 0),
-                after(2, &[1]),
-                after(3, &[2]),
-            ],
-        ),
-    )
-    .await;
-
-    fail(&pool, workflow_id, 0, "A_FAIL").await;
-    assert_status(&pool, workflow_id, 0, "FAILED").await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    fail(&pool, workflow_id, 1, "RECOVERY_ALSO_FAILED").await;
-
-    assert_status(&pool, workflow_id, 1, "FAILED").await;
-    assert_status(&pool, workflow_id, 2, "SKIPPED").await;
-    assert_status(&pool, workflow_id, 3, "SKIPPED").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestComposedPatterns.test_success_policy_with_recovery_on_diamond`
-#[tokio::test]
-async fn a_policy_that_requires_the_recovery_node_completes_the_workflow() {
-    let pool = shared_pool().await;
-    let mut workflow_spec = spec(
-        "success_policy_recovery",
-        vec![
-            after(0, &[]),
-            after(1, &[0]),
-            after(2, &[0]),
-            recovery(3, 1),
-        ],
-    );
-    workflow_spec.success_policy = Some(required(&[&[3]]));
-    let workflow_id = run(&pool, &workflow_spec).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "B_FAIL").await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    fail(&pool, workflow_id, 2, "C_FAIL").await;
-    succeed(&pool, workflow_id, 3).await;
-
-    assert_status(&pool, workflow_id, 3, "COMPLETED").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestComposedPatterns.test_join_any_on_intermediate_chains_downstream`
-#[tokio::test]
-async fn an_early_join_any_middle_node_leads_its_dependent() {
-    let pool = shared_pool().await;
-    let mut workflow_spec = diamond(
-        "join_any_intermediate",
-        joined(3, &[1, 2], JoinType::Any, None),
-    );
-    workflow_spec.tasks.push(after(4, &[3]));
-    let workflow_id = run(&pool, &workflow_spec).await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 3).await;
-    assert_status(&pool, workflow_id, 4, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 4).await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestComposedPatterns.test_pause_fires_before_success_policy_evaluation`
-#[tokio::test]
-async fn on_error_pause_pauses_before_a_policy_that_could_still_succeed() {
-    let pool = shared_pool().await;
-    let mut workflow_spec = spec("pause_overrides_policy", vec![after(0, &[]), after(1, &[])]);
-    workflow_spec.on_error = OnError::Pause;
-    workflow_spec.success_policy = Some(required(&[&[1]]));
-    let workflow_id = run(&pool, &workflow_spec).await;
-    assert_status(&pool, workflow_id, 0, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-
-    fail(&pool, workflow_id, 0, "A_FAIL").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "PAUSED");
-    succeed(&pool, workflow_id, 1).await;
-
-    assert_status(&pool, workflow_id, 1, "COMPLETED").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "PAUSED");
-    super::support::end_workflows(&pool, &[workflow_id]).await;
-}
-
-/// Promoted siblings carry their node priority, and the claim takes the
-/// smaller number first.
-#[tokio::test]
-async fn promoted_siblings_are_claimed_in_priority_order() {
-    let db = IsolatedDatabase::create().await;
-    let mut urgent = after(1, &[0]);
-    urgent.priority = Some(10);
-    let mut relaxed = after(2, &[0]);
-    relaxed.priority = Some(50);
-    let workflow_id = run(
-        &db.pool,
-        &spec("dag_priority", vec![after(0, &[]), urgent, relaxed]),
-    )
-    .await;
-    succeed(&db.pool, workflow_id, 0).await;
-    let urgent_task = node(&db.pool, workflow_id, 1).await.task_id;
-    let mut one = claim_pass(PORT_QUEUE, 1);
-    one.max_claim_batch = 1;
-
-    let claimed = claim_once(&db.pool, &one).await;
-
-    let ids: Vec<Option<Uuid>> = claimed.iter().map(|row| Some(row.id)).collect();
-    assert_eq!(ids, vec![urgent_task]);
-    db.drop().await;
-}
-
-/// `TestDAGPatterns.test_mixed_pattern`
-#[tokio::test]
-async fn a_mixed_dag_runs_in_dependency_order_and_completes() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "mixed_dag",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[1]),
-                after(4, &[2, 3]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 3).await;
-    assert_status(&pool, workflow_id, 4, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 4).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_wide_fan_out_fan_in`
-#[tokio::test]
-async fn ten_middle_nodes_fan_out_and_fan_in() {
-    let pool = shared_pool().await;
-    let mut tasks = vec![after(0, &[])];
-    tasks.extend((1..=10).map(|index| after(index, &[0])));
-    tasks.push(after(11, &(1..=10).collect::<Vec<_>>()));
-    let workflow_id = run(&pool, &spec("wide_fan", tasks)).await;
-
-    assert_status(&pool, workflow_id, 0, "ENQUEUED").await;
-    for index in 1..=11 {
-        assert_status(&pool, workflow_id, index, "PENDING").await;
-    }
-    succeed(&pool, workflow_id, 0).await;
-    for index in 1..=10 {
-        assert_status(&pool, workflow_id, index, "ENQUEUED").await;
-    }
-    assert_status(&pool, workflow_id, 11, "PENDING").await;
-    for index in 1..=10 {
-        succeed(&pool, workflow_id, index).await;
-    }
-    assert_status(&pool, workflow_id, 11, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 11).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_fan_in_reverse_completion_order`
-#[tokio::test]
-async fn a_join_node_runs_when_its_parents_finish_in_reverse_order() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "reverse_fan_in",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                after(2, &[]),
-                after(3, &[0, 1, 2]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 3).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_fan_out_root_fails`
-#[tokio::test]
-async fn a_failed_root_skips_every_child() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "fan_out_fail",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[0]),
-            ],
-        ),
-    )
-    .await;
-
-    fail(&pool, workflow_id, 0, "DELIBERATE_FAIL").await;
-
-    assert_status(&pool, workflow_id, 0, "FAILED").await;
-    for index in 1..=3 {
-        assert_status(&pool, workflow_id, index, "SKIPPED").await;
-    }
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestDAGPatterns.test_mixed_pattern_mid_node_fails`
-#[tokio::test]
-async fn a_failed_middle_node_skips_across_levels() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "mid_fail",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[1]),
-                after(4, &[2, 3]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    fail(&pool, workflow_id, 1, "DELIBERATE_FAIL").await;
-    assert_status(&pool, workflow_id, 3, "SKIPPED").await;
-    assert_status(&pool, workflow_id, 4, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_status(&pool, workflow_id, 4, "SKIPPED").await;
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// `TestDAGPatterns.test_linear_chain`: A -> B -> C runs in order; each
-/// node is enqueued when the one before it completes.
-#[tokio::test]
-async fn a_linear_chain_runs_in_order() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "linear",
-            vec![after(0, &[]), after(1, &[0]), after(2, &[1])],
-        ),
-    )
-    .await;
-
-    assert_status(&pool, workflow_id, 0, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 1, "PENDING").await;
-    assert_status(&pool, workflow_id, 2, "PENDING").await;
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 0, "COMPLETED").await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 1, "COMPLETED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 2, "COMPLETED").await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_fan_in`: [A, B, C] -> D; D is enqueued only after
-/// its last parent completes.
-#[tokio::test]
-async fn a_fan_in_node_runs_after_all_its_parents() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "fan_in",
-            vec![
-                after(0, &[]),
-                after(1, &[]),
-                after(2, &[]),
-                after(3, &[0, 1, 2]),
-            ],
-        ),
-    )
-    .await;
-
-    for index in 0..=2 {
-        assert_status(&pool, workflow_id, index, "ENQUEUED").await;
-    }
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 3).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_diamond`: A -> [B, C] -> D.
-#[tokio::test]
-async fn a_diamond_runs_its_sink_after_both_arms() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "diamond",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[1, 2]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 3).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_deep_linear`: A -> B -> C -> D -> E; each node is
-/// enqueued in turn and completes.
-#[tokio::test]
-async fn a_deep_chain_runs_each_node_in_turn() {
-    let pool = shared_pool().await;
-    let mut tasks = vec![after(0, &[])];
-    tasks.extend((1..5).map(|index| after(index, &[index - 1])));
-    let workflow_id = run(&pool, &spec("deep", tasks)).await;
-
-    for index in 0..5 {
-        assert_status(&pool, workflow_id, index, "ENQUEUED").await;
-        succeed(&pool, workflow_id, index).await;
-        assert_status(&pool, workflow_id, index, "COMPLETED").await;
-    }
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_multiple_roots`: [A, B] -> C.
-#[tokio::test]
-async fn two_roots_start_together_and_lead_their_join() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "multi_root",
-            vec![after(0, &[]), after(1, &[]), after(2, &[0, 1])],
-        ),
-    )
-    .await;
-
-    assert_status(&pool, workflow_id, 0, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "PENDING").await;
-    succeed(&pool, workflow_id, 0).await;
-    succeed(&pool, workflow_id, 1).await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 2).await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_single_task_workflow`: one root with no
-/// dependencies completes the workflow.
-#[tokio::test]
-async fn a_single_node_completes_its_workflow() {
-    let pool = shared_pool().await;
-    let workflow_id = run(&pool, &spec("single", vec![after(0, &[])])).await;
-
-    assert_status(&pool, workflow_id, 0, "ENQUEUED").await;
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 0, "COMPLETED").await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "COMPLETED");
-}
-
-/// `TestDAGPatterns.test_diamond_one_arm_fails`: A -> [B, C] -> D; B fails.
-/// D waits until C is terminal too, then is SKIPPED (no
-/// `allow_failed_dependencies`), and the workflow fails.
-#[tokio::test]
-async fn a_failed_diamond_arm_skips_the_sink_once_the_other_arm_ends() {
-    let pool = shared_pool().await;
-    let workflow_id = run(
-        &pool,
-        &spec(
-            "diamond_fail",
-            vec![
-                after(0, &[]),
-                after(1, &[0]),
-                after(2, &[0]),
-                after(3, &[1, 2]),
-            ],
-        ),
-    )
-    .await;
-
-    succeed(&pool, workflow_id, 0).await;
-    assert_status(&pool, workflow_id, 1, "ENQUEUED").await;
-    assert_status(&pool, workflow_id, 2, "ENQUEUED").await;
-    fail(&pool, workflow_id, 1, "DELIBERATE_FAIL").await;
-    assert_status(&pool, workflow_id, 1, "FAILED").await;
-    assert_status(&pool, workflow_id, 3, "PENDING").await;
-    succeed(&pool, workflow_id, 2).await;
-    assert_status(&pool, workflow_id, 3, "SKIPPED").await;
-
-    assert_eq!(workflow_status(&pool, workflow_id).await, "FAILED");
-}
-
-/// The roots of the wide fan-in.
-const WIDE_FAN_IN_ROOTS: usize = 50;
-
-/// Every task row (live or history) of the task names `task_names`, with the
-/// index of the node of `workflow_id` that links it, if any.
-async fn task_rows_and_links(
-    pool: &TestPool,
-    workflow_id: Uuid,
-    task_names: &[&str],
-) -> Vec<(String, Option<i32>)> {
-    let names: Vec<String> = task_names.iter().map(|name| (*name).to_owned()).collect();
-    sql::query_as(
-        "SELECT r.task_name, n.task_index
-         FROM (
-             SELECT id AS task_id, task_name::text AS task_name
-             FROM horsies_tasks WHERE task_name = ANY($2)
-             UNION ALL
-             SELECT task_id, task_name::text
-             FROM horsies_task_history WHERE task_name = ANY($2)
-         ) r
-         LEFT JOIN horsies_workflow_tasks n
-             ON n.task_id = r.task_id AND n.workflow_id = $1",
-    )
-    .bind(workflow_id)
-    .bind(&names)
-    .fetch_all(pool)
-    .await
-    .expect("read the task rows and their links")
-}
-
-/// `clients/python/tests/e2e/test_queue_starvation_repros.py::test_wide_fanin_join_does_not_create_orphaned_join_tasks`:
-/// 50 roots and one join node that waits for all of them. Every root
-/// finishes at once through the worker's finalize (phase 1, then phase 2,
-/// concurrently on one broker); then the join finishes. The workflow
-/// completes with exactly one task row for the join node, which the node
-/// links, and no task row that no node links.
-#[tokio::test]
-async fn a_wide_fan_in_mints_one_join_task() {
-    const ROOT_TASK: &str = "wide_fan_in_root";
-    const JOIN_TASK: &str = "wide_fan_in_join";
-    let db = IsolatedDatabase::create().await;
-    let child_specs = TestChildSpecs::empty();
-    let mut tasks: Vec<AnyNode> = (0..WIDE_FAN_IN_ROOTS)
-        .map(|index| task_node(index, ROOT_TASK))
-        .collect();
-    let mut join = task_node(WIDE_FAN_IN_ROOTS, JOIN_TASK);
-    join.dependencies = (0..WIDE_FAN_IN_ROOTS).collect();
-    tasks.push(join);
-    let workflow_id = start(&db.pool, &spec("wide_fan_in", tasks), &child_specs).await;
-    let join_index = i32::try_from(WIDE_FAN_IN_ROOTS).expect("the join index is an i32");
-    let mut roots: Vec<RunningNodeTask> = Vec::with_capacity(WIDE_FAN_IN_ROOTS);
-    for root_index in 0..join_index {
-        roots.push(run_node_task(&db.pool, workflow_id, root_index).await);
-    }
-    let broker = broker(&db.pool);
-    let (shared_broker, shared_child_specs) = (&broker, &child_specs);
-
-    futures::future::join_all(roots.iter().map(|root| async move {
-        let done = worker_phase_one(shared_broker, root, NodeReport::Success).await;
-        worker_phase_two(shared_broker, shared_child_specs, root, done).await;
-    }))
-    .await;
-    assert_status(&db.pool, workflow_id, join_index, "ENQUEUED").await;
-    let join_task = run_node_task(&db.pool, workflow_id, join_index).await;
-    let done = worker_phase_one(&broker, &join_task, NodeReport::Success).await;
-    worker_phase_two(&broker, &child_specs, &join_task, done).await;
-
-    assert_eq!(workflow_status(&db.pool, workflow_id).await, "COMPLETED");
-    let rows = task_rows_and_links(&db.pool, workflow_id, &[ROOT_TASK, JOIN_TASK]).await;
-    let join_rows: Vec<Option<i32>> = rows
-        .iter()
-        .filter(|(task_name, _)| task_name == JOIN_TASK)
-        .map(|(_, task_index)| *task_index)
-        .collect();
-    assert_eq!(join_rows, vec![Some(join_index)]);
-    assert_eq!(rows.len(), WIDE_FAN_IN_ROOTS + 1, "{rows:?}");
+async fn fan_out_exceeding_max_starts_per_slice_yields_and_completes_all_nodes() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.wake_up_options.max_starts_per_slice = 3;
+
+    h.on_task("t.echo", |ctx: &TaskExecContext| {
+        let j = ctx.plain_json();
+        TaskHandlerOutcome::ok_json(&json!(j["i"].as_i64().unwrap() * 10))
+    });
+    h.on_task("t.d", |ctx: &TaskExecContext| {
+        let vals = ctx.plain_json()["items"].as_array().unwrap().clone();
+        let total: i64 = vals.iter().map(|v| v.as_i64().unwrap()).sum();
+        TaskHandlerOutcome::ok_json(&json!(total))
+    });
+
+    h.register_builder("wf.main", 1, |_| {
+        let mut nodes = Vec::new();
+        let mut deps = Vec::new();
+        let mut seqs = Vec::new();
+        for i in 0..8_i32 {
+            let seq = i + 1;
+            let mut spec = GraphTaskNodeSpec::new("t.echo");
+            spec.static_input = Some(plain_stored(format!(r#"{{"i":{i}}}"#).as_bytes()));
+            nodes.push(GraphNodeSpec::task(seq, format!("fan_{i}"), spec, vec![]));
+            deps.push(GraphEdge::succeeded(seq));
+            seqs.push(seq);
+        }
+        let mut agg = GraphTaskNodeSpec::new("t.d");
+        agg.input_bindings.push(NodeInputBinding::ValuesOf {
+            field: "items".to_owned(),
+            source_step_seqs: seqs,
+        });
+        nodes.push(GraphNodeSpec::task(9, "sum", agg, deps));
+        Ok(GraphBlueprint {
+            nodes,
+            end: GraphEndRule::all_of(Some(9), vec![GraphEdge::succeeded(9)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 80).await;
     assert!(
-        rows.iter().all(|(_, task_index)| task_index.is_some()),
-        "a task row that no node links: {rows:?}"
+        report.wake_ups_executed >= 3,
+        "fan-out of 8 with max_starts_per_slice=3 must yield across multiple wake-up slices"
     );
-    db.drop().await;
+
+    let detail = h.read_run(run_id, None).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    // sum(0..8) * 10 = 28 * 10 = 280
+    assert_eq!(
+        detail.result_or_error,
+        Some(DecodedValue::Decoded(b"280".to_vec()))
+    );
+
+    h.teardown().await;
+}
+
+/// A graph run of nodes whose task attempts stay running until a test ends
+/// them, so a test chooses the order in which the steps end. Every task node
+/// runs the task `t.a`.
+pub(super) struct HeldGraph {
+    pub(super) h: GraphTestHarness,
+    pub(super) run: uuid::Uuid,
+    held: Vec<crate::workflow_engine::port_tests::support::RunningTestAttempt>,
+}
+
+impl HeldGraph {
+    /// Starts a run of `nodes` and `end`, and lets it run until every task
+    /// that it enqueued is held.
+    pub(super) async fn start(nodes: Vec<GraphNodeSpec>, end: GraphEndRule) -> Self {
+        Self::start_with_children(nodes, end, Vec::new()).await
+    }
+
+    /// [`HeldGraph::start`] with child workflows: each of `children` is a
+    /// workflow name and its blueprint.
+    pub(super) async fn start_with_children(
+        nodes: Vec<GraphNodeSpec>,
+        end: GraphEndRule,
+        children: Vec<(&'static str, GraphBlueprint)>,
+    ) -> Self {
+        use crate::workflow_engine::port_tests::support::{HarnessConfig, WorkflowSpecConfig};
+
+        let mut config = HarnessConfig::default();
+        for (name, _) in &children {
+            config = config.with_workflow(WorkflowSpecConfig::graph(*name));
+        }
+        let mut h = GraphTestHarness::new(config).await;
+        h.on_task("t.a", |_| TaskHandlerOutcome::LeaveRunning);
+        for (name, blueprint) in children {
+            h.register_builder(name, 1, move |_| Ok(blueprint.clone()));
+        }
+        let blueprint = GraphBlueprint { nodes, end };
+        h.register_builder("wf.main", 1, move |_| Ok(blueprint.clone()));
+        let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+        let mut graph = Self {
+            h,
+            run,
+            held: Vec::new(),
+        };
+        graph.settle().await;
+        graph
+    }
+
+    /// Runs wake-ups and claims tasks until nothing is ready; the tasks of
+    /// `t.a` stay held.
+    pub(super) async fn settle(&mut self) {
+        let report = self.h.drive_until_quiescent(None, 60).await;
+        self.held.extend(report.running_attempts);
+    }
+
+    /// The step `node` of the run `run`.
+    pub(super) async fn record_in(
+        &self,
+        run: uuid::Uuid,
+        node: &str,
+    ) -> crate::broker::workflow_reads::WorkflowStepRecord {
+        match self
+            .h
+            .read_step(run, &StepSelector::ByNodeId(node.to_owned()), None)
+            .await
+        {
+            WorkflowStepReadOutcome::Found(record) => record,
+            other => panic!("expected the step {node}, got {other:?}"),
+        }
+    }
+
+    pub(super) async fn record(
+        &self,
+        node: &str,
+    ) -> crate::broker::workflow_reads::WorkflowStepRecord {
+        self.record_in(self.run, node).await
+    }
+
+    pub(super) async fn state(&self, node: &str) -> WorkflowStepState {
+        self.record(node).await.state
+    }
+
+    /// The child run that the step `node` of the run started.
+    pub(super) async fn child_of(&self, node: &str) -> uuid::Uuid {
+        self.record(node)
+            .await
+            .child_workflow_run_id
+            .unwrap_or_else(|| panic!("the step {node} started no child run"))
+    }
+
+    /// Takes the held attempt of the step `node` of `run` out of the held
+    /// attempts.
+    async fn take_held(
+        &mut self,
+        run: uuid::Uuid,
+        node: &str,
+    ) -> crate::workflow_engine::port_tests::support::RunningTestAttempt {
+        let task = self
+            .record_in(run, node)
+            .await
+            .task_run_id
+            .unwrap_or_else(|| panic!("the step {node} has no task run"));
+        let position = self
+            .held
+            .iter()
+            .position(|attempt| attempt.claimed.task_run_id == task)
+            .unwrap_or_else(|| panic!("the task of {node} is not held"));
+        self.held.remove(position)
+    }
+
+    /// Ends the held task of `node` of `run` with `outcome`, then lets the
+    /// runs go on.
+    pub(super) async fn end_in(
+        &mut self,
+        run: uuid::Uuid,
+        node: &str,
+        outcome: TaskHandlerOutcome,
+    ) {
+        let attempt = self.take_held(run, node).await;
+        self.h.finish_running_attempt(&attempt, outcome, None).await;
+        self.settle().await;
+    }
+
+    /// Ends the held task of `node` with `outcome`, then lets the run go on.
+    pub(super) async fn end(&mut self, node: &str, outcome: TaskHandlerOutcome) {
+        self.end_in(self.run, node, outcome).await;
+    }
+
+    pub(super) async fn succeed(&mut self, node: &str) {
+        self.end(node, TaskHandlerOutcome::ok_json(&json!(1))).await;
+    }
+
+    pub(super) async fn fail(&mut self, node: &str) {
+        self.fail_with(node, "USER_ERR").await;
+    }
+
+    pub(super) async fn fail_with(&mut self, node: &str, code: &str) {
+        self.end(node, TaskHandlerOutcome::fail(code, "failed"))
+            .await;
+    }
+
+    /// Ends the held task of `node` with `outcome` and does not let the run go
+    /// on.
+    pub(super) async fn end_only(&mut self, node: &str, outcome: TaskHandlerOutcome) {
+        let attempt = self.take_held(self.run, node).await;
+        self.h.finish_running_attempt(&attempt, outcome, None).await;
+    }
+
+    /// Claims, begins and executes the next wake-up, and answers its result.
+    pub(super) async fn try_next_wake_up(
+        &self,
+    ) -> Result<crate::workflow_engine::steps::GraphWakeUpOutcome, crate::broker::error::BrokerError>
+    {
+        use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+        use crate::broker::core_rows::StatementLog;
+        use crate::workflow_engine::steps::execute_graph_wake_up;
+        use crate::workflow_engine::wake_up::{
+            begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+        };
+
+        let claimed = claim_wake_ups(
+            &self.h.pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: self.h.ids.worker_id,
+                routes: self.h.all_wake_up_routes(),
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
+            },
+        )
+        .await
+        .expect("claim_wake_ups");
+        let entry = claimed.claimed.into_iter().next().expect("a due wake-up");
+        let begun = match begin_wake_up(
+            &self.h.pool,
+            StatementLog::Off,
+            &BeginWakeUpRequest {
+                workflow_run_id: entry.workflow_run_id,
+                retention_class_id: entry.retention_class_id,
+                worker_id: self.h.ids.worker_id,
+                claim_generation: entry.claim_generation,
+                served_version_ids: None,
+                crash_limit: None,
+            },
+        )
+        .await
+        .expect("begin_wake_up")
+        {
+            BeginWakeUpOutcome::Begun(begun) | BeginWakeUpOutcome::AlreadyBegun(begun) => begun,
+            other => panic!("unexpected begin_wake_up outcome: {other:?}"),
+        };
+        Box::pin(execute_graph_wake_up(
+            &self.h.pool,
+            StatementLog::Off,
+            None,
+            &begun,
+            &self.h.builders,
+            self.h.wake_up_options.clone(),
+            None,
+        ))
+        .await
+    }
+
+    /// Ends the held attempt of `node` as recovery ends the attempt of a
+    /// worker that died: lost with its worker, no retry.
+    pub(super) async fn lose(&mut self, node: &str) {
+        use crate::broker::core_rows::StatementLog;
+        use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
+        use crate::core::lifecycle::attempt::AttemptFence;
+
+        let attempt = self.take_held(self.run, node).await;
+        let fence = AttemptFence {
+            task_run_id: attempt.claimed.task_run_id,
+            claim_generation: attempt.claimed.claim_generation,
+            worker_id: self.h.ids.worker_id,
+            attempt: attempt.claimed.attempt,
+        };
+        let item =
+            EndTaskRunItem::recovery_worker_lost(fence, attempt.claimed.retention_class_id, None);
+        end_task_run_batch(
+            &self.h.pool,
+            StatementLog::Off,
+            None,
+            &[item],
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("the recovery end of the lost attempt");
+        self.settle().await;
+    }
+
+    /// The worker of the held attempt of `node` dies and a reaper pass settles its begun attempt, as the reaper of a
+    /// live worker does (`TaskEndDeadWorkerReleaser`): the attempt is lost with its worker, no retry. Gives the
+    /// report of the pass.
+    pub(super) async fn lose_by_reaper(
+        &mut self,
+        node: &str,
+    ) -> crate::worker::recovery::ReapWorkersReport {
+        use crate::broker::core_rows::StatementLog;
+        use crate::worker::recovery::{
+            reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
+        };
+
+        let _held = self.take_held(self.run, node).await;
+        let client = crate::test_support::connect(self.h.db.url()).await;
+        let marked = client
+            .execute(
+                "UPDATE perennial.perennial_workers \
+                 SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
+                &[&self.h.ids.worker_id],
+            )
+            .await
+            .expect("mark the worker dead");
+        assert_eq!(marked, 1, "one worker row");
+        let report = reap_unreaped_workers(
+            &self.h.pool,
+            StatementLog::Off,
+            ReapWorkersOptions::default(),
+            Some(&TaskEndDeadWorkerReleaser::new(
+                crate::broker::pools::open_pools_with_held_pump_for_test_url(self.h.db.url()),
+            )),
+        )
+        .await
+        .expect("the reaper pass");
+        // The harness drives its wake-ups with the one worker id of its registration: the row lives again, as the
+        // worker that serves the run after the reaper pass.
+        let revived = client
+            .execute(
+                "UPDATE perennial.perennial_workers SET dead_at = NULL, reaped_at = NULL WHERE worker_id = $1",
+                &[&self.h.ids.worker_id],
+            )
+            .await
+            .expect("the worker lives again");
+        assert_eq!(revived, 1, "one worker row");
+        self.settle().await;
+        report
+    }
+
+    pub(super) async fn finish(self) {
+        self.h.teardown().await;
+    }
+}
+
+fn held_task(step_seq: i32, node_id: &str, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
+    GraphNodeSpec::task(
+        step_seq,
+        node_id,
+        GraphTaskNodeSpec::new("t.a"),
+        dependencies,
+    )
+}
+
+/// The edges that succeed from `from`.
+fn after_success_of(from: &[i32]) -> Vec<GraphEdge> {
+    from.iter().copied().map(GraphEdge::succeeded).collect()
+}
+
+/// Three roots `r0..r2` and a join node `gate` over them with `rule`.
+async fn roots_and_gate(rule: GraphJoinRule) -> HeldGraph {
+    HeldGraph::start(
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "r2", vec![]),
+            held_task(4, "gate", after_success_of(&[1, 2, 3])).with_join_rule(rule),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(4)]),
+    )
+    .await
+}
+
+/// An all-of node waits for every parent, whichever parent ends last.
+#[tokio::test]
+async fn an_all_of_node_runs_when_its_parents_end_in_reverse_order() {
+    let mut graph = roots_and_gate(GraphJoinRule::AllOf).await;
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Pending);
+
+    graph.succeed("r2").await;
+    graph.succeed("r1").await;
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Pending);
+    graph.succeed("r0").await;
+
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Started);
+    graph.finish().await;
+}
+
+/// An any-of node starts when the last parent in its list is the first to
+/// succeed.
+#[tokio::test]
+async fn an_any_of_node_starts_when_the_last_listed_parent_succeeds_first() {
+    let mut graph = roots_and_gate(GraphJoinRule::AnyOf).await;
+
+    graph.succeed("r2").await;
+
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Started);
+    graph.finish().await;
+}
+
+/// An any-of node waits while a success is still possible, counts no failed
+/// parent, and starts at the first success.
+#[tokio::test]
+async fn an_any_of_node_waits_while_a_success_is_possible_and_starts_on_it() {
+    let mut graph = HeldGraph::start(
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "gate", after_success_of(&[1, 2])).with_join_rule(GraphJoinRule::AnyOf),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
+    )
+    .await;
+
+    graph.fail("r0").await;
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Pending);
+    graph.succeed("r1").await;
+
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Started);
+    graph.finish().await;
+}
+
+/// An any-of node over one parent follows it: it starts when the parent
+/// succeeds and is skipped when the parent fails.
+#[tokio::test]
+async fn an_any_of_node_over_one_parent_follows_it() {
+    let nodes = || {
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "gate", after_success_of(&[1])).with_join_rule(GraphJoinRule::AnyOf),
+        ]
+    };
+    let end = || GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]);
+    let mut succeeded = HeldGraph::start(nodes(), end()).await;
+    let mut failed = HeldGraph::start(nodes(), end()).await;
+
+    succeeded.succeed("r0").await;
+    failed.fail("r0").await;
+
+    assert_eq!(succeeded.state("gate").await, WorkflowStepState::Started);
+    assert_eq!(failed.state("gate").await, WorkflowStepState::Skipped);
+    succeeded.finish().await;
+    failed.finish().await;
+}
+
+/// A skipped any-of node skips the all-of node that waits for it.
+#[tokio::test]
+async fn a_skipped_any_of_node_skips_its_all_of_dependent() {
+    let mut graph = HeldGraph::start(
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "any", after_success_of(&[1])).with_join_rule(GraphJoinRule::AnyOf),
+            held_task(3, "after", after_success_of(&[2])),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
+    )
+    .await;
+
+    graph.fail("r0").await;
+
+    assert_eq!(graph.state("any").await, WorkflowStepState::Skipped);
+    assert_eq!(graph.state("after").await, WorkflowStepState::Skipped);
+    graph.finish().await;
+}
+
+/// A second parent that ends leaves a started any-of node as it is: one
+/// task run, the one of the first success.
+#[tokio::test]
+async fn another_parent_ending_leaves_a_started_any_of_node_untouched() {
+    let mut graph = HeldGraph::start(
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "gate", after_success_of(&[1, 2])).with_join_rule(GraphJoinRule::AnyOf),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
+    )
+    .await;
+    graph.succeed("r0").await;
+    let first = graph.record("gate").await;
+
+    graph.succeed("r1").await;
+
+    let second = graph.record("gate").await;
+    assert_eq!(second.state, WorkflowStepState::Started);
+    assert_eq!(second.task_run_id, first.task_run_id);
+    assert!(first.task_run_id.is_some());
+    graph.finish().await;
+}
+
+/// A quorum of every parent needs every success; a quorum of one starts at
+/// the first.
+#[tokio::test]
+async fn a_quorum_of_every_parent_needs_all_and_a_quorum_of_one_needs_one() {
+    let mut all = roots_and_gate(GraphJoinRule::QuorumOf { min_met: 3 }).await;
+    all.succeed("r0").await;
+    all.succeed("r1").await;
+    assert_eq!(all.state("gate").await, WorkflowStepState::Pending);
+    all.succeed("r2").await;
+    assert_eq!(all.state("gate").await, WorkflowStepState::Started);
+    all.finish().await;
+
+    let mut one = roots_and_gate(GraphJoinRule::QuorumOf { min_met: 1 }).await;
+    one.succeed("r0").await;
+    assert_eq!(one.state("gate").await, WorkflowStepState::Started);
+    one.finish().await;
+}
+
+/// A quorum that can no longer be met is skipped, and so is the all-of node
+/// that waits for it.
+#[tokio::test]
+async fn an_unreachable_quorum_skips_itself_and_its_all_of_dependent() {
+    let mut graph = HeldGraph::start(
+        vec![
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "r2", vec![]),
+            held_task(4, "gate", after_success_of(&[1, 2, 3]))
+                .with_join_rule(GraphJoinRule::QuorumOf { min_met: 2 }),
+            held_task(5, "after", after_success_of(&[4])),
+        ],
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(5), GraphEdge::ended(3)]),
+    )
+    .await;
+
+    graph.fail("r0").await;
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Pending);
+    graph.fail("r1").await;
+
+    assert_eq!(graph.state("gate").await, WorkflowStepState::Skipped);
+    assert_eq!(graph.state("after").await, WorkflowStepState::Skipped);
+    graph.finish().await;
 }

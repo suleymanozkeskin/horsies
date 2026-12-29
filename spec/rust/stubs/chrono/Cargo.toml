@@ -1,0 +1,9 @@
+[package]
+name = "chrono"
+version = "0.4.0"
+edition = "2024"
+publish = false
+description = "Stand-in for chrono: DateTime<Utc> only. No crates.io."
+
+[dependencies]
+serde = { path = "../serde" }

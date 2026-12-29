@@ -6,11 +6,11 @@ Each level adds one part to the level before it:
 | Level | Adds |
 |---|---|
 | ``off`` | nothing: no telemetry |
-| ``metrics`` | ``--metrics-listen``: the worker records its metrics; nothing reads the endpoint during the drain |
+| ``metrics`` | ``Telemetry(metrics=MetricsEndpoint(...))``: the worker records its metrics; nothing reads the endpoint during the drain |
 | ``scraped`` | a reader of ``/metrics`` and ``/livez`` every ``SCRAPE_INTERVAL`` during the drain |
-| ``tracing`` | ``OtelTracing(worker_ended_spans=NO_SPANS)``: send spans in the producer, attempt spans in the task children, each exported to an exporter that discards |
-| ``handler`` | one ``def`` handler of ``AttemptEnded`` that returns at once: the worker runs its handler child |
-| ``worker-ended-spans`` | ``worker_ended_spans=MAKE_SPANS``, with the discarding exporter in the handler child |
+| ``tracing`` | producer OpenTelemetry spans and metrics, plus ``Telemetry(otlp_trace_endpoint=...)`` to a local discarding OTLP receiver |
+| ``handler`` | one notice handler (``ops.on_notice``) that returns at once |
+| ``worker-ended-spans`` | ``handler`` with the OTLP trace endpoint exporting both body spans and worker-ended spans |
 
 A run compares the level ``off`` (the baseline side) with one level (the
 candidate side). The levels below ``tracing`` change only the worker, so a
@@ -18,8 +18,7 @@ public call scenario, which runs no worker, takes ``off`` or ``tracing`` only.
 
 This module imports no part of the library. The app of a level with tracing
 is built by ``telemetry_apps.py``, which only such a level imports, so the
-harness runs the level ``off`` on a build of the library that has no
-telemetry.
+harness runs the level ``off`` without importing OpenTelemetry.
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ from typing import Final, assert_never
 
 METRICS_LISTEN_HOST: Final = '127.0.0.1'
 METRICS_LISTEN_PORT: Final = 19464
-"""The address of the worker endpoint of a drain, ``--metrics-listen``. A
+"""The address of the worker endpoint of a drain (``MetricsEndpoint``). A
 drain runs one worker at a time, so every drain binds the same port."""
 
 SCRAPE_INTERVAL: Final = timedelta(seconds=1)
@@ -58,25 +57,35 @@ class AppTelemetry(Enum):
     form in ``APP_TELEMETRY_VARIABLE``."""
 
     NONE = 'none'
-    """``NoTracing``, no handler. The app of ``worker_drain_app.py`` and of
-    ``public_calls.py``."""
+    """No tracing, no notice handler. The app of ``worker_drain_app.py`` and
+    of ``public_calls.py``."""
 
     TRACING = 'tracing'
-    """``OtelTracing(worker_ended_spans=NO_SPANS)``. The task children and
-    the producer export their spans to an exporter that discards."""
+    """Producer OpenTelemetry spans and metrics, plus OTLP trace export from
+    the worker to a local discarding receiver."""
 
     TRACING_AND_HANDLER = 'tracing-and-handler'
-    """``TRACING``, and one ``def`` handler of ``AttemptEnded`` that returns
-    at once."""
+    """``TRACING``, and one ``ops.on_notice`` handler that returns at once."""
 
     TRACING_HANDLER_AND_WORKER_ENDED_SPANS = 'tracing-handler-and-worker-ended-spans'
-    """``TRACING_AND_HANDLER`` with ``worker_ended_spans=MAKE_SPANS``. The
-    handler child exports to an exporter that discards."""
+    """``TRACING_AND_HANDLER`` with OTLP trace export covering body spans and
+    worker-ended spans."""
 
 
-APP_TELEMETRY_VARIABLE: Final = 'HORSIES_PERF_APP_TELEMETRY'
+APP_TELEMETRY_VARIABLE: Final = 'PERENNIAL_PERF_APP_TELEMETRY'
 """The environment variable that gives the worker of a drain, and each of its
 children, the ``AppTelemetry`` of its app (``worker_drain_telemetry_app.py``)."""
+
+METRICS_LISTEN_VARIABLE: Final = 'PERENNIAL_PERF_METRICS_LISTEN'
+"""The environment variable that gives the worker its ``host:port`` for
+``Telemetry(metrics=MetricsEndpoint(...))``."""
+
+OTLP_TRACE_ENDPOINT_VARIABLE: Final = 'PERENNIAL_PERF_OTLP_ENDPOINT'
+"""The environment variable that gives a traced worker the URL of the local
+discarding OTLP/HTTP trace receiver."""
+
+DEFAULT_OTLP_TRACE_ENDPOINT: Final = 'http://127.0.0.1:19465/v1/traces'
+"""Default URL of the local discarding OTLP/HTTP trace receiver."""
 
 
 def app_telemetry_from_environment() -> AppTelemetry:
@@ -98,6 +107,25 @@ def app_telemetry_from_environment() -> AppTelemetry:
     )
 
 
+def metrics_listen_from_environment() -> ListenOn | None:
+    """The ``ListenOn`` address from ``METRICS_LISTEN_VARIABLE``, or ``None``
+    when unset."""
+    raw = os.environ.get(METRICS_LISTEN_VARIABLE)
+    if not raw:
+        return None
+    host, separator, port_text = raw.rpartition(':')
+    if not separator or not host:
+        raise RuntimeError(
+            f'{METRICS_LISTEN_VARIABLE} is {raw!r}, expected host:port'
+        )
+    return ListenOn(host=host, port=int(port_text))
+
+
+def otlp_trace_endpoint_from_environment() -> str:
+    """The OTLP trace endpoint URL from ``OTLP_TRACE_ENDPOINT_VARIABLE``."""
+    return os.environ.get(OTLP_TRACE_ENDPOINT_VARIABLE, DEFAULT_OTLP_TRACE_ENDPOINT)
+
+
 OFF_APP_LOCATOR: Final = 'crossclient.perf.worker_drain_app:app'
 """The app of a worker with ``AppTelemetry.NONE``: ``worker_drain_app.py``."""
 
@@ -113,13 +141,13 @@ class ListenOn:
     port: int
 
     def argument(self) -> str:
-        """The value of ``--metrics-listen``."""
+        """The ``host:port`` form of the endpoint."""
         return f'{self.host}:{self.port}'
 
 
 @dataclass(frozen=True, slots=True)
 class NoEndpoint:
-    """The worker serves no endpoint: no ``--metrics-listen``."""
+    """The worker serves no endpoint."""
 
 
 type MetricsEndpoint = ListenOn | NoEndpoint
@@ -151,7 +179,7 @@ class WorkerTelemetry:
     scrape: DrainScrape
 
     def app_locator(self) -> str:
-        """The app that ``horsies worker`` loads."""
+        """The app that ``perennial worker`` loads."""
         match self.app:
             case AppTelemetry.NONE:
                 return OFF_APP_LOCATOR
@@ -165,28 +193,31 @@ class WorkerTelemetry:
                 assert_never(unreachable)
 
     def worker_arguments(self) -> tuple[str, ...]:
-        """The arguments of ``horsies worker`` after ``--log-level``."""
-        match self.endpoint:
-            case ListenOn() as listen:
-                return (f'--metrics-listen={listen.argument()}',)
-            case NoEndpoint():
-                return ()
-            case _ as unreachable:
-                assert_never(unreachable)
+        """Extra CLI arguments after ``perennial worker <locator>`` (none in 0.9.0)."""
+        return ()
 
     def environment(self) -> dict[str, str]:
         """The variables that the worker and its children need for the app."""
+        env: dict[str, str] = {}
+        match self.endpoint:
+            case ListenOn() as listen:
+                env[METRICS_LISTEN_VARIABLE] = listen.argument()
+            case NoEndpoint():
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
         match self.app:
             case AppTelemetry.NONE:
-                return {}
+                pass
             case (
                 AppTelemetry.TRACING
                 | AppTelemetry.TRACING_AND_HANDLER
                 | AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS
             ):
-                return {APP_TELEMETRY_VARIABLE: self.app.value}
+                env[APP_TELEMETRY_VARIABLE] = self.app.value
             case _ as unreachable:
                 assert_never(unreachable)
+        return env
 
 
 _LISTEN: Final = ListenOn(host=METRICS_LISTEN_HOST, port=METRICS_LISTEN_PORT)
@@ -262,7 +293,7 @@ def level_description(level: TelemetryLevel) -> str:
             return 'no telemetry'
         case TelemetryLevel.METRICS:
             return (
-                f'`--metrics-listen {_LISTEN.argument()}`: the worker records '
+                f'`MetricsEndpoint({_LISTEN.argument()})`: the worker records '
                 'its metrics; nothing reads the endpoint during the drain'
             )
         case TelemetryLevel.SCRAPED:
@@ -272,20 +303,19 @@ def level_description(level: TelemetryLevel) -> str:
             )
         case TelemetryLevel.TRACING:
             return (
-                'scraped, and `OtelTracing(worker_ended_spans=NO_SPANS)`: send '
-                'spans and producer metrics in the producer, attempt spans in '
-                'the task children, each span exported by a '
-                '`BatchSpanProcessor` to an exporter that discards'
+                'scraped, producer OpenTelemetry spans and metrics, and '
+                '`Telemetry(otlp_trace_endpoint=...)` exporting attempt spans '
+                'to a local discarding OTLP receiver'
             )
         case TelemetryLevel.HANDLER:
             return (
-                'tracing, and one `def` handler of `AttemptEnded` that returns '
-                'at once: the worker runs its handler child'
+                'tracing, and one `ops.on_notice` handler that returns at once'
             )
         case TelemetryLevel.WORKER_ENDED_SPANS:
             return (
-                'handler, and `worker_ended_spans=MAKE_SPANS` with the '
-                'discarding exporter in the handler child'
+                'handler, with `Telemetry(otlp_trace_endpoint=...)` exporting '
+                'both body spans and worker-ended spans to the local discarding '
+                'OTLP receiver'
             )
         case _ as unreachable:
             assert_never(unreachable)

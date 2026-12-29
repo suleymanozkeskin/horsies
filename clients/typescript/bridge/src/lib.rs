@@ -1,22 +1,24 @@
 //! The Node-API addon of the TypeScript client: the call bridge from Node and
-//! Bun to horsies-core.
+//! Bun to perennial-core.
 //!
 //! Rules of the addon:
 //! - Loading it starts nothing: no runtime, no thread, no connection.
-//! - Only the main thread of a process loads it. A `worker_threads` isolate
-//!   never loads it.
+//! - The addon is context-aware: the main thread and each `worker_threads`
+//!   isolate load it in its own Node-API environment. A worker-thread isolate
+//!   loads it for the pure functions of a task body; the core lives in the
+//!   process of the main thread.
 //! - Every operation runs on the core's process runtime.
-//! - Each area is one folder with one owner. This file holds one `mod` line
-//!   per area, the musl allocator, the link line of the `napi` crate, and the
-//!   crate-level lint attributes; an area adds its own submodules in its
-//!   `mod.rs`.
 //! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
 //!   lint `clippy::undocumented_unsafe_blocks` refuses one without it.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-// napi-derive registers an export only outside `cfg(test)`. In a test build,
-// an export that no Rust test calls has no use; the library build checks
-// dead code with the registrations in place.
+#![cfg_attr(not(test), deny(clippy::large_futures))]
+// The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
+#![recursion_limit = "256"]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-derive exports take owned N-API values by value"
+)]
 #![cfg_attr(
     test,
     allow(
@@ -25,23 +27,29 @@
     )
 )]
 
-// The Node-API module registration (`napi_register_module_v1`) is an item of
-// the `napi` crate. This line links that crate when no area exports an item.
 extern crate napi as _;
 
+mod app_code;
+mod attempt;
+mod build_text;
 mod call;
+mod caller_tx;
 mod child;
-mod facades;
-mod handle;
-mod handler_child;
+mod client;
+mod declared_number;
+mod durable_context;
 mod logging;
+mod parse_config;
+mod parse_definitions;
 mod process_core;
-mod scheduler;
-mod seats;
-mod sends;
+mod pure;
+mod run_work;
+mod test_runtime;
+mod type_plan;
+mod value_codec;
 mod values;
-mod worker;
-mod workflows;
+mod web_handler;
+mod wire;
 
 /// The allocator of musl targets (see `Cargo.toml`).
 #[cfg(target_env = "musl")]

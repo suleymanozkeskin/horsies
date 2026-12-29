@@ -39,7 +39,7 @@
 //! function named `no_member_after_the_tag`, on a unit variant of a tagged
 //! enum. serde skips the members after the tag of such a variant, also
 //! under `deny_unknown_fields`; the function refuses them. The wire form
-//! stays the tag alone.
+//! stays the tag alone. Each such variant needs the attribute.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -132,14 +132,14 @@ fn schema_impls(
     shape: &TokenStream,
 ) -> TokenStream {
     quote! {
-        impl ::horsies_core::manifest_schema::ManifestValue for #self_type {
-            const VALUE_TYPE: ::horsies_core::manifest_schema::ValueType =
-                ::horsies_core::manifest_schema::ValueType::Named(#type_name);
+        impl ::perennial_core::manifest_schema::ManifestValue for #self_type {
+            const VALUE_TYPE: ::perennial_core::manifest_schema::ValueType =
+                ::perennial_core::manifest_schema::ValueType::Named(#type_name);
         }
 
-        impl ::horsies_core::manifest_schema::ManifestItem for #self_type {
-            const ITEM: ::horsies_core::manifest_schema::ManifestType =
-                ::horsies_core::manifest_schema::ManifestType {
+        impl ::perennial_core::manifest_schema::ManifestItem for #self_type {
+            const ITEM: ::perennial_core::manifest_schema::ManifestType =
+                ::perennial_core::manifest_schema::ManifestType {
                     type_name: #type_name,
                     doc: #doc,
                     shape: #shape,
@@ -220,7 +220,7 @@ fn record_shape(
     };
     let fields = field_list(named)?;
     Ok(quote! {
-        ::horsies_core::manifest_schema::ManifestShape::Record { fields: #fields }
+        ::perennial_core::manifest_schema::ManifestShape::Record { fields: #fields }
     })
 }
 
@@ -235,20 +235,20 @@ fn tagged_shape(
         refuse_schema_attributes(&variant.attrs, "a variant")?;
         let fields = match &variant.fields {
             Fields::Unit => {
-                check_unit_variant_attributes(&variant.attrs)?;
-                quote!(::horsies_core::manifest_schema::VariantFields::Own(&[]))
+                check_unit_variant_attributes(&variant.ident, &variant.attrs)?;
+                quote!(::perennial_core::manifest_schema::VariantFields::Own(&[]))
             }
             Fields::Named(fields) => {
                 refuse_serde_attributes(&variant.attrs, "a variant")?;
                 let list = field_list(fields)?;
-                quote!(::horsies_core::manifest_schema::VariantFields::Own(#list))
+                quote!(::perennial_core::manifest_schema::VariantFields::Own(#list))
             }
             Fields::Unnamed(fields) => {
                 refuse_serde_attributes(&variant.attrs, "a variant")?;
                 let record = newtype_record(variant, fields)?;
-                quote!(::horsies_core::manifest_schema::VariantFields::OfRecord(
-                    ::horsies_core::manifest_schema::record_name(
-                        <#record as ::horsies_core::manifest_schema::ManifestItem>::ITEM
+                quote!(::perennial_core::manifest_schema::VariantFields::OfRecord(
+                    ::perennial_core::manifest_schema::record_name(
+                        <#record as ::perennial_core::manifest_schema::ManifestItem>::ITEM
                     )
                 ))
             }
@@ -258,7 +258,7 @@ fn tagged_shape(
         let tag_value = wire_name(&rust_name, names);
         let doc = doc_text(&variant.attrs);
         variants.push(quote! {
-            ::horsies_core::manifest_schema::TaggedVariant {
+            ::perennial_core::manifest_schema::TaggedVariant {
                 type_name: #type_name,
                 tag_value: #tag_value,
                 doc: #doc,
@@ -267,7 +267,7 @@ fn tagged_shape(
         });
     }
     Ok(quote! {
-        ::horsies_core::manifest_schema::ManifestShape::Tagged {
+        ::perennial_core::manifest_schema::ManifestShape::Tagged {
             tag_field: #tag,
             variants: &[#(#variants,)*],
         }
@@ -308,11 +308,11 @@ fn choice_shape(names: &VariantNames, data: &DataEnum) -> syn::Result<TokenStrea
         let value = wire_name(&variant.ident.to_string(), names);
         let doc = doc_text(&variant.attrs);
         values.push(quote! {
-            ::horsies_core::manifest_schema::ChoiceValue { value: #value, doc: #doc }
+            ::perennial_core::manifest_schema::ChoiceValue { value: #value, doc: #doc }
         });
     }
     Ok(quote! {
-        ::horsies_core::manifest_schema::ManifestShape::Choice { values: &[#(#values,)*] }
+        ::perennial_core::manifest_schema::ManifestShape::Choice { values: &[#(#values,)*] }
     })
 }
 
@@ -328,22 +328,22 @@ fn field_list(fields: &FieldsNamed) -> syn::Result<TokenStream> {
         let field_type = &field.ty;
         let value = match field_bound(&field.attrs)? {
             FieldBound::FromType => {
-                quote!(<#field_type as ::horsies_core::manifest_schema::ManifestValue>::VALUE_TYPE)
+                quote!(<#field_type as ::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE)
             }
             FieldBound::Named(bound) => {
-                quote!(::horsies_core::manifest_schema::bounded_int::<#field_type>(#bound))
+                quote!(::perennial_core::manifest_schema::bounded_int::<#field_type>(#bound))
             }
         };
         let default = match field_default(&field.attrs)? {
             FieldDefault::NoDefault => {
-                quote!(::horsies_core::manifest_schema::MemberDefault::NoDefault)
+                quote!(::perennial_core::manifest_schema::MemberDefault::NoDefault)
             }
             FieldDefault::Function(function) => quote!(
-                ::horsies_core::manifest_schema::MemberDefault::int(#value, #function() as u64)
+                ::perennial_core::manifest_schema::MemberDefault::int(#value, #function() as u64)
             ),
         };
         items.push(quote! {
-            ::horsies_core::manifest_schema::ManifestField {
+            ::perennial_core::manifest_schema::ManifestField {
                 name: #name,
                 doc: #doc,
                 value: #value,
@@ -529,14 +529,16 @@ fn refuse_schema_attributes(attrs: &[Attribute], place: &str) -> syn::Result<()>
 }
 
 /// The name of the function that refuses the members after the tag of a
-/// unit variant (`horsies_core::core::config::no_member_after_the_tag`).
+/// unit variant (`perennial_core::core::config::no_member_after_the_tag`).
 const NO_MEMBER_AFTER_THE_TAG: &str = "no_member_after_the_tag";
 
-/// The serde attributes of a unit variant of a tagged enum: none, or
+/// The serde attribute of the unit variant `variant` of a tagged enum:
 /// `deserialize_with` with a function named [`NO_MEMBER_AFTER_THE_TAG`].
-/// That function refuses a member after the tag and keeps the wire form;
-/// any other serde attribute is refused.
-fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
+/// That function refuses a member after the tag and keeps the wire form. A
+/// variant without it is refused, because serde drops such a member with no
+/// error; any other serde attribute is refused too.
+fn check_unit_variant_attributes(variant: &syn::Ident, attrs: &[Attribute]) -> syn::Result<()> {
+    let mut refuses_members = false;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| match meta.path.is_ident("deserialize_with") {
             true => {
@@ -547,7 +549,10 @@ fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
                     None => function.as_str(),
                 };
                 match name == NO_MEMBER_AFTER_THE_TAG {
-                    true => Ok(()),
+                    true => {
+                        refuses_members = true;
+                        Ok(())
+                    }
                     false => Err(syn::Error::new_spanned(
                         &value,
                         "ManifestSchema reads deserialize_with on a unit variant only with \
@@ -561,7 +566,16 @@ fn check_unit_variant_attributes(attrs: &[Attribute]) -> syn::Result<()> {
             )),
         })?;
     }
-    Ok(())
+    match refuses_members {
+        true => Ok(()),
+        false => Err(syn::Error::new_spanned(
+            variant,
+            format!(
+                "the unit variant {variant} of a tagged enum needs #[serde(deserialize_with = \
+                 \"{NO_MEMBER_AFTER_THE_TAG}\")]: serde drops the members after its tag"
+            ),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -575,34 +589,48 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
-    /// A unit variant of a tagged enum with `deserialize_with` and the
-    /// function `no_member_after_the_tag`, by its name or by a path, has
-    /// the schema of the same variant without the attribute.
+    /// A unit variant of a tagged enum names the function
+    /// `no_member_after_the_tag`, by its name or by a path: both give one
+    /// schema. The schema of the variant is its tag alone.
     #[test]
-    fn a_unit_variant_that_refuses_a_member_after_the_tag_keeps_its_form() {
-        let plain = derive_text(syn::parse_quote! {
-            #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-            enum Recycle {
-                Never,
-                AfterSeconds { seconds: u32 },
-            }
-        })
-        .expect("the derive accepts the enum");
-        for function in [
+    fn a_unit_variant_that_refuses_a_member_after_the_tag_has_the_form_of_its_tag() {
+        let [by_name, by_path] = [
             "no_member_after_the_tag",
             "crate::core::config::no_member_after_the_tag",
-        ] {
+        ]
+        .map(|function| {
             let function = syn::LitStr::new(function, proc_macro2::Span::call_site());
-            let marked = derive_text(syn::parse_quote! {
+            derive_text(syn::parse_quote! {
                 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
                 enum Recycle {
                     #[serde(deserialize_with = #function)]
                     Never,
                     AfterSeconds { seconds: u32 },
                 }
-            });
-            assert_eq!(marked, Ok(plain.clone()), "{}", function.value());
-        }
+            })
+            .expect("the derive accepts the enum")
+        });
+        assert_eq!(by_name, by_path);
+        assert!(by_name.contains("tag_value:\"NEVER\""), "{by_name}");
+    }
+
+    /// serde drops the members after the tag of a unit variant with no
+    /// error, so a variant that does not refuse them does not build.
+    #[test]
+    fn a_unit_variant_that_would_drop_a_member_after_the_tag_is_refused() {
+        let refused = derive_text(syn::parse_quote! {
+            #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+            enum Recycle {
+                Never,
+                AfterSeconds { seconds: u32 },
+            }
+        })
+        .expect_err("the derive refuses the variant");
+        assert!(
+            refused.contains("the unit variant Never of a tagged enum")
+                && refused.contains("serde drops the members after its tag"),
+            "{refused}"
+        );
     }
 
     /// Every other serde attribute of a variant is refused: another
@@ -670,7 +698,7 @@ mod tests {
         .expect("the derive accepts the enum");
         assert!(
             text.contains(
-                "::horsies_core::manifest_schema::TaggedVariant{type_name:\"SchedulePatternInterval\",tag_value:\"interval\",doc:\"\",fields:::horsies_core::manifest_schema::VariantFields::OfRecord(::horsies_core::manifest_schema::record_name(<IntervalScheduleas::horsies_core::manifest_schema::ManifestItem>::ITEM)),}"
+                "::perennial_core::manifest_schema::TaggedVariant{type_name:\"SchedulePatternInterval\",tag_value:\"interval\",doc:\"\",fields:::perennial_core::manifest_schema::VariantFields::OfRecord(::perennial_core::manifest_schema::record_name(<IntervalScheduleas::perennial_core::manifest_schema::ManifestItem>::ITEM)),}"
             ),
             "{text}"
         );
@@ -710,7 +738,7 @@ mod tests {
         assert!(text.contains("forCronEnumTerm<T>{"), "{text}");
         assert!(
             text.contains(
-                "value:<Vec<T>as::horsies_core::manifest_schema::ManifestValue>::VALUE_TYPE"
+                "value:<Vec<T>as::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE"
             ),
             "{text}"
         );
@@ -731,7 +759,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "value:::horsies_core::manifest_schema::bounded_int::<Option<u32>>(WINDOW_SECONDS),default:::horsies_core::manifest_schema::MemberDefault::NoDefault,"
+                "value:::perennial_core::manifest_schema::bounded_int::<Option<u32>>(WINDOW_SECONDS),default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );
@@ -751,7 +779,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "value:::horsies_core::manifest_schema::bounded_int::<Duration>(INTERVAL_EVERY_SECONDS),default:::horsies_core::manifest_schema::MemberDefault::NoDefault,"
+                "value:::perennial_core::manifest_schema::bounded_int::<Duration>(INTERVAL_EVERY_SECONDS),default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );
@@ -770,7 +798,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "default:::horsies_core::manifest_schema::MemberDefault::int(::horsies_core::manifest_schema::bounded_int::<u32>(HOURLY_SECOND),default_hourly_second()asu64),"
+                "default:::perennial_core::manifest_schema::MemberDefault::int(::perennial_core::manifest_schema::bounded_int::<u32>(HOURLY_SECOND),default_hourly_second()asu64),"
             ),
             "{text}"
         );
@@ -787,7 +815,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "name:\"time\",doc:\"\",value:<NaiveTimeas::horsies_core::manifest_schema::ManifestValue>::VALUE_TYPE,default:::horsies_core::manifest_schema::MemberDefault::NoDefault,"
+                "name:\"time\",doc:\"\",value:<NaiveTimeas::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE,default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );

@@ -6,13 +6,16 @@
 //! own keys). The core does not parse the map: the task child extracts it
 //! with the client's own propagator. The core checks bounds only, and stores
 //! the map as one canonical JSON text with the 16-byte trace id of the
-//! producer span (`horsies_tasks.trace_carrier`, `trace_id`).
+//! producer span (`perennial_tasks.trace_carrier`, `trace_id`).
 //!
 //! Telemetry never changes a send: a carrier that breaks a bound is not
 //! stored, the row gets no carrier, the send goes on, and the process logs
-//! one warning that names the bound ([`StoredTrace::of_send`]).
+//! one warning that names the bound ([`StoredTrace::of_send`]). The readers of
+//! a trace on the wire keep the same rule for the length of the text.
 
 use std::collections::BTreeMap;
+
+use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Most keys in one carrier.
@@ -25,7 +28,9 @@ pub const MAX_TRACE_CARRIER_KEY_BYTES: usize = 128;
 pub const MAX_TRACE_CARRIER_VALUE_BYTES: usize = 1_024;
 
 /// Most bytes of the stored text: the canonical JSON object of the carrier.
-pub const MAX_TRACE_CARRIER_BYTES: usize = 2_048;
+/// The one value of the stored trace carrier: its column check and every
+/// send form use the same constant.
+pub const MAX_TRACE_CARRIER_BYTES: usize = TRACE_CARRIER_MAXIMUM;
 
 /// Bytes of a trace id.
 pub const TRACE_ID_BYTES: usize = 16;
@@ -44,6 +49,38 @@ pub enum StoredTraceId {
 /// A trace id written as its 32 lowercase hex characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceIdHex([u8; TRACE_ID_BYTES]);
+
+impl TraceIdHex {
+    /// The trace id that a row stores as a `uuid` (its 16 bytes). Pure.
+    pub const fn of_uuid(id: uuid::Uuid) -> Self {
+        Self(*id.as_bytes())
+    }
+
+    /// The trace id of `text`: 32 lowercase hex digits. `None` for any other
+    /// text. Pure.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() != TRACE_ID_BYTES * 2 {
+            return None;
+        }
+        let mut bytes = [0_u8; TRACE_ID_BYTES];
+        for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+            let [high, low] = pair else {
+                return None;
+            };
+            *byte = (lower_hex_value(*high)? << 4) | lower_hex_value(*low)?;
+        }
+        Some(Self(bytes))
+    }
+}
+
+/// The value of one lowercase hex digit.
+const fn lower_hex_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
+}
 
 impl std::fmt::Display for TraceIdHex {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -343,8 +380,8 @@ pub struct StoredTraceIdLength {
     pub bytes: usize,
 }
 
-/// The text of a stored trace id (`trace_id` of `horsies_tasks`,
-/// `horsies_workflows` and `horsies_task_history`): [`trace_id_text`], or
+/// The text of a stored trace id (`trace_id` of `perennial_tasks`,
+/// `perennial_runs` and `perennial_task_history`): [`trace_id_text`], or
 /// `None` for a row with no trace. Pure.
 ///
 /// Errors: [`StoredTraceIdLength`] for a value that is not 16 bytes.
@@ -412,6 +449,16 @@ fn stored_propagated(propagated: &PropagatedTrace, log: &CarrierRefusalLog) -> S
     }
 }
 
+/// Logs that a carrier text of `bytes` bytes is above
+/// [`MAX_TRACE_CARRIER_BYTES`] and is not stored: one warning for the first
+/// refused carrier of the process, nothing for a later one.
+pub(crate) fn log_carrier_above_bound(bytes: usize) {
+    log_refusal(
+        CarrierRefusal::TextLength { bytes },
+        PROCESS_CARRIER_REFUSALS.turn(),
+    );
+}
+
 /// Logs `refusal` at WARNING on the first turn of the process; logs nothing
 /// on a later turn.
 fn log_refusal(refusal: CarrierRefusal, turn: RefusalTurn) {
@@ -419,8 +466,9 @@ fn log_refusal(refusal: CarrierRefusal, turn: RefusalTurn) {
         RefusalTurn::First => {
             tracing::warn!(
                 bound = ?refusal,
-                "trace carrier not stored: {refusal}. The task is sent with no carrier, so its \
-                 attempts start a new trace. Later carriers that break a bound are not logged.",
+                "trace carrier not stored: {refusal}. The call goes on with no trace, so the run \
+                 that it makes starts a new trace. Later carriers that break a bound are not \
+                 logged.",
             );
         }
         RefusalTurn::Repeated => {}

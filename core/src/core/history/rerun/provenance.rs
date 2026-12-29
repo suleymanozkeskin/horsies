@@ -1,102 +1,251 @@
-//! Closed field provenance for a rerun enqueue.
+//! 0.9.0 field provenance map for a task rerun (`origin = 3`).
+//!
+//! A rerun creates a brand-new standalone queued task run (`origin = 3`,
+//! `invocation = 1`, `workflow_run_id = NULL`) that references its terminal
+//! non-completed source via `rerun_of_task_run_id` and preserves the operation
+//! chain root via `rerun_root_task_run_id`.
+//!
+//! Producer trace context (`trace_id`, `trace_carrier`) is NEVER copied from
+//! the source task run: it comes strictly from the caller's rerun span.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FieldProvenance {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RerunFieldDisposition {
+    /// Fresh identity minted for the new rerun task run.
     NewIdentity,
+    /// Copied from the source `perennial_task_runs` row unless explicitly overridden.
     ReplayedFromSource,
-    ReplayedViaEnvelope,
-    Lineage,
+    /// Derived from the source's lineage chain (`rerun_of_task_run_id`,
+    /// `rerun_root_task_run_id`, and `rerun_epoch`, which the insert takes from
+    /// the sequence `perennial_rerun_epoch`) and fixed `origin = 3` / `invocation = 1`.
+    DerivedLineage,
+    /// Supplied directly by the caller of the rerun (`retention_class_id`,
+    /// `deadline`, `due`, `once`, `trace_id`, `trace_carrier`, optional input
+    /// or queue/priority/max_attempts overrides).
     CallerExplicit,
+    /// Resolved against the current registries (`perennial_task_names`,
+    /// `perennial_claim_routes`, `perennial_queues`, `perennial_task_options`,
+    /// `perennial_run_limits`): the priority, the attempts and the run limit when
+    /// the source is read, the route and the ids in the rerun enqueue
+    /// transaction. The first-answer columns (`answer_*`) are written from the
+    /// answer that the enqueue computes and never change after the call.
     ResolvedAtEnqueue,
+    /// Fresh runtime state initialized on `perennial_attempt_queue` (`attempt = 1`,
+    /// `claims = 0`, `suspect_count = 0`, no prior worker/lease/end facts).
     FreshRuntimeState,
+    /// Always `NULL` for `origin = 3` (workflow/hook/schedule/durable-sender
+    /// fields never copy onto a standalone rerun).
+    AlwaysNullForRerun,
 }
 
-/// One entry per column of the `horsies_tasks` table (migrations 1000 and
-/// 1001).
-pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
-    ("id", FieldProvenance::NewIdentity),
-    ("created_at", FieldProvenance::NewIdentity),
-    ("enqueued_at", FieldProvenance::NewIdentity),
-    ("sent_at", FieldProvenance::NewIdentity),
-    ("updated_at", FieldProvenance::NewIdentity),
-    ("task_name", FieldProvenance::ReplayedFromSource),
-    ("queue_name", FieldProvenance::ReplayedFromSource),
-    ("priority", FieldProvenance::ReplayedFromSource),
-    ("max_retries", FieldProvenance::ReplayedFromSource),
-    ("is_workflow_task", FieldProvenance::ReplayedFromSource),
-    ("input", FieldProvenance::ReplayedViaEnvelope),
-    ("task_options", FieldProvenance::ReplayedViaEnvelope),
-    ("rerun_of_task_id", FieldProvenance::Lineage),
-    ("rerun_root_task_id", FieldProvenance::Lineage),
-    ("good_until", FieldProvenance::CallerExplicit),
-    ("execution", FieldProvenance::ResolvedAtEnqueue),
-    ("retention_class_key", FieldProvenance::ResolvedAtEnqueue),
-    ("retain_rerun_input", FieldProvenance::ResolvedAtEnqueue),
-    ("idempotency_key_digest", FieldProvenance::ResolvedAtEnqueue),
-    (
-        "command_fingerprint_version",
-        FieldProvenance::ResolvedAtEnqueue,
-    ),
-    ("command_fingerprint", FieldProvenance::ResolvedAtEnqueue),
-    // The carrier of the rerun call's span after the core's check
-    // (`RerunCommand::with_trace`), or NULL; never the source's pair.
-    ("trace_carrier", FieldProvenance::ResolvedAtEnqueue),
-    ("trace_id", FieldProvenance::ResolvedAtEnqueue),
-    ("status", FieldProvenance::FreshRuntimeState),
-    ("retry_count", FieldProvenance::FreshRuntimeState),
-    ("next_retry_at", FieldProvenance::FreshRuntimeState),
-    ("claimed_at", FieldProvenance::FreshRuntimeState),
-    ("claimed_by_worker_id", FieldProvenance::FreshRuntimeState),
-    ("claim_expires_at", FieldProvenance::FreshRuntimeState),
-    ("started_at", FieldProvenance::FreshRuntimeState),
-    ("finalizing_at", FieldProvenance::FreshRuntimeState),
-    (
-        "finalizing_by_worker_id",
-        FieldProvenance::FreshRuntimeState,
-    ),
-    ("worker_pid", FieldProvenance::FreshRuntimeState),
-    ("worker_hostname", FieldProvenance::FreshRuntimeState),
-    ("worker_process_name", FieldProvenance::FreshRuntimeState),
-    // The claim count of the first attempt of the new row: 0 and NULL at the
-    // insert (`horsies_insert_task_rows`), never the source's.
-    ("attempt_claims", FieldProvenance::FreshRuntimeState),
-    ("first_claimed_at", FieldProvenance::FreshRuntimeState),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RerunFieldProvenance {
+    pub field: &'static str,
+    pub disposition: RerunFieldDisposition,
+}
+
+/// Complete provenance table for every column of `perennial_task_runs` and
+/// `perennial_attempt_queue` created by a 0.9.0 task rerun (`origin = 3`).
+pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
+    RerunFieldProvenance {
+        field: "id",
+        disposition: RerunFieldDisposition::NewIdentity,
+    },
+    RerunFieldProvenance {
+        field: "task_name_id",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "route_id",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "options_id",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "run_limit_id",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "limit_key_digest",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_due_at",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_kind",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_wait_seq",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "answer_limit_arrives_at",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "priority",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "max_attempts",
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
+    },
+    RerunFieldProvenance {
+        field: "input",
+        disposition: RerunFieldDisposition::ReplayedFromSource,
+    },
+    RerunFieldProvenance {
+        field: "origin",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "invocation",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "rerun_of_task_run_id",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "rerun_root_task_run_id",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "rerun_epoch",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "request_digest",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "retention_class_id",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "sent_at",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "due_at",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "deadline",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "deadline_scope",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "key_digest",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "key_text",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "trace_id",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "trace_carrier",
+        disposition: RerunFieldDisposition::CallerExplicit,
+    },
+    RerunFieldProvenance {
+        field: "workflow_run_id",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "step_seq",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "hook_index",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "sent_by_workflow_run_id",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "sent_by_step_seq",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "schedule_name_id",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "fired_by",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "fire_command_id",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "skipped_before",
+        disposition: RerunFieldDisposition::AlwaysNullForRerun,
+    },
+    RerunFieldProvenance {
+        field: "attempt",
+        disposition: RerunFieldDisposition::FreshRuntimeState,
+    },
+    RerunFieldProvenance {
+        field: "claims",
+        disposition: RerunFieldDisposition::FreshRuntimeState,
+    },
+    RerunFieldProvenance {
+        field: "suspect_count",
+        disposition: RerunFieldDisposition::FreshRuntimeState,
+    },
 ];
 
-pub fn field_provenance(field: &str) -> Option<FieldProvenance> {
+pub fn disposition_of(field: &str) -> Option<RerunFieldDisposition> {
     RERUN_FIELD_PROVENANCE
         .iter()
-        .find_map(|(name, provenance)| (*name == field).then_some(*provenance))
+        .find(|entry| entry.field == field)
+        .map(|entry| entry.disposition)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
+    /// A field is classified once, and every disposition is in use: a
+    /// disposition with no field is a name that nothing means.
     #[test]
-    fn field_table_has_no_duplicates_and_all_seven_sources_are_used() {
-        let mut names = std::collections::HashSet::new();
-        let mut sources = std::collections::HashSet::new();
-        for (name, source) in RERUN_FIELD_PROVENANCE {
-            assert!(names.insert(*name), "duplicate field {name}");
-            sources.insert(*source);
-            assert_eq!(field_provenance(name), Some(*source));
+    fn the_table_names_each_field_once_and_uses_every_disposition() {
+        let mut names = HashSet::new();
+        for entry in RERUN_FIELD_PROVENANCE {
+            assert!(names.insert(entry.field), "duplicate field {}", entry.field);
+            assert_eq!(disposition_of(entry.field), Some(entry.disposition));
         }
-        assert_eq!(sources.len(), 7);
-        assert_eq!(
-            field_provenance("rerun_of_task_id"),
-            Some(FieldProvenance::Lineage)
-        );
-        assert_eq!(
-            field_provenance("rerun_root_task_id"),
-            Some(FieldProvenance::Lineage)
-        );
-        let caller_explicit: Vec<_> = RERUN_FIELD_PROVENANCE
+        assert_eq!(disposition_of("not_a_field"), None);
+
+        let used: Vec<RerunFieldDisposition> = RERUN_FIELD_PROVENANCE
             .iter()
-            .filter_map(|(name, provenance)| {
-                (*provenance == FieldProvenance::CallerExplicit).then_some(*name)
-            })
+            .map(|entry| entry.disposition)
             .collect();
-        assert_eq!(caller_explicit, ["good_until"]);
+        for disposition in [
+            RerunFieldDisposition::NewIdentity,
+            RerunFieldDisposition::ReplayedFromSource,
+            RerunFieldDisposition::DerivedLineage,
+            RerunFieldDisposition::CallerExplicit,
+            RerunFieldDisposition::ResolvedAtEnqueue,
+            RerunFieldDisposition::FreshRuntimeState,
+            RerunFieldDisposition::AlwaysNullForRerun,
+        ] {
+            assert!(used.contains(&disposition), "{disposition:?} has no field");
+        }
     }
 }

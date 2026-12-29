@@ -1,9 +1,9 @@
 # Changelog
 
-From 0.8.0, `horsies-core`, `horsies-core-derive`, `horsies-macros`, the
-`horsies` crate and the Python package carry one version and one
+From 0.8.0, `perennial-core`, `perennial-core-derive`, `perennial-derive`, the
+`perennial-engine` crate and the Python package carry one version and one
 changelog: the
-[`CHANGELOG.md`](https://github.com/suleymanozkeskin/horsies/blob/main/CHANGELOG.md)
+[`CHANGELOG.md`](https://github.com/suleymanozkeskin/perennial/blob/main/CHANGELOG.md)
 at the root of the repository. Its section of a release, from `[0.8.0]`
 on, lists the changes of that release.
 

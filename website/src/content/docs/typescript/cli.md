@@ -1,245 +1,166 @@
 ---
 title: CLI Reference
-summary: cli.run(app) runs the worker, the scheduler, the check, the monitoring web UI or the fleet metrics server of a TypeScript app from the app's entry file and serves its worker children; the horsies bin of the package installs the skill files and fetches the docs.
-related: [quick-start/getting-started, workers/worker-setup, configuration/app-config, ../workers/worker-architecture, ../monitoring/web-ui-deployment, ../observability/fleet-collector]
-tags: [typescript, cli, cli.run, worker, scheduler, check, web, metrics, child mode, exit codes, log-level]
+summary: The Perennial bin of the TypeScript package has two commands for a module and two tool commands. perennial check validates the definitions of a module, with an optional live check of the database. perennial worker runs the worker of the app that the module exports. perennial get-docs and perennial skills install copy the docs and the agent skill. Each command has fixed exit codes.
+related: [quick-start/getting-started, quick-start/running-a-worker, configuration/app-config, ../workers/worker-architecture]
+tags: [typescript, cli, Perennial bin, worker, check, live check, exit codes, child mode]
 ---
 
 # CLI Reference
 
-A TypeScript app has two command-line programs:
+The `perennial` bin of the package has two commands for a module, and two tool commands.
 
-| Program | Commands | Why |
-|---------|----------|-----|
-| The app's entry file, through `cli.run(app)` | `worker`, `check`, `scheduler`, `web`, `metrics`, and child mode | The implementations of the tasks are in the entry, and the worker starts the entry again for each child |
-| The `horsies` bin of the package | `skills install`, `get-docs` | These commands need no app |
+| Command | Does |
+|---------|------|
+| `perennial check <module> [--live]` | Validates the definitions that the module exports. With `--live`, also checks the database. |
+| `perennial worker <module>` | Runs `app.serve()` on the app that the module exports. |
+| `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
+| `perennial skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/perennial/`. |
+| `perennial --version`, `perennial -V` | Prints `perennial <version>`. |
 
-What a worker and a check do is on the shared pages: [Worker Architecture](/horsies/workers/worker-architecture/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+`<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
-## Run the App
+`perennial --help` and `perennial -h` print the usage. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64. The command then imports no module.
 
-End the entry file with `cli.run`:
+`get-docs`, `skills install` and `--version` load no native addon.
 
-```ts
-import { cli, Horsies } from "horsies";
-
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
-  tasks: [],
-});
-
-if (!created.ok) {
-  process.exit(1);
-}
-
-process.exitCode = await cli.run(created.value);
-```
-
-Implement the tasks, provide the state and add the child start hooks before `cli.run`: see [Worker Setup](/horsies/typescript/workers/worker-setup/).
-
-The contract of `cli.run(app: Horsies): Promise<number>`:
-
-1. `cli.run` runs on the main thread of a process. A call on a `worker_threads` thread is a defect (`ClientDefect`).
-2. Child mode first. The worker starts the entry file again for each child, with the arguments `--horsies-child <fd> <pid>` after the entry. `cli.run` reads them before any other argument and serves the child until the worker stops it. A child start with arguments that cannot be used ends with exit code 73.
-3. Every line of the entry file before `cli.run` runs in each child too. Build the app there, and start nothing else: each child would start it again.
-4. Any other process runs the command that the first argument after the entry names: `worker`, `check`, `scheduler`, `web` or `metrics`. No command, or an unknown command, writes the usage line and ends with exit code 2.
-5. `cli.run` ends the process itself, with the exit code of the command. An open handle of user code (a pool, a timer) does not keep a stopped command alive. Before the end, it waits at most 2,000 ms for the core log records that still wait to reach the log sink.
-6. A command that throws ends with exit code 1. The command name, the error name and its message are written to stderr.
-
-## Commands
-
-| Command | Does | Python command |
-|---------|------|----------------|
-| `<entry> worker --profile NAME [--log-level LEVEL] [--metrics-listen HOST:PORT]` | Starts a worker of one profile of `workerProfiles` | [`horsies worker`](/horsies/cli/#horsies-worker) |
-| `<entry> check [--live] [--log-level LEVEL]` | Checks the app without starting a service | [`horsies check`](/horsies/cli/#horsies-check) |
-| `<entry> scheduler [--log-level LEVEL]` | Runs the scheduler of the schedules of the app | [`horsies scheduler`](/horsies/cli/#horsies-scheduler) |
-| `<entry> web [--host HOST] [--port PORT] [--authorization none\|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]` | Serves the monitoring web UI of the app | [`horsies web`](/horsies/cli/#horsies-web) |
-| `<entry> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
-
-`<entry>` is the runtime and the entry file: `node main.ts` or `bun main.ts`. A flag takes its value as `--flag value` or `--flag=value`. An unknown flag, a flag with no value, a value given to a switch, and a positional argument are argument errors: exit code 2, with the usage line of the command.
-
-### `worker`
-
-```bash
-node main.ts worker --profile default
-node main.ts worker --profile batch --log-level debug
-node main.ts worker --profile default --metrics-listen 0.0.0.0:9464
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--profile NAME` | none | The profile of `workerProfiles` that holds the settings of the worker: children, recycling, pools, claim limits, drain timeout |
-| `--log-level LEVEL` | `INFO` | The level of the core records of the worker and of its children. See [Logs](#logs) |
-| `--metrics-listen HOST:PORT` | none | Serve the worker metrics (`GET /metrics`) and the health probes (`GET /livez`, `GET /readyz`) on `HOST:PORT`, or `[IPV6]:PORT`. Without it the worker serves no endpoint. See [Metrics](/horsies/observability/metrics/) |
-
-- A missing or unknown `--profile` exits with code 1, and nothing starts. The refusal lists the profile names of the app.
-- A `--metrics-listen` value that the core refuses is an argument error: exit code 2. An address that does not bind does not stop the worker. See [When the Address Does Not Bind](/horsies/observability/metrics/#when-the-address-does-not-bind).
-- The check of the app runs before the worker starts. A refused check writes its report on stderr and exits with code 1. The other causes of exit code 1 are on [Worker Setup](/horsies/typescript/workers/worker-setup/#run-a-worker).
-- `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. A later signal writes one line and changes nothing. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
-
-### `check`
-
-```bash
-node main.ts check
-node main.ts check --live
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--live` | off | After a passing static check, also connect to the database, and compare each worker profile with the connection limit of the server |
-| `--log-level LEVEL` | `WARNING` | See [Logs](#logs) |
-
-The static check reads no database. It runs in phases and stops at the first phase that refuses:
-
-1. The registrations after `Horsies.create`: an implementation of a contract that the app does not list, and a second implementation of one contract.
-2. The workflows: each listed workflow with no parameters, and each check case, is built and checked. A case that is not parameters of the workflow is `HRS-028`. The walk into the sub-workflows refuses a nesting that fails for certain: past the depth limit (`HRS-036`), or a sub-workflow that includes itself with the same parameters (`HRS-037`). The walk of one root builds at most `MAX_CHECK_SUBWORKFLOW_BUILDS` child workflows, that is, `MAX_WORKFLOW_NODES` times `MAX_SUBWORKFLOW_DEPTH` (10,000 times 32 is 320,000). Past it, the walk of that root stops with one `HRS-039`. The other roots go on. See [The Check of the Workflows](/horsies/typescript/concepts/workflows/workflow-api/#the-check-of-the-workflows).
-3. Each listed contract has an implementation in this entry (`HRS-300`). A check that passes means that a worker start from the same entry passes the same rule.
-4. The codes of each implementation's `exceptionMapper` pass the code rules of the core.
-
-A check that passes writes its text on stdout and exits with code 0:
-
-```text
-ok: all validations passed
-  1 task(s) registered
-  declared error codes: none
-```
-
-A refused check writes its report on stderr and exits with code 1:
-
-```text
-error[HRS-300]: tasks[0] greet: the contract has no implementation in this entry
-  = help: call app.implement(contract, body) in a module that the entry imports before cli.run
-error: aborting due to 1 previous errors
-```
-
-- `--live` connects and runs `SELECT 1`. In PgBouncer transaction mode it also probes `LISTEN` on the session URL. It checks each worker profile against the connection limit of the server (`HRS-219`). It installs no schema, and writes nothing but the one `NOTIFY` of its `LISTEN` probe. A failed connect, a failed `SELECT 1` and a refused profile are refusals of the report. A core of this process that refuses the live steps exits with code 1.
-- Sends stay suppressed in the `check` command: a send at module level writes nothing.
-
-### `scheduler`
-
-```bash
-node main.ts scheduler
-node main.ts scheduler --log-level debug
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
-
-- The command runs the schedules of the `schedule` section of the config. See [Schedules](/horsies/typescript/configuration/app-config/#schedules).
-- The static check of the app runs first, with the schedules. A refusal of the app, of a schedule or of the check interval writes the report on stderr and exits with code 1. Nothing starts.
-- `enabled: false` on the `schedule` section stops the command at its start.
-- Sends stay suppressed in this process until the scheduler starts to serve.
-- `SIGTERM` or `SIGINT` stops the scheduler and exits with code 0. A scheduler run that fails exits with code 1.
-
-### `web`
-
-```bash
-node main.ts web
-node main.ts web --host 0.0.0.0 --authorization trusted-header --enable-actions
-node main.ts web --trace-link 'https://grafana.example.com/explore?traceId={trace_id}'
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--host HOST` | `127.0.0.1` | Bind address |
-| `--port PORT` | `8600` | Bind port, a whole number from 0 to 65535; `0` asks the operating system for a free port |
-| `--authorization MODE` | `none` | `none` (a loopback host only) or `trusted-header` |
-| `--trusted-header NAME` | `X-Forwarded-User` | The identity header that the proxy sets, in `trusted-header` mode |
-| `--enable-actions` | off | Allow task cancel and workflow pause, resume and cancel. Without it the UI is view only |
-| `--trace-link TEMPLATE` | none | The link of a task's trace id in the task detail: an `http` or `https` URL with one `{trace_id}`. The core checks the template; a template that breaks a rule exits 2 and names the rule |
-| `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
-
-- The server serves the app's own monitoring handler, with the app's database, contracts and workflows. To mount the handler in a server of the app, see [Web UI Mount](/horsies/typescript/monitoring/web-ui-mount/).
-- The check of the app runs before the server starts. A refused check writes its report on stderr and exits with code 1.
-- `--authorization none` on a host that is not `localhost`, an IPv4 address in `127.0.0.0/8` or `::1` exits with code 2. A `--trusted-header` value that is not a header name exits with code 2. `--authorization trusted-header` writes a warning: the proxy must strip or overwrite that header on each incoming request. The access rules are on the shared page: [Bind rules](/horsies/monitoring/web-ui-deployment/#bind-rules) and [Trusted-header mode](/horsies/monitoring/web-ui-deployment/#trusted-header-mode).
-- An address that does not bind exits with code 1.
-- When the server listens, it writes `Serving horsies monitoring UI on http://HOST:PORT` on stderr.
-- `SIGTERM` or `SIGINT` closes the handler, then the server, and exits with code 0.
-
-### `metrics`
-
-```bash
-node main.ts metrics --metrics-listen 0.0.0.0:9465
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--metrics-listen HOST:PORT` | required | The address to serve on: `HOST:PORT`, or `[IPV6]:PORT`. There is no default |
-| `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
-
-- The command serves the fleet metrics of the app's database at `GET /metrics`, in the Prometheus text format. What the metrics hold and when the command reads them: [Fleet Collector](/horsies/observability/fleet-collector/).
-- The `queue` and `schedule` label values are the names of the app config; other names are `(unknown)`.
-- The server reads through its own connection, with no schema step and no listener. A failed connect or a failed statement is a failure gauge in the text; it does not end the command.
-- A missing `--metrics-listen`, or an address that the core refuses, is an argument error: exit code 2. The command exits with code 1 when the address does not bind, and with code 0 at `SIGTERM` or `SIGINT`.
-
-## Logs
-
-`--log-level` takes `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in any case. Another value is an argument error: exit code 2.
-
-- Each command sets every logger of the core to its `--log-level`. A threshold that the entry set with `configureLogging` before `cli.run` does not stay. The sink stays. The `worker` command gives its level to each child.
-- `CRITICAL` forwards no core record: the core has no level above `ERROR`.
-- The default sink writes one line per record on stderr. The worker, the scheduler, `check` and each worker child write these lines in the `logFormat` of the app: `{ kind: "textLogs" }` (the default) or `{ kind: "jsonLogs" }`. See [Log Format](/horsies/typescript/configuration/app-config/#log-format).
-- `configureLogging({ sink })` sends the records of this process to a function in place of stderr. The format does not apply to a function, and the `--log-level` of a command does not change the sink.
-
-```ts
-import { configureLogging, type LogRecord } from "horsies";
-
-configureLogging({
-  sink: {
-    kind: "function",
-    sink: (records: readonly LogRecord[]) => {
-      for (const record of records) {
-        process.stderr.write(`${record.time.toString()} ${record.level} ${record.logger}: ${record.message}\n`);
-      }
-
-      return undefined;
-    },
-  },
-});
-```
-
-The fields of the core's records are on [Logs](/horsies/observability/logs/).
+The scheduler, the monitoring web UI and the metrics endpoint are not commands. The scheduler and the metrics endpoint are the `Scheduler` and `Telemetry` values of the app, and the web UI is mounted from `app.ops.webUi`. See [App Config](/perennial/typescript/configuration/app-config/).
 
 ## Exit Codes
 
-The exit codes of `cli.run` in a process that runs a command:
+A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
 
-| Code | Meaning |
-|------|---------|
-| 0 | The worker, the scheduler, the web server or the metrics server stopped at `SIGTERM` or `SIGINT`, or the check passed |
-| 1 | Any other end: a refused check, a refused profile, a start that failed, a worker that failed, an address that does not bind, or a command that threw |
-| 2 | Arguments that do not parse, no command, or an unknown command |
-| 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `worker`: the worker held a task, and its liveness lock was not held for 60 seconds. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| Exit code | Meaning | Commands |
+|-----------|---------|----------|
+| 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
+| 1 | `worker`: it was refused for its configuration (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
+| 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
+| 3 | The deployment refused the command (a `DeployError`), for example a database with no schema, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). | `worker`, `check --live` |
+| 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
+| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
+| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
+| 7 | The check listed findings only. | `check` |
+| 8 | The check listed at least one problem. | `check` |
+| 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has `definitions` and no `app`. | all |
+| 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
 
-A worker child ends with one of these codes. The worker reads the code to name how the child ended.
+- `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash. A module that calls `process.exit` itself ends the command with its own code.
+- Start `perennial worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
 
-| Code | Meaning |
-|------|---------|
-| 0 | The worker sent its stop frame |
-| 1 | Code outside every run threw, or child mode failed. The cause is on stderr |
-| 71 | The worker is gone |
-| 72 | The worker sent a malformed frame, or a frame over the bounds |
-| 73 | The child mode arguments cannot be used |
-| 75 | The child start failed, after a report that names the cause |
-| 78 | The worker speaks another protocol version |
-| 81 | A shared thread child reached `recycle.above` while it held runs. See [Thread Seats](/horsies/typescript/workers/thread-seats/#the-memory-bound-of-the-child) |
-| 173 | A provider or a child start hook threw, rejected or ran past its bound |
+A panic in a background thread of the core is a defect of Perennial. `perennial worker` then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
-## The `horsies` Bin
+## What the Module Exports
 
-The package installs one bin, `horsies`. It runs with no app:
+| Export | Read by | Meaning |
+|--------|---------|---------|
+| `app` | `check`, `worker`, each child process of a worker | The `Perennial` value that `Perennial.create` returned |
+| `definitions` | `check`, when the module exports no app | The value that `Definitions({ ... })` returns |
+
+A worker serves the definitions that its app was created with. So each child process of the worker and `check` read the definitions of the app too. When a module exports an app and `definitions` that are not the ones of the app, `check` names that export in one line on stderr and checks the definitions of the app.
+
+Each command reads the export of the name above, and then the `default` export. A module with none of them prints a message and exits with a code that depends on the command:
+
+| Command | Missing export | Message | Exit code |
+|---------|----------------|---------|-----------|
+| `check` | `app` and `definitions` | `no 'definitions' export found` | 6 |
+| `check --live` | `app` (the module has `definitions`) | `no Perennial 'app' export found` | 64 |
+| `worker` | `app` | `no Perennial 'app' export found` | 2 |
+
+A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 6.
+
+`tasks.ts` and `app.ts` of [Getting Started](/perennial/typescript/quick-start/getting-started/) show a module with both exports.
+
+## `perennial check`
 
 ```bash
-npx horsies skills install --target .claude/skills
-npx horsies get-docs
+perennial check app.ts
 ```
 
-| Command | Does | Python command |
-|---------|------|----------------|
-| `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release, which ships in the package, to `DIR/horsies/` | [`horsies skills install`](/horsies/cli/#horsies-skills-install) |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release for AI agents into `DIR` (default `.horsies-docs`): the TypeScript pages, the shared pages and `llms.txt` | [`horsies get-docs`](/horsies/cli/#horsies-get-docs) |
+The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none), `cancel_grace` (5 s) and `output_limit` (1 GiB for each attempt).
 
-`horsies --version` (or `-V`) prints `horsies <version>`. The outcomes and the exit codes of each command are those of the Python command that the table links. The worker, the check, the web UI and the metrics server of an app run from the app's entry file, not from this bin: the implementations of the tasks are in the entry. The bin refuses `worker`, `check`, `web` and `metrics` with exit code 2 and names the entry file as the place to run them.
+```text
+check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task charge): default (priority 50)
+[DEFAULT] retry (task charge): none (at most one attempt)
+[DEFAULT] retention (task charge): 7 days
+[DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+```
+
+The last line gives the time after which another worker declares a lost worker of this app dead, and the time after which its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. The settings `selfStopAfter`, `beatInterval` and `livenessMargin` of the `Worker` make them. A module that exports only `definitions`, or an app with no `worker`, has no such line.
+
+The check of an `app` also reports the finding of its configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler.
+
+Each problem and each finding is three lines on stderr:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.ts:5:16
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+1. The severity (`PROBLEM` or `FINDING`), the code, the subject in parentheses and the detail.
+2. The place where you change the code: `<file>:<line>:<column>`, with the file relative to the current directory when it is inside it. A problem with no place in the code gives `no source:` and its cause, for example `no source: a setting of the database server`. A problem of a scan of a body or a builder gives the place of the `implement(...)` call, and its detail gives the line in the body. A builder that throws gives the line that threw. `no source: the client could not read the site` comes when the runtime gives no call site.
+3. The suggested fix of the code.
+
+The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem.
+
+### `--live`
+
+```bash
+perennial check app.ts --live
+```
+
+After a passed static check, the command calls `app.ops.checkLive()` on the exported `app`, reads the database and its server settings, and closes the app. It prints no static `check passed` or `[DEFAULT]` line when the static check passed.
+
+```text
+installation id: <id>
+[TRANSACTION] no other transaction is open on the server
+live check passed
+```
+
+| Result | Output | Exit code |
+|--------|--------|-----------|
+| Passed | `installation id: <id>`, the `[TRANSACTION]` line and `live check passed` on stdout | 0 |
+| Findings only | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per finding on stderr | 7 |
+| At least one problem | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per problem and finding on stderr | 8 |
+| The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 4 |
+| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 3 |
+| No `app` export | a message on stderr | 64 |
+
+## `perennial worker`
+
+```bash
+perennial worker app.ts
+```
+
+The command calls `app.serve()` on the exported `app`. The worker runs until it gets `SIGINT` or `SIGTERM`. Then it drains. The first signal stops the worker. A later signal does not end the stop again. A drain request (`app.ops.drainWorker`) stops it too. After the stop the command prints one line to stdout:
+
+```text
+worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785000+00:00
+```
+
+The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
+
+The [exit code](#exit-codes) names the cause of every other end.
+
+A refusal is one line on stderr:
+
+```text
+perennial worker refused [DATABASE_DROPPED]: <detail>
+```
+
+The refusal codes are in the [Errors Reference](/perennial/tasks/errors/).
+
+## Child Processes
+
+A worker starts each child process with the command of its own process, then the marker `--perennial-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command and serves the definitions of its app until the worker stops it. A child whose module exports no `app` tells it to the worker, and `serve` is refused with `CHILD_BOOT_ATTEMPTS_EXHAUSTED` after its last try.
+
+Every line of the module runs in each child process. Build the app in the module and start nothing else there.
+
+A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `perennial` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external perennial`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
+
+## Next Steps
+
+- [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child process groups and the stop.
+- [App Config](/perennial/typescript/configuration/app-config/): `Perennial.create` and its refusals.

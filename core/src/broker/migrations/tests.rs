@@ -1,775 +1,1870 @@
-//! Tests of the schema install.
-//!
-//! The pure tests cover the chain, the classification, the decision and the
-//! error forms. Each database test runs the install on an empty database of
-//! its own (`crate::test_support::TestDatabase::create_empty`) through a core
-//! handle, and reads the result through a plain driver connection; one test
-//! per install outcome.
-
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Duration;
 
-use rand::RngExt;
-use sha2::{Digest, Sha384};
-use tokio_postgres::error::SqlState;
-use tokio_postgres::Client;
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::operations::CallName;
+use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 
 use super::*;
-use crate::db::{CheckoutFailure, PoolRole};
-use crate::test_support::{core_handle, TestDatabase};
+use crate::broker::pools::core_pool_for_test_url;
+use crate::test_support::TestDatabase;
 
-/// An empty database of one test, with the install helpers.
-struct MigrationTestDatabase {
-    database: TestDatabase,
+fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
+    embedded_baseline(form).checksum.to_vec()
 }
 
-impl MigrationTestDatabase {
-    async fn create() -> Self {
-        Self {
-            database: TestDatabase::create_empty().await,
-        }
-    }
-
-    fn client(&self) -> &Client {
-        self.database.client()
-    }
-
-    fn url(&self) -> &str {
-        self.database.url()
-    }
-
-    /// Runs the install for `own` with `lock` through a new core handle, and
-    /// closes the handle.
-    async fn install(
-        &self,
-        own: ClientFamily,
-        lock: InstallLockPlan,
-    ) -> Result<(), SchemaInstallError> {
-        let handle = core_handle(self.database.url());
-        let open = handle
-            .pools()
-            .expect("the statement layer accepts the test URL");
-        let installed =
-            install_schema_on(open.pools().session_work(), own, lock, StatementLog::Off).await;
-        drop(open);
-        let _closed = handle.close().await;
-        installed
-    }
-
-    /// Applies migration 1000 alone, with `own` as the family, as Python's
-    /// install leaves a database.
-    async fn install_baseline_only(&self, own: ClientFamily) {
-        self.install_first_migrations(own, 1).await;
-    }
-
-    /// Applies the first `count` migrations of the embedded chain, in order,
-    /// with `own` as the family ([`apply_chain`] on that start of the chain):
-    /// the database that a build whose chain ends there leaves. The migration
-    /// of them that admits `own` writes the family row; when none admits
-    /// `own`, the database has no family row.
-    async fn install_first_migrations(&self, own: ClientFamily, count: usize) {
-        self.apply_embedded(own, 0, count).await;
-    }
-
-    /// Applies the migrations of the embedded chain at positions `first` up
-    /// to `end` (not included), in order, with `own` as the family
-    /// ([`apply_chain`] on the first `end` migrations, from `first`).
-    async fn apply_embedded(&self, own: ClientFamily, first: usize, end: usize) {
-        let handle = core_handle(self.database.url());
-        let open = handle
-            .pools()
-            .expect("the statement layer accepts the test URL");
-        let mut connection = open
-            .pools()
-            .session_work()
-            .checkout(CheckoutClass::Batch)
-            .await
-            .expect("check out a connection");
-        apply_chain(
-            &mut connection,
-            &embedded_migrations()[..end],
-            first,
-            own,
-            StatementLog::Off,
-        )
-        .await
-        .unwrap_or_else(|error| panic!("apply migrations {first} to {end}: {error}"));
-        drop(connection);
-        drop(open);
-        let _closed = handle.close().await;
-    }
-
-    /// A session of its own that holds the advisory lock `key` until it is
-    /// dropped.
-    async fn hold_lock(&self, key: i64) -> Client {
-        let holder = self.database.connect().await;
-        let row = holder
-            .query_one("SELECT pg_try_advisory_lock($1)", &[&key])
-            .await
-            .expect("try the lock");
-        let held: bool = row.get(0);
-        assert!(held, "the lock {key} is free");
-        holder
-    }
-
-    async fn execute(&self, statement: &str) {
-        self.client()
-            .batch_execute(statement)
-            .await
-            .unwrap_or_else(|error| panic!("{statement}: {error}"));
-    }
-
-    async fn drop(self) {
-        self.database.drop().await;
-    }
-}
-
-/// A lock with a key of the test's own and a short wait.
-fn test_lock() -> InstallLockPlan {
-    InstallLockPlan {
-        key: rand::rng().random_range(1..i64::MAX),
-        wait: Duration::from_millis(200),
-    }
-}
-
-/// The bookkeeping rows: version, description, success, checksum.
-async fn bookkeeping_rows(database: &MigrationTestDatabase) -> Vec<(i64, String, bool, Vec<u8>)> {
-    database
-        .client()
-        .query(
-            "SELECT version, description, success, checksum \
-             FROM horsies_migrations ORDER BY version",
-            &[],
-        )
-        .await
-        .expect("read the bookkeeping")
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
-        .collect()
-}
-
-/// The bookkeeping rows of the first `count` migrations of the chain.
-fn chain_rows(count: usize) -> Vec<(i64, String, bool, Vec<u8>)> {
-    embedded_migrations()
-        .iter()
-        .take(count)
-        .map(|migration| {
-            (
-                migration.version,
-                migration.description.to_owned(),
-                true,
-                migration.checksum.to_vec(),
-            )
-        })
-        .collect()
-}
-
-async fn installed_on(database: &MigrationTestDatabase) -> Vec<(i64, String)> {
-    database
-        .client()
-        .query(
-            "SELECT version, installed_on::text FROM horsies_migrations ORDER BY version",
-            &[],
-        )
-        .await
-        .expect("read the install times")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect()
-}
-
-async fn family_row(database: &MigrationTestDatabase) -> Option<String> {
-    database
-        .client()
-        .query_opt("SELECT family FROM horsies_client_family", &[])
-        .await
-        .expect("read the family row")
-        .map(|row| row.get(0))
-}
-
-async fn relation_exists(database: &MigrationTestDatabase, name: &str) -> bool {
-    database
-        .client()
-        .query_one("SELECT to_regclass($1) IS NOT NULL", &[&name])
-        .await
-        .expect("read the catalog")
-        .get(0)
-}
-
-/// Makes the first `failing` DDL commands of the database fail with SQLSTATE
-/// 40P01 (`deadlock_detected`), through an event trigger. A sequence counts
-/// the commands: `nextval` is not rolled back with the failed transaction.
-async fn inject_deadlocks(database: &MigrationTestDatabase, failing: i64) {
-    database
-        .execute("CREATE SEQUENCE install_deadlock_probe")
-        .await;
-    database
-        .execute(&format!(
-            "CREATE FUNCTION install_deadlock_probe() RETURNS event_trigger
-             LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF nextval('install_deadlock_probe') <= {failing} THEN
-                     RAISE EXCEPTION 'injected deadlock' USING ERRCODE = 'deadlock_detected';
-                 END IF;
-             END
-             $$"
-        ))
-        .await;
-    database
-        .execute(
-            "CREATE EVENT TRIGGER install_deadlock_probe ON ddl_command_start
-             EXECUTE FUNCTION install_deadlock_probe()",
-        )
-        .await;
-}
-
-// ---- The chain ----
-
-/// Python's key: the first 8 bytes of SHA-256 of `horsies:schema:v1`,
-/// big-endian, signed (Python `PostgresBroker._schema_advisory_key`).
-#[test]
-fn the_install_lock_key_is_python_s() {
-    assert_eq!(install_lock_key(), 6_194_151_126_714_960_738);
-    assert_eq!(InstallLockPlan::fleet().key, install_lock_key());
-    assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
-}
+// ---------------------------------------------------------------------------
+// Pure unit tests
+// ---------------------------------------------------------------------------
 
 #[test]
-fn a_lost_lock_is_not_retryable_and_a_busy_lock_is() {
-    assert!(!BrokerError::InstallLock(InstallLockFailure::OwnershipLost).is_retryable());
-    assert!(
-        BrokerError::InstallLock(InstallLockFailure::WaitBoundReached {
-            waited: INSTALL_LOCK_WAIT,
-        })
-        .is_retryable()
+fn the_chain_of_this_build_is_the_baseline_at_version_1() {
+    assert_eq!(BASELINE_MIGRATION_VERSION, 1);
+    assert_eq!(expected_schema_version(), 1);
+}
+
+/// A function of the schema raises an own SQLSTATE (one with the letter `H`)
+/// for a cause that its caller reads as a typed error. A code that is not in
+/// this list would reach the caller as a refused statement with no meaning.
+#[test]
+fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
+    let raised: BTreeSet<&str> = BASELINE_SQL
+        .split("ERRCODE = '")
+        .skip(1)
+        .filter_map(|after| after.split('\'').next())
+        .filter(|code| code.len() == 5 && code.contains('H'))
+        .collect();
+
+    assert_eq!(
+        raised,
+        BTreeSet::from([
+            crate::workflow_engine::hooks::run_end::ENDING_CAUSE_MISSING_SQLSTATE,
+            crate::broker::terminalization::ERROR_CODE_NOT_REGISTERED_SQLSTATE,
+            crate::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
+            crate::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
+        ])
     );
-    assert_eq!(INSTALL_LOCK_WAIT, Duration::from_secs(300));
 }
 
-/// The folder of the baseline SQL files.
-fn baseline_sql_folder() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline")
-}
-
-/// The list holds every SQL file of the baseline folder, in name order. A
-/// file added to the folder without a line in `baseline_sql_files!` fails
-/// here.
 #[test]
-fn baseline_file_list_is_the_whole_folder() {
-    let mut folder: Vec<String> = std::fs::read_dir(baseline_sql_folder())
-        .expect("read the baseline SQL folder")
+fn the_server_floor_is_postgresql_16_and_refuses_below_it_with_its_deploy_code() {
+    assert_eq!(MINIMUM_SERVER_VERSION_NUM, 160_000);
+    let refusal = check_server_version(150_000).expect_err("PostgreSQL 15 must be refused");
+    assert_eq!(
+        refusal,
+        SchemaRefusal::ServerVersionUnsupported {
+            found: 150_000,
+            minimum: 160_000,
+        }
+    );
+    assert_eq!(
+        refusal.deploy_code(),
+        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+    );
+    assert_eq!(refusal.schema_versions(), None);
+    let text = refusal.to_string();
+    assert!(text.contains("150000") && text.contains("160000"), "{text}");
+    assert!(check_server_version(160_000).is_ok());
+    assert!(check_server_version(180_007).is_ok());
+}
+
+#[test]
+fn embedded_baseline_files_match_core_baseline_directory() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .expect("read core/baseline directory")
         .map(|entry| {
             entry
-                .expect("baseline SQL folder entry")
+                .expect("directory entry")
                 .file_name()
                 .into_string()
                 .expect("UTF-8 file name")
         })
         .filter(|name| name.ends_with(".sql"))
         .collect();
-    folder.sort();
-    // The list equals the folder below, so a non-empty folder is a non-empty
-    // list.
-    assert!(!folder.is_empty(), "the baseline folder is empty");
-    assert_eq!(BASELINE_SQL_FILES, folder.as_slice());
+    on_disk.sort();
+
+    let embedded: Vec<&str> = BASELINE_SQL_FILES.to_vec();
+    assert_eq!(
+        on_disk, embedded,
+        "core/baseline/*.sql files must exactly match BASELINE_SQL_FILES"
+    );
+
+    let tagged = migration_sql_file_texts();
+    assert_eq!(tagged.len(), BASELINE_SQL_FILE_TEXTS.len());
+    for ((version, name, text), (expected_name, expected_text)) in
+        tagged.iter().zip(BASELINE_SQL_FILE_TEXTS.iter())
+    {
+        assert_eq!(*version, BASELINE_MIGRATION_VERSION);
+        assert_eq!(name, expected_name);
+        assert_eq!(text, expected_text);
+    }
 }
 
-/// Migration 1000 is the listed files as they are on disk, concatenated in
-/// list order, and its checksum is the SHA-384 of the UTF-8 bytes of that
-/// text. `BASELINE_SQL_FILE_TEXTS`, which
-/// Python reads, holds the same names and texts in the same order.
 #[test]
-fn baseline_is_one_migration_built_from_every_listed_file() {
-    let baseline = &embedded_migrations()[0];
-    assert_eq!(baseline.version, BASELINE_MIGRATION_VERSION);
-    assert_eq!(baseline.description, "baseline");
-    assert_eq!(
-        baseline.admitted_families,
-        [ClientFamily::Python, ClientFamily::Rust].as_slice()
-    );
-    let on_disk: String = BASELINE_SQL_FILES
-        .iter()
-        .map(|name| {
-            let path = baseline_sql_folder().join(name);
-            std::fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-        })
-        .collect();
-    assert_eq!(baseline.script.sql(), on_disk);
-    let names: Vec<&str> = BASELINE_SQL_FILE_TEXTS
+fn readable_form_omits_the_row_rules_and_has_a_distinct_checksum() {
+    let readable_names: Vec<&str> = READABLE_BASELINE_SQL_FILE_TEXTS
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names, BASELINE_SQL_FILES);
-    let texts: String = BASELINE_SQL_FILE_TEXTS
-        .iter()
-        .map(|(_, text)| *text)
-        .collect();
-    assert_eq!(texts, on_disk);
     assert_eq!(
-        baseline.checksum.as_slice(),
-        Sha384::digest(on_disk.as_bytes()).as_slice()
+        readable_names,
+        [
+            "0000_bookkeeping.sql",
+            "0001_schema.sql",
+            "0003_bookkeeping_helpers.sql",
+            "0004_task_functions.sql",
+            "0005_workflow_functions.sql",
+        ]
     );
-    assert!(BASELINE_TABLES_SQL.contains(&format!("CREATE TABLE {MIGRATIONS_TABLE} (")));
-}
-
-/// The checksum of migration 1000, pinned. An edit of a baseline SQL file
-/// changes it, so the edit shows in this test's diff as well, and a database
-/// installed before the edit refuses the build as edited
-/// (`a_changed_checksum_is_refused_as_edited`). Python
-/// `clients/python/tests/unit/test_baseline_migration.py::test_checksum_is_pinned`.
-#[test]
-fn the_checksum_of_the_baseline_is_pinned() {
-    const PINNED_CHECKSUM_HEX: &str = concat!(
-        "eaae7ceb72bbf0b8b80ae53938c5b1eaab3d4096ca78a99c",
-        "4e61916f8241cf5e3bc9b2d5dfe6eea621bb40a9746f408d",
+    assert_ne!(
+        baseline_checksum(BaselineForm::RowRules),
+        baseline_checksum(BaselineForm::Readable),
+        "the default and the readable baseline form must have distinct SHA-384 checksums"
     );
-    let baseline = &embedded_migrations()[0];
-    assert_eq!(baseline.version, BASELINE_MIGRATION_VERSION);
-    assert_eq!(hex(&baseline.checksum), PINNED_CHECKSUM_HEX);
+    assert_eq!(baseline_checksum(BaselineForm::RowRules).len(), 48);
+    assert_eq!(baseline_checksum(BaselineForm::Readable).len(), 48);
 }
 
-/// The baseline text names no schema and holds no transaction control. The
-/// install creates the objects in the current schema, so a qualifier would put
-/// them elsewhere; it runs the text inside its own transaction with the
-/// bookkeeping row, so a COMMIT in the text would split the two. Python
-/// `clients/python/tests/unit/test_baseline_migration.py::test_text_names_no_schema`,
-/// `::test_text_has_no_transaction_control`.
 #[test]
-fn the_baseline_text_names_no_schema_and_holds_no_transaction_control() {
-    let text = embedded_migrations()[0].script.sql();
-    assert!(
-        !text.contains("public."),
-        "the baseline names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the baseline holds transaction control: {line}"
-        );
-    }
+fn install_lock_key_matches_sha256_prefix_of_fixed_name() {
+    let digest = Sha256::digest(b"perennial:schema:v1");
+    let mut first = [0_u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    let expected = i64::from_be_bytes(first);
+    assert_eq!(install_lock_key(), expected);
+    assert_eq!(InstallLockPlan::fleet().key, expected);
+    assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
 }
 
-/// The chain starts at the baseline and ascends; only the baseline publishes
-/// the history readers; each checksum is SHA-384 of its text.
 #[test]
-fn the_chain_ascends_from_the_baseline_and_only_the_baseline_publishes_the_readers() {
-    let chain = embedded_migrations();
-    let versions: Vec<i64> = chain.iter().map(EmbeddedMigration::version).collect();
-    let mut sorted = versions.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(versions, sorted, "apply order is ascending and unique");
-    assert_eq!(versions.first(), Some(&BASELINE_MIGRATION_VERSION));
-    assert_eq!(versions.last(), Some(&expected_schema_version()));
-    assert_eq!(shipped_versions(), versions);
-    for (index, migration) in chain.iter().enumerate() {
-        let readers = match index {
-            0 => ReaderPublication::PublishedWithMigration,
-            _ => ReaderPublication::NotPublished,
-        };
-        assert_eq!(migration.readers, readers, "{}", migration.version);
-        assert_eq!(
-            migration.checksum.as_slice(),
-            Sha384::digest(migration.script.sql().as_bytes()).as_slice(),
-            "{}",
-            migration.version
-        );
-    }
-}
-
-/// Every client family. The `match` stops the build when a variant is added
-/// without an entry in the list.
-fn every_family() -> [ClientFamily; 3] {
-    let families = [
-        ClientFamily::Python,
-        ClientFamily::Rust,
-        ClientFamily::TypeScript,
-    ];
-    for family in families {
-        match family {
-            ClientFamily::Python | ClientFamily::Rust | ClientFamily::TypeScript => {}
-        }
-    }
-    families
-}
-
-/// The position of the one migration of the embedded chain that admits
-/// `family`. Each client family is in the admitted families of exactly one
-/// migration.
-fn admitting_position(family: ClientFamily) -> usize {
-    let admitting: Vec<usize> = embedded_migrations()
-        .iter()
-        .enumerate()
-        .filter(|(_, migration)| migration.admitted_families.contains(&family))
-        .map(|(position, _)| position)
-        .collect();
-    match admitting.as_slice() {
-        [position] => *position,
-        other => panic!("{family:?} is admitted by the migrations at {other:?}, not by one"),
-    }
-}
-
-/// The rule of the family row is the same for every client family: the
-/// transaction of the first migration of the chain that admits the family
-/// writes its row, and no other transaction does. PYTHON and RUST are
-/// admitted by migration 1000, TYPESCRIPT by migration 1006. A start of the
-/// chain that ends before that migration (the chain of an earlier build)
-/// writes no row.
-#[test]
-fn only_the_migration_that_admits_a_family_writes_its_row() {
-    let chain = embedded_migrations();
-    assert_eq!(admitting_position(ClientFamily::Python), 0);
-    assert_eq!(admitting_position(ClientFamily::Rust), 0);
+fn migration_lock_wait_clamps_to_server_bounds() {
     assert_eq!(
-        admitting_position(ClientFamily::TypeScript),
-        typescript_client_family_position()
-    );
-    for own in every_family() {
-        let admitting = admitting_position(own);
-        for end in 1..=chain.len() {
-            let written: Vec<usize> = (0..end)
-                .filter(|position| {
-                    family_row_at(&chain[..end], *position, own) == FamilyRow::Written(own)
-                })
-                .collect();
-            let expected: Vec<usize> = [admitting].into_iter().filter(|at| *at < end).collect();
-            assert_eq!(written, expected, "{own:?}, a chain of {end}");
-        }
-    }
-}
-
-// ---- Classification and decision ----
-
-/// A chain of three migrations for the classification, independent of the
-/// shipped chain.
-fn test_chain() -> Vec<EmbeddedMigration> {
-    [1000_i64, 1001, 1002]
-        .map(|version| EmbeddedMigration {
-            version,
-            description: "test",
-            script: SqlScript::new("test_migration", "SELECT 1"),
-            admitted_families: &[],
-            readers: ReaderPublication::NotPublished,
-            exact_indexes: &[],
-            retired_indexes: &[],
-            checksum: [u8::try_from(version - 999).expect("a small test version"); CHECKSUM_BYTES],
-        })
-        .into()
-}
-
-fn succeeded(migration: &EmbeddedMigration) -> AppliedMigration {
-    AppliedMigration {
-        version: migration.version,
-        run: RecordedRun::Succeeded,
-        checksum: migration.checksum.to_vec(),
-    }
-}
-
-fn foreign(version: i64) -> AppliedMigration {
-    AppliedMigration {
-        version,
-        run: RecordedRun::Succeeded,
-        checksum: vec![0],
-    }
-}
-
-fn ledger(applied: Vec<AppliedMigration>, family: RecordedFamily) -> SchemaFacts {
-    SchemaFacts::Ledger(Bookkeeping { applied, family })
-}
-
-fn no_ledger(schema_version_table: bool, tables: &[&str]) -> SchemaFacts {
-    SchemaFacts::NoLedger {
-        schema_version_table,
-        horsies_tables: tables.iter().map(|name| (*name).to_owned()).collect(),
-    }
-}
-
-const RUST: RecordedFamily = RecordedFamily::Recorded(ClientFamily::Rust);
-
-#[test]
-fn a_schema_without_a_ledger_is_empty_zero_x_or_unknown() {
-    let chain = test_chain();
-    assert_eq!(
-        classify(no_ledger(false, &[]), &chain),
-        Classification::Settled(DatabaseState::Empty)
+        MigrationLockWait::within_bounds(Duration::ZERO).duration(),
+        Duration::from_millis(1)
     );
     assert_eq!(
-        classify(
-            no_ledger(true, &["horsies_schema_version", "horsies_tasks"]),
-            &chain
-        ),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::ZeroXPython {
-            tables: vec![
-                "horsies_schema_version".to_owned(),
-                "horsies_tasks".to_owned()
-            ],
-        })),
+        MigrationLockWait::within_bounds(Duration::from_millis(250)).setting(),
+        "250ms"
     );
     assert_eq!(
-        classify(no_ledger(false, &["horsies_tasks"]), &chain),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::UnknownHorsiesObjects {
-                tables: vec!["horsies_tasks".to_owned()],
-            }
-        )),
+        MigrationLockWait::within_bounds(Duration::from_secs(u64::from(u32::MAX))).duration(),
+        Duration::from_millis(i32::MAX as u64)
     );
 }
 
+/// A lock wait with a part below one millisecond reaches PostgreSQL rounded
+/// UP to whole milliseconds, so the wait is never shorter than asked and a
+/// part below one millisecond never becomes `0ms` (no limit).
 #[test]
-fn a_version_above_the_chain_is_newer() {
-    let chain = test_chain();
-    let mut applied: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
-    applied.push(foreign(1003));
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: 1003,
-            own: 1002,
-        })),
-    );
-}
-
-/// No baseline row, versions this build does not ship (a horsies-rust 0.x
-/// ledger), a later migration without the baseline, and a gap.
-#[test]
-fn bookkeeping_that_does_not_start_the_chain_is_foreign() {
-    let chain = test_chain();
-    let cases: [(Vec<AppliedMigration>, Vec<i64>); 4] = [
-        (Vec::new(), Vec::new()),
-        ((1..=65).map(foreign).collect(), (1..=65).collect()),
-        (vec![succeeded(&chain[1])], vec![1001]),
-        (
-            vec![succeeded(&chain[0]), succeeded(&chain[2])],
-            vec![1000, 1002],
-        ),
-    ];
-    for (applied, versions) in cases {
-        assert_eq!(
-            classify(ledger(applied, RUST), &chain),
-            Classification::Settled(DatabaseState::Unsupported(
-                SchemaRefusal::ForeignMigrations { versions }
-            )),
-        );
-    }
-}
-
-#[test]
-fn a_failed_row_is_incomplete_and_a_changed_checksum_is_edited() {
-    let chain = test_chain();
-    let mut failed: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
-    failed[1].run = RecordedRun::Failed;
-    assert_eq!(
-        classify(ledger(failed, RUST), &chain),
-        Classification::Settled(DatabaseState::Unsupported(
-            SchemaRefusal::MigrationIncomplete { version: 1001 }
-        )),
-    );
-
-    let mut edited: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
-    edited[0].checksum = vec![0];
-    assert_eq!(
-        classify(ledger(edited, RUST), &chain),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
-            version: 1000,
-            stored_checksum: vec![0],
-            own_checksum: chain[0].checksum.to_vec(),
-        })),
-    );
-}
-
-#[test]
-fn a_start_of_the_chain_is_behind_and_the_whole_chain_is_current() {
-    let chain = test_chain();
-    assert_eq!(
-        classify(
-            ledger(
-                vec![succeeded(&chain[0]), succeeded(&chain[1])],
-                RecordedFamily::NotRecorded
-            ),
-            &chain
-        ),
-        Classification::Settled(DatabaseState::Behind {
-            applied: 2,
-            family: RecordedFamily::NotRecorded,
-        }),
-    );
-    assert_eq!(
-        classify(ledger(chain.iter().map(succeeded).collect(), RUST), &chain),
-        Classification::ChainCurrent { family: RUST },
-    );
-}
-
-#[test]
-fn each_state_decides_its_action() {
-    use crate::broker::client_family::ClientFamily::{Python, Rust, TypeScript};
-
-    let refusal = SchemaRefusal::MigrationIncomplete { version: 1000 };
-    let cases = [
-        (DatabaseState::Empty, Rust, InstallAction::ApplyFrom(0)),
-        (
-            DatabaseState::Behind {
-                applied: 1,
-                family: RecordedFamily::Recorded(Rust),
-            },
-            Rust,
-            InstallAction::ApplyFrom(1),
-        ),
-        (
-            DatabaseState::Behind {
-                applied: 1,
-                family: RecordedFamily::NotRecorded,
-            },
-            Python,
-            InstallAction::ApplyFrom(1),
-        ),
-        (
-            DatabaseState::Behind {
-                applied: 1,
-                family: RecordedFamily::Recorded(Python),
-            },
-            Rust,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: Python,
-                own: Rust,
-            }),
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(Python),
-                readers: ReaderPresence::Published,
-            },
-            Python,
-            InstallAction::Ready,
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(Python),
-                readers: ReaderPresence::Missing,
-            },
-            Python,
-            InstallAction::CompleteInstall,
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::NotRecorded,
-                readers: ReaderPresence::Published,
-            },
-            Rust,
-            InstallAction::CompleteInstall,
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::NotRecorded,
-                readers: ReaderPresence::Missing,
-            },
-            Rust,
-            InstallAction::CompleteInstall,
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(Rust),
-                readers: ReaderPresence::Published,
-            },
-            Python,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: Rust,
-                own: Python,
-            }),
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(Rust),
-                readers: ReaderPresence::Missing,
-            },
-            Python,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: Rust,
-                own: Python,
-            }),
-        ),
-        (
-            DatabaseState::Behind {
-                applied: 1,
-                family: RecordedFamily::Recorded(TypeScript),
-            },
-            Rust,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: TypeScript,
-                own: Rust,
-            }),
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(TypeScript),
-                readers: ReaderPresence::Published,
-            },
-            Python,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: TypeScript,
-                own: Python,
-            }),
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(TypeScript),
-                readers: ReaderPresence::Published,
-            },
-            TypeScript,
-            InstallAction::Ready,
-        ),
-        (
-            DatabaseState::Current {
-                family: RecordedFamily::Recorded(Rust),
-                readers: ReaderPresence::Published,
-            },
-            TypeScript,
-            InstallAction::Refuse(InstallRefusal::OtherFamily {
-                stored: Rust,
-                own: TypeScript,
-            }),
-        ),
-        (
-            DatabaseState::Unsupported(refusal.clone()),
-            Rust,
-            InstallAction::Refuse(InstallRefusal::Schema(refusal)),
-        ),
-    ];
-    for (state, own, action) in cases {
-        assert_eq!(decide(&state, own), action, "{state:?} for {own:?}");
-    }
-}
-
-// ---- Errors ----
-
-#[test]
-fn only_a_deadlock_runs_the_install_again() {
-    assert!(is_deadlock_code(&SqlState::T_R_DEADLOCK_DETECTED));
-    for code in [
-        SqlState::T_R_SERIALIZATION_FAILURE,
-        SqlState::LOCK_NOT_AVAILABLE,
-        SqlState::DUPLICATE_TABLE,
+fn a_lock_wait_with_a_part_below_one_millisecond_is_sent_rounded_up() {
+    for (wait, setting) in [
+        (Duration::from_micros(1), "1ms"),
+        (Duration::from_micros(1_000), "1ms"),
+        (Duration::from_micros(1_001), "2ms"),
+        (Duration::from_micros(250_400), "251ms"),
     ] {
-        assert!(!is_deadlock_code(&code), "{code:?}");
+        assert_eq!(
+            MigrationLockWait::within_bounds(wait).setting(),
+            setting,
+            "{wait:?}"
+        );
     }
-    let not_sent = SchemaInstallError::Statement(StatementFailure::NotSent {
-        statement: "read_schema_catalog",
-        cause: NotSentCause::ConnectionClosed,
-    });
-    assert!(!not_sent.is_deadlock());
-    assert!(!SchemaInstallError::Lock(InstallLockFailure::OwnershipLost).is_deadlock());
-    assert!(
-        !SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version: 1000 })
-            .is_deadlock()
+}
+
+/// The bookkeeping of `rows`, recorded by `family`.
+fn bookkeeping(rows: Vec<StoredMigration>, family: RecordedFamily) -> Bookkeeping {
+    Bookkeeping {
+        applied: rows,
+        family,
+    }
+}
+
+/// A bookkeeping row of `version` and `checksum` that every build serves.
+fn row(version: i64, checksum: &[u8]) -> StoredMigration {
+    row_with_minimum(version, checksum, 1)
+}
+
+/// A bookkeeping row of `version`, `checksum` and `min_compatible_version`.
+fn row_with_minimum(version: i64, checksum: &[u8], minimum: i64) -> StoredMigration {
+    StoredMigration {
+        version,
+        checksum: checksum.to_vec(),
+        min_compatible_version: minimum,
+    }
+}
+
+/// Each bookkeeping state gives its own outcome: a version above the
+/// newest of this build is newer; a ledger with no row or with a version
+/// this build does not ship is not this build's chain; a baseline row of
+/// another checksum is edited; the baseline row of this build with no
+/// family row is not this build's chain; the baseline row of this build is
+/// current with its recorded family.
+#[test]
+fn each_bookkeeping_state_is_classified_by_its_own_cause() {
+    let baseline = embedded_baseline(BaselineForm::RowRules);
+    let own = baseline.version;
+    let own_checksum = baseline.checksum.to_vec();
+    let altered = vec![0xAA_u8; CHECKSUM_BYTES];
+    let rust = RecordedFamily::Recorded(ClientFamily::Rust);
+    let cases = [
+        (
+            bookkeeping(vec![], RecordedFamily::NotRecorded),
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions { versions: vec![] },
+            }),
+        ),
+        (
+            bookkeeping(vec![row(own - 1, &own_checksum)], rust),
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![own - 1],
+                },
+            }),
+        ),
+        (
+            bookkeeping(vec![row(own, &altered)], rust),
+            DatabaseState::Unsupported(SchemaRefusal::MigrationEdited {
+                version: own,
+                stored_checksum: altered.clone(),
+                own_checksum: own_checksum.clone(),
+            }),
+        ),
+        (
+            bookkeeping(vec![row(own, &own_checksum)], RecordedFamily::NotRecorded),
+            DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            }),
+        ),
+        (
+            bookkeeping(vec![row(own, &own_checksum)], rust),
+            DatabaseState::Current {
+                family: ClientFamily::Rust,
+            },
+        ),
+        (
+            bookkeeping(
+                vec![
+                    row(own, &own_checksum),
+                    row_with_minimum(own + 1, &altered, own + 1),
+                ],
+                rust,
+            ),
+            DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+                stored: own + 1,
+                own,
+                minimum: own + 1,
+            }),
+        ),
+        (
+            bookkeeping(
+                vec![
+                    row(own, &own_checksum),
+                    row_with_minimum(own + 1, &altered, own),
+                ],
+                rust,
+            ),
+            DatabaseState::CompatibleNewer {
+                family: ClientFamily::Rust,
+            },
+        ),
+    ];
+    for (stored, state) in cases {
+        let text = format!("{stored:?}");
+        assert_eq!(classify_bookkeeping(stored, baseline), state, "{text}");
+    }
+}
+
+/// The catalog columns of one read.
+const fn columns(
+    schema_present: bool,
+    schema_empty: bool,
+    migrations_table: bool,
+    family_table: bool,
+) -> CatalogColumns {
+    CatalogColumns {
+        schema_present,
+        schema_empty,
+        migrations_table,
+        family_table,
+    }
+}
+
+/// No schema is the install target whatever the other columns say; an
+/// empty schema is a new target too; a schema of other objects with no
+/// ledger table holds no chain; a schema with a ledger table reads the
+/// ledger, with or without the family table.
+#[test]
+fn the_catalog_columns_give_the_state_of_the_schema() {
+    for empty in [false, true] {
+        for migrations in [false, true] {
+            for family in [false, true] {
+                assert_eq!(
+                    schema_catalog_of(columns(false, empty, migrations, family)),
+                    SchemaCatalog::NoSchema
+                );
+                assert_eq!(
+                    schema_catalog_of(columns(true, true, migrations, family)),
+                    SchemaCatalog::EmptySchema
+                );
+            }
+        }
+        assert_eq!(
+            schema_catalog_of(columns(true, false, false, empty)),
+            SchemaCatalog::NoChainTable
+        );
+    }
+    assert_eq!(
+        schema_catalog_of(columns(true, false, true, true)),
+        SchemaCatalog::ChainTable {
+            family: FamilyTable::Present
+        }
+    );
+    assert_eq!(
+        schema_catalog_of(columns(true, false, true, false)),
+        SchemaCatalog::ChainTable {
+            family: FamilyTable::Absent
+        }
     );
 }
 
+/// The schema that the install creates and binds is [`PERENNIAL_SCHEMA`],
+/// then `pg_temp`.
+#[test]
+fn the_install_creates_and_binds_the_perennial_schema() {
+    assert_eq!(PERENNIAL_SCHEMA, "perennial");
+    assert_eq!(
+        CREATE_PERENNIAL_SCHEMA.sql(),
+        format!("CREATE SCHEMA {PERENNIAL_SCHEMA}")
+    );
+    assert_eq!(install_search_path(), "perennial, pg_temp");
+}
+
+/// A schema that is not this build's chain maps to
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, a newer chain to
+/// `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, a version of another checksum to
+/// `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, and another client family
+/// to `DATABASE_OF_OTHER_CLIENT_FAMILY`; a chain with no family row is not
+/// this build's chain.
+#[test]
+fn each_refusal_of_the_target_rule_has_its_deploy_code() {
+    use crate::catalog::DeployCode;
+    let own = BASELINE_MIGRATION_VERSION;
+    let cases = [
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            }),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![own - 1],
+                },
+            }),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
+                stored: own + 1,
+                own,
+                minimum: own + 1,
+            }),
+            Some(DeployCode::DatabaseSchemaNewerThanClient),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
+                version: own,
+                stored_checksum: vec![0],
+                own_checksum: vec![1],
+            }),
+            Some(DeployCode::DatabaseSchemaVersionDiffersFromClient),
+        ),
+        (
+            SchemaInstallError::OtherFamily {
+                stored: ClientFamily::Python,
+                own: ClientFamily::Rust,
+            },
+            Some(DeployCode::DatabaseOfOtherClientFamily),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            }),
+            Some(DeployCode::DatabaseSchemaNotOwnChain),
+        ),
+        (
+            SchemaInstallError::Refused(SchemaRefusal::ServerVersionUnsupported {
+                found: 150_000,
+                minimum: 160_000,
+            }),
+            Some(DeployCode::DatabaseServerVersionUnsupported),
+        ),
+    ];
+    for (error, code) in cases {
+        assert!(!error.is_retryable(), "{error:?}");
+        let text = format!("{error:?}");
+        assert_eq!(
+            stored_code_in_test(error, CallName::Send),
+            code.map(StoredRefusalCode::Deploy),
+            "{text}"
+        );
+    }
+    let texts = [
+        (
+            DeployCode::DatabaseSchemaNotOwnChain,
+            "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+        ),
+        (
+            DeployCode::DatabaseSchemaVersionDiffersFromClient,
+            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+        ),
+        (
+            DeployCode::DatabaseOfOtherClientFamily,
+            "DATABASE_OF_OTHER_CLIENT_FAMILY",
+        ),
+    ];
+    for (code, text) in texts {
+        assert_eq!(code.as_str(), text);
+    }
+}
+
+#[test]
+fn schema_install_errors_map_cleanly_to_broker_errors() {
+    let refused = BrokerError::from(SchemaInstallError::Refused(
+        SchemaRefusal::MigrationEdited {
+            version: BASELINE_MIGRATION_VERSION,
+            stored_checksum: vec![0],
+            own_checksum: vec![1],
+        },
+    ));
+    assert!(!refused.is_retryable());
+
+    let other_family = BrokerError::from(SchemaInstallError::OtherFamily {
+        stored: ClientFamily::Python,
+        own: ClientFamily::Rust,
+    });
+    assert!(!other_family.is_retryable());
+    assert!(other_family.to_string().contains("PYTHON"));
+    assert!(other_family.to_string().contains("RUST"));
+
+    let lock_wait = BrokerError::from(SchemaInstallError::Lock(
+        InstallLockFailure::WaitBoundReached {
+            waited: Duration::from_secs(5),
+        },
+    ));
+    assert!(lock_wait.is_retryable());
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL integration tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fresh_default_install_creates_baseline_and_bookkeeping() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("fresh default install succeeds");
+    assert_eq!(ran, InstallRan::Migrations);
+
+    // Migration ledger row: the install is one transaction, so the ledger
+    // records no run outcome.
+    let row = database
+        .client()
+        .query_one(
+            "SELECT version, checksum, execution_time FROM perennial.perennial_migrations",
+            &[],
+        )
+        .await
+        .expect("read perennial_migrations");
+    assert_eq!(row.get::<_, i64>(0), BASELINE_MIGRATION_VERSION);
+    assert_eq!(
+        row.get::<_, Vec<u8>>(1),
+        baseline_checksum(BaselineForm::RowRules)
+    );
+    assert!(row.get::<_, i64>(2) >= 0);
+    let ledger_columns: Vec<String> = database
+        .client()
+        .query(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_schema = 'perennial' AND table_name = 'perennial_migrations' \
+             ORDER BY ordinal_position",
+            &[],
+        )
+        .await
+        .expect("read the ledger columns")
+        .into_iter()
+        .map(|column| column.get(0))
+        .collect();
+    assert_eq!(
+        ledger_columns,
+        [
+            "version",
+            "description",
+            "installed_on",
+            "checksum",
+            "execution_time",
+            "min_compatible_version"
+        ]
+    );
+
+    // Client family row.
+    let family: String = database
+        .client()
+        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
+        .await
+        .expect("read perennial_client_family")
+        .get(0);
+    assert_eq!(family, "RUST");
+
+    // Installation id row (v4 UUID).
+    let installation_id: Uuid = database
+        .client()
+        .query_one(
+            "SELECT installation_id FROM perennial.perennial_installation",
+            &[],
+        )
+        .await
+        .expect("read perennial_installation")
+        .get(0);
+    assert_eq!(installation_id.get_version_num(), 4);
+
+    // The bookkeeping is the chain, the family and the installation id only.
+    let bookkeeping: Vec<String> = database
+        .client()
+        .query(
+            "SELECT c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'perennial' AND c.relkind = 'r' \
+               AND c.relname IN ('perennial_migrations', 'perennial_client_family', \
+                   'perennial_installation', 'perennial_schema_version', 'perennial_release_line') \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the bookkeeping tables")
+        .into_iter()
+        .map(|table| table.get(0))
+        .collect();
+    assert_eq!(
+        bookkeeping,
+        [
+            "perennial_client_family",
+            "perennial_installation",
+            "perennial_migrations"
+        ]
+    );
+
+    // The row rules are applied: a table has one CHECK, which calls its row rule function.
+    assert_eq!(
+        checks_of_task_names(database.client()).await,
+        ["perennial_task_names_row_rules"]
+    );
+    assert_eq!(
+        row_rule_calls(database.client()).await.len(),
+        ROW_RULE_FUNCTIONS
+    );
+
+    pool.close();
+    database.drop().await;
+}
+
+/// The names of the CHECKs of `perennial.perennial_task_names`, in name order.
+async fn checks_of_task_names(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT c.conname::text FROM pg_constraint c \
+             WHERE c.conrelid = 'perennial.perennial_task_names'::regclass AND c.contype = 'c' \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the CHECKs of perennial_task_names")
+        .iter()
+        .map(|check| check.get(0))
+        .collect()
+}
+
+#[tokio::test]
+async fn fresh_readable_install_omits_the_row_rules_and_differs_from_the_default_checksum() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_schema_with_form_on(
+        &pool,
+        ClientFamily::Rust,
+        BaselineForm::Readable,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("fresh readable install succeeds");
+    assert_eq!(ran, InstallRan::Migrations);
+
+    let checksum: Vec<u8> = database
+        .client()
+        .query_one(
+            "SELECT checksum FROM perennial.perennial_migrations WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
+        )
+        .await
+        .expect("read stored checksum")
+        .get(0);
+    assert_eq!(checksum, baseline_checksum(BaselineForm::Readable));
+
+    // The readable form keeps the CHECKs of the schema file and has no row rule function.
+    assert!(
+        checks_of_task_names(database.client())
+            .await
+            .contains(&"perennial_task_names_mode_known".to_owned()),
+        "the readable install must keep the CHECKs of 0001_schema.sql"
+    );
+    assert!(row_rule_calls(database.client()).await.is_empty());
+
+    // Second readable install is idempotent.
+    let second = install_schema_with_form_on(
+        &pool,
+        ClientFamily::Rust,
+        BaselineForm::Readable,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("second readable install succeeds");
+    assert_eq!(second, InstallRan::NoMigration);
+
+    // The default install against a readable-installed DB refuses with MigrationEdited.
+    let refused = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("the default install against a readable DB must refuse the checksum mismatch");
+    assert!(
+        matches!(
+            refused,
+            SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
+                version: BASELINE_MIGRATION_VERSION,
+                ..
+            })
+        ),
+        "unexpected refusal: {refused:?}"
+    );
+
+    pool.close();
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let first = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("first install");
+    assert_eq!(first, InstallRan::Migrations);
+
+    let before: (DateTime<Utc>, Uuid) = {
+        let row = database
+            .client()
+            .query_one(
+                "SELECT (SELECT installed_on FROM perennial.perennial_migrations WHERE version = $1),
+                        (SELECT installation_id FROM perennial.perennial_installation)",
+                &[&BASELINE_MIGRATION_VERSION],
+            )
+            .await
+            .expect("read before second install");
+        (row.get(0), row.get(1))
+    };
+
+    let second = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("second install");
+    assert_eq!(second, InstallRan::NoMigration);
+
+    let after: (DateTime<Utc>, Uuid) = {
+        let row = database
+            .client()
+            .query_one(
+                "SELECT (SELECT installed_on FROM perennial.perennial_migrations WHERE version = $1),
+                        (SELECT installation_id FROM perennial.perennial_installation)",
+                &[&BASELINE_MIGRATION_VERSION],
+            )
+            .await
+            .expect("read after second install");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(before, after);
+
+    pool.close();
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn checksum_mismatch_is_refused_without_modifying_database() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+
+    let mutated = vec![0x55_u8; CHECKSUM_BYTES];
+    database
+        .client()
+        .execute(
+            "UPDATE perennial.perennial_migrations SET checksum = $1 WHERE version = $2",
+            &[&mutated, &BASELINE_MIGRATION_VERSION],
+        )
+        .await
+        .expect("mutate stored checksum");
+
+    let error = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("mutated checksum must be refused");
+
+    match error {
+        SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
+            version,
+            stored_checksum,
+            own_checksum,
+        }) => {
+            assert_eq!(version, BASELINE_MIGRATION_VERSION);
+            assert_eq!(stored_checksum, mutated);
+            assert_eq!(own_checksum, baseline_checksum(BaselineForm::RowRules));
+        }
+        other => panic!("expected MigrationEdited refusal, got {other:?}"),
+    }
+
+    let still_mutated: Vec<u8> = database
+        .client()
+        .query_one(
+            "SELECT checksum FROM perennial.perennial_migrations WHERE version = $1",
+            &[&BASELINE_MIGRATION_VERSION],
+        )
+        .await
+        .expect("read stored checksum")
+        .get(0);
+    assert_eq!(still_mutated, mutated);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A planted PostgreSQL 15 server version is refused before any install
+/// statement, and the install writes nothing.
+#[tokio::test]
+async fn a_planted_server_version_below_16_is_refused_with_server_version_unsupported_and_writes_nothing(
+) {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let error = install_schema_with_planted_server_version_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+        150_000,
+    )
+    .await
+    .expect_err("PostgreSQL 15 must be refused");
+    let SchemaInstallError::Refused(refusal) = &error else {
+        panic!("expected Refused, got {error:?}");
+    };
+    assert_eq!(
+        refusal,
+        &SchemaRefusal::ServerVersionUnsupported {
+            found: 150_000,
+            minimum: 160_000,
+        }
+    );
+    assert_eq!(
+        refusal.deploy_code(),
+        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+    );
+    assert!(!error.is_retryable());
+    let contents = perennial_schema_contents(&database).await;
+    assert!(
+        contents.0.is_empty(),
+        "the install wrote relations: {contents:?}"
+    );
+    assert!(
+        contents.1.is_empty(),
+        "the install wrote ledger rows: {contents:?}"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A database whose chain holds a version above this build's newest is
+/// refused as newer, before the install lock, and the install writes
+/// nothing.
+#[tokio::test]
+async fn a_newer_chain_is_refused_without_modifying_database() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+    let newer = BASELINE_MIGRATION_VERSION + 1;
+    database
+        .client()
+        .execute(
+            "INSERT INTO perennial.perennial_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
+            &[&newer],
+        )
+        .await
+        .expect("record a later version of the chain");
+
+    let error = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("a newer chain must be refused");
+
+    assert!(
+        matches!(
+            error,
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored, own, minimum })
+                if stored == newer && own == BASELINE_MIGRATION_VERSION && minimum == newer
+        ),
+        "expected SchemaNewer, got {error:?}"
+    );
+    assert!(!error.is_retryable());
+    let rows: i64 = database
+        .client()
+        .query_one("SELECT count(*) FROM perennial.perennial_migrations", &[])
+        .await
+        .expect("read the bookkeeping")
+        .get(0);
+    assert_eq!(rows, 2);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// The relations of the schema `perennial` with the rows of its ledger (none
+/// when it has no ledger table), for a check that an install wrote nothing.
+async fn perennial_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
+    let relations: Vec<String> = database
+        .client()
+        .query(
+            "SELECT c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'perennial' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the relations of the schema perennial")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    let ledger: Vec<i64> = match relations.iter().any(|name| name == MIGRATIONS_TABLE) {
+        true => database
+            .client()
+            .query(
+                "SELECT version FROM perennial.perennial_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .expect("read the ledger")
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect(),
+        false => Vec::new(),
+    };
+    (relations, ledger)
+}
+
+/// Installs into `database` and returns the refusal.
+async fn refused_install(pool: &CorePool) -> SchemaInstallError {
+    install_schema_on(
+        pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect_err("the install must be refused")
+}
+
+/// A schema `perennial` that holds no `perennial_migrations` table (here an
+/// object of a baseline name, made outside Perennial) is not this build's
+/// chain: the install is refused as `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not
+/// retryable, and writes nothing.
+#[tokio::test]
+async fn a_schema_perennial_with_no_chain_table_is_refused_as_not_own_chain_and_nothing_is_written()
+{
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute(
+            "CREATE SCHEMA perennial; \
+             CREATE TABLE perennial.perennial_client_family (only_row boolean)",
+        )
+        .await
+        .expect("create a schema perennial of another origin");
+    let before = perennial_schema_contents(&database).await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let error = refused_install(&pool).await;
+
+    assert!(
+        matches!(
+            &error,
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable
+            })
+        ),
+        "expected NotOwnChain with no chain table, got {error:?}"
+    );
+    assert!(!error.is_retryable());
+    assert_eq!(
+        stored_code_in_test(error, CallName::Send),
+        Some(StoredRefusalCode::Deploy(
+            crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+        ))
+    );
+    assert_eq!(perennial_schema_contents(&database).await, before);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A schema `perennial` whose ledger holds no version of this build's chain
+/// (here an installed chain whose ledger row was deleted) is refused as
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and the install writes nothing.
+#[tokio::test]
+async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_written() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("initial install");
+    database
+        .client()
+        .execute("DELETE FROM perennial.perennial_migrations", &[])
+        .await
+        .expect("empty the ledger");
+    let before = perennial_schema_contents(&database).await;
+
+    let error = refused_install(&pool).await;
+
+    assert!(
+        matches!(
+            &error,
+            SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions { versions }
+            }) if versions.is_empty()
+        ),
+        "expected NotOwnChain with no version, got {error:?}"
+    );
+    assert_eq!(perennial_schema_contents(&database).await, before);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// The oid of the schema `perennial` and the count of its relations,
+/// functions and types; `None` when the schema does not exist.
+async fn perennial_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
+    database
+        .client()
+        .query_opt(
+            "SELECT n.oid, \
+                    (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
+                  + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
+             FROM pg_namespace n WHERE n.nspname = 'perennial'",
+            &[],
+        )
+        .await
+        .expect("read the schema perennial")
+        .map(|row| (row.get(0), row.get(1)))
+}
+
+/// An empty schema `perennial` (no relation, function, type or sequence),
+/// created before the install as a DBA would create it, is a new target:
+/// the install runs in it with no `CREATE SCHEMA` (the schema keeps its
+/// oid), applies the chain, and a second install finds the chain.
+#[tokio::test]
+async fn an_empty_schema_perennial_created_before_the_install_is_installed_into_as_it_is() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE SCHEMA perennial")
+        .await
+        .expect("create the empty schema");
+    let Some((created_oid, 0)) = perennial_schema_objects(&database).await else {
+        panic!("the schema perennial is created empty");
+    };
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("the install runs in the empty schema");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    let (installed_oid, objects) = perennial_schema_objects(&database)
+        .await
+        .expect("the schema perennial stays");
+    assert_eq!(installed_oid, created_oid, "the install created no schema");
+    assert!(objects > 0);
+    let (_relations, ledger) = perennial_schema_contents(&database).await;
+    assert_eq!(ledger, [BASELINE_MIGRATION_VERSION]);
+    let again = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("a second install finds the chain");
+    assert_eq!(again, InstallRan::NoMigration);
+
+    pool.close();
+    database.drop().await;
+}
+
+/// A schema `perennial` that holds one object of another origin, of each
+/// kind that the emptiness rule names (a table, a sequence, a function, a
+/// type), is not empty and holds no chain: the install is refused as
+/// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and writes nothing.
+#[tokio::test]
+async fn a_schema_perennial_with_one_foreign_object_of_any_kind_is_refused_as_not_own_chain() {
+    let foreign_objects = [
+        "CREATE TABLE perennial.foreign_rows (id integer)",
+        "CREATE SEQUENCE perennial.foreign_numbers",
+        "CREATE FUNCTION perennial.foreign_answer() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE perennial.foreign_kind AS ENUM ('one')",
+    ];
+    for foreign in foreign_objects {
+        let database = TestDatabase::create_empty().await;
+        database
+            .client()
+            .batch_execute(&format!("CREATE SCHEMA perennial; {foreign}"))
+            .await
+            .expect("create a schema perennial with one foreign object");
+        let before = perennial_schema_objects(&database).await;
+        let pool = core_pool_for_test_url(database.url());
+
+        let error = refused_install(&pool).await;
+
+        assert!(
+            matches!(
+                &error,
+                SchemaInstallError::Refused(SchemaRefusal::NotOwnChain {
+                    content: SchemaContent::NoChainTable
+                })
+            ),
+            "{foreign}: expected NotOwnChain with no chain table, got {error:?}"
+        );
+        assert_eq!(
+            stored_code_in_test(error, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+            )),
+            "{foreign}"
+        );
+        assert_eq!(
+            perennial_schema_objects(&database).await,
+            before,
+            "{foreign}"
+        );
+        pool.close();
+        database.drop().await;
+    }
+}
+
+/// An object of a baseline name in another schema (`public`) is not a
+/// Perennial object: the install runs, and the object stays as it was.
+#[tokio::test]
+async fn an_object_of_a_baseline_name_outside_the_schema_does_not_stop_the_install() {
+    let database = TestDatabase::create_empty().await;
+    database
+        .client()
+        .batch_execute("CREATE TABLE public.perennial_client_family (only_row boolean)")
+        .await
+        .expect("create a table of a baseline name in public");
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("the install runs");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    let public_columns: i64 = database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'perennial_client_family'",
+            &[],
+        )
+        .await
+        .expect("read the public table")
+        .get(0);
+    assert_eq!(public_columns, 1);
+
+    pool.close();
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn other_client_family_is_refused_without_modifying_database() {
+    for stored_family in [ClientFamily::Python, ClientFamily::TypeScript] {
+        let database = TestDatabase::create_empty().await;
+        let pool = core_pool_for_test_url(database.url());
+
+        let installed = install_schema_on(
+            &pool,
+            stored_family,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        )
+        .await
+        .expect("install for stored family");
+        assert_eq!(installed, InstallRan::Migrations);
+
+        let error = install_schema_on(
+            &pool,
+            ClientFamily::Rust,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        )
+        .await
+        .expect_err("different client family must be refused");
+
+        assert!(
+            matches!(
+                error,
+                SchemaInstallError::OtherFamily {
+                    stored,
+                    own: ClientFamily::Rust,
+                } if stored == stored_family
+            ),
+            "expected OtherFamily({stored_family:?}, Rust), got {error:?}"
+        );
+
+        let recorded: String = database
+            .client()
+            .query_one("SELECT family FROM perennial.perennial_client_family", &[])
+            .await
+            .expect("read client family")
+            .get(0);
+        assert_eq!(recorded, stored_family.as_str());
+
+        pool.close();
+        database.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn concurrent_install_serializes_under_install_lock() {
+    let database = TestDatabase::create_empty().await;
+    let pool_a = core_pool_for_test_url(database.url());
+    let pool_b = core_pool_for_test_url(database.url());
+
+    let (result_a, result_b) = tokio::join!(
+        install_schema_on(
+            &pool_a,
+            ClientFamily::Rust,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        ),
+        install_schema_on(
+            &pool_b,
+            ClientFamily::Rust,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        ),
+    );
+    let ran_a = result_a.expect("installer A succeeds");
+    let ran_b = result_b.expect("installer B succeeds");
+    assert!(
+        matches!(
+            (ran_a, ran_b),
+            (InstallRan::Migrations, InstallRan::NoMigration)
+                | (InstallRan::NoMigration, InstallRan::Migrations)
+        ),
+        "exactly one concurrent installer should run migrations: ({ran_a:?}, {ran_b:?})"
+    );
+
+    pool_a.close();
+    pool_b.close();
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn install_waits_for_held_lock_and_respects_wait_bound() {
+    let database = TestDatabase::create_empty().await;
+    let holder = database.connect().await;
+    let locked: bool = holder
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&install_lock_key()])
+        .await
+        .expect("acquire install lock on holder")
+        .get(0);
+    assert!(locked);
+
+    let pool = core_pool_for_test_url(database.url());
+    let short_lock = InstallLockPlan::fleet().waited_for(Duration::from_millis(120));
+
+    let error = install_schema_on(&pool, ClientFamily::Rust, short_lock, StatementLog::Off)
+        .await
+        .expect_err("install must fail when lock is held past wait bound");
+    assert!(
+        matches!(
+            error,
+            SchemaInstallError::Lock(InstallLockFailure::WaitBoundReached { .. })
+        ),
+        "expected WaitBoundReached, got {error:?}"
+    );
+
+    let unlocked: bool = holder
+        .query_one("SELECT pg_advisory_unlock($1)", &[&install_lock_key()])
+        .await
+        .expect("release install lock")
+        .get(0);
+    assert!(unlocked);
+
+    let installed = install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install succeeds once lock is released");
+    assert_eq!(installed, InstallRan::Migrations);
+
+    pool.close();
+    drop(holder);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn clock_wrappers_exist_and_inline_in_planner() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install baseline");
+
+    let row = database
+        .client()
+        .query_one(
+            "SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp()",
+            &[],
+        )
+        .await
+        .expect("call Perennial clock wrappers");
+    let now_ts: DateTime<Utc> = row.get(0);
+    let clock_ts: DateTime<Utc> = row.get(1);
+    assert!(clock_ts >= now_ts - chrono::TimeDelta::seconds(5));
+
+    let plan_lines: Vec<String> = database
+        .client()
+        .query(
+            "EXPLAIN (VERBOSE, COSTS OFF) SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp()",
+            &[],
+        )
+        .await
+        .expect("explain clock wrappers")
+        .into_iter()
+        .map(|plan_row| plan_row.get::<_, String>(0))
+        .collect();
+    let plan = plan_lines.join("\n");
+    assert!(
+        plan.contains("now()"),
+        "perennial_now() must inline to now() in planner: {plan}"
+    );
+    assert!(
+        plan.contains("clock_timestamp()"),
+        "perennial_clock_timestamp() must inline to clock_timestamp() in planner: {plan}"
+    );
+    assert!(
+        !plan.contains("perennial_now") && !plan.contains("perennial_clock_timestamp"),
+        "planner output must not retain wrapper function calls: {plan}"
+    );
+
+    pool.close();
+    database.drop().await;
+}
+
+/// The functions that name the schema in their bodies instead of binding
+/// their search path: the planner inlines them, or a statement calls them
+/// once per row.
+const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
+    "perennial_clock_timestamp",
+    "perennial_crash_limit_event_data",
+    "perennial_feed_event",
+    "perennial_feed_workflow_event_data",
+    "perennial_now",
+    "perennial_owe_notice",
+    "perennial_owe_permit_notice",
+    "perennial_run_limit_lock_key",
+    "perennial_task_fact_leaf_name",
+    "perennial_uuid_time",
+    "perennial_workflow_fact_leaf_name",
+    "perennial_workflow_run_lock_key",
+];
+
+/// The search path setting of a bound function.
+const BOUND_SEARCH_PATH: &str = "search_path=perennial, pg_temp";
+
+/// The row rule functions of `0002_row_rules.sql`, one for each table of
+/// `0001_schema.sql` that has a CHECK.
+const ROW_RULE_FUNCTIONS: usize = 58;
+
+/// Whether `name` is a row rule function: a statement calls it once per
+/// written row, and its body names no object of the schema, so it binds no
+/// search path.
+fn is_row_rule_function(name: &str) -> bool {
+    name.ends_with("_row_rules")
+}
+
+/// One call of each row rule function of the schema `perennial` with NULL in
+/// every argument, which plans the test of all rules of the function.
+async fn row_rule_calls(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT format('SELECT perennial.%I(%s)', p.proname, \
+                        (SELECT string_agg(format('NULL::%s', format_type(t.type_oid, NULL)), ', ' \
+                                           ORDER BY t.place) \
+                         FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS t(type_oid, place))) \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'perennial' AND p.proname LIKE '%\\_row\\_rules' ORDER BY p.proname",
+            &[],
+        )
+        .await
+        .expect("read the row rule functions of the schema")
+        .iter()
+        .map(|call| call.get(0))
+        .collect()
+}
+
+/// The name of each function that the contract snapshot lists, sorted. A function with two
+/// signatures is in the list twice. Pure.
+fn functions_of_the_contract() -> Vec<String> {
+    let snapshot = include_str!("../../../contract/contract.snapshot");
+    let mut names: Vec<String> = snapshot
+        .lines()
+        .filter_map(|line| line.strip_prefix("function ")?.split_once('('))
+        .map(|(name, _signature)| name.to_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Every object of the install is in the schema `perennial` and none is in
+/// `public`; each function binds its search path, except the functions of
+/// [`QUALIFIED_BODY_FUNCTIONS`] and the row rule functions; and those
+/// bodies, with a bound function, run on a session whose search path is
+/// empty. The functions of the install are the ones that the contract snapshot lists.
+#[tokio::test]
+async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install baseline");
+    let client = database.client();
+
+    let outside: i64 = client
+        .query_one(
+            "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname <> 'perennial' AND c.relname LIKE 'perennial\\_%') \
+                  + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                     WHERE n.nspname <> 'perennial' AND p.proname LIKE 'perennial\\_%')",
+            &[],
+        )
+        .await
+        .expect("read the objects outside the schema")
+        .get(0);
+    assert_eq!(outside, 0);
+
+    let functions = client
+        .query(
+            "SELECT p.proname::text, coalesce(p.proconfig, '{}') FROM pg_proc p \
+             JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'perennial' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the functions of the schema");
+    let mut names: Vec<String> = functions.iter().map(|row| row.get(0)).collect();
+    names.sort_unstable();
+    assert_eq!(names, functions_of_the_contract());
+    for function in &functions {
+        let name: String = function.get(0);
+        let config: Vec<String> = function.get(1);
+        let unbound =
+            QUALIFIED_BODY_FUNCTIONS.contains(&name.as_str()) || is_row_rule_function(&name);
+        let expected: Vec<String> = match unbound {
+            true => Vec::new(),
+            false => vec![BOUND_SEARCH_PATH.to_owned()],
+        };
+        let expected: Vec<String> = match name.as_str() {
+            "perennial_begin_wake_up"
+            | "perennial_count_refused_wake_up"
+            | "perennial_give_back_unbegun_wake_up" => {
+                [expected.as_slice(), &["lock_timeout=1s".to_owned()]].concat()
+            }
+            _ => expected,
+        };
+        assert_eq!(config, expected, "{name}");
+    }
+
+    client
+        .batch_execute(
+            "BEGIN; SET LOCAL search_path = ''; \
+             SELECT perennial.perennial_owe_notice('perennial_schema_probe', 'payload'); \
+             SELECT perennial.perennial_owe_permit_notice(1::smallint, 1::smallint), \
+                    perennial.perennial_owe_permit_notice(2::smallint, NULL); \
+             SELECT perennial.perennial_task_fact_leaf_name('perennial_task_runs', 1::smallint, gen_random_uuid()); \
+             SELECT perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', 1::smallint, gen_random_uuid()); \
+             SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp(), \
+                    perennial.perennial_uuid_time(gen_random_uuid()), \
+                    perennial.perennial_workflow_run_lock_key(gen_random_uuid()), \
+                    perennial.perennial_run_limit_lock_key(1, gen_random_uuid()), \
+                    perennial.perennial_crash_limit_detail(1::smallint, 3::smallint), \
+                    perennial.perennial_crash_limit_event_data(1::smallint, 3::smallint), \
+                    perennial.perennial_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
+                    perennial.perennial_feed_workflow_event_data(NULL, NULL, NULL), \
+                    perennial.perennial_id_range_admit(ARRAY[1]), perennial.perennial_id_range_admit_one(1), \
+                    perennial.perennial_hold_leaf('perennial_task_runs'); \
+             ROLLBACK;",
+        )
+        .await
+        .expect("the functions run with an empty search path");
+
+    let calls = row_rule_calls(client).await;
+    assert_eq!(calls.len(), ROW_RULE_FUNCTIONS);
+    for call in &calls {
+        client
+            .batch_execute("BEGIN; SET LOCAL search_path = ''")
+            .await
+            .expect("a transaction with an empty search path");
+        let answer = client.batch_execute(call).await;
+        client
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("end the transaction of the call");
+        // The rules of some tables refuse a row of NULLs: that refusal shows
+        // that the function ran its rules. A name that the empty search path
+        // does not resolve gives another error.
+        match answer {
+            Ok(()) => {}
+            Err(refused) => assert_eq!(
+                refused.code(),
+                Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+                "{call}: {refused}"
+            ),
+        }
+    }
+
+    pool.close();
+    database.drop().await;
+}
+
+/// `perennial_uuid_time` extracts the 48-bit UTC millisecond prefix for boundary
+/// UUIDs (version 0), client UUIDv7 and engine UUIDv8 on every supported server.
+/// PostgreSQL 18's `uuid_extract_timestamp` returns NULL for versions 0 and 8,
+/// and PostgreSQL 16 and 17 do not have it.
+#[tokio::test]
+async fn uuid_time_extracts_the_millisecond_prefix_of_boundary_client_and_engine_ids() {
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    install_schema_on(
+        &pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+    .expect("install baseline");
+    let client = database.client();
+    let timestamp_ms = 1_700_000_000_000_i64;
+    let expected = DateTime::from_timestamp_millis(timestamp_ms).expect("valid timestamp");
+    let prefix = (timestamp_ms as u128) << 80;
+    let boundary_v0 = Uuid::from_u128(prefix);
+    let client_v7 = Uuid::from_u128(prefix | (0x7_u128 << 76) | (0b10_u128 << 62));
+    let engine_v8 = Uuid::from_u128(prefix | (0x8_u128 << 76) | (0b10_u128 << 62));
+    for (name, id) in [
+        ("boundary_v0", boundary_v0),
+        ("client_v7", client_v7),
+        ("engine_v8", engine_v8),
+    ] {
+        let got: DateTime<Utc> = client
+            .query_one("SELECT perennial.perennial_uuid_time($1)", &[&id])
+            .await
+            .expect("read the uuid time")
+            .get(0);
+        assert_eq!(got, expected, "{name}");
+    }
+    pool.close();
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn task_functions_install_on_both_forms() {
+    const EXPECTED_FUNCTIONS: &[&str] = &[
+        "perennial_arm_wake_up",
+        "perennial_begin_wake_up",
+        "perennial_count_failed_begin",
+        "perennial_crash_limit_detail",
+        "perennial_crash_limit_event_data",
+        "perennial_database_failure_delay",
+        "perennial_end_task_run",
+        "perennial_end_task_run_batch",
+        "perennial_end_workflow_run",
+        "perennial_enter_workflow_ending",
+        "perennial_failed_wake_ups_in_a_row",
+        "perennial_hold_claim_of_attempt",
+        "perennial_hold_claim_of_inline_step",
+        "perennial_insert_version_move_refused_at_ending",
+        "perennial_keep_wake_up_for_fresh_confirmation",
+        "perennial_lease_expiry_pass",
+        "perennial_next_wake_up_route",
+        "perennial_next_wake_up_runs_no_code",
+        "perennial_owed_permit_returns_of",
+        "perennial_quarantine_workflow_run",
+        "perennial_release_attempt",
+        "perennial_release_attempt_to_isolated_route",
+        "perennial_release_begun_attempt",
+        "perennial_release_unreached_attempt",
+        "perennial_release_unreached_wake_up",
+        "perennial_release_wake_up",
+        "perennial_renew_attempt_leases",
+        "perennial_return_attempt_permits",
+        "perennial_return_owed_permits",
+        "perennial_return_permits",
+        "perennial_return_permits_now",
+        "perennial_return_permits_of_entries",
+        "perennial_return_wake_up_permits",
+        "perennial_run_limit_arrive_attempt_locked",
+        "perennial_run_limit_arrive_locked",
+        "perennial_run_limit_arrive_wake_up_locked",
+        "perennial_run_limit_grow_key",
+        "perennial_run_limit_move_place_locked",
+        "perennial_run_limit_next_place",
+        "perennial_run_limit_remove_waiter_locked",
+        "perennial_run_limit_shrink_free",
+        "perennial_steps_recorded_since",
+        "perennial_task_fact_leaf_name",
+        "perennial_wake_up_claim_expiry_pass",
+        "perennial_workflow_fact_leaf_name",
+    ];
+
+    for form in [BaselineForm::RowRules, BaselineForm::Readable] {
+        let database = TestDatabase::create_empty().await;
+        let pool = core_pool_for_test_url(database.url());
+
+        install_schema_with_form_on(
+            &pool,
+            ClientFamily::Rust,
+            form,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        )
+        .await
+        .expect("install baseline form");
+
+        let rows = database
+            .client()
+            .query(
+                "SELECT p.proname::text
+                 FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = 'perennial'
+                   AND p.proname = ANY($1)
+                 ORDER BY p.proname",
+                &[&EXPECTED_FUNCTIONS],
+            )
+            .await
+            .expect("query installed task functions");
+        let installed: Vec<String> = rows.into_iter().map(|r| r.get(0)).collect();
+        let expected: Vec<String> = EXPECTED_FUNCTIONS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(installed, expected, "form={form:?}");
+
+        pool.close();
+        database.drop().await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The retry rule, the install lock and the failed install
+// ---------------------------------------------------------------------------
+
+/// Makes the DDL commands of `database` that `tag_filter` selects (every
+/// command when it is empty) fail with `sqlstate` for the first `failing`
+/// commands, through an event trigger. One sequence counts the commands, and one
+/// the failures: `nextval` is not rolled back with the failed transaction.
+async fn inject_ddl_failures(
+    database: &TestDatabase,
+    sqlstate: &str,
+    failing: i64,
+    tag_filter: &str,
+) {
+    database
+        .client()
+        .batch_execute(&format!(
+            "CREATE SEQUENCE public.install_fault_probe; \
+             CREATE SEQUENCE public.install_faults_raised; \
+             CREATE FUNCTION public.install_fault_probe() RETURNS event_trigger \
+             LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF nextval('public.install_fault_probe') <= {failing} THEN \
+                     PERFORM nextval('public.install_faults_raised'); \
+                     RAISE EXCEPTION 'injected fault' USING ERRCODE = '{sqlstate}'; \
+                 END IF; \
+             END $$; \
+             CREATE EVENT TRIGGER install_fault_probe ON ddl_command_start {tag_filter} \
+             EXECUTE FUNCTION public.install_fault_probe()"
+        ))
+        .await
+        .expect("inject the DDL failures");
+}
+
+/// The DDL commands that the injected failures met.
+async fn injected_commands_met(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one("SELECT last_value FROM public.install_fault_probe", &[])
+        .await
+        .expect("read the probe count")
+        .get(0)
+}
+
+/// The injected failures that were raised.
+async fn injected_failures_raised(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END \
+             FROM public.install_faults_raised",
+            &[],
+        )
+        .await
+        .expect("read the count of the raised failures")
+        .get(0)
+}
+
+async fn install_fleet(pool: &CorePool) -> Result<InstallRan, SchemaInstallError> {
+    install_schema_on(
+        pool,
+        ClientFamily::Rust,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
+    )
+    .await
+}
+
+/// A deadlock runs the whole install again: the first two runs meet one, the
+/// third installs.
+#[tokio::test]
+async fn a_deadlock_runs_the_install_again() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(&database, "40P01", 2, "").await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let ran = install_fleet(&pool).await.expect("the third run installs");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    assert_eq!(
+        injected_failures_raised(&database).await,
+        2,
+        "two runs met the fault, and the third ran the baseline"
+    );
+    pool.close();
+    database.drop().await;
+}
+
+/// A deadlock on every run ends after [`INSTALL_MAX_ATTEMPTS`] runs with the
+/// deadlock, and nothing is installed.
+#[tokio::test]
+async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(&database, "40P01", i64::MAX, "").await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let failed = install_fleet(&pool).await;
+
+    match failed {
+        Err(error @ SchemaInstallError::InMigration { .. }) => {
+            assert!(error.is_deadlock(), "{error:?}");
+        }
+        other => panic!("expected the deadlock, got {other:?}"),
+    }
+    assert_eq!(
+        injected_commands_met(&database).await,
+        i64::from(INSTALL_MAX_ATTEMPTS)
+    );
+    let installed: bool = database
+        .client()
+        .query_one(
+            "SELECT to_regclass('perennial.perennial_migrations') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!installed);
+    pool.close();
+    database.drop().await;
+}
+
+/// A failure that is no deadlock ends the install at once: one run only.
+#[tokio::test]
+async fn a_failure_that_is_no_deadlock_does_not_run_the_install_again() {
+    for sqlstate in ["40001", "42P07", "XX999"] {
+        let database = TestDatabase::create_empty().await;
+        inject_ddl_failures(&database, sqlstate, i64::MAX, "").await;
+        let pool = core_pool_for_test_url(database.url());
+
+        let failed = install_fleet(&pool).await;
+
+        assert!(
+            matches!(&failed, Err(error @ SchemaInstallError::InMigration { .. }) if !error.is_deadlock()),
+            "{sqlstate}: {failed:?}"
+        );
+        assert_eq!(injected_commands_met(&database).await, 1, "{sqlstate}");
+        pool.close();
+        database.drop().await;
+    }
+}
+
+/// Only a deadlock (`40P01`) qualifies for a second run, whichever way the
+/// statement of the install was refused; a statement that was not sent, a
+/// lost lock and a refusal of the database do not.
+#[tokio::test]
+async fn only_a_deadlock_runs_the_install_again() {
+    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+
+    let refusal = |code: &'static str| async move {
+        StatementFailure::StatementRefused {
+            statement: "install_statement",
+            cause: RefusalCause::Server(Box::new(
+                crate::test_support::raised_server_error(code, "test refusal").await,
+            )),
+        }
+    };
+    for (code, expected) in [
+        ("40P01", true),
+        ("40001", false),
+        ("55P03", false),
+        ("42P07", false),
+    ] {
+        assert_eq!(
+            SchemaInstallError::Statement(refusal(code).await).is_deadlock(),
+            expected,
+            "{code} outside the migration"
+        );
+        assert_eq!(
+            SchemaInstallError::InMigration {
+                version: 1,
+                failure: refusal(code).await
+            }
+            .is_deadlock(),
+            expected,
+            "{code} in the migration"
+        );
+    }
+    let not_sent = StatementFailure::NotSent {
+        statement: "install_statement",
+        cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed {
+            role: PoolRole::Main,
+        }),
+    };
+    assert!(!SchemaInstallError::Statement(not_sent).is_deadlock());
+    assert!(!SchemaInstallError::Lock(InstallLockFailure::OwnershipLost).is_deadlock());
+    assert!(!SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
+        stored: 2,
+        own: 1,
+        minimum: 2,
+    })
+    .is_deadlock());
+}
+
+/// The pause between two runs of an install after a deadlock is at least 50
+/// ms and at most 50 ms plus 200 ms doubled for each earlier attempt.
 #[test]
 fn a_deadlock_pause_stays_within_its_bounds() {
     for attempt in 1..INSTALL_MAX_ATTEMPTS {
         let longest = Duration::from_millis(50 + 200 * (1_u64 << (attempt - 1)));
-        for _ in 0..32 {
-            let pause = deadlock_backoff(attempt);
+        for _ in 0..64 {
+            let pause = retry_backoff(attempt);
             assert!(
                 pause >= Duration::from_millis(50) && pause <= longest,
                 "attempt {attempt}: {pause:?}"
@@ -778,1106 +1873,87 @@ fn a_deadlock_pause_stays_within_its_bounds() {
     }
 }
 
-#[test]
-fn each_install_error_keeps_its_meaning_as_a_broker_error() {
-    let refused = BrokerError::from(SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
-        stored: 1002,
-        own: 1001,
-    }));
-    assert!(matches!(
-        refused,
-        BrokerError::SchemaRefused(SchemaRefusal::SchemaNewer {
-            stored: 1002,
-            own: 1001
-        })
-    ));
-    assert!(!refused.is_retryable());
-
-    let other_family = BrokerError::from(SchemaInstallError::OtherFamily {
-        stored: ClientFamily::Python,
-        own: ClientFamily::Rust,
-    });
-    assert!(matches!(
-        other_family,
-        BrokerError::ClientFamilyMismatch {
-            stored: RecordedFamily::Recorded(ClientFamily::Python),
-            own: ClientFamily::Rust,
-        }
-    ));
-    assert!(!other_family.is_retryable());
-
-    let unknown = UnknownStoredFamily {
-        stored: "GO".to_owned(),
-    };
-    let unknown_family =
-        BrokerError::from(SchemaInstallError::UnknownStoredFamily(unknown.clone()));
-    assert!(
-        matches!(&unknown_family, BrokerError::UnknownStoredFamily(inner) if *inner == unknown),
-        "{unknown_family:?}"
-    );
-    assert!(!unknown_family.is_retryable());
-
-    let busy = BrokerError::from(SchemaInstallError::Lock(
-        InstallLockFailure::WaitBoundReached {
-            waited: INSTALL_LOCK_WAIT,
-        },
-    ));
-    assert!(busy.is_retryable());
-    let lost = BrokerError::from(SchemaInstallError::Lock(InstallLockFailure::OwnershipLost));
-    assert!(!lost.is_retryable());
-
-    let timed_out = BrokerError::from(SchemaInstallError::Statement(StatementFailure::NotSent {
-        statement: "read_schema_catalog",
-        cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
-            role: PoolRole::Session,
-            waited: Duration::from_secs(30),
-        }),
-    }));
-    assert!(matches!(timed_out, BrokerError::Statement(_)));
-    assert!(timed_out.is_retryable());
-}
-
-#[test]
-fn each_refusal_names_what_the_database_holds() {
-    let cases = [
-        (
-            SchemaRefusal::ZeroXPython {
-                tables: vec!["horsies_schema_version".to_owned()],
-            },
-            "horsies 0.x schema".to_owned(),
-        ),
-        (
-            SchemaRefusal::UnknownHorsiesObjects {
-                tables: vec!["horsies_tasks".to_owned(), "horsies_workflows".to_owned()],
-            },
-            "no schema bookkeeping (tables: horsies_tasks, horsies_workflows)".to_owned(),
-        ),
-        (
-            SchemaRefusal::SchemaNewer {
-                stored: 1002,
-                own: 1001,
-            },
-            "version 1002 is newer than this build supports (1001)".to_owned(),
-        ),
-        (
-            SchemaRefusal::ForeignMigrations {
-                versions: Vec::new(),
-            },
-            format!(
-                "found: none; this build ships {}",
-                listed(&shipped_versions())
-            ),
-        ),
-        (
-            SchemaRefusal::MigrationIncomplete { version: 1001 },
-            "schema migration 1001 is recorded as failed".to_owned(),
-        ),
-        (
-            SchemaRefusal::MigrationEdited {
-                version: 1000,
-                stored_checksum: vec![0, 255],
-                own_checksum: vec![1],
-            },
-            "stored checksum 00ff, this build 01".to_owned(),
-        ),
-    ];
-    for (refusal, words) in cases {
-        let shown = refusal.to_string();
-        assert!(shown.contains(&words), "{shown}");
-    }
-}
-
-// ---- One database test per install outcome ----
-
-/// An empty database gets the whole chain in its bookkeeping, the 0.x guard
-/// row and this client's family row.
-#[tokio::test]
-async fn an_empty_database_gets_the_chain_the_guard_row_and_the_family() {
-    let database = MigrationTestDatabase::create().await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    let run_facts: Vec<(i64, bool)> = database
-        .client()
-        .query(
-            "SELECT execution_time, installed_on <= now() FROM horsies_migrations ORDER BY version",
-            &[],
-        )
-        .await
-        .expect("read the run facts")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert!(
-        run_facts
-            .iter()
-            .all(|(nanos, recorded)| *nanos >= 0 && *recorded),
-        "{run_facts:?}"
-    );
-    let guard: i32 = database
-        .client()
-        .query_one("SELECT max(version) FROM horsies_schema_version", &[])
-        .await
-        .expect("read the guard row")
-        .get(0);
-    assert_eq!(i64::from(guard), BASELINE_MIGRATION_VERSION);
-    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
-    database.drop().await;
-}
-
-/// A database that holds the chain and this client's family gets no lock
-/// and no write: the install returns while another session holds its lock.
-#[tokio::test]
-async fn a_current_database_is_left_alone_without_the_lock() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    let before = installed_on(&database).await;
-    let lock = test_lock();
-    let holder = database.hold_lock(lock.key).await;
-
-    database
-        .install(ClientFamily::Rust, lock)
-        .await
-        .expect("a current database needs no lock");
-
-    assert_eq!(installed_on(&database).await, before);
-    drop(holder);
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn a_zero_x_python_database_is_refused_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .execute(
-            "CREATE TABLE horsies_schema_version \
-             (version integer PRIMARY KEY, applied_at timestamptz NOT NULL); \
-             CREATE TABLE horsies_tasks (id text PRIMARY KEY)",
-        )
-        .await;
-
-    let refused = database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::ZeroXPython { tables })) => assert_eq!(
-            tables,
-            vec![
-                "horsies_schema_version".to_owned(),
-                "horsies_tasks".to_owned()
-            ]
-        ),
-        other => panic!("expected a 0.x refusal, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn horsies_tables_with_no_bookkeeping_are_refused_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .execute("CREATE TABLE horsies_tasks (id uuid)")
-        .await;
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::UnknownHorsiesObjects { tables })) => {
-            assert_eq!(tables, vec!["horsies_tasks".to_owned()]);
-        }
-        other => panic!("expected an unknown-objects refusal, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn a_newer_version_is_refused_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    let own = expected_schema_version();
-    let newer = own + 1;
-    database
-        .client()
-        .execute(
-            "INSERT INTO horsies_migrations \
-                 (version, description, installed_on, success, checksum, execution_time) \
-             VALUES ($1, 'from a newer build', now(), TRUE, '\\x00'::bytea, 0)",
-            &[&newer],
-        )
-        .await
-        .expect("record a newer version");
-    let before = installed_on(&database).await;
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
-            stored,
-            own: shipped,
-        })) => {
-            assert_eq!((stored, shipped), (newer, own));
-        }
-        other => panic!("expected a newer-schema refusal, got {other:?}"),
-    }
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-/// A horsies-rust 0.x ledger (versions 1 to 65) is foreign. The read takes
-/// the newest 64 rows, so the refusal names versions 2 to 65.
-#[tokio::test]
-async fn a_horsies_rust_zero_x_ledger_is_refused_as_foreign() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .execute(
-            "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY, \
-             description text NOT NULL, installed_on timestamptz NOT NULL, \
-             success boolean NOT NULL, checksum bytea NOT NULL, execution_time bigint NOT NULL); \
-             INSERT INTO horsies_migrations \
-             SELECT v, 'zero x', now(), TRUE, '\\x00'::bytea, 0 FROM generate_series(1, 65) AS v",
-        )
-        .await;
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::ForeignMigrations { versions })) => {
-            assert_eq!(versions, (2..=65).collect::<Vec<i64>>());
-        }
-        other => panic!("expected a foreign-migrations refusal, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, "horsies_tasks").await);
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn a_failed_migration_row_is_refused_as_incomplete() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    let last = expected_schema_version();
-    database
-        .client()
-        .execute(
-            "UPDATE horsies_migrations SET success = FALSE WHERE version = $1",
-            &[&last],
-        )
-        .await
-        .expect("record the last migration as failed");
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::MigrationIncomplete { version })) => {
-            assert_eq!(version, last);
-        }
-        other => panic!("expected an incomplete-migration refusal, got {other:?}"),
-    }
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn a_changed_checksum_is_refused_as_edited() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .client()
-        .execute(
-            "UPDATE horsies_migrations SET checksum = '\\x00'::bytea WHERE version = $1",
-            &[&BASELINE_MIGRATION_VERSION],
-        )
-        .await
-        .expect("change the stored checksum");
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
-            version,
-            stored_checksum,
-            own_checksum,
-        })) => {
-            assert_eq!(version, BASELINE_MIGRATION_VERSION);
-            assert_eq!(stored_checksum, vec![0_u8]);
-            assert_eq!(own_checksum, embedded_migrations()[0].checksum.to_vec());
-        }
-        other => panic!("expected an edited-migration refusal, got {other:?}"),
-    }
-    database.drop().await;
-}
-
-/// A database that holds migration 1000 alone, as Python's install leaves
-/// it, gets the rest of the chain and keeps its family.
-#[tokio::test]
-async fn a_database_with_the_baseline_only_gets_the_rest_of_the_chain() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Python).await;
-    assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
-
-    database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await
-        .expect("apply the rest of the chain");
-
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some("PYTHON"));
-    database.drop().await;
-}
-
-/// The other family is refused before any write: on a database behind the
-/// chain no migration is applied, and on a current database nothing changes.
-#[tokio::test]
-async fn a_database_of_the_other_family_is_refused_before_any_write() {
-    let behind = MigrationTestDatabase::create().await;
-    behind.install_baseline_only(ClientFamily::Python).await;
-
-    let refused = behind
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Python,
-                own: ClientFamily::Rust,
-            })
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(bookkeeping_rows(&behind).await, chain_rows(1));
-    behind.drop().await;
-
-    let current = MigrationTestDatabase::create().await;
-    current
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-
-    let refused = current
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Rust,
-                own: ClientFamily::Python,
-            })
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(family_row(&current).await.as_deref(), Some("RUST"));
-    current.drop().await;
-}
-
-/// A database that holds the chain with no family row gets this client's
-/// row, and no migration runs again (Python `CompleteInstall`).
-#[tokio::test]
-async fn a_database_with_no_family_row_gets_this_client_s_row() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database.execute("DELETE FROM horsies_client_family").await;
-    let before = installed_on(&database).await;
-
-    database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await
-        .expect("record the family");
-
-    assert_eq!(family_row(&database).await.as_deref(), Some("PYTHON"));
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-/// A family row that holds no client family is corrupt stored data: the
-/// install of either family is refused with the stored value at its state
-/// read, and changes nothing. The test writes the row past its CHECK
-/// (`horsies_client_family_family_known`), which it drops first.
-#[tokio::test]
-async fn a_family_row_that_holds_no_client_family_is_refused_and_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .execute(
-            "ALTER TABLE horsies_client_family \
-             DROP CONSTRAINT horsies_client_family_family_known; \
-             UPDATE horsies_client_family SET family = 'GO'",
-        )
-        .await;
-    let before = installed_on(&database).await;
-
-    for own in [ClientFamily::Python, ClientFamily::Rust] {
-        let refused = database.install(own, InstallLockPlan::fleet()).await;
-        assert!(
-            matches!(
-                &refused,
-                Err(SchemaInstallError::UnknownStoredFamily(UnknownStoredFamily { stored }))
-                    if stored == "GO"
-            ),
-            "{refused:?}"
-        );
-    }
-    assert_eq!(family_row(&database).await.as_deref(), Some("GO"));
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-/// The signatures of the history readers that do not exist, in order.
-async fn missing_readers(database: &MigrationTestDatabase) -> Vec<String> {
-    database
-        .client()
-        .query(
-            "SELECT s.signature FROM horsies_history_reader_signatures() AS s \
-             WHERE to_regprocedure(s.signature) IS NULL ORDER BY 1",
-            &[],
-        )
-        .await
-        .expect("read the reader signatures")
-        .iter()
-        .map(|row| row.get(0))
-        .collect()
-}
-
-/// The leaf names of the lookup manifest, in probe order.
-async fn manifest_leaves(database: &MigrationTestDatabase) -> Vec<String> {
-    database
-        .client()
-        .query(
-            "SELECT leaf_name FROM horsies_task_lookup_manifest ORDER BY probe_position",
-            &[],
-        )
-        .await
-        .expect("read the manifest")
-        .iter()
-        .map(|row| row.get(0))
-        .collect()
-}
-
-/// A database that holds the chain and its family row with readers missing
-/// and an empty lookup manifest (an install that stopped before the
-/// publication, as Python's install left it) gets the readers and the
-/// manifest row of the static forever leaf, and no migration runs again
-/// (Python `CompleteInstall`;
-/// `test_an_install_that_stopped_before_the_publication_is_completed`).
-#[tokio::test]
-async fn a_database_whose_readers_are_missing_gets_them_published() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .execute(
-            "DROP FUNCTION horsies_task_detail_staged(uuid); \
-             DROP FUNCTION horsies_task_result_staged(uuid); \
-             DELETE FROM horsies_task_lookup_manifest;",
-        )
-        .await;
-    assert_eq!(
-        missing_readers(&database).await,
-        vec![
-            "horsies_task_detail_staged(uuid)".to_owned(),
-            "horsies_task_result_staged(uuid)".to_owned(),
-        ]
-    );
-    let before = installed_on(&database).await;
-
-    database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await
-        .expect("complete the install");
-
-    assert!(missing_readers(&database).await.is_empty());
-    assert_eq!(
-        manifest_leaves(&database).await,
-        vec!["horsies_task_history_forever_open".to_owned()]
-    );
-    let current: bool = database
-        .client()
-        .query_one("SELECT horsies_history_readers_current()", &[])
-        .await
-        .expect("read the reader stamps")
-        .get(0);
-    assert!(current);
-    assert_eq!(installed_on(&database).await, before);
-    assert_eq!(family_row(&database).await.as_deref(), Some("PYTHON"));
-    database.drop().await;
-}
-
-/// A database with readers missing and no family row gets both, the
-/// readers first (Python `CompleteInstall`).
-#[tokio::test]
-async fn a_database_with_no_readers_and_no_family_row_gets_both() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .execute(
-            "DROP FUNCTION horsies_task_history_duplicate_staged(uuid); \
-             DELETE FROM horsies_task_lookup_manifest; \
-             DELETE FROM horsies_client_family;",
-        )
-        .await;
-    let before = installed_on(&database).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("complete the install");
-
-    assert!(missing_readers(&database).await.is_empty());
-    assert_eq!(
-        manifest_leaves(&database).await,
-        vec!["horsies_task_history_forever_open".to_owned()]
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-/// A database of the other family with readers missing is refused and
-/// changed in nothing: the family is checked before the publication.
-#[tokio::test]
-async fn a_database_of_the_other_family_with_readers_missing_is_refused_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .execute("DROP FUNCTION horsies_task_detail_staged(uuid);")
-        .await;
-
-    let refused = database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
-        .await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Rust,
-                own: ClientFamily::Python,
-            })
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(
-        missing_readers(&database).await,
-        vec!["horsies_task_detail_staged(uuid)".to_owned()]
-    );
-    database.drop().await;
-}
-
-/// While another session holds the lock for the whole wait, the install
-/// refuses with a retryable failure and changes nothing; once the lock is
-/// free, it installs.
-#[tokio::test]
-async fn a_busy_lock_refuses_after_its_wait_and_changes_nothing() {
-    let database = MigrationTestDatabase::create().await;
-    let lock = test_lock();
-    let holder = database.hold_lock(lock.key).await;
-
-    let refused = database.install(ClientFamily::Rust, lock).await;
-
-    match refused {
-        Err(SchemaInstallError::Lock(InstallLockFailure::WaitBoundReached { waited })) => {
-            assert_eq!(waited, lock.wait);
-        }
-        other => panic!("expected the wait bound, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-
-    let released: bool = holder
-        .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
-        .await
-        .expect("release the lock")
-        .get(0);
-    assert!(released);
-    database
-        .install(ClientFamily::Rust, lock)
-        .await
-        .expect("the free lock is taken");
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    drop(holder);
-    database.drop().await;
-}
-
-/// Python `test_broker_postgres.py::TestBaselineInstall::test_install_finished_by_another_broker_while_waiting_is_not_repeated`:
-/// an installer that waits for the lock reads the state again under it. When
-/// another installer finished the chain during the wait, the waiter applies
-/// nothing and returns.
-#[tokio::test]
-async fn an_install_finished_by_another_installer_during_the_wait_is_not_repeated() {
-    let database = MigrationTestDatabase::create().await;
-    let lock = InstallLockPlan {
-        key: rand::rng().random_range(1..i64::MAX),
-        wait: Duration::from_secs(60),
-    };
-    let holder = database.hold_lock(lock.key).await;
-    let other_installer = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        database
-            .install(ClientFamily::Rust, test_lock())
-            .await
-            .expect("the other installer installs the chain");
-        let installed = installed_on(&database).await;
-        let released: bool = holder
-            .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
-            .await
-            .expect("release the lock")
-            .get(0);
-        assert!(released);
-        installed
-    };
-
-    let (waited, installed) =
-        tokio::join!(database.install(ClientFamily::Rust, lock), other_installer);
-
-    waited.expect("the waiter finds the chain current");
-    assert_eq!(installed_on(&database).await, installed);
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    database.drop().await;
-}
-
-/// An installer that waits for the lock reads the state again under it. When
-/// an installer of another family finished the chain during the wait, the
-/// waiter is refused with the stored family and writes nothing: the read
-/// under the lock is the barrier against another family during an install.
-#[tokio::test]
-async fn an_installer_of_another_family_that_waits_for_the_lock_is_refused_after_the_wait() {
-    let database = MigrationTestDatabase::create().await;
-    let lock = InstallLockPlan {
-        key: rand::rng().random_range(1..i64::MAX),
-        wait: Duration::from_secs(60),
-    };
-    let holder = database.hold_lock(lock.key).await;
-    let other_installer = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        database
-            .install(ClientFamily::Rust, test_lock())
-            .await
-            .expect("the Rust installer installs the chain");
-        let installed = installed_on(&database).await;
-        let released: bool = holder
-            .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
-            .await
-            .expect("release the lock")
-            .get(0);
-        assert!(released);
-        installed
-    };
-
-    let (waited, installed) = tokio::join!(
-        database.install(ClientFamily::TypeScript, lock),
-        other_installer
-    );
-
-    assert!(
-        matches!(
-            waited,
-            Err(SchemaInstallError::OtherFamily {
-                stored: ClientFamily::Rust,
-                own: ClientFamily::TypeScript,
-            })
-        ),
-        "{waited:?}"
-    );
-    assert_eq!(installed_on(&database).await, installed);
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
-    database.drop().await;
-}
-
-/// The polls of [`wait_for_a_lock_try`], 20 ms apart: at most 10 s.
-const LOCK_TRY_POLLS: u32 = 500;
-
-/// The pause between two polls of [`wait_for_a_lock_try`].
-const LOCK_TRY_POLL_INTERVAL: Duration = Duration::from_millis(20);
-
-/// The statement timeout of the index build that runs while an installer
-/// waits for the lock.
-const INDEX_BUILD_STATEMENT_TIMEOUT: &str = "2s";
-
-/// Whether a backend other than `observer` and `holder_pid` ran the lock try
-/// of the install ([`TRY_INSTALL_LOCK`]) within [`LOCK_TRY_POLLS`] polls.
-async fn wait_for_a_lock_try(observer: &Client, holder_pid: i32) -> bool {
-    for _ in 0..LOCK_TRY_POLLS {
-        let seen: bool = observer
-            .query_one(
-                "SELECT EXISTS (
-                     SELECT 1 FROM pg_stat_activity
-                     WHERE datname = current_database()
-                       AND pid NOT IN (pg_backend_pid(), $1)
-                       AND query LIKE '%' || $2 || '%'
-                 )",
-                &[&holder_pid, &TRY_INSTALL_LOCK.sql()],
-            )
-            .await
-            .expect("read the backends of the database")
-            .get(0);
-        match seen {
-            true => return true,
-            false => tokio::time::sleep(LOCK_TRY_POLL_INTERVAL).await,
-        }
-    }
-    false
-}
-
-/// Python `clients/python/tests/integration/test_schema_lock_wait.py::test_waiting_migrator_does_not_block_a_concurrent_index_build`:
-/// an installer that waits for the install lock holds no snapshot while it
-/// waits: it tries the lock in one statement every [`INSTALL_LOCK_POLL`] and
-/// holds no transaction between the tries. An index build that waits for
-/// every older snapshot (`CREATE INDEX CONCURRENTLY`, the form of the index
-/// steps that a lock holder runs) ends within its statement timeout while the
-/// installer waits, and the installer installs the chain once the lock is
+/// A statement of the baseline fails: its transaction rolls back with the
+/// schema, the bookkeeping row and the family row, and the install lock is
 /// released.
 #[tokio::test]
-async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_build() {
-    let database = MigrationTestDatabase::create().await;
-    let lock = InstallLockPlan {
+async fn a_failed_migration_rolls_back_and_releases_the_lock() {
+    let database = TestDatabase::create_empty().await;
+    inject_ddl_failures(
+        &database,
+        "XX999",
+        i64::MAX,
+        "WHEN TAG IN ('CREATE FUNCTION')",
+    )
+    .await;
+    let pool = core_pool_for_test_url(database.url());
+
+    let failed = install_fleet(&pool).await;
+
+    assert!(
+        matches!(failed, Err(SchemaInstallError::InMigration { .. })),
+        "{failed:?}"
+    );
+    let (schema_left, bookkeeping_left): (bool, bool) = {
+        let row = database
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'perennial'), \
+                        to_regclass('perennial.perennial_migrations') IS NOT NULL",
+                &[],
+            )
+            .await
+            .expect("read the catalog");
+        (row.get(0), row.get(1))
+    };
+    assert!(
+        !schema_left,
+        "the schema of the failed install is rolled back"
+    );
+    assert!(!bookkeeping_left);
+    let lock_is_free: bool = database
+        .connect()
+        .await
+        .query_one(
+            "SELECT pg_try_advisory_lock($1)",
+            &[&InstallLockPlan::fleet().key],
+        )
+        .await
+        .expect("try the install lock from another session")
+        .get(0);
+    assert!(lock_is_free, "the failed install released its lock");
+    pool.close();
+    database.drop().await;
+}
+
+fn random_lock_plan() -> InstallLockPlan {
+    InstallLockPlan {
         key: rand::rng().random_range(1..i64::MAX),
         wait: Duration::from_secs(60),
-    };
-    let holder = database.hold_lock(lock.key).await;
-    let holder_pid: i32 = holder
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await
-        .expect("read the pid of the lock holder")
-        .get(0);
-    database
-        .execute("CREATE TABLE lock_wait_probe (name text)")
-        .await;
-    let builder = database.database.connect().await;
-    builder
-        .batch_execute(&format!(
-            "SET statement_timeout = '{INDEX_BUILD_STATEMENT_TIMEOUT}'"
-        ))
-        .await
-        .expect("bound the index build");
-    let build_during_the_wait = async {
-        assert!(
-            wait_for_a_lock_try(database.client(), holder_pid).await,
-            "the installer tries the lock"
-        );
-        builder
-            .batch_execute(
-                "CREATE INDEX CONCURRENTLY lock_wait_probe_name ON lock_wait_probe (name)",
-            )
-            .await
-            .expect("the index build ends while the installer waits");
-        let released: bool = holder
-            .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
-            .await
-            .expect("release the lock")
-            .get(0);
-        assert!(released);
-    };
-
-    let (installed, ()) = tokio::join!(
-        database.install(ClientFamily::Rust, lock),
-        build_during_the_wait
-    );
-
-    installed.expect("the installer installs after the release");
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    drop(builder);
-    drop(holder);
-    database.drop().await;
-}
-
-/// Python `test_broker_postgres.py::TestBaselineInstall::test_read_only_broker_runs_no_schema_statement`:
-/// an observe-only broker runs no schema statement. On an empty database its
-/// install calls return and the database stays empty.
-#[tokio::test]
-async fn an_observe_only_broker_runs_no_schema_statement() {
-    let database = MigrationTestDatabase::create().await;
-    let broker = crate::broker::PostgresBroker::connect_observe_only(
-        &crate::core::config::PostgresConfig::from_database_url(database.database.url()),
-        crate::ClientFamily::Rust,
-    )
-    .await
-    .expect("connect an observe-only broker");
-
-    broker
-        .ensure_schema_initialized()
-        .await
-        .expect("an observe-only broker installs nothing");
-    broker
-        .migrate()
-        .await
-        .expect("an observe-only broker migrates nothing");
-
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    assert!(!relation_exists(&database, "horsies_client_family").await);
-    broker.close().await;
-    drop(broker);
-    database.drop().await;
-}
-
-/// Python `test_broker_postgres.py::TestEnsureSchemaInitialized::test_ensure_schema_initialized_returns_ok_on_success`:
-/// on a database that holds the chain and this client's family, the install
-/// of a broker returns `Ok`, again on a second call, and applies no
-/// migration: the bookkeeping rows keep their install times. (The install's
-/// coverage pass writes leaves; `partition_maintenance` tests it.)
-#[tokio::test]
-async fn the_install_of_a_broker_on_a_current_database_is_ok_and_writes_nothing() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    let before = installed_on(&database).await;
-    let broker = crate::broker::PostgresBroker::connect_with(
-        &crate::core::config::PostgresConfig::from_database_url(database.database.url()),
-        crate::ClientFamily::Rust,
-    )
-    .await
-    .expect("connect the broker");
-
-    broker
-        .ensure_schema_initialized()
-        .await
-        .expect("a current database is installed");
-    broker
-        .ensure_schema_initialized()
-        .await
-        .expect("a second call is a no-op");
-
-    assert_eq!(installed_on(&database).await, before);
-    broker.close().await;
-    drop(broker);
-    database.drop().await;
-}
-
-/// The structural signature of one relation: a hash of its kind,
-/// persistence, access method and options; its columns with their types,
-/// defaults and identity; its constraints, indexes and triggers. `$1` is the
-/// relation name.
-const RELATION_SCHEMA_SIGNATURE_SQL: &str = "\
-SELECT encode(sha256(convert_to(
-    jsonb_build_object(
-        'relation', jsonb_build_array(
-            relation.relkind, relation.relpersistence, relation.relam, relation.reloptions
-        ),
-        'columns', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_array(
-                    attribute.attnum, attribute.attname, attribute.atttypid, attribute.atttypmod,
-                    attribute.attcollation, attribute.attnotnull, attribute.attidentity,
-                    attribute.attgenerated, pg_get_expr(defaults.adbin, defaults.adrelid)
-                ) ORDER BY attribute.attnum
-            )
-            FROM pg_attribute AS attribute
-            LEFT JOIN pg_attrdef AS defaults
-              ON defaults.adrelid = attribute.attrelid AND defaults.adnum = attribute.attnum
-            WHERE attribute.attrelid = relation.oid AND attribute.attnum > 0
-              AND NOT attribute.attisdropped
-        ), '[]'::jsonb),
-        'constraints', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_array(
-                    constraints.conname, constraints.contype, constraints.convalidated,
-                    pg_get_constraintdef(constraints.oid, false)
-                ) ORDER BY constraints.conname
-            )
-            FROM pg_constraint AS constraints
-            WHERE constraints.conrelid = relation.oid
-        ), '[]'::jsonb),
-        'indexes', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_array(
-                    indexes.indisvalid, indexes.indisready, pg_get_indexdef(indexes.indexrelid)
-                ) ORDER BY indexes.indexrelid
-            )
-            FROM pg_index AS indexes
-            WHERE indexes.indrelid = relation.oid
-        ), '[]'::jsonb),
-        'triggers', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_array(triggers.tgenabled, pg_get_triggerdef(triggers.oid, false))
-                ORDER BY triggers.tgname
-            )
-            FROM pg_trigger AS triggers
-            WHERE triggers.tgrelid = relation.oid AND NOT triggers.tgisinternal
-        ), '[]'::jsonb)
-    )::text,
-    'UTF8'
-)), 'hex')
-FROM pg_class AS relation
-WHERE relation.oid = to_regclass($1)";
-
-/// The structural signature of the history parent, the forever history
-/// relation and the key reservation table, read in UTC so that two captures
-/// compare.
-async fn history_relation_signatures(database: &MigrationTestDatabase) -> Vec<(String, String)> {
-    database
-        .client()
-        .batch_execute("SET TIME ZONE 'UTC'")
-        .await
-        .expect("render in UTC");
-    let mut signatures = Vec::new();
-    for relation in [
-        crate::core::history::names::TASK_HISTORY_PARENT,
-        crate::core::history::names::TASK_HISTORY_FOREVER,
-        crate::core::history::names::KEY_RESERVATIONS,
-    ] {
-        let signature: String = database
-            .client()
-            .query_one(RELATION_SCHEMA_SIGNATURE_SQL, &[&relation])
-            .await
-            .unwrap_or_else(|error| panic!("read the signature of {relation}: {error}"))
-            .get(0);
-        signatures.push((relation.to_owned(), signature));
     }
-    signatures
-}
-
-/// Installs the schema through a broker of its own, as a new client process
-/// does, and closes the broker.
-async fn install_through_a_new_broker(database: &MigrationTestDatabase) {
-    let broker = crate::broker::PostgresBroker::connect_with(
-        &crate::core::config::PostgresConfig::from_database_url(database.database.url()),
-        crate::ClientFamily::Rust,
-    )
-    .await
-    .expect("connect the broker");
-    broker
-        .ensure_schema_initialized()
-        .await
-        .expect("install the schema");
-    broker.close().await;
-}
-
-/// A second install, by another broker, leaves the structure of the history
-/// parent, the forever history relation and the key reservation table
-/// unchanged, and the stored version stays the newest version of the chain.
-#[tokio::test]
-async fn a_second_install_leaves_the_history_relations_unchanged() {
-    let database = MigrationTestDatabase::create().await;
-    install_through_a_new_broker(&database).await;
-    let before = history_relation_signatures(&database).await;
-
-    install_through_a_new_broker(&database).await;
-
-    assert_eq!(history_relation_signatures(&database).await, before);
-    let version: i64 = database
-        .client()
-        .query_one("SELECT MAX(version) FROM horsies_migrations", &[])
-        .await
-        .expect("read the stored version")
-        .get(0);
-    assert_eq!(version, expected_schema_version());
-    database.drop().await;
-}
-
-/// A statement of migration 1000 fails: its transaction rolls back with its
-/// bookkeeping row and the family table, and the lock is released.
-#[tokio::test]
-async fn a_failed_migration_rolls_back_and_releases_the_lock() {
-    let database = MigrationTestDatabase::create().await;
-    // A view is not a table, so the state read sees an empty schema; the
-    // baseline's CREATE TABLE horsies_tasks then fails.
-    database
-        .execute("CREATE VIEW horsies_tasks AS SELECT 1 AS id")
-        .await;
-    let lock = test_lock();
-
-    let failed = database.install(ClientFamily::Rust, lock).await;
-
-    match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
-            assert_eq!(statement, "migration_1000_baseline");
-            assert_eq!(cause.server_error().code(), &SqlState::DUPLICATE_TABLE);
-        }
-        other => panic!("expected the refused migration, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    assert!(!relation_exists(&database, "horsies_client_family").await);
-    let holder = database.hold_lock(lock.key).await;
-    drop(holder);
-    database.drop().await;
 }
 
 /// A release that frees no lock is reported as lost ownership.
 #[tokio::test]
 async fn a_release_that_frees_no_lock_is_ownership_lost() {
-    let database = MigrationTestDatabase::create().await;
-    let handle = core_handle(database.database.url());
-    let open = handle
-        .pools()
-        .expect("the statement layer accepts the test URL");
-    let connection = open
-        .pools()
-        .session_work()
-        .checkout(CheckoutClass::Batch)
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let deadline = pool.caller_work_deadline();
+    let connection = pool
+        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
         .await
         .expect("check out a connection");
     let session = LockSession {
-        connection,
-        hold: LockHold::MayHold,
+        attempt: LockAttempt {
+            connection,
+            hold: LockHold::MayHold,
+        },
+        held: InstallLockHeld::acquired(pool.caller_work_bound()),
     };
 
-    let released = session.release(test_lock().key, StatementLog::Off).await;
+    let released = session
+        .release(random_lock_plan().key, StatementLog::Off)
+        .await;
 
     assert!(
         matches!(
@@ -1886,29 +1962,24 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
         ),
         "{released:?}"
     );
-    drop(open);
-    let _closed = handle.close().await;
+    pool.close();
     database.drop().await;
 }
 
-/// Python `test_broker_postgres.py::TestPostgresBrokerPgBouncerWiring::test_schema_lock_cancellation_releases_and_closes`:
-/// a lock session dropped while it may hold the lock (an install whose
+/// A lock session dropped while it may hold the lock (an install whose
 /// caller left) discards its connection. The server ends that session and
 /// its lock, so another session takes the lock.
 #[tokio::test]
 async fn a_dropped_lock_session_frees_the_lock_with_its_session() {
-    let database = MigrationTestDatabase::create().await;
-    let handle = core_handle(database.database.url());
-    let open = handle
-        .pools()
-        .expect("the statement layer accepts the test URL");
-    let lock = test_lock();
-    let session = LockSession::acquire(open.pools().session_work(), lock, StatementLog::Off)
+    let database = TestDatabase::create_empty().await;
+    let pool = core_pool_for_test_url(database.url());
+    let lock = random_lock_plan();
+    let session = LockSession::acquire(&pool, lock, StatementLog::Off)
         .await
         .expect("a free lock is taken");
+    let observer = database.connect().await;
     let taken_by_another_session = || async {
-        database
-            .client()
+        observer
             .query_one("SELECT pg_try_advisory_lock($1)", &[&lock.key])
             .await
             .expect("try the lock from another session")
@@ -1930,2726 +2001,302 @@ async fn a_dropped_lock_session_frees_the_lock_with_its_session() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(freed, "the lock is free once the dropped session ends");
-    let _unlocked = database
-        .client()
-        .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
-        .await
-        .expect("release the lock of the test session");
-    drop(open);
-    let _closed = handle.close().await;
+    pool.close();
+    drop(observer);
     database.drop().await;
 }
 
-/// A deadlock runs the whole install again: the first two runs meet one,
-/// the third installs.
-#[tokio::test]
-async fn a_deadlock_runs_the_install_again() {
-    let database = MigrationTestDatabase::create().await;
-    inject_deadlocks(&database, 2).await;
+/// The longest an index build of the next test may take.
+const INDEX_BUILD_STATEMENT_TIMEOUT: &str = "10s";
+/// Polls of the wait for the installer's first lock try.
+const LOCK_TRY_POLLS: u32 = 200;
+const LOCK_TRY_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("the third run installs");
-
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    database.drop().await;
-}
-
-/// A deadlock on every run ends after [`INSTALL_MAX_ATTEMPTS`] runs with the
-/// deadlock, and nothing is installed.
-#[tokio::test]
-async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
-    let database = MigrationTestDatabase::create().await;
-    inject_deadlocks(&database, i64::MAX).await;
-
-    let failed = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            cause, ..
-        })) => {
-            assert!(is_deadlock_refusal(&cause), "{cause}");
-        }
-        other => panic!("expected the deadlock, got {other:?}"),
-    }
-    let runs: i64 = database
-        .client()
-        .query_one("SELECT last_value FROM install_deadlock_probe", &[])
-        .await
-        .expect("read the probe count")
-        .get(0);
-    assert_eq!(runs, i64::from(INSTALL_MAX_ATTEMPTS));
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    database.drop().await;
-}
-
-// ---- The history readers of migration 1000 ----
-
-/// The install returns with the history readers published: each reader of
-/// `horsies_history_reader_signatures()` exists and is current, the manifest
-/// is the static forever leaf, and the detail reader answers an unknown id
-/// with no row (Python `test_install_returns_with_the_history_readers_published`).
-#[tokio::test]
-async fn an_installed_database_has_its_history_readers() {
-    let database = MigrationTestDatabase::create().await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-
-    let client = database.client();
-    let missing: Vec<String> = client
-        .query(
-            "SELECT s.signature FROM horsies_history_reader_signatures() AS s \
-             WHERE to_regprocedure(s.signature) IS NULL ORDER BY 1",
-            &[],
-        )
-        .await
-        .expect("read the reader signatures")
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert!(missing.is_empty(), "missing readers: {missing:?}");
-    let current: bool = client
-        .query_one("SELECT horsies_history_readers_current()", &[])
-        .await
-        .expect("read the reader stamps")
-        .get(0);
-    assert!(current);
-    let manifest: Vec<String> = client
-        .query(
-            "SELECT leaf_name FROM horsies_task_lookup_manifest ORDER BY probe_position",
-            &[],
-        )
-        .await
-        .expect("read the manifest")
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert_eq!(
-        manifest,
-        vec!["horsies_task_history_forever_open".to_owned()]
-    );
-    let unknown = uuid::Uuid::new_v4();
-    let detail_rows: i64 = client
-        .query_one(
-            "SELECT count(*) FROM horsies_task_detail_staged($1)",
-            &[&unknown],
-        )
-        .await
-        .expect("call the detail reader")
-        .get(0);
-    assert_eq!(detail_rows, 0);
-    database.drop().await;
-}
-
-/// The transaction of a migration is READ COMMITTED whatever the server
-/// default is: the publication refuses any other isolation (25000).
-#[tokio::test]
-async fn the_readers_are_published_under_a_serializable_server_default() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .execute(&format!(
-            "ALTER DATABASE \"{}\" SET default_transaction_isolation = 'serializable'",
-            database.database.name()
-        ))
-        .await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install under a serializable default");
-
-    let current: bool = database
-        .client()
-        .query_one("SELECT horsies_history_readers_current()", &[])
-        .await
-        .expect("read the reader stamps")
-        .get(0);
-    assert!(current);
-    database.drop().await;
-}
-
-/// A publication that fails rolls migration 1000 back with it: no
-/// bookkeeping table, no family table, no lookup manifest. An event trigger
-/// fails the DDL of the publication statement only.
-#[tokio::test]
-async fn a_failed_reader_publication_rolls_back_migration_1000() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .execute(
-            "CREATE FUNCTION install_publication_probe() RETURNS event_trigger
-             LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF current_query() LIKE 'SELECT outcome FROM horsies_publish_history_readers()%' THEN
-                     RAISE EXCEPTION 'injected publication failure';
-                 END IF;
-             END
-             $$",
-        )
-        .await;
-    database
-        .execute(
-            "CREATE EVENT TRIGGER install_publication_probe ON ddl_command_start
-             EXECUTE FUNCTION install_publication_probe()",
-        )
-        .await;
-
-    let failed = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
-            assert_eq!(statement, "publish_history_readers");
-            assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
-        }
-        other => panic!("expected the refused publication, got {other:?}"),
-    }
-    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
-    assert!(!relation_exists(&database, "horsies_client_family").await);
-    assert!(!relation_exists(&database, "horsies_task_lookup_manifest").await);
-    database.drop().await;
-}
-
-// ---- Index steps ----
-
-/// The exact index of the index-step tests.
-static STEP_EXACT: [ExactIndex; 1] = [exact_index!(
-    "horsies_test_step_idx",
-    "horsies_tasks",
-    "(queue_name, priority)"
-)];
-
-/// The key of [`STEP_EXACT`], as `pg_get_indexdef` writes it.
-const STEP_EXACT_KEY: &str = "(queue_name, priority)";
-
-/// The retired index of the index-step tests.
-static STEP_RETIRED: [RetiredIndex; 1] =
-    [retired_index!("horsies_test_retired_idx", "horsies_tasks")];
-
-/// A chain of migration 1000 (installed by the test, never applied from
-/// here) and migration 1001 with `script`, [`STEP_EXACT`] and
-/// [`STEP_RETIRED`].
-fn step_chain(script: SqlScript) -> Vec<EmbeddedMigration> {
-    vec![
-        EmbeddedMigration {
-            version: BASELINE_MIGRATION_VERSION,
-            description: "baseline",
-            script: SqlScript::new("test_baseline", "SELECT 1"),
-            admitted_families: &[],
-            readers: ReaderPublication::NotPublished,
-            exact_indexes: &[],
-            retired_indexes: &[],
-            checksum: [0; CHECKSUM_BYTES],
-        },
-        EmbeddedMigration {
-            version: 1001,
-            description: "index steps",
-            script,
-            admitted_families: &[],
-            readers: ReaderPublication::NotPublished,
-            exact_indexes: &STEP_EXACT,
-            retired_indexes: &STEP_RETIRED,
-            checksum: [1; CHECKSUM_BYTES],
-        },
-    ]
-}
-
-/// The script of migration 1001 that commits.
-const STEP_SCRIPT: SqlScript = SqlScript::new("test_index_steps", "SELECT 1");
-
-/// The script of migration 1001 that fails: its transaction rolls back.
-const FAILING_STEP_SCRIPT: SqlScript = SqlScript::new(
-    "test_index_steps_failing",
-    "SELECT horsies_test_no_such_function()",
-);
-
-impl MigrationTestDatabase {
-    /// Installs migration 1000 alone, then applies `chain` from index 1 on
-    /// ([`apply_chain`]) on one session-work connection of a new core
-    /// handle.
-    async fn apply_after_baseline(
-        &self,
-        chain: &[EmbeddedMigration],
-    ) -> Result<(), SchemaInstallError> {
-        let handle = core_handle(self.database.url());
-        let open = handle
-            .pools()
-            .expect("the statement layer accepts the test URL");
-        let mut connection = open
-            .pools()
-            .session_work()
-            .checkout(CheckoutClass::Batch)
-            .await
-            .expect("check out a connection");
-        let applied = apply_chain(
-            &mut connection,
-            chain,
-            1,
-            ClientFamily::Rust,
-            StatementLog::Off,
-        )
-        .await;
-        drop(connection);
-        drop(open);
-        let _closed = handle.close().await;
-        applied
-    }
-
-    /// The oid of the relation `name`, or `None` when no relation has it.
-    async fn relation_oid(&self, name: &str) -> Option<u32> {
-        self.client()
+/// Whether a backend other than `observer` and `holder_pid` ran the lock try
+/// of the install ([`TRY_INSTALL_LOCK`]) within [`LOCK_TRY_POLLS`] polls.
+async fn wait_for_a_lock_try(observer: &tokio_postgres::Client, holder_pid: i32) -> bool {
+    for _ in 0..LOCK_TRY_POLLS {
+        let seen: bool = observer
             .query_one(
-                "SELECT to_regclass($1)::oid FROM (SELECT 1) AS one",
-                &[&name],
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() \
+                       AND pid NOT IN (pg_backend_pid(), $1) \
+                       AND query LIKE '%' || $2 || '%')",
+                &[&holder_pid, &TRY_INSTALL_LOCK.sql()],
             )
             .await
-            .expect("read the catalog")
-            .get(0)
+            .expect("read the backends of the database")
+            .get(0);
+        match seen {
+            true => return true,
+            false => tokio::time::sleep(LOCK_TRY_POLL_INTERVAL).await,
+        }
     }
+    false
+}
 
-    /// The definition and the validity of the index `name`, or `None` when
-    /// no index has the name.
-    async fn index_form(&self, name: &str) -> Option<(String, bool)> {
-        self.client()
-            .query_opt(
-                "SELECT pg_get_indexdef(i.indexrelid), i.indisvalid FROM pg_index AS i \
-                 WHERE i.indexrelid = to_regclass($1)",
-                &[&name],
+/// An installer that waits for the install lock holds no snapshot while it
+/// waits: it tries the lock in one statement every [`INSTALL_LOCK_POLL`] and
+/// holds no transaction between the tries. An index build that waits for
+/// every older snapshot (`CREATE INDEX CONCURRENTLY`) ends within its
+/// statement timeout while the installer waits, and the installer installs
+/// once the lock is released.
+#[tokio::test]
+async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_build() {
+    let database = TestDatabase::create_empty().await;
+    let lock = random_lock_plan();
+    let holder = database.connect().await;
+    let holder_locked: bool = holder
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&lock.key])
+        .await
+        .expect("take the lock")
+        .get(0);
+    assert!(holder_locked);
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the pid of the lock holder")
+        .get(0);
+    database
+        .client()
+        .batch_execute("CREATE TABLE public.lock_wait_probe (name text)")
+        .await
+        .expect("create the probe table");
+    let builder = database.connect().await;
+    builder
+        .batch_execute(&format!(
+            "SET statement_timeout = '{INDEX_BUILD_STATEMENT_TIMEOUT}'"
+        ))
+        .await
+        .expect("bound the index build");
+    let pool = core_pool_for_test_url(database.url());
+    let build_during_the_wait = async {
+        assert!(
+            wait_for_a_lock_try(database.client(), holder_pid).await,
+            "the installer tries the lock"
+        );
+        builder
+            .batch_execute(
+                "CREATE INDEX CONCURRENTLY lock_wait_probe_name ON public.lock_wait_probe (name)",
             )
             .await
-            .expect("read the index")
-            .map(|row| (row.get(0), row.get(1)))
-    }
-}
-
-/// Every declared index name of the chain and of these tests is an unquoted
-/// identifier whose build and claim names stay inside the identifier limit.
-#[test]
-fn every_declared_index_name_leaves_room_for_its_build_and_claim_names() {
-    let exact = embedded_migrations()
-        .iter()
-        .flat_map(|migration| migration.exact_indexes.iter())
-        .chain(STEP_EXACT.iter());
-    for index in exact {
-        assert!(
-            index.name.len() <= MAX_STEP_INDEX_NAME_BYTES,
-            "{}",
-            index.name
-        );
-        for name in [index.name, index.table, index.build_name, index.claim_name] {
-            assert!(crate::db::SqlIdentifier::parse(name).is_ok(), "{name}");
-        }
-    }
-    let retired = embedded_migrations()
-        .iter()
-        .flat_map(|migration| migration.retired_indexes.iter())
-        .chain(STEP_RETIRED.iter());
-    for index in retired {
-        assert!(
-            index.name.len() <= MAX_STEP_INDEX_NAME_BYTES,
-            "{}",
-            index.name
-        );
-        for name in [index.name, index.table, index.claim_name] {
-            assert!(crate::db::SqlIdentifier::parse(name).is_ok(), "{name}");
-        }
-    }
-}
-
-/// Python `TestExactIndexInstall::test_an_upgrade_keeps_each_exact_index_whose_shape_matches`:
-/// an index whose name and form match the declaration is kept, not rebuilt.
-#[tokio::test]
-async fn an_index_step_keeps_an_exact_index_whose_form_matches() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database
-        .execute("CREATE INDEX horsies_test_step_idx ON horsies_tasks (queue_name, priority)")
-        .await;
-    let before = database.relation_oid("horsies_test_step_idx").await;
-    assert!(before.is_some());
-
-    database
-        .apply_after_baseline(&step_chain(STEP_SCRIPT))
-        .await
-        .expect("apply migration 1001");
-
-    assert_eq!(database.relation_oid("horsies_test_step_idx").await, before);
-    assert_eq!(
-        bookkeeping_rows(&database)
+            .expect("the index build ends while the installer waits");
+        let released: bool = holder
+            .query_one("SELECT pg_advisory_unlock($1)", &[&lock.key])
             .await
-            .iter()
-            .map(|row| row.0)
-            .collect::<Vec<i64>>(),
-        vec![1000, 1001]
-    );
-    database.drop().await;
-}
-
-/// Python `TestExactIndexInstall::test_an_upgrade_drops_a_build_that_an_earlier_upgrade_left`:
-/// an invalid index under the name (an interrupted concurrent build) is
-/// built again, and the build and claim indexes that an interrupted
-/// replacement left are dropped.
-#[tokio::test]
-async fn an_index_step_builds_an_invalid_index_again_and_drops_the_leftovers() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database
-        .execute(
-            "CREATE INDEX horsies_test_step_idx ON horsies_tasks (queue_name, priority); \
-             UPDATE pg_index SET indisvalid = FALSE \
-             WHERE indexrelid = 'horsies_test_step_idx'::regclass; \
-             CREATE INDEX horsies_test_step_idx_build ON horsies_tasks (queue_name); \
-             CREATE INDEX horsies_test_step_idx_claim ON horsies_tasks (priority);",
-        )
-        .await;
-    let invalid = database.relation_oid("horsies_test_step_idx").await;
-    assert_eq!(
-        database
-            .index_form("horsies_test_step_idx")
-            .await
-            .map(|form| form.1),
-        Some(false)
-    );
-
-    database
-        .apply_after_baseline(&step_chain(STEP_SCRIPT))
-        .await
-        .expect("apply migration 1001");
-
-    let (definition, valid) = database
-        .index_form("horsies_test_step_idx")
-        .await
-        .expect("the exact index exists");
-    assert!(valid);
-    assert!(definition.contains(STEP_EXACT_KEY), "{definition}");
-    assert_ne!(
-        database.relation_oid("horsies_test_step_idx").await,
-        invalid
-    );
-    assert_eq!(
-        database.relation_oid("horsies_test_step_idx_build").await,
-        None
-    );
-    assert_eq!(
-        database.relation_oid("horsies_test_step_idx_claim").await,
-        None
-    );
-    database.drop().await;
-}
-
-/// Python `TestExactIndexInstall::test_a_replaced_index_keeps_its_name_while_the_old_one_drops`:
-/// an index of the name with another form is replaced; each concurrent drop
-/// of the step finds an index of the declared form under the name. An event
-/// trigger records the form under the name at each `DROP INDEX`, through
-/// dblink, so the recording writes nothing in the transaction of the drop
-/// (`DROP INDEX CONCURRENTLY` must be its first action).
-#[tokio::test]
-async fn a_replaced_index_keeps_its_name_while_the_old_one_drops() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database
-        .execute(
-            "CREATE INDEX horsies_test_step_idx ON horsies_tasks (queue_name); \
-             CREATE EXTENSION IF NOT EXISTS dblink; \
-             CREATE TABLE horsies_test_seen_at_drop (definition text NOT NULL);",
-        )
-        .await;
-    let before = database.relation_oid("horsies_test_step_idx").await;
-    let recorder = format!(
-        "CREATE FUNCTION horsies_test_record_drop() RETURNS event_trigger \
-         LANGUAGE plpgsql AS $$ \
-         BEGIN \
-             PERFORM dblink_exec({url}, format( \
-                 'INSERT INTO horsies_test_seen_at_drop VALUES (%L)', \
-                 coalesce(pg_get_indexdef(to_regclass('horsies_test_step_idx')), '<absent>'))); \
-         END $$; \
-         CREATE EVENT TRIGGER horsies_test_record_drop ON ddl_command_start \
-         WHEN TAG IN ('DROP INDEX') EXECUTE FUNCTION horsies_test_record_drop();",
-        url = sql_literal(database.database.url()),
-    );
-    database.execute(&recorder).await;
-
-    database
-        .apply_after_baseline(&step_chain(STEP_SCRIPT))
-        .await
-        .expect("apply migration 1001");
-
-    let seen: Vec<String> = database
-        .client()
-        .query("SELECT definition FROM horsies_test_seen_at_drop", &[])
-        .await
-        .expect("read the recorded forms")
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert!(!seen.is_empty(), "the step dropped no index");
-    for definition in &seen {
-        assert!(definition.contains(STEP_EXACT_KEY), "{seen:?}");
-    }
-    let after = database.relation_oid("horsies_test_step_idx").await;
-    assert!(after.is_some());
-    assert_ne!(after, before);
-    assert_eq!(
-        database.relation_oid("horsies_test_step_idx_build").await,
-        None
-    );
-    assert_eq!(
-        database.relation_oid("horsies_test_step_idx_claim").await,
-        None
-    );
-    database.drop().await;
-}
-
-/// `text` as an SQL string literal.
-fn sql_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
-/// Python `TestRetiredClaimIndexes::test_a_failed_activation_keeps_the_retired_claim_indexes`:
-/// a migration whose transaction fails keeps the indexes that it retires,
-/// and no bookkeeping row is written; the next apply drops them after its
-/// row commits.
-#[tokio::test]
-async fn a_failed_migration_keeps_the_indexes_that_it_retires() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database
-        .execute("CREATE INDEX horsies_test_retired_idx ON horsies_tasks (enqueued_at)")
-        .await;
-
-    let failed = database
-        .apply_after_baseline(&step_chain(FAILING_STEP_SCRIPT))
-        .await;
-
-    assert!(
-        matches!(failed, Err(SchemaInstallError::Statement(_))),
-        "{failed:?}"
-    );
-    assert!(database
-        .relation_oid("horsies_test_retired_idx")
-        .await
-        .is_some());
-    assert_eq!(bookkeeping_rows(&database).await.len(), 1);
-
-    database
-        .apply_after_baseline(&step_chain(STEP_SCRIPT))
-        .await
-        .expect("apply migration 1001");
-
-    assert_eq!(
-        database.relation_oid("horsies_test_retired_idx").await,
-        None
-    );
-    assert_eq!(
-        database
-            .relation_oid("horsies_test_retired_idx_claim")
-            .await,
-        None
-    );
-    assert_eq!(bookkeeping_rows(&database).await.len(), 2);
-    database.drop().await;
-}
-
-/// A relation other than an index of the table holds the name of an exact
-/// index: the migration is refused, and nothing of it is written.
-#[tokio::test]
-async fn an_index_name_held_by_another_relation_refuses_the_migration() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database
-        .execute("CREATE TABLE horsies_test_step_idx (id integer)")
-        .await;
-
-    let refused = database
-        .apply_after_baseline(&step_chain(STEP_SCRIPT))
-        .await;
-
-    assert!(
-        matches!(
-            refused,
-            Err(SchemaInstallError::Refused(
-                SchemaRefusal::IndexNameHeldElsewhere {
-                    version: 1001,
-                    index: "horsies_test_step_idx",
-                    table: "horsies_tasks",
-                }
-            ))
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(bookkeeping_rows(&database).await.len(), 1);
-    database.drop().await;
-}
-
-// ---- Migration 1001: the lifecycle record ----
-
-/// The folder of the SQL files of the migrations after the baseline.
-fn later_migration_folder() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations")
-}
-
-/// The list of later migrations holds every SQL file of `core/migrations/`,
-/// in name order, each with the text on disk and a name that starts with its
-/// version. A file added to the folder without a line in
-/// `LATER_MIGRATION_FILES` fails here.
-#[test]
-fn later_migration_list_is_the_whole_folder() {
-    let mut folder: Vec<String> = std::fs::read_dir(later_migration_folder())
-        .expect("read the migrations folder")
-        .map(|entry| {
-            entry
-                .expect("migrations folder entry")
-                .file_name()
-                .into_string()
-                .expect("UTF-8 file name")
-        })
-        .filter(|name| name.ends_with(".sql"))
-        .collect();
-    folder.sort();
-    let names: Vec<&str> = LATER_MIGRATION_FILES
-        .iter()
-        .map(|(_, name, _)| *name)
-        .collect();
-    assert_eq!(names, folder);
-    for (version, name, text) in LATER_MIGRATION_FILES {
-        let path = later_migration_folder().join(name);
-        let on_disk = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        assert_eq!(text, on_disk, "{name}");
-        assert!(name.starts_with(&format!("{version}_")), "{name}");
-    }
-}
-
-/// Migration 1001 is the second link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control,
-/// as the baseline's. The file list of the harnesses is the baseline files at
-/// version 1000, then this file.
-#[test]
-fn the_lifecycle_record_is_the_second_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[0];
-    let migration = &chain[1];
-    assert_eq!(version, LIFECYCLE_RECORD_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1001);
-    assert_eq!(migration.description, "lifecycle record");
-    assert!(migration.admitted_families.is_empty());
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    for ((file_version, file_name, file_text), (baseline_name, baseline_text)) in
-        files.iter().zip(BASELINE_SQL_FILE_TEXTS)
-    {
-        assert_eq!(*file_version, BASELINE_MIGRATION_VERSION);
-        assert_eq!(file_name, baseline_name);
-        assert_eq!(file_text, baseline_text);
-    }
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len()),
-        Some(&(version, name, text))
-    );
-}
-
-/// Migration 1002 is the third link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control.
-/// The file list of the harnesses holds this file after the file of 1001.
-#[test]
-fn the_start_command_fingerprint_is_the_third_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[1];
-    let migration = &chain[2];
-    assert_eq!(version, START_COMMAND_FINGERPRINT_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1002);
-    assert_eq!(migration.description, "workflow start command fingerprint");
-    assert!(migration.admitted_families.is_empty());
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 1),
-        Some(&(version, name, text))
-    );
-}
-
-/// Migration 1003 is the fourth link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control.
-/// The file list of the harnesses holds this file after the file of 1002.
-#[test]
-fn the_attempt_cancelled_is_the_fourth_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[2];
-    let migration = &chain[3];
-    assert_eq!(version, ATTEMPT_CANCELLED_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1003);
-    assert_eq!(migration.description, "attempt cancelled");
-    assert!(migration.admitted_families.is_empty());
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 2),
-        Some(&(version, name, text))
-    );
-}
-
-/// Migration 1004 is the fifth link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control.
-/// The file list of the harnesses holds this file after the file of 1003.
-#[test]
-fn the_worker_profile_name_is_the_fifth_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[3];
-    let migration = &chain[4];
-    assert_eq!(version, WORKER_PROFILE_NAME_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1004);
-    assert_eq!(migration.description, "worker profile name");
-    assert!(migration.admitted_families.is_empty());
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 3),
-        Some(&(version, name, text))
-    );
-}
-
-/// The position of migration 1005 in the embedded chain: the number of
-/// migrations that a database before it holds.
-fn claim_generation_by_status_position() -> usize {
-    embedded_migrations()
-        .iter()
-        .position(|migration| migration.version == CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION)
-        .expect("migration 1005 is a link of the chain")
-}
-
-/// Migration 1005 is the sixth link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control.
-/// The file list of the harnesses holds this file after the file of 1004,
-/// and migration 1006 follows it.
-#[test]
-fn the_claim_generation_by_status_is_the_sixth_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[4];
-    let migration = &chain[5];
-    assert_eq!(claim_generation_by_status_position(), 5);
-    assert_eq!(
-        typescript_client_family_position(),
-        claim_generation_by_status_position() + 1
-    );
-    assert_eq!(version, CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1005);
-    assert_eq!(migration.description, "claim generation by status");
-    assert!(migration.admitted_families.is_empty());
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 4),
-        Some(&(version, name, text))
-    );
-}
-
-/// The position of migration 1006 in the embedded chain: the number of
-/// migrations that a database before it holds.
-fn typescript_client_family_position() -> usize {
-    embedded_migrations()
-        .iter()
-        .position(|migration| migration.version == TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION)
-        .expect("migration 1006 is a link of the chain")
-}
-
-/// Migration 1006 is the seventh link of the chain: it publishes no reader,
-/// declares no index step, and its checksum is SHA-384 of its file.
-/// Its text names no schema and holds no transaction control.
-/// The file list of the harnesses holds this file after the file of 1005,
-/// and migration 1007 follows it. It admits `TYPESCRIPT`: in the install of
-/// a TypeScript client its transaction writes the row `TYPESCRIPT`, after its
-/// text; in the install of a Python or a Rust client it writes no family row.
-#[test]
-fn the_typescript_client_family_is_the_seventh_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[5];
-    let migration = &chain[6];
-    let position = typescript_client_family_position();
-    assert_eq!(position, 6);
-    assert_eq!(sub_workflow_failed_code_position(), position + 1);
-    assert_eq!(version, TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1006);
-    assert_eq!(migration.description, "typescript client family");
-    assert_eq!(
-        migration.admitted_families,
-        [ClientFamily::TypeScript].as_slice()
-    );
-    assert_eq!(
-        family_row_at(chain, position, ClientFamily::TypeScript),
-        FamilyRow::Written(ClientFamily::TypeScript)
-    );
-    for own in [ClientFamily::Python, ClientFamily::Rust] {
-        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
-    }
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 5),
-        Some(&(version, name, text))
-    );
-}
-
-/// The position of migration 1007 in the embedded chain: the number of
-/// migrations that a database before it holds.
-fn sub_workflow_failed_code_position() -> usize {
-    embedded_migrations()
-        .iter()
-        .position(|migration| migration.version == SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION)
-        .expect("migration 1007 is a link of the chain")
-}
-
-/// Migration 1007 is the eighth link of the chain: it publishes no reader,
-/// declares no index step, admits no family, and its checksum is SHA-384 of
-/// its file. Its text names no schema, holds no transaction control, and
-/// writes the code text `SUB_WORKFLOW_FAILED` and not the text before it.
-/// The file list of the harnesses holds this file after the file of 1006,
-/// and migration 1008 follows it.
-#[test]
-fn the_sub_workflow_failed_code_is_the_eighth_migration_of_the_chain() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[6];
-    let position = sub_workflow_failed_code_position();
-    let migration = &chain[position];
-    assert_eq!(position, 7);
-    assert_eq!(
-        retry_policy_keys_and_custom_category_position(),
-        position + 1
-    );
-    assert_eq!(version, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1007);
-    assert_eq!(migration.description, "sub-workflow failed code");
-    assert!(migration.admitted_families.is_empty());
-    for own in [
-        ClientFamily::Python,
-        ClientFamily::Rust,
-        ClientFamily::TypeScript,
-    ] {
-        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
-    }
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(text.contains("'SUB_WORKFLOW_FAILED'"));
-    assert!(!text.contains("'SUBWORKFLOW_FAILED'"));
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text.lines() {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-    }
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 6),
-        Some(&(version, name, text))
-    );
-}
-
-/// A build whose chain ends before migration 1007 meets a database that
-/// applied migration 1007: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_sub_workflow_failed_code_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let position = sub_workflow_failed_code_position();
-    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
-    );
-}
-
-/// The position of migration 1008 in the embedded chain: the number of
-/// migrations that a database before it holds.
-fn retry_policy_keys_and_custom_category_position() -> usize {
-    embedded_migrations()
-        .iter()
-        .position(|migration| {
-            migration.version == RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION
-        })
-        .expect("migration 1008 is a link of the chain")
-}
-
-/// Migration 1008 is the ninth link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, and its checksum is
-/// SHA-384 of its file. Its text names no schema, holds no transaction
-/// control and drops nothing: it replaces nine functions in place. The file
-/// list of the harnesses holds this file after the file of 1007, and migration
-/// 1009 follows it.
-#[test]
-fn the_retry_policy_keys_and_custom_category_is_the_ninth_migration() {
-    let chain = embedded_migrations();
-    let (version, name, text) = LATER_MIGRATION_FILES[7];
-    let position = retry_policy_keys_and_custom_category_position();
-    let migration = &chain[position];
-    assert_eq!(position, 8);
-    assert_eq!(outputless_plain_result_position(), position + 1);
-    assert_eq!(
-        version,
-        RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION
-    );
-    assert_eq!(migration.version, 1008);
-    assert_eq!(
-        migration.description,
-        "retry policy keys and custom category"
-    );
-    assert!(migration.admitted_families.is_empty());
-    for own in [
-        ClientFamily::Python,
-        ClientFamily::Rust,
-        ClientFamily::TypeScript,
-    ] {
-        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
-    }
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    for line in text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("--"))
-    {
-        let statement = line.trim().to_uppercase();
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {line}"
-        );
-        assert!(
-            !statement.starts_with("DROP ") && !statement.starts_with("ALTER "),
-            "the migration changes more than functions: {line}"
-        );
-    }
-    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 9);
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.get(BASELINE_SQL_FILE_TEXTS.len() + 7),
-        Some(&(version, name, text))
-    );
-}
-
-/// A build whose chain ends before migration 1008 meets a database that
-/// applied migration 1008: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_retry_policy_keys_refuses_a_database_that_has_them() {
-    let chain = embedded_migrations();
-    let position = retry_policy_keys_and_custom_category_position();
-    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
-    );
-}
-
-/// The position of migration 1009 in the embedded chain: the number of
-/// migrations that a database before it holds.
-fn outputless_plain_result_position() -> usize {
-    embedded_migrations()
-        .iter()
-        .position(|migration| migration.version == OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION)
-        .expect("migration 1009 is a link of the chain")
-}
-
-/// Migration 1009 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, and its checksum is
-/// SHA-384 of its file. Its text names no schema, holds no transaction
-/// control, replaces four functions in place and drops one function: the
-/// reader of the outputless envelope. The file list of the harnesses ends
-/// with this file.
-#[test]
-fn the_outputless_plain_result_is_the_newest_migration() {
-    let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    let position = outputless_plain_result_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
-    assert_eq!(version, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1009);
-    assert_eq!(migration.description, "outputless plain result");
-    assert!(migration.admitted_families.is_empty());
-    for own in [
-        ClientFamily::Python,
-        ClientFamily::Rust,
-        ClientFamily::TypeScript,
-    ] {
-        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
-    }
-    assert_eq!(migration.readers, ReaderPublication::NotPublished);
-    assert!(migration.exact_indexes.is_empty());
-    assert!(migration.retired_indexes.is_empty());
-    assert_eq!(migration.script.sql(), text);
-    assert_eq!(
-        migration.checksum.as_slice(),
-        Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION
-    );
-    assert!(
-        !text.contains("public."),
-        "the migration names the public schema"
-    );
-    let statements: Vec<String> = text
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("--"))
-        .map(|line| line.trim().to_uppercase())
-        .collect();
-    for statement in &statements {
-        assert!(
-            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
-            "the migration holds transaction control: {statement}"
-        );
-        assert!(
-            !statement.starts_with("ALTER "),
-            "the migration alters more than functions: {statement}"
-        );
-    }
-    let drops: Vec<&String> = statements
-        .iter()
-        .filter(|statement| statement.starts_with("DROP "))
-        .collect();
-    assert_eq!(
-        drops,
-        ["DROP FUNCTION HORSIES_WORKFLOW_OUTPUTLESS_RESULT(UUID);"]
-    );
-    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 4);
-    let files = migration_sql_file_texts();
-    assert_eq!(
-        files.len(),
-        BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
-    );
-    assert_eq!(files.last(), Some(&(version, name, text)));
-}
-
-/// A build whose chain ends before migration 1009 meets a database that
-/// applied migration 1009: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_outputless_plain_result_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let position = outputless_plain_result_position();
-    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
-    );
-}
-
-/// A build whose chain ends before migration 1006 meets a database that
-/// applied migration 1006: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_typescript_client_family_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let position = typescript_client_family_position();
-    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
-    );
-}
-
-/// A build whose chain ends at migration 1004 meets a database that applied
-/// migration 1005: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_claim_generation_by_status_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let position = claim_generation_by_status_position();
-    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION,
-            own: WORKER_PROFILE_NAME_MIGRATION_VERSION,
-        })),
-    );
-}
-
-/// A build whose chain ends at migration 1003 meets a database that applied
-/// migration 1004: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_worker_profile_name_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let applied: Vec<AppliedMigration> = chain[..5].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..4]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: 1004,
-            own: ATTEMPT_CANCELLED_MIGRATION_VERSION,
-        })),
-    );
-}
-
-/// A build whose chain ends at migration 1002 meets a database that applied
-/// migration 1003: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_attempt_cancelled_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let applied: Vec<AppliedMigration> = chain[..4].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..3]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: 1003,
-            own: START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
-        })),
-    );
-}
-
-/// A build whose chain ends at migration 1001 meets a database that applied
-/// migration 1002: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_start_command_fingerprint_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let applied: Vec<AppliedMigration> = chain[..3].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..2]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: 1002,
-            own: LIFECYCLE_RECORD_MIGRATION_VERSION,
-        })),
-    );
-}
-
-/// A build whose chain ends at the baseline meets a database that applied
-/// migration 1001: the classification refuses it as newer.
-#[test]
-fn a_chain_without_the_lifecycle_record_refuses_a_database_that_has_it() {
-    let chain = embedded_migrations();
-    let applied: Vec<AppliedMigration> = chain[..2].iter().map(succeeded).collect();
-
-    assert_eq!(
-        classify(ledger(applied, RUST), &chain[..1]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored: 1001,
-            own: BASELINE_MIGRATION_VERSION,
-        })),
-    );
-}
-
-/// The live rows that a 0.8.0 process leaves: a PENDING, a CLAIMED and a
-/// RUNNING task, and an attempt row of an earlier attempt of the RUNNING
-/// task, each with every column of migration 1000 named.
-const ROWS_OF_A_0_8_0_DATABASE: &str = "
-INSERT INTO horsies_tasks (
-    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
-    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
-    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
-    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
-    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
-    rerun_root_task_id, trace_carrier, trace_id
-) VALUES
-    ('00000000-0000-4000-8000-00000000a001', 'upgrade.pending', 'default', 100, '{}', NULL,
-     'ISOLATED', 'forever', now(), now(), 1, sha256('pending'::bytea), NULL, 'PENDING',
-     now(), NULL, NULL, NULL, NULL, NULL,
-     NULL, NULL, NULL, NULL, 0, 0,
-     NULL, NULL, FALSE, now(), FALSE, NULL, NULL, NULL, NULL),
-    ('00000000-0000-4000-8000-00000000a002', 'upgrade.claimed', 'default', 100, '{}', NULL,
-     'ISOLATED', 'forever', now(), now(), 1, sha256('claimed'::bytea), NULL, 'CLAIMED',
-     now(), now(), 'worker-0.8.0', now() + interval '1 minute', NULL, NULL,
-     NULL, NULL, NULL, NULL, 0, 0,
-     NULL, NULL, FALSE, now(), FALSE, NULL, NULL, NULL, NULL),
-    ('00000000-0000-4000-8000-00000000a003', 'upgrade.running', 'default', 100, '{}', NULL,
-     'ISOLATED', 'forever', now(), now(), 1, sha256('running'::bytea), NULL, 'RUNNING',
-     now(), now(), 'worker-0.8.0', NULL, now(), now(),
-     'worker-0.8.0', 4242, 'host-0.8.0', 'process-0.8.0', 1, 3,
-     NULL, NULL, FALSE, now(), FALSE, NULL, NULL, NULL, NULL);
-INSERT INTO horsies_task_attempts (
-    task_id, attempt, outcome, will_retry, started_at, finished_at, error_code, error_message,
-    failed_reason, worker_id, worker_hostname, worker_pid, worker_process_name
-) VALUES (
-    '00000000-0000-4000-8000-00000000a003', 1, 'FAILED', TRUE, now() - interval '2 minutes',
-    now() - interval '1 minute', 'BOOM', 'boom', NULL, 'worker-0.8.0', 'host-0.8.0', 4242,
-    'process-0.8.0'
-);
-";
-
-/// A database at migration 1000 that holds live PENDING, CLAIMED and
-/// RUNNING rows and an attempt row gets migration 1001 from the install:
-/// every old row keeps NULL in each new column (claims not counted, no
-/// phase record), and both new CHECKs exist and are validated against the
-/// rows.
-#[tokio::test]
-async fn a_0_8_0_database_with_live_rows_gets_the_lifecycle_record() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migration 1001 over the live rows");
-
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    let tasks: Vec<(String, Option<i32>, bool)> = database
-        .client()
-        .query(
-            "SELECT status::text, attempt_claims, first_claimed_at IS NULL
-             FROM horsies_tasks ORDER BY id",
-            &[],
-        )
-        .await
-        .expect("read the live rows")
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    assert_eq!(
-        tasks,
-        vec![
-            ("PENDING".to_owned(), None, true),
-            ("CLAIMED".to_owned(), None, true),
-            ("RUNNING".to_owned(), None, true),
-        ]
-    );
-    let attempts: Vec<(i32, i32)> = database
-        .client()
-        .query(
-            "SELECT attempt, num_nonnulls(
-                 phase_record_version, enqueued_at, claimed_at, attempt_claims, first_claimed_at,
-                 placed_at, finalizing_at, recorded_by, last_seen_at
-             ) FROM horsies_task_attempts ORDER BY attempt",
-            &[],
-        )
-        .await
-        .expect("read the attempt rows")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert_eq!(attempts, vec![(1, 0)]);
-    let checks: Vec<(String, bool)> = database
-        .client()
-        .query(
-            "SELECT conname::text, convalidated FROM pg_constraint
-             WHERE conname IN (
-                 'horsies_tasks_attempt_claims_shape', 'horsies_task_attempts_phase_record_shape'
-             )
-             ORDER BY conname",
-            &[],
-        )
-        .await
-        .expect("read the new checks")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert_eq!(
-        checks,
-        vec![
-            ("horsies_task_attempts_phase_record_shape".to_owned(), true),
-            ("horsies_tasks_attempt_claims_shape".to_owned(), true),
-        ]
-    );
-    database.drop().await;
-}
-
-/// The shape of the horsies objects of a database, as one text: the columns
-/// of every `horsies_` relation (name, type, length, nullability, default,
-/// generation expression, in column order), every constraint definition,
-/// every index definition, every `horsies_` sequence (type, bounds, step,
-/// cycle), and every `horsies_` function (identity arguments, result, and the
-/// MD5 of its body).
-async fn schema_shape(database: &MigrationTestDatabase) -> String {
-    database
-        .client()
-        .query_one(
-            r#"SELECT jsonb_build_object(
-                 'columns', (
-                     SELECT jsonb_agg(jsonb_build_array(
-                         c.table_name, c.ordinal_position, c.column_name, c.data_type,
-                         c.character_maximum_length, c.is_nullable, c.column_default,
-                         c.generation_expression
-                     ) ORDER BY c.table_name, c.ordinal_position)
-                     FROM information_schema.columns AS c
-                     WHERE c.table_schema = current_schema() AND c.table_name LIKE 'horsies\_%'
-                 ),
-                 'constraints', (
-                     SELECT jsonb_agg(jsonb_build_array(
-                         r.relname, k.conname, k.convalidated, pg_get_constraintdef(k.oid)
-                     ) ORDER BY r.relname, k.conname)
-                     FROM pg_constraint AS k
-                     JOIN pg_class AS r ON r.oid = k.conrelid
-                     JOIN pg_namespace AS n ON n.oid = r.relnamespace
-                     WHERE n.nspname = current_schema() AND r.relname LIKE 'horsies\_%'
-                 ),
-                 'indexes', (
-                     SELECT jsonb_agg(jsonb_build_array(i.indexname, i.indexdef)
-                         ORDER BY i.indexname)
-                     FROM pg_indexes AS i
-                     WHERE i.schemaname = current_schema() AND i.tablename LIKE 'horsies\_%'
-                 ),
-                 'sequences', (
-                     SELECT jsonb_agg(jsonb_build_array(
-                         s.sequencename, s.data_type::text, s.start_value, s.min_value, s.max_value,
-                         s.increment_by, s.cycle
-                     ) ORDER BY s.sequencename)
-                     FROM pg_sequences AS s
-                     WHERE s.schemaname = current_schema() AND s.sequencename LIKE 'horsies\_%'
-                 ),
-                 'functions', (
-                     SELECT jsonb_agg(jsonb_build_array(
-                         p.proname, pg_get_function_identity_arguments(p.oid),
-                         pg_get_function_result(p.oid), md5(p.prosrc)
-                     ) ORDER BY p.proname, pg_get_function_identity_arguments(p.oid))
-                     FROM pg_proc AS p
-                     JOIN pg_namespace AS n ON n.oid = p.pronamespace
-                     WHERE n.nspname = current_schema() AND p.proname LIKE 'horsies\_%'
-                 )
-             )::text"#,
-            &[],
-        )
-        .await
-        .expect("read the schema shape")
-        .get(0)
-}
-
-/// The workflow rows that a 0.8.0 process leaves: a RUNNING workflow whose
-/// sub-workflow node links a RUNNING child workflow, each with every column
-/// of migration 1000 named.
-const WORKFLOWS_OF_A_0_8_0_DATABASE: &str = "
-INSERT INTO horsies_workflows (
-    id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
-    parent_workflow_id, parent_task_index, root_workflow_id, depth, sent_at, created_at, started_at,
-    completed_at, updated_at, trace_carrier, trace_id
-) VALUES
-    ('00000000-0000-4000-8000-00000000b001', 'upgrade.parent', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
-     NULL, NULL, '00000000-0000-4000-8000-00000000b001', 0, now(), now(), now(), NULL, now(), NULL, NULL),
-    ('00000000-0000-4000-8000-00000000b002', 'upgrade.child', NULL, 'RUNNING', 'fail', NULL, NULL, NULL, NULL,
-     '00000000-0000-4000-8000-00000000b001', 0, '00000000-0000-4000-8000-00000000b001', 1, now(), now(), now(),
-     NULL, now(), NULL, NULL);
-INSERT INTO horsies_workflow_tasks (
-    id, workflow_id, task_index, node_id, task_name, input, queue_name, priority, dependencies, args_from,
-    workflow_ctx_from, allow_failed_deps, join_type, min_success, task_options, max_retries, execution,
-    good_until, retention_class_key, downstream_subworkflow, status, task_id, is_subworkflow, sub_workflow_id,
-    sub_workflow_name, sub_definition_key, sub_workflow_params, sub_workflow_summary, result, error,
-    created_at, started_at, completed_at
-) VALUES (
-    '00000000-0000-4000-8000-00000000b011', '00000000-0000-4000-8000-00000000b001', 0, 'n0', 'upgrade.sub', '{}',
-    'default', 50, '{}', NULL, NULL, FALSE, 'all', NULL, NULL, NULL, NULL, NULL, NULL, 'NONE', 'RUNNING', NULL,
-    TRUE, '00000000-0000-4000-8000-00000000b002', 'child.wf', 'child.key', 'NOT_GIVEN', NULL, NULL, NULL,
-    now(), now(), NULL
-);
-";
-
-/// A database at migration 1000 that holds a RUNNING workflow with a RUNNING
-/// child gets migration 1001 from the install: the event table is empty (the
-/// migration writes no event for a run that began before it), and its CHECK
-/// and its two foreign keys are validated. A pause after the upgrade writes
-/// one WORKFLOW_PAUSED for the workflow, then one for its child.
-#[tokio::test]
-async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
-    let database = MigrationTestDatabase::create().await;
-    database.install_baseline_only(ClientFamily::Rust).await;
-    database.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migration 1001 over the workflow rows");
-
-    let events: i64 = database
-        .client()
-        .query_one("SELECT count(*) FROM horsies_workflow_events", &[])
-        .await
-        .expect("count the events")
-        .get(0);
-    assert_eq!(events, 0, "the migration writes no event");
-    let constraints: Vec<(String, bool)> = database
-        .client()
-        .query(
-            "SELECT conname::text, convalidated FROM pg_constraint
-             WHERE conrelid = 'horsies_workflow_events'::regclass AND contype IN ('c', 'f')
-             ORDER BY conname",
-            &[],
-        )
-        .await
-        .expect("read the constraints of the event table")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert_eq!(
-        constraints,
-        vec![
-            ("horsies_workflow_events_kind_shape".to_owned(), true),
-            ("horsies_workflow_events_node_fkey".to_owned(), true),
-            ("horsies_workflow_events_run_fkey".to_owned(), true),
-        ]
-    );
-
-    database
-        .execute("SELECT * FROM horsies_workflow_pause('00000000-0000-4000-8000-00000000b001')")
-        .await;
-    let paused: Vec<(String, String)> = database
-        .client()
-        .query(
-            "SELECT workflow_id::text, event_kind::text FROM horsies_workflow_events ORDER BY event_id",
-            &[],
-        )
-        .await
-        .expect("read the events of the pause")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert_eq!(
-        paused,
-        vec![
-            (
-                "00000000-0000-4000-8000-00000000b001".to_owned(),
-                "WORKFLOW_PAUSED".to_owned()
-            ),
-            (
-                "00000000-0000-4000-8000-00000000b002".to_owned(),
-                "WORKFLOW_PAUSED".to_owned()
-            ),
-        ]
-    );
-    database.drop().await;
-}
-
-/// A database at migration 1001 that holds a RUNNING workflow with a RUNNING
-/// child gets migration 1002 from the install: both rows keep NULL in the two
-/// new columns (the migration writes no start command), the new CHECK is
-/// validated, and an install again changes nothing.
-#[tokio::test]
-async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_value() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install_first_migrations(ClientFamily::Rust, 2)
-        .await;
-    database.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1002 to 1009 over the workflow rows");
-
-    let installed = bookkeeping_rows(&database).await;
-    assert_eq!(installed, chain_rows(embedded_migrations().len()));
-    let workflows: Vec<(String, i32)> = database
-        .client()
-        .query(
-            "SELECT name::text, num_nonnulls(command_fingerprint_version, command_fingerprint)
-             FROM horsies_workflows ORDER BY name",
-            &[],
-        )
-        .await
-        .expect("read the workflow rows")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    assert_eq!(
-        workflows,
-        vec![
-            ("upgrade.child".to_owned(), 0),
-            ("upgrade.parent".to_owned(), 0),
-        ]
-    );
-    let validated: bool = database
-        .client()
-        .query_one(
-            "SELECT convalidated FROM pg_constraint
-             WHERE conname = 'horsies_workflows_command_fingerprint_by_origin'",
-            &[],
-        )
-        .await
-        .expect("read the new check")
-        .get(0);
-    assert!(validated);
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install again");
-    assert_eq!(bookkeeping_rows(&database).await, installed);
-    database.drop().await;
-}
-
-/// A fresh install, an upgrade from migration 1000 with live rows and
-/// workflow rows, an upgrade from migration 1001 with workflow rows, an
-/// upgrade from migration 1002 with live rows, an upgrade from migration
-/// 1003 with a worker snapshot, an upgrade from migration 1004 with live rows
-/// through migrations 1005 to 1009, an upgrade from the migration before
-/// 1006, an upgrade from the migration before 1007 and an upgrade from the
-/// migration before 1008 and an upgrade from the migration before 1009 end
-/// in the same schema: the same columns,
-/// constraints, indexes, sequences and functions, and the same bookkeeping.
-#[tokio::test]
-async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
-    let fresh = MigrationTestDatabase::create().await;
-    fresh
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    let upgraded = MigrationTestDatabase::create().await;
-    upgraded.install_baseline_only(ClientFamily::Rust).await;
-    upgraded.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-    upgraded.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
-    upgraded
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1001 to 1009 over the live rows");
-    let from_1001 = MigrationTestDatabase::create().await;
-    from_1001
-        .install_first_migrations(ClientFamily::Rust, 2)
-        .await;
-    from_1001.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
-    from_1001
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1002 to 1009 over the workflow rows");
-    let from_1002 = MigrationTestDatabase::create().await;
-    from_1002
-        .install_first_migrations(ClientFamily::Rust, 3)
-        .await;
-    from_1002.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-    from_1002
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1003 to 1009 over the live rows");
-    let from_1003 = MigrationTestDatabase::create().await;
-    from_1003
-        .install_first_migrations(ClientFamily::Rust, 4)
-        .await;
-    from_1003.execute(WORKER_STATE_OF_A_1003_DATABASE).await;
-    from_1003
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1004 to 1009 over the worker snapshot");
-    let from_1004 = MigrationTestDatabase::create().await;
-    from_1004
-        .install_first_migrations(ClientFamily::Rust, claim_generation_by_status_position())
-        .await;
-    from_1004.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-    from_1004
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1005 to 1009 over the live rows");
-    let before_1006 = MigrationTestDatabase::create().await;
-    before_1006
-        .install_first_migrations(ClientFamily::Rust, typescript_client_family_position())
-        .await;
-    before_1006
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1006 to 1009");
-    let before_1007 = MigrationTestDatabase::create().await;
-    before_1007
-        .install_first_migrations(ClientFamily::Rust, sub_workflow_failed_code_position())
-        .await;
-    before_1007
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1007 to 1009");
-    let before_1008 = MigrationTestDatabase::create().await;
-    before_1008
-        .install_first_migrations(
-            ClientFamily::Rust,
-            retry_policy_keys_and_custom_category_position(),
-        )
-        .await;
-    before_1008
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1008 and 1009");
-    let before_1009 = MigrationTestDatabase::create().await;
-    before_1009
-        .install_first_migrations(ClientFamily::Rust, outputless_plain_result_position())
-        .await;
-    before_1009
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migration 1009");
-
-    let fresh_shape = schema_shape(&fresh).await;
-    assert_eq!(fresh_shape, schema_shape(&upgraded).await);
-    assert_eq!(fresh_shape, schema_shape(&from_1001).await);
-    assert_eq!(fresh_shape, schema_shape(&from_1002).await);
-    assert_eq!(fresh_shape, schema_shape(&from_1003).await);
-    assert_eq!(fresh_shape, schema_shape(&from_1004).await);
-    assert_eq!(fresh_shape, schema_shape(&before_1006).await);
-    assert_eq!(fresh_shape, schema_shape(&before_1007).await);
-    assert_eq!(fresh_shape, schema_shape(&before_1008).await);
-    assert_eq!(fresh_shape, schema_shape(&before_1009).await);
-    let fresh_rows = bookkeeping_rows(&fresh).await;
-    assert_eq!(fresh_rows, bookkeeping_rows(&upgraded).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&from_1001).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&from_1002).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&from_1003).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&from_1004).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&before_1006).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&before_1007).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&before_1008).await);
-    assert_eq!(fresh_rows, bookkeeping_rows(&before_1009).await);
-    fresh.drop().await;
-    upgraded.drop().await;
-    from_1001.drop().await;
-    from_1002.drop().await;
-    from_1003.drop().await;
-    from_1004.drop().await;
-    before_1006.drop().await;
-    before_1007.drop().await;
-    before_1008.drop().await;
-    before_1009.drop().await;
-}
-
-/// A database at migration 1002 that holds live PENDING, CLAIMED and RUNNING
-/// rows and an attempt row with no phase record gets migration 1003 from the
-/// install: the attempt row does not change, both replaced CHECKs exist and
-/// are validated against the rows and name the new values (the outcome
-/// CANCELLED, the writer CANCEL), the cancel function and the read of the
-/// cancelled runs exist, and an install again changes nothing.
-#[tokio::test]
-async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install_first_migrations(ClientFamily::Rust, 3)
-        .await;
-    database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1003 to 1009 over the live rows");
-
-    let installed = bookkeeping_rows(&database).await;
-    assert_eq!(installed, chain_rows(embedded_migrations().len()));
-    let attempts: Vec<(i32, String, i32)> = database
-        .client()
-        .query(
-            "SELECT attempt, outcome::text, num_nonnulls(phase_record_version, recorded_by)
-             FROM horsies_task_attempts ORDER BY attempt",
-            &[],
-        )
-        .await
-        .expect("read the attempt rows")
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    assert_eq!(attempts, vec![(1, "FAILED".to_owned(), 0)]);
-    let checks: Vec<(String, bool, String)> = database
-        .client()
-        .query(
-            "SELECT conname::text, convalidated, pg_get_constraintdef(oid) FROM pg_constraint
-             WHERE conname IN (
-                 'horsies_task_attempts_outcome_known', 'horsies_task_attempts_phase_record_shape'
-             )
-             ORDER BY conname",
-            &[],
-        )
-        .await
-        .expect("read the replaced checks")
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    let [(outcome_name, outcome_valid, outcome_text), (shape_name, shape_valid, shape_text)] =
-        checks.as_slice()
-    else {
-        panic!("two checks: {checks:?}");
+            .expect("release the lock")
+            .get(0);
+        assert!(released);
     };
-    assert_eq!(outcome_name, "horsies_task_attempts_outcome_known");
-    assert!(*outcome_valid);
-    assert!(outcome_text.contains("'CANCELLED'"), "{outcome_text}");
-    assert_eq!(shape_name, "horsies_task_attempts_phase_record_shape");
-    assert!(*shape_valid);
-    assert!(shape_text.contains("'CANCEL'"), "{shape_text}");
-    let functions: Vec<String> = database
-        .client()
-        .query(
-            "SELECT p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || ')'
-             FROM pg_proc AS p
-             WHERE p.proname IN ('horsies_cancel_task', 'horsies_cancelled_runs')
-             ORDER BY p.proname",
-            &[],
-        )
-        .await
-        .expect("read the functions")
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert_eq!(
-        functions,
-        vec![
-            "horsies_cancel_task(p_task_id uuid, p_include_running boolean)".to_owned(),
-            "horsies_cancelled_runs(p_task_ids uuid[], p_claimed_ats timestamp with time zone[])"
-                .to_owned(),
-        ]
+
+    let (installed, ()) = tokio::join!(
+        install_schema_on(&pool, ClientFamily::Rust, lock, StatementLog::Off),
+        build_during_the_wait
     );
 
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install again");
-    assert_eq!(bookkeeping_rows(&database).await, installed);
+    assert_eq!(
+        installed.expect("the installer installs after the release"),
+        InstallRan::Migrations
+    );
+    pool.close();
+    drop(builder);
+    drop(holder);
     database.drop().await;
 }
 
-/// A worker snapshot that a worker of a build before migration 1004 leaves,
-/// with every column of migration 1000 named: it names no profile.
-const WORKER_STATE_OF_A_1003_DATABASE: &str = r#"
-INSERT INTO horsies_worker_states (
-    worker_id, snapshot_at, hostname, pid, processes, max_claim_batch, max_claim_per_worker,
-    cluster_wide_cap, queues, queue_priorities, queue_max_concurrency, recovery_config,
-    tasks_running, tasks_claimed, memory_usage_mb, memory_percent, cpu_percent,
-    children_memory_mb, worker_started_at, slots_down, class_capacity, telemetry
-) VALUES (
-    'worker-1003', now(), 'host-1003', 4242, 2, 0, 2,
-    NULL, ARRAY['default'], '{}', '{}', '{}',
-    0, 0, NULL, NULL, NULL,
-    NULL, now(), '[]', '{}', jsonb_build_object('endpoint', jsonb_build_object('state', 'off'))
-);
-"#;
+// ---------------------------------------------------------------------------
+// What the refusals say, what the baseline holds
+// ---------------------------------------------------------------------------
 
-/// The names that the profile name rule and the CHECK of migration 1004 are
-/// compared on: each arm of the rule (the first character, the other
-/// characters, the length), a trailing newline and a non-ASCII letter.
-fn profile_name_samples() -> Vec<String> {
-    use crate::core::config::worker_profile::PROFILE_NAME_MAX_LENGTH;
-
-    let mut samples: Vec<String> = [
-        "default",
-        "batch-high-memory",
-        "v1.2",
-        "_internal",
-        "9lives",
-        "A",
-        "",
-        "-flag",
-        ".hidden",
-        "has space",
-        "a/b",
-        "a\n",
-        "caf\u{e9}",
-    ]
-    .iter()
-    .map(|name| (*name).to_owned())
-    .collect();
-    samples.push("x".repeat(PROFILE_NAME_MAX_LENGTH));
-    samples.push("x".repeat(PROFILE_NAME_MAX_LENGTH + 1));
-    samples
-}
-
-/// A database at migration 1003 that holds a worker snapshot gets migration
-/// 1004 from the install:
-/// - `profile_name` is `character varying(64)`, nullable, with no default;
-/// - the old row keeps NULL (the migration writes no name) and the worker
-///   state read gives it as `SnapshotProfile::NotRecorded`;
-/// - the CHECK `horsies_worker_states_profile_name_shape` is validated and
-///   accepts exactly the names that the profile name rule accepts
-///   (`is_valid_profile_name`): a refused name fails with 23514, or with
-///   22001 above the column length;
-/// - an install again changes nothing.
-#[tokio::test]
-async fn a_1003_database_with_a_worker_snapshot_gets_the_profile_name_with_no_value() {
-    use crate::broker::{PostgresBroker, SnapshotProfile};
-    use crate::core::config::worker_profile::is_valid_profile_name;
-
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install_first_migrations(ClientFamily::Rust, 4)
-        .await;
-    database.execute(WORKER_STATE_OF_A_1003_DATABASE).await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1004 to 1009 over the worker snapshot");
-
-    let installed = bookkeeping_rows(&database).await;
-    assert_eq!(installed, chain_rows(embedded_migrations().len()));
-    let column = database
-        .client()
-        .query_one(
-            "SELECT format_type(atttypid, atttypmod), attnotnull, atthasdef FROM pg_attribute
-             WHERE attrelid = 'horsies_worker_states'::regclass
-               AND attname = 'profile_name' AND NOT attisdropped",
-            &[],
-        )
-        .await
-        .expect("read the new column");
-    let (column_type, not_null, has_default): (String, bool, bool) =
-        (column.get(0), column.get(1), column.get(2));
-    assert_eq!(column_type, "character varying(64)");
-    assert!(!not_null, "a row of an earlier build holds no name");
-    assert!(!has_default, "the migration sets no default");
-    let stored: Option<String> = database
-        .client()
-        .query_one(
-            "SELECT profile_name FROM horsies_worker_states WHERE worker_id = 'worker-1003'",
-            &[],
-        )
-        .await
-        .expect("read the old row")
-        .get(0);
-    assert_eq!(stored, None, "the migration writes no name");
-    let check = database
-        .client()
-        .query_one(
-            "SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint
-             WHERE conrelid = 'horsies_worker_states'::regclass
-               AND conname = 'horsies_worker_states_profile_name_shape'",
-            &[],
-        )
-        .await
-        .expect("read the new check");
-    let (validated, definition): (bool, String) = (check.get(0), check.get(1));
-    assert!(validated);
-    assert!(
-        definition.contains("'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$'"),
-        "{definition}"
-    );
-
-    let broker = PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
-    let read = broker.get_worker_state("worker-1003").await;
-    broker.close().await;
-    let snapshot = read
-        .expect("the worker state read answers")
-        .expect("the worker reported");
-    assert_eq!(snapshot.profile, SnapshotProfile::NotRecorded);
-
-    let refused_codes = [
-        SqlState::CHECK_VIOLATION,
-        SqlState::STRING_DATA_RIGHT_TRUNCATION,
-    ];
-    for name in profile_name_samples() {
-        let written = database
-            .client()
-            .execute(
-                "UPDATE horsies_worker_states SET profile_name = $1
-                 WHERE worker_id = 'worker-1003'",
-                &[&name],
-            )
-            .await;
-        let accepted = match written {
-            Ok(rows) => {
-                assert_eq!(rows, 1, "{name:?}");
-                true
-            }
-            Err(error) => match error.code() {
-                Some(code) if refused_codes.contains(code) => false,
-                _ => panic!("{name:?}: {error}"),
+/// Each refusal names what the database holds: the versions it holds, the
+/// version this build ships, the family it misses, or the checksums.
+#[test]
+fn each_refusal_names_what_the_database_holds() {
+    let cases = [
+        (
+            SchemaRefusal::SchemaNewer {
+                stored: 7,
+                own: 1,
+                minimum: 5,
             },
-        };
-        assert_eq!(accepted, is_valid_profile_name(&name), "{name:?}");
-    }
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install again");
-    assert_eq!(bookkeeping_rows(&database).await, installed);
-    database.drop().await;
-}
-
-/// The CHECK of migration 1005 on `horsies_tasks`.
-const CLAIM_GENERATION_RULE: &str = "horsies_tasks_claim_generation_by_status";
-
-/// A CLAIMED row and a RUNNING row of `worker-1004` with no claim generation
-/// (`claimed_at` NULL). No writer leaves such a row; a statement written by
-/// hand does. Every column of migration 1000 is named.
-const ROWS_WITH_NO_CLAIM_GENERATION: &str = "
-INSERT INTO horsies_tasks (
-    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
-    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
-    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
-    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
-    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
-    rerun_root_task_id, trace_carrier, trace_id
-) VALUES
-    ('00000000-0000-4000-8000-00000000c001', 'upgrade.claimed_no_claim', 'default', 100, '{}', NULL,
-     'ISOLATED', 'forever', now(), now(), 1, sha256('c001'::bytea), NULL, 'CLAIMED',
-     now(), NULL, 'worker-1004', now() + interval '1 minute', NULL, NULL,
-     NULL, NULL, NULL, NULL, 0, 0,
-     NULL, NULL, FALSE, now(), FALSE, NULL, NULL, NULL, NULL),
-    ('00000000-0000-4000-8000-00000000c002', 'upgrade.running_no_claim', 'default', 100, '{}', NULL,
-     'ISOLATED', 'forever', now(), now(), 1, sha256('c002'::bytea), NULL, 'RUNNING',
-     now(), NULL, 'worker-1004', NULL, now(), NULL,
-     NULL, 4242, 'host-1004', 'process-1004', 0, 0,
-     NULL, NULL, FALSE, now(), FALSE, NULL, NULL, NULL, NULL);
-";
-
-/// The status and whether `claimed_at` is NULL, of each row of
-/// [`ROWS_WITH_NO_CLAIM_GENERATION`], in id order.
-async fn rows_with_no_claim_generation(database: &MigrationTestDatabase) -> Vec<(String, bool)> {
-    database
-        .client()
-        .query(
-            "SELECT status::text, claimed_at IS NULL FROM horsies_tasks
-             WHERE id IN (
-                 '00000000-0000-4000-8000-00000000c001', '00000000-0000-4000-8000-00000000c002'
-             )
-             ORDER BY id",
-            &[],
-        )
-        .await
-        .expect("read the rows with no claim generation")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect()
-}
-
-/// The number of constraints of `horsies_tasks` named [`CLAIM_GENERATION_RULE`].
-async fn claim_generation_rules(database: &MigrationTestDatabase) -> i64 {
-    database
-        .client()
-        .query_one(
-            "SELECT count(*) FROM pg_constraint
-             WHERE conrelid = 'horsies_tasks'::regclass AND conname = $1",
-            &[&CLAIM_GENERATION_RULE],
-        )
-        .await
-        .expect("read the constraints of horsies_tasks")
-        .get(0)
-}
-
-/// A database at migration 1004 that holds a CLAIMED row and a RUNNING row
-/// with no claim generation stops at migration 1005:
-/// - the install fails with SQLSTATE 23514 and a message that names the
-///   table, the rule, the row count and the query that finds the rows;
-/// - migration 1005 has no bookkeeping row, the CHECK does not exist, and
-///   the rows do not change;
-/// - after the rows get a claim generation, the install applies migrations
-///   1005 and 1006.
-#[tokio::test]
-async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_1005() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install_first_migrations(ClientFamily::Rust, claim_generation_by_status_position())
-        .await;
-    database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-    database.execute(ROWS_WITH_NO_CLAIM_GENERATION).await;
-
-    let stopped = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    let refusal = match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
-            assert_eq!(statement, "migration_1005_claim_generation_by_status");
-            cause.server_error().clone()
-        }
-        other => panic!("expected the refusal of migration 1005, got {other:?}"),
-    };
-    assert_eq!(refusal.code(), &SqlState::CHECK_VIOLATION, "{refusal}");
-    for fragment in [
-        "horsies_tasks holds CLAIMED or RUNNING rows with no claim generation",
-        CLAIM_GENERATION_RULE,
-        "Rows: 2.",
-        "SELECT id, status, claimed_by_worker_id FROM horsies_tasks \
-         WHERE status IN ('CLAIMED', 'RUNNING') AND claimed_at IS NULL.",
-    ] {
-        assert!(
-            refusal.message().contains(fragment),
-            "{fragment}: {refusal}"
-        );
-    }
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(claim_generation_by_status_position())
-    );
-    assert_eq!(claim_generation_rules(&database).await, 0);
-    assert_eq!(
-        rows_with_no_claim_generation(&database).await,
-        vec![("CLAIMED".to_owned(), true), ("RUNNING".to_owned(), true)]
-    );
-
-    database
-        .execute(
-            "UPDATE horsies_tasks SET claimed_at = now()
-             WHERE status IN ('CLAIMED', 'RUNNING') AND claimed_at IS NULL",
-        )
-        .await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1005 to 1009 after each row holds a claim generation");
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    assert_eq!(claim_generation_rules(&database).await, 1);
-    database.drop().await;
-}
-
-/// A database at migration 1004 whose `horsies_tasks` holds a constraint of
-/// the name of the rule of migration 1005 with another predicate gets the
-/// rule of migration 1005: the install drops the old constraint and adds
-/// the CHECK, validated, which refuses a RUNNING row with no claim
-/// generation.
-#[tokio::test]
-async fn a_1004_database_with_another_constraint_of_the_rule_name_gets_the_rule_of_1005() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install_first_migrations(ClientFamily::Rust, claim_generation_by_status_position())
-        .await;
-    database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
-    database
-        .execute(&format!(
-            "ALTER TABLE horsies_tasks ADD CONSTRAINT {CLAIM_GENERATION_RULE} CHECK (TRUE)"
-        ))
-        .await;
-
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("apply migrations 1005 to 1009 over a constraint of the same name");
-
-    let rule = database
-        .client()
-        .query_one(
-            "SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint
-             WHERE conrelid = 'horsies_tasks'::regclass AND conname = $1",
-            &[&CLAIM_GENERATION_RULE],
-        )
-        .await
-        .expect("read the rule");
-    let (validated, definition): (bool, String) = (rule.get(0), rule.get(1));
-    assert!(validated);
-    for fragment in ["'CLAIMED'", "'RUNNING'", "claimed_at IS NOT NULL"] {
-        assert!(definition.contains(fragment), "{fragment}: {definition}");
-    }
-    let cleared = database
-        .client()
-        .execute(
-            "UPDATE horsies_tasks SET claimed_at = NULL
-             WHERE id = '00000000-0000-4000-8000-00000000a003'",
-            &[],
-        )
-        .await
-        .expect_err("the rule refuses a RUNNING row with no claim generation");
-    let refusal = cleared
-        .as_db_error()
-        .unwrap_or_else(|| panic!("a server error: {cleared}"));
-    assert_eq!(refusal.code(), &SqlState::CHECK_VIOLATION, "{refusal}");
-    assert_eq!(
-        refusal.constraint(),
-        Some(CLAIM_GENERATION_RULE),
-        "{refusal}"
-    );
-    database.drop().await;
-}
-
-/// A database that applied another text of migration 1001 (its stored
-/// checksum differs from this build's) is refused as edited, and nothing is
-/// written.
-#[tokio::test]
-async fn a_changed_text_of_the_lifecycle_record_is_refused_as_edited() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database
-        .client()
-        .execute(
-            "UPDATE horsies_migrations SET checksum = '\\x01'::bytea WHERE version = $1",
-            &[&LIFECYCLE_RECORD_MIGRATION_VERSION],
-        )
-        .await
-        .expect("change the stored checksum");
-    let before = bookkeeping_rows(&database).await;
-
-    let refused = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Refused(SchemaRefusal::MigrationEdited {
-            version,
-            stored_checksum,
-            own_checksum,
-        })) => {
-            assert_eq!(version, LIFECYCLE_RECORD_MIGRATION_VERSION);
-            assert_eq!(stored_checksum, vec![1_u8]);
-            assert_eq!(own_checksum, embedded_migrations()[1].checksum.to_vec());
-        }
-        other => panic!("expected an edited-migration refusal, got {other:?}"),
-    }
-    assert_eq!(bookkeeping_rows(&database).await, before);
-    database.drop().await;
-}
-
-// ---- Migration 1006: the client family TYPESCRIPT ----
-
-/// The CHECK `horsies_client_family_family_known` from migration 1006 on,
-/// as `pg_get_constraintdef` gives it.
-const FAMILY_CHECK_FROM_1006: &str =
-    "CHECK ((family = ANY (ARRAY['PYTHON'::text, 'RUST'::text, 'TYPESCRIPT'::text])))";
-
-/// Each CHECK named `horsies_client_family_family_known` on
-/// `horsies_client_family`: whether it is validated, and its definition.
-async fn family_checks(database: &MigrationTestDatabase) -> Vec<(bool, String)> {
-    database
-        .client()
-        .query(
-            "SELECT convalidated, pg_get_constraintdef(oid) FROM pg_constraint
-             WHERE conrelid = 'horsies_client_family'::regclass
-               AND conname = 'horsies_client_family_family_known'",
-            &[],
-        )
-        .await
-        .expect("read the family check")
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect()
-}
-
-/// Writes `family` into the one family row. `Err` holds the SQLSTATE of a
-/// refused write.
-async fn write_family(database: &MigrationTestDatabase, family: &str) -> Result<(), SqlState> {
-    match database
-        .client()
-        .execute("UPDATE horsies_client_family SET family = $1", &[&family])
-        .await
-    {
-        Ok(1) => Ok(()),
-        Ok(rows) => {
-            panic!("the family table holds one row; the write of {family:?} changed {rows}")
-        }
-        Err(error) => match error.code() {
-            Some(code) => Err(code.clone()),
-            None => panic!("write the family {family:?}: {error}"),
-        },
-    }
-}
-
-/// A database before migration 1006, of the family `PYTHON` and of the
-/// family `RUST`, gets migration 1006 from the install:
-/// - before it, the CHECK refuses `TYPESCRIPT` (23514);
-/// - after it, the family row keeps its value, and the CHECK exists once,
-///   validated, with the predicate of migration 1006: it accepts
-///   `TYPESCRIPT` and refuses `GO` and `typescript` (23514);
-/// - an install again changes nothing.
-#[tokio::test]
-async fn a_database_before_1006_of_each_family_gets_the_typescript_family_and_keeps_its_row() {
-    for own in [ClientFamily::Python, ClientFamily::Rust] {
-        let database = MigrationTestDatabase::create().await;
-        database
-            .install_first_migrations(own, typescript_client_family_position())
-            .await;
-        assert_eq!(
-            write_family(&database, "TYPESCRIPT").await,
-            Err(SqlState::CHECK_VIOLATION),
-            "{own:?}"
-        );
-
-        database
-            .install(own, InstallLockPlan::fleet())
-            .await
-            .expect("apply migrations 1006 to 1009");
-
-        let installed = bookkeeping_rows(&database).await;
-        assert_eq!(installed, chain_rows(embedded_migrations().len()));
-        assert_eq!(family_row(&database).await.as_deref(), Some(own.as_str()));
-        assert_eq!(
-            family_checks(&database).await,
-            vec![(true, FAMILY_CHECK_FROM_1006.to_owned())]
-        );
-        assert_eq!(write_family(&database, "TYPESCRIPT").await, Ok(()));
-        for refused in ["GO", "typescript"] {
-            assert_eq!(
-                write_family(&database, refused).await,
-                Err(SqlState::CHECK_VIOLATION),
-                "{refused:?}"
-            );
-        }
-        assert_eq!(write_family(&database, own.as_str()).await, Ok(()));
-
-        database
-            .install(own, InstallLockPlan::fleet())
-            .await
-            .expect("install again");
-        assert_eq!(bookkeeping_rows(&database).await, installed);
-        assert_eq!(family_row(&database).await.as_deref(), Some(own.as_str()));
-        database.drop().await;
-    }
-}
-
-/// Migration 1006 leaves the CHECK `horsies_client_family_family_known`
-/// with its own predicate whatever the database holds before it: no CHECK
-/// of that name (dropped out of band), or a CHECK of that name with another
-/// predicate.
-#[tokio::test]
-async fn migration_1006_gives_the_family_check_its_predicate_whatever_the_database_held() {
-    let changes = [
-        "ALTER TABLE horsies_client_family DROP CONSTRAINT horsies_client_family_family_known",
-        "ALTER TABLE horsies_client_family
-             DROP CONSTRAINT horsies_client_family_family_known,
-             ADD CONSTRAINT horsies_client_family_family_known CHECK (family IN ('RUST', 'GO'))",
+            "database schema version 7 is newer than this build supports (1); the database \
+             serves builds of schema version 5 and newer"
+                .to_owned(),
+        ),
+        (
+            SchemaRefusal::LiveWorkersBelowMinimum {
+                stored: 1,
+                build: 2,
+                version: 2,
+                minimum: 2,
+                workers: LiveWorkersBelow {
+                    total: 3,
+                    named: vec![LiveWorkerBelow {
+                        worker_id: 4,
+                        hostname: "alpha".to_owned(),
+                        pid: 77,
+                        schema_version: 1,
+                    }],
+                },
+            },
+            "schema migration 2 needs schema version 2 or newer, and 3 live worker(s) run an \
+             older schema version: worker 4 on alpha (pid 77, schema version 1); and more"
+                .to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoChainTable,
+            },
+            "it holds no perennial_migrations table".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: vec![2, 5],
+                },
+            },
+            "perennial_migrations holds the versions 2, 5; this build ships 1".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::OtherVersions {
+                    versions: Vec::new(),
+                },
+            },
+            "perennial_migrations holds the versions none; this build ships 1".to_owned(),
+        ),
+        (
+            SchemaRefusal::NotOwnChain {
+                content: SchemaContent::NoClientFamily,
+            },
+            "it records no client family (no perennial_client_family row)".to_owned(),
+        ),
+        (
+            SchemaRefusal::MigrationEdited {
+                version: 1,
+                stored_checksum: vec![0, 255],
+                own_checksum: vec![1],
+            },
+            "stored checksum 00ff, this build 01".to_owned(),
+        ),
     ];
-    for change in changes {
-        let database = MigrationTestDatabase::create().await;
-        database
-            .install_first_migrations(ClientFamily::Rust, typescript_client_family_position())
-            .await;
-        database.execute(change).await;
-
-        database
-            .install(ClientFamily::Rust, InstallLockPlan::fleet())
-            .await
-            .expect("apply migrations 1006 to 1009");
-
-        assert_eq!(
-            family_checks(&database).await,
-            vec![(true, FAMILY_CHECK_FROM_1006.to_owned())],
-            "{change}"
-        );
-        assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
-        database.drop().await;
+    for (refusal, expected) in cases {
+        let text = refusal.to_string();
+        assert!(text.contains(&expected), "{text:?} lacks {expected:?}");
     }
 }
 
-/// A database whose family row holds `TYPESCRIPT` is of the TypeScript
-/// client: the install of a Python and of a Rust client is refused with the
-/// stored family before any write, and the install of a TypeScript client
-/// finds it ready and writes nothing.
-#[tokio::test]
-async fn a_typescript_database_refuses_the_install_of_a_python_and_a_rust_client() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    assert_eq!(write_family(&database, "TYPESCRIPT").await, Ok(()));
-    let before = installed_on(&database).await;
-
-    for own in [ClientFamily::Python, ClientFamily::Rust] {
-        let refused = database.install(own, InstallLockPlan::fleet()).await;
-        assert!(
-            matches!(
-                &refused,
-                Err(SchemaInstallError::OtherFamily {
-                    stored: ClientFamily::TypeScript,
-                    own: refused_own,
-                }) if *refused_own == own
-            ),
-            "{refused:?}"
-        );
-        let message = BrokerError::from(refused.unwrap_err()).to_string();
-        assert!(message.contains("the TYPESCRIPT client"), "{message}");
-    }
-    database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
-        .await
-        .expect("a TypeScript client installs into a TypeScript database");
-
-    assert_eq!(family_row(&database).await.as_deref(), Some("TYPESCRIPT"));
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-/// A database that holds the whole chain with no family row gets the row
-/// `TYPESCRIPT` from the install of a TypeScript client (Python
-/// `CompleteInstall`), and no migration runs again.
-#[tokio::test]
-async fn a_current_database_with_no_family_row_gets_the_typescript_row() {
-    let database = MigrationTestDatabase::create().await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("install into an empty database");
-    database.execute("DELETE FROM horsies_client_family").await;
-    let before = installed_on(&database).await;
-
-    database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
-        .await
-        .expect("record the family");
-
-    assert_eq!(family_row(&database).await.as_deref(), Some("TYPESCRIPT"));
-    assert_eq!(installed_on(&database).await, before);
-    database.drop().await;
-}
-
-// ---- The family row of an install ----
-
-/// Installs `own` into an empty database: the install reaches the newest
-/// migration of the chain and records `own` in the family row.
-async fn assert_a_fresh_install_records_its_family(own: ClientFamily) {
-    let database = MigrationTestDatabase::create().await;
-
-    database
-        .install(own, InstallLockPlan::fleet())
-        .await
-        .unwrap_or_else(|error| panic!("install {own:?} into an empty database: {error}"));
-
-    let installed = bookkeeping_rows(&database).await;
-    assert_eq!(
-        installed,
-        chain_rows(embedded_migrations().len()),
-        "{own:?}"
-    );
-    assert_eq!(
-        installed.last().map(|row| row.0),
-        Some(expected_schema_version()),
-        "{own:?}"
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some(own.as_str()));
-    database.drop().await;
-}
-
-/// A fresh install of the Python client records `PYTHON` in the transaction
-/// of migration 1000 and reaches the newest migration.
-#[tokio::test]
-async fn a_fresh_python_install_records_its_family_and_reaches_the_newest_migration() {
-    assert_a_fresh_install_records_its_family(ClientFamily::Python).await;
-}
-
-/// A fresh install of the Rust client records `RUST` in the transaction of
-/// migration 1000 and reaches the newest migration.
-#[tokio::test]
-async fn a_fresh_rust_install_records_its_family_and_reaches_the_newest_migration() {
-    assert_a_fresh_install_records_its_family(ClientFamily::Rust).await;
-}
-
-/// A fresh install of the TypeScript client records `TYPESCRIPT` and reaches
-/// the newest migration: the row is written in the transaction of migration
-/// 1006, after its text admits the value.
-#[tokio::test]
-async fn a_fresh_typescript_install_records_its_family_and_reaches_the_newest_migration() {
-    assert_a_fresh_install_records_its_family(ClientFamily::TypeScript).await;
-}
-
-/// Each family other than `stored` is refused by the database before any
-/// write: its install with `OtherFamily`, and the family check before the
-/// first write of its handle with `ClientFamilyMismatch`. Both name the
-/// stored family.
-async fn assert_each_other_family_is_refused(
-    database: &MigrationTestDatabase,
-    stored: ClientFamily,
-) {
-    for own in every_family()
-        .into_iter()
-        .filter(|family| *family != stored)
-    {
-        let refused = database.install(own, InstallLockPlan::fleet()).await;
-        assert!(
-            matches!(
-                &refused,
-                Err(SchemaInstallError::OtherFamily {
-                    stored: refused_stored,
-                    own: refused_own,
-                }) if *refused_stored == stored && *refused_own == own
-            ),
-            "the install of {own:?} into a {stored:?} database: {refused:?}"
-        );
-        let broker = crate::broker::PostgresBroker::from_test_url_observe_only(database.url(), own);
-        let checked = broker.ensure_client_family_for_write().await;
-        broker.close().await;
-        match checked {
-            Err(BrokerError::ClientFamilyMismatch {
-                stored: recorded,
-                own: refused_own,
-            }) => {
-                assert_eq!(recorded, RecordedFamily::Recorded(stored));
-                assert_eq!(refused_own, own);
-            }
-            other => {
-                panic!("the write check of a {own:?} handle on a {stored:?} database: {other:?}")
-            }
-        }
-    }
-}
-
-/// A database that a fresh install of one client family made refuses each
-/// other family before any write, and keeps refusing it after an install
-/// again of its own family. Its bookkeeping and its family row do not
-/// change.
-#[tokio::test]
-async fn a_database_installed_by_a_family_keeps_refusing_another_family() {
-    for stored in every_family() {
-        let database = MigrationTestDatabase::create().await;
-        database
-            .install(stored, InstallLockPlan::fleet())
-            .await
-            .unwrap_or_else(|error| panic!("install {stored:?} into an empty database: {error}"));
-        let before = installed_on(&database).await;
-
-        assert_each_other_family_is_refused(&database, stored).await;
-        database
-            .install(stored, InstallLockPlan::fleet())
-            .await
-            .unwrap_or_else(|error| panic!("install {stored:?} again: {error}"));
-        assert_each_other_family_is_refused(&database, stored).await;
-
-        assert_eq!(installed_on(&database).await, before, "{stored:?}");
-        assert_eq!(
-            family_row(&database).await.as_deref(),
-            Some(stored.as_str())
-        );
-        database.drop().await;
-    }
-}
-
-/// Makes the DDL of the text of the migration at `position` of the embedded
-/// chain fail with SQLSTATE P0001, through an event trigger: the install
-/// stops at that migration, and its transaction rolls back. The text of
-/// each migration starts with a line of its own (`-- horsies schema
-/// migration <version>: ...`), and the install sends the whole text as one
-/// query, so `current_query()` starts with that line.
-async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize) {
-    let first_line = embedded_migrations()[position]
-        .script
-        .sql()
-        .lines()
-        .next()
-        .expect("the text of a migration has a first line");
-    database
-        .execute(&format!(
-            "CREATE FUNCTION install_migration_probe() RETURNS event_trigger
-             LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF starts_with(current_query(), {first_line}) THEN
-                     RAISE EXCEPTION 'injected failure of a migration';
-                 END IF;
-             END
-             $$",
-            first_line = sql_literal(first_line),
-        ))
-        .await;
-    database
-        .execute(
-            "CREATE EVENT TRIGGER install_migration_probe ON ddl_command_start
-             EXECUTE FUNCTION install_migration_probe()",
-        )
-        .await;
-}
-
-/// Removes the event trigger of [`fail_the_migration_at`].
-async fn stop_failing_the_migration(database: &MigrationTestDatabase) {
-    database
-        .execute(
-            "DROP EVENT TRIGGER install_migration_probe; \
-             DROP FUNCTION install_migration_probe()",
-        )
-        .await;
-}
-
-/// Asserts that `stopped` is the refusal of the text of the migration at
-/// `position`, by [`fail_the_migration_at`].
-fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
-    match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
-            assert_eq!(statement, embedded_migrations()[position].script.name());
-            assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
-        }
-        other => panic!("expected the refused migration at {position}, got {other:?}"),
-    }
-}
-
-/// A Python or a Rust install into an empty database that stops after
-/// migration 1000 commits keeps the family row that migration 1000 wrote: the
-/// database belongs to the family that started the install. The install of
-/// each other family is refused before any write, and the next install of
-/// the same family applies the rest of the chain.
-#[tokio::test]
-async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_family() {
-    for stored in [ClientFamily::Python, ClientFamily::Rust] {
-        let database = MigrationTestDatabase::create().await;
-        fail_the_migration_at(&database, 1).await;
-
-        let stopped = database.install(stored, InstallLockPlan::fleet()).await;
-
-        assert_stopped_at(stopped, 1);
-        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
-        assert_eq!(
-            family_row(&database).await.as_deref(),
-            Some(stored.as_str())
-        );
-
-        stop_failing_the_migration(&database).await;
-        assert_each_other_family_is_refused(&database, stored).await;
-        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
-        database
-            .install(stored, InstallLockPlan::fleet())
-            .await
-            .unwrap_or_else(|error| panic!("{stored:?} completes its install: {error}"));
-        assert_eq!(
-            bookkeeping_rows(&database).await,
-            chain_rows(embedded_migrations().len())
-        );
-        assert_eq!(
-            family_row(&database).await.as_deref(),
-            Some(stored.as_str())
-        );
-        database.drop().await;
-    }
-}
-
-/// A TypeScript install into an empty database that stops before migration
-/// 1006 commits keeps the migrations before it and writes no family row. No
-/// handle writes into a database with no family row, so the next install, of
-/// any client family, applies the rest of the chain and records its own
-/// family: a Rust install applies migration 1006, then writes its row after
-/// the chain (`CompleteInstall`).
-#[tokio::test]
-async fn a_typescript_install_that_stops_before_migration_1006_records_no_family() {
-    let database = MigrationTestDatabase::create().await;
-    let admitting = admitting_position(ClientFamily::TypeScript);
-    fail_the_migration_at(&database, admitting).await;
-
-    let stopped = database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
-        .await;
-
-    assert_stopped_at(stopped, admitting);
-    assert_eq!(bookkeeping_rows(&database).await, chain_rows(admitting));
-    assert_eq!(family_row(&database).await, None);
-
-    stop_failing_the_migration(&database).await;
-    database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("the next install applies the rest of the chain");
-
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
-    database.drop().await;
-}
-
-/// The family row commits in the transaction of the migration that admits
-/// its family, or neither commits: in the install of a TypeScript client, a
-/// family row that the database refuses rolls migration 1006 back with it
-/// (no bookkeeping row, the CHECK of migration 1005, no family row). A row
-/// trigger on `horsies_client_family` refuses the insert.
-#[tokio::test]
-async fn a_refused_family_row_rolls_back_the_migration_that_admits_its_family() {
-    let database = MigrationTestDatabase::create().await;
-    let admitting = admitting_position(ClientFamily::TypeScript);
-    database
-        .install_first_migrations(ClientFamily::TypeScript, admitting)
-        .await;
-    assert_eq!(family_row(&database).await, None);
-    let checks_before = family_checks(&database).await;
-    database
-        .execute(
-            "CREATE FUNCTION family_row_probe() RETURNS trigger
-             LANGUAGE plpgsql AS $$
-             BEGIN
-                 RAISE EXCEPTION 'injected refusal of the family row';
-             END
-             $$;
-             CREATE TRIGGER family_row_probe BEFORE INSERT ON horsies_client_family
-             FOR EACH ROW EXECUTE FUNCTION family_row_probe();",
-        )
-        .await;
-
-    let refused = database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
-        .await;
-
-    match refused {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
-            assert_eq!(statement, RECORD_CLIENT_FAMILY.name());
-            assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
-        }
-        other => panic!("expected the refused family row, got {other:?}"),
-    }
-    assert_eq!(bookkeeping_rows(&database).await, chain_rows(admitting));
-    assert_eq!(family_checks(&database).await, checks_before);
-    assert_eq!(family_row(&database).await, None);
-    database.drop().await;
-}
-
-/// The admitted families of the chain are the CHECK of the family row:
-/// after each migration, the CHECK `horsies_client_family_family_known`
-/// names exactly the families that the migrations up to it admit.
+/// The families that the chain admits are the families of
+/// [`ClientFamily`]: the installed CHECK of `perennial_client_family` names
+/// each of them and no other.
 #[tokio::test]
 async fn the_admitted_families_of_the_chain_are_the_family_check() {
-    let database = MigrationTestDatabase::create().await;
-    let chain = embedded_migrations();
-    for end in 1..=chain.len() {
-        database
-            .apply_embedded(ClientFamily::Rust, end - 1, end)
-            .await;
+    fn every_family() -> [ClientFamily; 3] {
+        let all = [
+            ClientFamily::Python,
+            ClientFamily::Rust,
+            ClientFamily::TypeScript,
+        ];
+        for family in all {
+            match family {
+                ClientFamily::Python | ClientFamily::Rust | ClientFamily::TypeScript => {}
+            }
+        }
+        all
+    }
+    let database = TestDatabase::create().await;
 
-        let checks = family_checks(&database).await;
-        let [(_, definition)] = checks.as_slice() else {
-            panic!("one family CHECK after {end} migrations: {checks:?}");
-        };
-        for family in every_family() {
-            let admitted = chain[..end]
-                .iter()
-                .any(|migration| migration.admitted_families.contains(&family));
-            assert_eq!(
-                definition.contains(&format!("'{}'", family.as_str())),
-                admitted,
-                "{family:?} after {end} migrations: {definition}"
+    let definition: String = database
+        .client()
+        .query_one(
+            "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
+             JOIN pg_namespace n ON n.oid = c.connamespace \
+             WHERE n.nspname = 'perennial' AND c.conname = 'perennial_client_family_family_known'",
+            &[],
+        )
+        .await
+        .expect("read the family CHECK")
+        .get(0);
+
+    for family in every_family() {
+        assert!(
+            definition.contains(&format!("'{}'", family.as_str())),
+            "{family:?} missing from {definition}"
+        );
+    }
+    assert_eq!(
+        definition.matches('\'').count(),
+        2 * every_family().len(),
+        "{definition} names a family that ClientFamily does not"
+    );
+    database.drop().await;
+}
+
+/// The baseline text names no schema that the install does not set and
+/// holds no transaction control. The install runs the text inside its own
+/// transaction with the bookkeeping row, so a COMMIT in the text would
+/// split the two; it names its objects with no schema, so a qualifier on a
+/// table, index or function would put the object elsewhere.
+#[test]
+fn the_baseline_text_names_no_schema_on_its_objects_and_holds_no_transaction_control() {
+    for (name, text) in BASELINE_SQL_FILE_TEXTS {
+        assert!(!text.contains("public."), "{name} names the public schema");
+        for line in text.lines() {
+            let statement = line.trim().to_uppercase();
+            assert!(
+                !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"]
+                    .contains(&statement.as_str()),
+                "{name} holds transaction control: {line}"
             );
+            for creation in [
+                "CREATE TABLE",
+                "CREATE INDEX",
+                "CREATE UNIQUE INDEX",
+                "CREATE FUNCTION",
+            ] {
+                assert!(
+                    !statement.starts_with(&format!("{creation} PERENNIAL.")),
+                    "{name} qualifies the object it creates: {line}"
+                );
+            }
         }
     }
-    database.drop().await;
+}
+
+/// No partitioned table of the schema, and no class tree under it, has a
+/// DEFAULT partition: a row of a retention class or a position with no
+/// leaf is refused, and never lands in a catch-all. The check reads the
+/// trees after the coverage pass has built the leaves of the fixture.
+#[tokio::test]
+async fn no_partitioned_tree_of_the_schema_has_a_default_partition() {
+    let fx = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+
+    let rows = client
+        .query(
+            "SELECT c.relname::text, p.partdefid <> 0 \
+             FROM pg_partitioned_table p \
+             JOIN pg_class c ON c.oid = p.partrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'perennial' ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("read the partitioned tables");
+
+    let trees: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    assert!(
+        trees.len() >= 14,
+        "the fact trees and their class trees are partitioned: {trees:?}"
+    );
+    let with_default: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.get::<_, bool>(1))
+        .map(|row| row.get::<_, &str>(0))
+        .collect();
+    assert!(
+        with_default.is_empty(),
+        "default partitions on {with_default:?}"
+    );
 }

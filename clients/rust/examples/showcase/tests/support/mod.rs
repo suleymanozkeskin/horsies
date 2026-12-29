@@ -1,9 +1,9 @@
-//! What the database tests share: the opt-in database, and a worker of the
+//! What the database tests share: the database, and a worker of the
 //! `acme` binary.
 //!
 //! A Rust worker runs every task body in a child that is its own binary in
 //! child mode, so a test cannot run a worker in its own process: it starts
-//! the `acme` binary, which serves child mode, as the worker.
+//! the `acme` binary, which serves the worker, as the worker.
 
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
@@ -11,7 +11,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use acme_showcase::app::{ShowcaseApp, WORKER_PROFILE};
+use acme_showcase::app::ShowcaseApp;
 use acme_showcase::settings::{resolve_database_settings, DatabaseSettings, ACME_URL_VARIABLE};
 use acme_showcase::store::{ensure_database, Store};
 
@@ -25,16 +25,29 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// The looks at a stopping worker before it is killed: 30 s in all.
 const STOP_POLLS: u32 = 300;
 
-/// The showcase database and its store, when `ACME_DATABASE_URL` is set.
-/// The database tests are opt-in: without the variable they pass with no
-/// check.
-pub async fn database() -> Option<(DatabaseSettings, Store)> {
-    std::env::var(ACME_URL_VARIABLE).ok()?;
+/// The looks at a starting worker before it is used.
+const START_POLLS: u32 = 300;
+
+/// Panics when [`ACME_URL_VARIABLE`] is not set: a test without its database
+/// proves nothing, so it fails. The settings of the app also read a `.env`
+/// file and have a default, which can name a database with data to keep.
+pub fn require_database_variable() {
+    assert!(
+        std::env::var(ACME_URL_VARIABLE).is_ok_and(|url| !url.trim().is_empty()),
+        "{ACME_URL_VARIABLE} is not set. The tests of the showcase need a PostgreSQL database that \
+         can be dropped, for example {ACME_URL_VARIABLE}=postgresql://postgres:postgres@127.0.0.1:5432/acme_test"
+    );
+}
+
+/// The showcase database and its store. Panics without
+/// [`ACME_URL_VARIABLE`].
+pub async fn database() -> (DatabaseSettings, Store) {
+    require_database_variable();
     let settings = resolve_database_settings().expect("showcase settings");
     ensure_database(&settings).await.expect("showcase database");
     let store = Store::connect(&settings).await.expect("showcase store");
     store.ensure_schema().await.expect("showcase schema");
-    Some((settings, store))
+    (settings, store)
 }
 
 /// A worker of the `acme` binary with the Acme profile. Dropping it sends
@@ -45,24 +58,28 @@ pub struct WorkerProcess {
 }
 
 impl WorkerProcess {
-    /// Installs the schema through the handle of `showcase` (its first read
-    /// runs the migrations and the coverage pass), then starts the worker.
-    /// A worker start that finds the partition coverage gate held by another
-    /// process, with no heartbeat leaf for the present instant, waits with
-    /// its backoff; on a new database the first send of the test would hold
-    /// that gate.
+    /// Starts the worker and waits until it reports its registration.
     pub async fn start(showcase: &ShowcaseApp) -> Self {
-        let _ping = showcase
-            .app
-            .ping_database()
-            .await
-            .expect("the schema installs before the worker starts");
-        let child = Command::new(env!("CARGO_BIN_EXE_acme"))
-            .args(["worker", "--profile", WORKER_PROFILE])
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("the acme worker starts");
-        Self { child }
+        // From here on the drop ends the process, also when it does not register.
+        let worker = Self {
+            child: Command::new(env!("CARGO_BIN_EXE_acme"))
+                .args(["worker"])
+                .stdin(Stdio::null())
+                .spawn()
+                .expect("the acme worker starts"),
+        };
+        for _ in 0..START_POLLS {
+            if let Ok(report) = showcase.app.ops().health().await {
+                if !report.workers.is_empty() {
+                    return worker;
+                }
+            }
+            tokio::time::sleep(STOP_POLL).await;
+        }
+        panic!(
+            "the acme worker did not register within {} s",
+            START_POLLS / 10
+        );
     }
 }
 

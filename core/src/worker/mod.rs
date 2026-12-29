@@ -2,37 +2,56 @@
 
 pub mod backoff;
 pub mod cancel_router;
+#[cfg(test)]
+mod changed_mode_tests;
 pub mod children;
+#[cfg(test)]
+mod claim_hold_tests;
 pub mod claim_pass;
-mod class_coverage_log;
-pub mod cli;
+pub mod claim_release;
+pub(crate) mod claim_skips;
+// pub mod cli;
 pub mod config;
 pub mod connection_fit;
+pub(crate) mod death_notice;
+pub(crate) mod doorbells;
+pub mod end_write_span;
 pub mod error;
-pub mod execution;
 pub mod executor;
 pub mod finalize_batch;
 pub mod from_manifest;
-pub mod heartbeat;
+pub mod held_claims;
+pub mod held_ends;
+pub(crate) mod idle_timeout_at_start;
+pub mod linger_wakes;
 pub mod liveness;
+mod locked_runs;
 pub mod memory_fit;
 pub(crate) mod metrics_endpoint;
+pub mod own_stop;
+pub mod probation;
 #[cfg(feature = "metrics-endpoint")]
 pub(crate) mod probes;
 pub mod profile_fit;
-pub mod queue_cap_hold;
+pub(crate) mod reconnect_flush;
 pub mod recovery;
+pub mod relay;
+#[cfg(test)]
+mod repeat_fault_tests;
+#[cfg(test)]
+mod reply_fault_tests;
 pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
 pub mod scheduler;
-mod supervision;
+pub mod served_app;
+#[cfg(test)]
+pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;
-#[expect(
-    clippy::module_inception,
-    reason = "the worker loop is the `worker` of the worker module; a rename moves the file, \
-              its test folder and every `worker::worker` path that source-reading tests check"
-)]
+pub(crate) mod waiting_runs;
+#[cfg(test)]
+mod wake_up_fault_tests;
+#[allow(clippy::module_inception)]
 pub mod worker;
 pub mod worker_state;
 

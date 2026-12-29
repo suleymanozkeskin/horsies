@@ -13,12 +13,26 @@
 //!   Parse, Bind, Describe, Execute and Sync in one write with the unnamed
 //!   statement (`query_typed`, `execute_typed`). No named statement is ever
 //!   prepared in that mode.
+//! - Each run of a bound statement counts the bytes that the driver encodes
+//!   for its parameter values ([`ParameterBytes`]), and a run that reads rows
+//!   counts its largest row as each row arrives ([`LargestRow`]), for the
+//!   payload limit of a pooled connection (`super::payload`).
 
+use std::borrow::Cow;
+use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use bytes::BytesMut;
 use deadpool_postgres::ClientWrapper;
-use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::Row;
+use futures_core::Stream;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type};
+use tokio_postgres::{Row, RowStream, Statement};
+
+use crate::core::width::u64_of_usize;
+use crate::core::ByteSize;
+use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
 
 /// The time the core waits for the reply of a cancelled statement after its
 /// cancel request. When it passes, the connection is discarded and the
@@ -116,19 +130,24 @@ impl ParameterType {
 }
 
 /// One SQL statement with the types of its parameters (`$1` is the first
-/// type). Statements are constants:
+/// type). Most statements are statics built by a `const fn`:
 ///
 /// ```ignore
-/// const CLAIM_PROBE: TypedStatement = TypedStatement::new(
+/// static CLAIM_PROBE: TypedStatement = TypedStatement::new(
 ///     "claim_probe",
-///     "SELECT count(*) FROM horsies_tasks WHERE queue_name = $1",
+///     "SELECT count(*) FROM perennial_tasks WHERE queue_name = $1",
 ///     &[ParameterType::Text],
 /// );
 /// ```
-#[derive(Debug)]
+///
+/// A statement whose text names an object that a configuration chooses (the
+/// schema of an app database's outbox) is built once from that checked name
+/// with [`TypedStatement::with_text`]. A clone of a constant statement
+/// borrows the same text.
+#[derive(Debug, Clone)]
 pub struct TypedStatement {
     name: &'static str,
-    sql: &'static str,
+    sql: Cow<'static, str>,
     parameter_types: &'static [ParameterType],
 }
 
@@ -141,7 +160,22 @@ impl TypedStatement {
     ) -> TypedStatement {
         TypedStatement {
             name,
-            sql,
+            sql: Cow::Borrowed(sql),
+            parameter_types,
+        }
+    }
+
+    /// A statement whose text was built at run time. `sql` names only
+    /// identifiers that a parser checked and quoted; never a value (values
+    /// are parameters).
+    pub fn with_text(
+        name: &'static str,
+        sql: String,
+        parameter_types: &'static [ParameterType],
+    ) -> TypedStatement {
+        TypedStatement {
+            name,
+            sql: Cow::Owned(sql),
             parameter_types,
         }
     }
@@ -150,8 +184,8 @@ impl TypedStatement {
         self.name
     }
 
-    pub const fn sql(&self) -> &'static str {
-        self.sql
+    pub fn sql(&self) -> &str {
+        &self.sql
     }
 
     pub const fn parameter_types(&self) -> &'static [ParameterType] {
@@ -174,7 +208,7 @@ impl TypedStatement {
 /// binder panics with the statement name, the position and both types.
 pub struct ParameterBinder<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a (dyn ToSql + Sync)>,
+    values: Vec<&'a dyn SizedValue>,
 }
 
 impl<'a> ParameterBinder<'a> {
@@ -183,7 +217,7 @@ impl<'a> ParameterBinder<'a> {
     /// Panics when the statement declares no further parameter, or when `T`
     /// does not encode as the declared type.
     #[must_use]
-    pub fn value<T: ToSql + Sync>(mut self, value: &'a T) -> ParameterBinder<'a> {
+    pub fn value<T: SizedValue>(mut self, value: &'a T) -> ParameterBinder<'a> {
         let position = self.values.len() + 1;
         let declared = match self.statement.parameter_types.get(position - 1) {
             Some(declared) => *declared,
@@ -226,7 +260,7 @@ impl<'a> ParameterBinder<'a> {
 /// A statement with one value per declared parameter.
 pub struct BoundStatement<'a> {
     statement: &'a TypedStatement,
-    values: Vec<&'a (dyn ToSql + Sync)>,
+    values: Vec<&'a dyn SizedValue>,
 }
 
 impl<'a> BoundStatement<'a> {
@@ -234,16 +268,16 @@ impl<'a> BoundStatement<'a> {
         self.statement
     }
 
-    fn values(&self) -> &[&'a (dyn ToSql + Sync)] {
+    /// The values, one for each declared parameter, in order: for a longer
+    /// statement whose first part is the text of this one.
+    pub(crate) fn values(&self) -> &[&'a dyn SizedValue] {
         &self.values
     }
 
-    fn typed_values(&self) -> Vec<(&'a (dyn ToSql + Sync), Type)> {
-        self.values
-            .iter()
-            .zip(self.statement.parameter_types)
-            .map(|(value, parameter_type)| (*value, parameter_type.postgres_type()))
-            .collect()
+    /// The values, in order, each adding the bytes of its encoding to
+    /// `meter` when the driver encodes it.
+    fn metered_values<'m>(&'m self, meter: &'m ParameterBytes) -> Vec<MeteredValue<'m>> {
+        metered(self.values.iter().copied(), meter)
     }
 
     fn postgres_types(&self) -> Vec<Type> {
@@ -253,6 +287,315 @@ impl<'a> BoundStatement<'a> {
             .map(|parameter_type| parameter_type.postgres_type())
             .collect()
     }
+}
+
+/// The bytes that the driver encoded for the parameter values of one run.
+/// A run whose encoding failed part way counts the values that it encoded:
+/// they passed through the driver's buffer.
+#[derive(Debug, Default)]
+pub(crate) struct ParameterBytes(AtomicU64);
+
+impl ParameterBytes {
+    /// The bytes counted so far.
+    pub(crate) fn encoded(&self) -> ByteSize {
+        ByteSize::from_bytes(self.0.load(Ordering::Relaxed))
+    }
+
+    fn add(&self, written: usize) {
+        let written = u64_of_usize(written);
+        let _before = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |counted| {
+                Some(counted.saturating_add(written))
+            });
+    }
+}
+
+/// The bytes that the driver writes after the last value of a statement, into
+/// the same buffer, by the messages of the protocol: one format of the results
+/// (4), a Describe (7) and an Execute (10) with empty names, and a Sync (5).
+const BYTES_AFTER_THE_VALUES: usize = 26;
+
+/// Whether a value makes the room of its statement in the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoomFirst {
+    /// The first value: the bytes from its own start to the end of the statement.
+    Bytes(usize),
+    /// Each later value: the first one made its room.
+    MadeByTheFirstValue,
+}
+
+/// The values of one statement for the driver, each adding its encoded bytes to
+/// `meter`. The first one makes the room for all of them, so the buffer of the
+/// connection grows at most once, and keeps the bytes of the statement and not
+/// twice that. Reads the size of each value once.
+fn metered<'v>(
+    values: impl ExactSizeIterator<Item = &'v dyn SizedValue>,
+    meter: &'v ParameterBytes,
+) -> Vec<MeteredValue<'v>> {
+    let mut bytes = BYTES_AFTER_THE_VALUES;
+    let mut metered: Vec<MeteredValue<'v>> = values
+        .map(|value| {
+            bytes += VALUE_LENGTH_BYTES + value.encoded_bytes();
+            MeteredValue {
+                value,
+                meter,
+                room: RoomFirst::MadeByTheFirstValue,
+            }
+        })
+        .collect();
+    if let Some(first) = metered.first_mut() {
+        // The driver has written the length of the first value already.
+        first.room = RoomFirst::Bytes(bytes - VALUE_LENGTH_BYTES);
+    }
+    metered
+}
+
+/// One parameter value of a run, whose encoding adds its bytes to `meter`.
+/// The driver encodes each value once, with `to_sql_checked`, when it
+/// writes the Bind message of the run; the 4-byte length of a value is not
+/// counted.
+#[derive(Debug)]
+struct MeteredValue<'v> {
+    value: &'v dyn SizedValue,
+    meter: &'v ParameterBytes,
+    /// The room that the buffer gets before this value is written.
+    room: RoomFirst,
+}
+
+impl ToSql for MeteredValue<'_> {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        self.to_sql_checked(ty, out)
+    }
+
+    /// Every type: the `to_sql_checked` of the value checks its own type.
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+
+    fn to_sql_checked(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        match self.room {
+            RoomFirst::Bytes(bytes) => out.reserve(bytes),
+            RoomFirst::MadeByTheFirstValue => {}
+        }
+        let before = out.len();
+        let encoded = self.value.to_sql_checked(ty, out);
+        self.meter.add(out.len().saturating_sub(before));
+        encoded
+    }
+
+    fn encode_format(&self, ty: &Type) -> Format {
+        self.value.encode_format(ty)
+    }
+}
+
+/// A metered value as the driver takes a parameter.
+fn as_parameter<'v>(value: &'v MeteredValue<'_>) -> &'v (dyn ToSql + Sync) {
+    value
+}
+
+/// The bytes of the largest row that one run read, each column with its
+/// 4-byte length (`Row::raw_size_bytes`). Each row counts when the driver
+/// hands it over, so a run that ended with an error after some rows keeps
+/// them: they passed through the driver's read buffer.
+#[derive(Debug, Default)]
+pub(crate) struct LargestRow(AtomicU64);
+
+impl LargestRow {
+    /// The bytes of the largest row read so far: zero when no row was read.
+    pub(crate) fn bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(self.0.load(Ordering::Relaxed))
+    }
+
+    fn record(&self, row: &Row) {
+        let size = u64_of_usize(row.raw_size_bytes());
+        let _before = self.0.fetch_max(size, Ordering::Relaxed);
+    }
+}
+
+/// The rows of one run of a statement, and the count of its command.
+#[derive(Debug)]
+pub struct CountedRows {
+    pub rows: Vec<Row>,
+    pub count: CommandCount,
+}
+
+/// The count that the server gives at the end of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandCount {
+    /// The rows that the command read or wrote, also when it answers none of
+    /// them: an `UPDATE` with no `RETURNING` counts the rows that it changed.
+    Rows(u64),
+    /// The command has no count (`CREATE TABLE`, `SET`, `SHOW`), or the
+    /// statement is empty. A `CREATE TABLE ... AS` that stored no row is here
+    /// too: the driver gives zero for it as for a command with no count.
+    NoCount,
+}
+
+/// The first words of the commands that have a count. `WITH`, `VALUES` and
+/// `TABLE` start a query or a write, and `EXECUTE` runs a prepared one.
+const COUNTED_COMMAND_WORDS: [&str; 12] = [
+    "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "VALUES", "TABLE", "EXECUTE", "FETCH",
+    "MOVE", "COPY",
+];
+
+impl CommandCount {
+    /// The count of the command `sql`. `rows_affected` is what the driver read
+    /// at the end of its answer: nothing for an empty statement, and zero both
+    /// for a command that counted no row and for a command with no count. The
+    /// first word of `sql` tells the two apart. Pure.
+    fn of_command(sql: &str, rows_affected: Option<u64>) -> CommandCount {
+        match rows_affected {
+            None => CommandCount::NoCount,
+            Some(0) => {
+                let counted = COUNTED_COMMAND_WORDS
+                    .into_iter()
+                    .any(|word| starts_with_words(sql, word));
+                match counted {
+                    true => CommandCount::Rows(0),
+                    false => CommandCount::NoCount,
+                }
+            }
+            Some(count) => CommandCount::Rows(count),
+        }
+    }
+}
+
+/// Whether the command `sql` starts with `words`, one or more words with a
+/// space between them, in letters of any case. What [`next_word`] leaves out
+/// can stand before each word. Pure.
+pub(crate) fn starts_with_words(sql: &str, words: &str) -> bool {
+    let mut rest = sql;
+    words.split(' ').all(|word| {
+        let (found, after) = next_word(rest);
+        rest = after;
+        found.eq_ignore_ascii_case(word)
+    })
+}
+
+/// The first word of `sql` and the text after it. The word is empty when the
+/// text has none. White space, comments, empty statements (`;`) and opening
+/// parentheses before the word are left out. Pure.
+fn next_word(sql: &str) -> (&str, &str) {
+    let mut rest = sql;
+    // Each round but the last drops the two characters that open a comment.
+    let command = loop {
+        let text = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ';' | '('));
+        rest = match (text.strip_prefix("--"), text.strip_prefix("/*")) {
+            (Some(comment), _) => comment
+                .split_once(['\n', '\r'])
+                .map_or("", |(_comment, after)| after),
+            (None, Some(comment)) => after_block_comment(comment),
+            (None, None) => break text,
+        };
+    };
+    let end = command
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(command.len());
+    command.split_at(end)
+}
+
+/// The text after a block comment. `comment` is the text after its `/*`.
+/// Block comments nest, as in PostgreSQL. A comment that does not end has no
+/// text after it. Pure.
+fn after_block_comment(comment: &str) -> &str {
+    let mut open_comments = 1_usize;
+    let mut at = 0_usize;
+    while let Some(pair) = comment.as_bytes().get(at..at + 2) {
+        at += match pair {
+            b"/*" => {
+                open_comments += 1;
+                2
+            }
+            b"*/" => {
+                open_comments -= 1;
+                2
+            }
+            _ => 1,
+        };
+        if open_comments == 0 {
+            return comment.get(at..).unwrap_or_default();
+        }
+    }
+    ""
+}
+
+/// Reads every row of `rows`, the answer of the command `sql`, oldest first,
+/// and then the count of the command. Each row adds to `read` when the driver
+/// hands it over. The deadline of the run bounds the read in time; the server
+/// decides the count of rows, as for `Client::query`.
+///
+/// Errors: the driver error that ended the stream; the rows before it are
+/// in `read`, not in the result.
+async fn read_rows(
+    rows: RowStream,
+    sql: &str,
+    read: &LargestRow,
+) -> Result<CountedRows, tokio_postgres::Error> {
+    let mut rows = std::pin::pin!(rows);
+    let mut collected = Vec::new();
+    while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
+        .await
+        .transpose()?
+    {
+        read.record(&row);
+        collected.push(row);
+    }
+    Ok(CountedRows {
+        rows: collected,
+        count: CommandCount::of_command(sql, rows.rows_affected()),
+    })
+}
+
+/// The first rows of an answer, and the count of all its rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FirstRows<T> {
+    pub(crate) rows: Vec<T>,
+    pub(crate) answered: usize,
+}
+
+/// The first rows of an answer, and the count of its command.
+#[derive(Debug)]
+pub(crate) struct CountedFirstRows {
+    pub(crate) first: FirstRows<Row>,
+    pub(crate) count: CommandCount,
+}
+
+/// Reads `rows` to its end and keeps the first `most` of them: each later row
+/// is dropped when the driver hands it over. `seen` gets every row. The read
+/// goes to the end because the server can refuse the statement after its first
+/// rows, and the count is a part of the answer.
+///
+/// Errors: the error that ended the stream.
+async fn keep_first<T, E>(
+    rows: impl Stream<Item = Result<T, E>>,
+    most: usize,
+    seen: impl Fn(&T),
+) -> Result<FirstRows<T>, E> {
+    let mut rows = std::pin::pin!(rows);
+    let mut first = FirstRows {
+        rows: Vec::new(),
+        answered: 0,
+    };
+    while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
+        .await
+        .transpose()?
+    {
+        seen(&row);
+        first.answered += 1;
+        if first.rows.len() < most {
+            first.rows.push(row);
+        }
+    }
+    Ok(first)
 }
 
 /// A SQL text of one or more statements with no parameters, such as a
@@ -307,18 +650,6 @@ pub enum StatementProtocol {
     UnnamedOnly,
 }
 
-/// The bound of one statement run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatementBound {
-    /// Only the connection's own bounds: the TCP user timeout and keepalives.
-    /// A statement that runs long on a live connection is not bounded.
-    ConnectionTimeouts,
-    /// After this time the core sends a cancel request on a separate
-    /// connection, within [`CANCEL_REQUEST_BOUND`], and waits
-    /// [`CANCEL_GRACE`] for the reply.
-    CancelAfter(Duration),
-}
-
 /// The step that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -339,50 +670,384 @@ fn at(stage: Stage) -> impl Fn(tokio_postgres::Error) -> AttemptError {
     move |error| AttemptError { stage, error }
 }
 
-/// Runs a statement and reads every row.
+/// Runs a statement and reads every row. The bytes that the driver encodes
+/// for the parameter values add to `sent`, and each row that the driver
+/// hands over adds to `read` ([`read_rows`]).
 pub(crate) async fn query_rows(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     statement: &BoundStatement<'_>,
+    sent: &ParameterBytes,
+    read: &LargestRow,
 ) -> Result<Vec<Row>, AttemptError> {
     let sql = statement.statement().sql();
-    match protocol {
+    let metered = statement.metered_values(sent);
+    let rows = match protocol {
         StatementProtocol::UnnamedOnly => client
-            .query_typed(sql, &statement.typed_values())
+            .query_typed_raw(
+                sql,
+                metered
+                    .iter()
+                    .map(as_parameter)
+                    .zip(statement.postgres_types()),
+            )
             .await
-            .map_err(at(Stage::Run)),
+            .map_err(at(Stage::Run))?,
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
             client
-                .query(&prepared, statement.values())
+                .query_raw(&prepared, metered.iter().map(as_parameter))
                 .await
-                .map_err(at(Stage::Run))
+                .map_err(at(Stage::Run))?
         }
+    };
+    read_rows(rows, sql, read)
+        .await
+        .map(|answer| answer.rows)
+        .map_err(at(Stage::Run))
+}
+
+/// What became of the follower of a pair ([`query_rows_with_follower`]).
+#[derive(Debug)]
+pub(crate) enum FollowerAttempt {
+    /// The server ran the follower.
+    Ran,
+    /// The follower did not run to its end: the server refused it, or its
+    /// answer was lost.
+    Failed(AttemptError),
+}
+
+/// One statement of a pair with its two meters: the bytes of its parameter
+/// values, and its largest row.
+pub(crate) type MeteredStatement<'a, 'values> = (
+    &'a BoundStatement<'values>,
+    &'a ParameterBytes,
+    &'a LargestRow,
+);
+
+/// The answer of the first statement of a pair, from the moment that it came:
+/// its rows, or its failure ([`query_rows_with_follower`]). The caller of the
+/// pair takes it when the run of the pair ended, whatever became of the
+/// follower: also when the follower gave no answer within the bound of the
+/// pair.
+#[derive(Debug, Default)]
+pub(crate) struct FirstAnswer(OnceLock<Result<Vec<Row>, AttemptError>>);
+
+impl FirstAnswer {
+    /// Keeps the answer of the statement. A pair puts it once.
+    fn put(&self, answer: Result<Vec<Row>, AttemptError>) {
+        let put = self.0.set(answer);
+        assert!(put.is_ok(), "the first statement of a pair answered twice");
+    }
+
+    /// The answer of the statement, when it came.
+    pub(crate) fn take(self) -> Option<Result<Vec<Row>, AttemptError>> {
+        self.0.into_inner()
     }
 }
 
-/// Runs a statement and reads the count of affected rows.
+/// Runs `statement` and its prepared `follower` as one pipeline: both are
+/// written to the connection before an answer of either is read, `statement`
+/// first, each with a `Sync` of its own. So each has a transaction of its own,
+/// and the server runs `follower` after the commit of `statement`.
+///
+/// `statement` runs with its prepared form of the cache of the connection. That
+/// prepare is the only wait before the pair is written, and it is the prepare
+/// of `statement` itself. `follower` runs with `prepared_follower`, which its
+/// connection holds, so the pair waits for no prepare of the follower.
+///
+/// The answer of `statement` goes to `first_answer` when it came, its rows or
+/// its failure, before the answer of `follower`. The rows of `follower` are
+/// read and dropped.
+///
+/// Errors: the prepare of `statement` failed (`Stage::Prepare`). Nothing of the
+/// pair is written then, and `first_answer` is empty. Each other end is an
+/// answer: `first_answer` holds what became of `statement`, and the value says
+/// what became of `follower`.
+pub(crate) async fn query_rows_with_follower(
+    client: &ClientWrapper,
+    (statement, sent, read): MeteredStatement<'_, '_>,
+    (follower, follower_sent, follower_read): MeteredStatement<'_, '_>,
+    prepared_follower: &Statement,
+    first_answer: &FirstAnswer,
+) -> Result<FollowerAttempt, AttemptError> {
+    let prepared = client
+        .prepare_typed_cached(statement.statement().sql(), &statement.postgres_types())
+        .await
+        .map_err(at(Stage::Prepare))?;
+    let answer_of_the_statement = async {
+        first_answer.put(run_prepared(client, statement, &prepared, sent, read).await);
+    };
+    // `biased`: the first poll of each run writes its messages, and the
+    // statement must be written before its follower.
+    let ((), followed) = tokio::join!(
+        biased;
+        answer_of_the_statement,
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+    );
+    Ok(match followed {
+        Ok(_rows) => FollowerAttempt::Ran,
+        Err(failure) => FollowerAttempt::Failed(failure),
+    })
+}
+
+/// Runs `statement` with its prepared form `prepared` and reads every row. The
+/// first poll writes the whole request. Meters as [`query_rows`].
+async fn run_prepared(
+    client: &ClientWrapper,
+    statement: &BoundStatement<'_>,
+    prepared: &Statement,
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<Vec<Row>, AttemptError> {
+    let metered = statement.metered_values(sent);
+    let rows = client
+        .query_raw(prepared, metered.iter().map(as_parameter))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, statement.statement().sql(), read)
+        .await
+        .map(|answer| answer.rows)
+        .map_err(at(Stage::Run))
+}
+
+/// The prepared form of `statement` on the connection of `client`: of its
+/// cache, or prepared now. For the connection that holds the form of a
+/// follower ([`query_rows_with_follower`]).
+pub(crate) async fn prepared_form(
+    client: &ClientWrapper,
+    statement: &BoundStatement<'_>,
+) -> Result<Statement, AttemptError> {
+    client
+        .prepare_typed_cached(statement.statement().sql(), &statement.postgres_types())
+        .await
+        .map_err(at(Stage::Prepare))
+}
+
+/// Runs a dynamically constructed query (such as a leaf-targeted statement
+/// naming a validated [`crate::db::SqlIdentifier`]) using the unnamed
+/// statement protocol so one-off leaf names do not accumulate in the
+/// connection's prepared statement cache. Reads every row and the count of
+/// the command.
+pub(crate) async fn query_rows_unnamed(
+    client: &ClientWrapper,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&dyn SizedValue],
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<CountedRows, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "unnamed query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let metered = metered(values.iter().copied(), sent);
+    let postgres_types: Vec<Type> = parameter_types
+        .iter()
+        .map(|parameter_type| parameter_type.postgres_type())
+        .collect();
+    let rows = client
+        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, sql, read).await.map_err(at(Stage::Run))
+}
+
+/// What a run of a leaf statement takes from the prepared leaf statements of
+/// its connection, and what it hands back for them.
+pub(crate) struct LeafRun<'a> {
+    /// The statement that the connection holds prepared for the text, when
+    /// it holds one.
+    pub(crate) held: Option<Statement>,
+    /// Empty before the run. A run that prepares the statement itself puts
+    /// it here, for the connection to hold.
+    pub(crate) prepared: &'a OnceLock<Statement>,
+}
+
+/// Runs a statement whose text names a leaf, as a prepared statement of the
+/// connection: with `leaf.held`, or, when the connection holds none, with a
+/// statement that this run prepares first and puts into `leaf.prepared`.
+/// Reads every row and the count of the command.
+///
+/// Only for [`StatementProtocol::PreparedPerConnection`]: PgBouncer
+/// transaction mode carries no named statement ([`query_rows_unnamed`]).
+///
+/// Errors: at [`Stage::Prepare`] the statement did not run and
+/// `leaf.prepared` is empty. At [`Stage::Run`] a statement that this run
+/// prepared is in `leaf.prepared`: it is valid on the connection.
+pub(crate) async fn query_rows_leaf(
+    client: &ClientWrapper,
+    leaf: LeafRun<'_>,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&dyn SizedValue],
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<CountedRows, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "leaf query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let statement = match leaf.held {
+        Some(held) => held,
+        None => {
+            let postgres_types: Vec<Type> = parameter_types
+                .iter()
+                .map(|parameter_type| parameter_type.postgres_type())
+                .collect();
+            let prepared = client
+                .prepare_typed(sql, &postgres_types)
+                .await
+                .map_err(at(Stage::Prepare))?;
+            // This run is the only writer of the slot, so the slot is empty.
+            let _already_set = leaf.prepared.set(prepared.clone());
+            prepared
+        }
+    };
+    let metered = metered(values.iter().copied(), sent);
+    let rows = client
+        .query_raw(&statement, metered.iter().map(as_parameter))
+        .await
+        .map_err(at(Stage::Run))?;
+    read_rows(rows, sql, read).await.map_err(at(Stage::Run))
+}
+
+/// Runs `begin_sql` (simple query) and then the already-prepared leaf query
+/// `prepared` in one pipeline: both are written to the connection before an
+/// answer of either is read, `begin_sql` first. The server opens the
+/// transaction and then runs `prepared` inside it.
+///
+/// Returns `Err(begin_err)` when `begin_sql` fails, or `Ok(query_result)`
+/// when `begin_sql` opened the transaction and `prepared` produced
+/// `query_result`.
+pub(crate) async fn begin_and_query_rows_leaf(
+    client: &ClientWrapper,
+    begin_sql: &str,
+    prepared: &Statement,
+    (sql, parameter_types, values): (&str, &[ParameterType], &[&dyn SizedValue]),
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<Result<CountedRows, AttemptError>, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "leaf query parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let metered = metered(values.iter().copied(), sent);
+    let run_query = async {
+        let rows = client
+            .query_raw(prepared, metered.iter().map(as_parameter))
+            .await
+            .map_err(at(Stage::Run))?;
+        read_rows(rows, sql, read).await.map_err(at(Stage::Run))
+    };
+    // `biased`: the first poll of `run_command` writes `BEGIN` before
+    // `run_query` writes Bind, Execute, and Sync for the leaf query.
+    let (begin_res, query_res) = tokio::join!(
+        biased;
+        run_command(client, begin_sql),
+        run_query,
+    );
+    begin_res?;
+    Ok(query_res)
+}
+
+/// Runs a statement as [`query_rows_unnamed`] and keeps the first `most` rows
+/// of its answer ([`keep_first`]), with the count of its command.
+pub(crate) async fn query_first_rows_unnamed(
+    client: &ClientWrapper,
+    sql: &str,
+    parameters: &[(ParameterType, &dyn SizedValue)],
+    most: usize,
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<CountedFirstRows, AttemptError> {
+    let metered = metered(parameters.iter().map(|(_type, value)| *value), sent);
+    let postgres_types = parameters
+        .iter()
+        .map(|(parameter_type, _value)| parameter_type.postgres_type());
+    let rows = client
+        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .await
+        .map_err(at(Stage::Run))?;
+    let mut rows = std::pin::pin!(rows);
+    let first = keep_first(rows.as_mut(), most, |row| read.record(row))
+        .await
+        .map_err(at(Stage::Run))?;
+    let count = CommandCount::of_command(sql, rows.rows_affected());
+    Ok(CountedFirstRows { first, count })
+}
+
+/// Runs a dynamically constructed statement using the unnamed statement
+/// protocol and reads the count of affected rows. The bytes that the driver
+/// encodes for the parameter values add to `sent`.
+pub(crate) async fn execute_count_unnamed(
+    client: &ClientWrapper,
+    sql: &str,
+    parameter_types: &[ParameterType],
+    values: &[&dyn SizedValue],
+    sent: &ParameterBytes,
+) -> Result<u64, AttemptError> {
+    assert_eq!(
+        parameter_types.len(),
+        values.len(),
+        "unnamed execute parameter type count ({}) differs from bound values ({})",
+        parameter_types.len(),
+        values.len(),
+    );
+    let metered = metered(values.iter().copied(), sent);
+    let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
+        .iter()
+        .map(as_parameter)
+        .zip(parameter_types.iter().map(|kind| kind.postgres_type()))
+        .collect();
+    client
+        .execute_typed(sql, &typed)
+        .await
+        .map_err(at(Stage::Run))
+}
+
+/// Runs a statement and reads the count of affected rows. The bytes that the
+/// driver encodes for the parameter values add to `sent`.
 pub(crate) async fn execute_count(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     statement: &BoundStatement<'_>,
+    sent: &ParameterBytes,
 ) -> Result<u64, AttemptError> {
     let sql = statement.statement().sql();
+    let metered = statement.metered_values(sent);
     match protocol {
-        StatementProtocol::UnnamedOnly => client
-            .execute_typed(sql, &statement.typed_values())
-            .await
-            .map_err(at(Stage::Run)),
+        StatementProtocol::UnnamedOnly => {
+            let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
+                .iter()
+                .map(as_parameter)
+                .zip(statement.postgres_types())
+                .collect();
+            client
+                .execute_typed(sql, &typed)
+                .await
+                .map_err(at(Stage::Run))
+        }
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
+            let values: Vec<&(dyn ToSql + Sync)> = metered.iter().map(as_parameter).collect();
             client
-                .execute(&prepared, statement.values())
+                .execute(&prepared, &values)
                 .await
                 .map_err(at(Stage::Run))
         }
@@ -401,11 +1066,31 @@ pub(crate) async fn run_command(client: &ClientWrapper, sql: &str) -> Result<(),
 mod tests {
     use super::*;
 
-    const TWO_PARAMETERS: TypedStatement = TypedStatement::new(
+    static TWO_PARAMETERS: TypedStatement = TypedStatement::new(
         "two_parameters",
         "SELECT $1::text, $2::int8",
         &[ParameterType::Text, ParameterType::Int8],
     );
+
+    /// Each row that the read does not keep is dropped before the next one is
+    /// read, so the read holds at most the rows that it keeps and one more.
+    #[tokio::test]
+    async fn a_read_of_the_first_rows_counts_every_row_and_holds_no_later_one() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let alive = Rc::new(());
+        let most_alive = Cell::new(0);
+        let rows = futures::stream::iter((0..100).map(|_row| Ok::<_, ()>(Rc::clone(&alive))));
+        let first = keep_first(rows, 10, |_row| {
+            // `alive` itself is not a row.
+            most_alive.set(most_alive.get().max(Rc::strong_count(&alive) - 1));
+        })
+        .await
+        .expect("the stream has no error");
+        assert_eq!((first.rows.len(), first.answered), (10, 100));
+        assert_eq!(most_alive.get(), 11);
+    }
 
     #[test]
     fn a_script_keeps_its_name_and_text() {
@@ -424,15 +1109,172 @@ mod tests {
     }
 
     #[test]
+    fn the_first_word_of_a_command_is_read_behind_comments_and_parentheses() {
+        for (sql, word) in [
+            ("SELECT 1", "SELECT"),
+            ("  \n\tupdate orders SET paid = true", "update"),
+            ("-- pay\nUPDATE orders SET paid = true", "UPDATE"),
+            ("/* pay */ UPDATE orders SET paid = true", "UPDATE"),
+            ("/* a /* b */ c */ -- d\r\n DELETE FROM orders", "DELETE"),
+            ("/* a /*/ b */ c */ DELETE FROM orders", "DELETE"),
+            ("/***/ /* \u{e9} */ SELECT 1", "SELECT"),
+            ("((SELECT 1) UNION (SELECT 2))", "SELECT"),
+            ("; ;COMMIT", "COMMIT"),
+            ("/* no end", ""),
+            ("-- no command", ""),
+            ("", ""),
+        ] {
+            assert_eq!(next_word(sql).0, word, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_command_are_compared_one_by_one() {
+        for (sql, words, starts) in [
+            ("PREPARE TRANSACTION 'x'", "PREPARE TRANSACTION", true),
+            (
+                "prepare/* a */\n-- b\ntransaction 'x'",
+                "PREPARE TRANSACTION",
+                true,
+            ),
+            (
+                "PREPARE find_order AS SELECT 1",
+                "PREPARE TRANSACTION",
+                false,
+            ),
+            ("PREPARE", "PREPARE TRANSACTION", false),
+            ("PREPARE TRANSACTION 'x'", "PREPARE", true),
+            ("COMMITTED", "COMMIT", false),
+        ] {
+            assert_eq!(starts_with_words(sql, words), starts, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_counted_no_row_has_the_count_zero() {
+        for sql in [
+            "UPDATE orders SET n = 1",
+            "/* pay */ update orders SET n = 1",
+            "WITH paid AS (SELECT 1) DELETE FROM orders",
+            "(SELECT 1) EXCEPT (SELECT 1)",
+        ] {
+            let count = CommandCount::of_command(sql, Some(0));
+            assert_eq!(count, CommandCount::Rows(0), "{sql}");
+        }
+    }
+
+    /// The driver gives zero for these commands too.
+    #[test]
+    fn a_command_with_no_count_is_not_a_count_of_zero() {
+        for sql in [
+            "CREATE TABLE orders (n bigint)",
+            "SHOW work_mem",
+            "SET jit = off",
+        ] {
+            let count = CommandCount::of_command(sql, Some(0));
+            assert_eq!(count, CommandCount::NoCount, "{sql}");
+        }
+        assert_eq!(CommandCount::of_command("", None), CommandCount::NoCount);
+    }
+
+    #[test]
+    fn a_number_above_zero_is_the_count_of_each_command() {
+        for sql in [
+            "UPDATE orders SET n = 1",
+            "CREATE TABLE copies AS TABLE orders",
+        ] {
+            let count = CommandCount::of_command(sql, Some(3));
+            assert_eq!(count, CommandCount::Rows(3), "{sql}");
+        }
+    }
+
+    #[test]
     fn binding_in_order_keeps_the_declared_types() {
         let name = "queue".to_owned();
         let count: i64 = 3;
         let bound = TWO_PARAMETERS.bind().value(&name).value(&count).finish();
-        let types: Vec<Type> = bound.typed_values().into_iter().map(|(_, t)| t).collect();
-        assert_eq!(types, vec![Type::TEXT, Type::INT8]);
         assert_eq!(bound.postgres_types(), vec![Type::TEXT, Type::INT8]);
-        assert_eq!(bound.values().len(), 2);
+        let meter = ParameterBytes::default();
+        assert_eq!(bound.metered_values(&meter).len(), 2);
         assert_eq!(bound.statement().name(), "two_parameters");
+    }
+
+    /// Each metered value adds the bytes of its encoding, as the driver
+    /// writes it into the Bind message: the text bytes, 8 for an int8, none
+    /// for a NULL.
+    #[test]
+    fn the_meter_counts_the_encoded_bytes_of_each_value() {
+        static THREE_PARAMETERS: TypedStatement = TypedStatement::new(
+            "three_parameters",
+            "SELECT $1::text, $2::int8, $3::text",
+            &[
+                ParameterType::Text,
+                ParameterType::Int8,
+                ParameterType::Text,
+            ],
+        );
+        let text = "x".repeat(1_000);
+        let count: i64 = 3;
+        let null: Option<&str> = None;
+        let bound = THREE_PARAMETERS
+            .bind()
+            .value(&text)
+            .value(&count)
+            .value(&null)
+            .finish();
+        let meter = ParameterBytes::default();
+        let mut out = BytesMut::new();
+        for (value, ty) in bound
+            .metered_values(&meter)
+            .iter()
+            .zip(bound.postgres_types())
+        {
+            let _is_null = value
+                .to_sql_checked(&ty, &mut out)
+                .expect("each value encodes as its declared type");
+        }
+        assert_eq!(meter.encoded().size_bytes(), 1_008);
+        assert_eq!(out.len(), 1_008);
+    }
+
+    /// A value whose type the declared type refuses writes nothing and
+    /// counts nothing.
+    /// The buffer of the driver as the values of a statement find it: the length of
+    /// a value stands there before the value, and more messages follow the last one.
+    #[test]
+    fn the_first_value_makes_the_room_of_the_whole_statement() {
+        let (large, small, text) = (vec![1_u8; 100_000], 2_i32, "after the large value");
+        let types = [Type::BYTEA, Type::INT4, Type::TEXT];
+        let values: [&dyn SizedValue; 3] = [&large, &small, &text];
+        let meter = ParameterBytes::default();
+        let metered = metered(values.into_iter(), &meter);
+
+        let mut out = BytesMut::new();
+        let mut after_the_first = None;
+        for (value, ty) in metered.iter().zip(&types) {
+            out.extend_from_slice(&[0; VALUE_LENGTH_BYTES]);
+            let _null = value.to_sql_checked(ty, &mut out).expect("it encodes");
+            let _capacity = after_the_first.get_or_insert(out.capacity());
+        }
+        out.extend_from_slice(&[0; BYTES_AFTER_THE_VALUES]);
+
+        assert_eq!(Some(out.capacity()), after_the_first, "it grew once");
+        assert_eq!(out.capacity(), out.len(), "the room is exact");
+    }
+
+    #[test]
+    fn a_value_refused_by_its_type_counts_nothing() {
+        let meter = ParameterBytes::default();
+        let wrong: i32 = 7;
+        let metered = MeteredValue {
+            value: &wrong,
+            meter: &meter,
+            room: RoomFirst::MadeByTheFirstValue,
+        };
+        let mut out = BytesMut::new();
+        let refused = metered.to_sql_checked(&Type::TEXT, &mut out);
+        assert!(refused.is_err(), "an int4 does not encode as text");
+        assert_eq!(meter.encoded().size_bytes(), 0);
     }
 
     #[test]

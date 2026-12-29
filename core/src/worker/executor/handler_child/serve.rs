@@ -18,12 +18,11 @@ use super::supervise::Supervision;
 use super::{
     HandlerChildMetrics, StopSignal, EVENT_BATCH_MAX, HANDLER_MAILBOX_FRAMES, STOP_FLUSH_PASSES,
 };
-use crate::events::AnyEvent;
-use crate::telemetry::labels::{EventDropCause, LabelValue, SpanReadFailure};
-use crate::telemetry::worker::{EventBatch, EventQueue};
+use crate::telemetry::labels::EventDropCause;
+use crate::telemetry::worker::{EncodedEvent, EventBatch, EventQueue};
 use crate::worker::executor::protocol::{
-    ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame,
-    SpanReadCounts, WireEvent,
+    ChildFrame, EventBatch as FrameEvents, EventsFrame, HandlerStatsFrame, ParentFrame, WireEvent,
+    WorkerEndedSpanFrame,
 };
 use crate::worker::executor::slots::booting::lost_after_kill;
 use crate::worker::executor::supervisor::{ChildChannel, ChildLost, FrameWait, CHANNEL_LOST_GRACE};
@@ -41,6 +40,7 @@ enum Step {
     Stop,
     Frame(FrameWait),
     Batch(EventBatch),
+    Span(WorkerEndedSpanFrame),
 }
 
 /// Serve a ready child: write the events of `queue` to it and record its
@@ -58,8 +58,25 @@ pub(super) async fn serve(
             () = supervision.stop.token.cancelled() => Step::Stop,
             wait = channel.await_frame(None) => Step::Frame(wait),
             batch = queue.next_batch(EVENT_BATCH_MAX) => Step::Batch(batch),
+            span = supervision.spans.next() => Step::Span(span),
         };
         match step {
+            Step::Span(span) => {
+                if let Err(failure) = channel
+                    .send_unbounded(&ParentFrame::WorkerEndedSpan(span))
+                    .await
+                {
+                    tracing::warn!(
+                        pid = channel.pid().get(),
+                        "a worker_ended_span frame could not be written to the handler child: \
+                         {failure}"
+                    );
+                    let lost =
+                        loss_after_failed_write(&supervision.metrics, &mut totals, &mut channel)
+                            .await;
+                    return dispose_lost(channel, lost).await;
+                }
+            }
             Step::Stop => {
                 stop_child(supervision, queue, channel, &mut totals).await;
                 return Served::Stopped;
@@ -159,7 +176,17 @@ fn frame_step(
             | ChildFrame::RunStuck(_)
             | ChildFrame::LeftoverCancel(_)
             | ChildFrame::LeftoverStuck(_)
-            | ChildFrame::LoopBlocked(_),
+            | ChildFrame::EndProgress(_)
+            | ChildFrame::IsolatedEndPath(_)
+            | ChildFrame::HostSeat(_)
+            | ChildFrame::LoopBlocked(_)
+            | ChildFrame::NoticeEvents(_)
+            | ChildFrame::FeedWritten
+            | ChildFrame::AttemptCall(_)
+            | ChildFrame::WakeUpEnded(_)
+            | ChildFrame::WakeUpEndNotWritten(_)
+            | ChildFrame::WakeUpCodeMissing(_)
+            | ChildFrame::WakeUpStuck(_),
         ) => {
             tracing::error!(
                 "the handler child sent a frame that only a task child sends; it is replaced"
@@ -189,10 +216,10 @@ async fn dispose_lost(channel: ChildChannel, lost: ChildLost) -> Served {
 /// wait: the stop writes the batch.
 async fn gather(
     queue: &mut EventQueue,
-    mut events: Vec<AnyEvent>,
+    mut events: Vec<EncodedEvent>,
     flush: Duration,
     stop: &StopSignal,
-) -> Vec<AnyEvent> {
+) -> Vec<EncodedEvent> {
     let until = Instant::now() + flush;
     loop {
         let room = EVENT_BATCH_MAX.get().saturating_sub(events.len());
@@ -224,14 +251,14 @@ enum FrameOfEvents {
 /// The frame of `events`. An event with no wire form, or one over the
 /// bound of its wire form, is a defect of the core: it is logged and left
 /// out. Pure but for the log.
-fn frame_of(events: &[AnyEvent]) -> FrameOfEvents {
-    let wire: Vec<WireEvent> = events
+fn frame_of(events: &[EncodedEvent]) -> FrameOfEvents {
+    let wire: Vec<&WireEvent> = events
         .iter()
-        .filter_map(|event| match WireEvent::of(event) {
+        .filter_map(|encoded| match encoded.wire() {
             Ok(wire) => Some(wire),
             Err(refusal) => {
                 tracing::error!(
-                    event = event.event_type().name,
+                    event = encoded.event().event_type().name,
                     "an event has no place in an events frame and is dropped: {refusal}"
                 );
                 None
@@ -241,7 +268,7 @@ fn frame_of(events: &[AnyEvent]) -> FrameOfEvents {
     match wire.len() {
         0 => FrameOfEvents::NoEvent,
         count => {
-            let batch = FrameEvents::new(&wire).expect(
+            let batch = FrameEvents::of_wires(&wire).expect(
                 "the writer takes at most EVENT_BATCH_MAX events, the bound of an events frame",
             );
             FrameOfEvents::Frame {
@@ -270,7 +297,7 @@ enum Written {
 async fn write_events(
     supervision: &Supervision,
     channel: &mut ChildChannel,
-    events: &[AnyEvent],
+    events: &[EncodedEvent],
 ) -> Written {
     let (frame, count) = match frame_of(events) {
         FrameOfEvents::Frame { frame, events } => (frame, events),
@@ -393,6 +420,19 @@ async fn flush_then_stop_frame(
             }
         }
     }
+    for span in supervision.spans.take_waiting() {
+        if let Err(failure) = channel
+            .send_unbounded(&ParentFrame::WorkerEndedSpan(span))
+            .await
+        {
+            tracing::warn!(
+                pid = channel.pid().get(),
+                "a worker_ended_span frame could not be written to the stopping handler child: \
+                 {failure}"
+            );
+            return Flushed::WriteFailed;
+        }
+    }
     match channel.send_unbounded(&ParentFrame::Stop).await {
         Ok(()) => Flushed::StopFrameSent,
         Err(_failure) => Flushed::WriteFailed,
@@ -439,45 +479,26 @@ struct Totals {
 }
 
 /// The totals that the current child reported last: those of each handler,
-/// by the position of the handler's label value (at most the declared
-/// handlers and the fallback), and those of the span reads. A frame holds
-/// totals since the child started, so a counter gets the growth of each
-/// total; a total below the last one adds nothing.
+/// by the position of the handler in the frame (a handler has no label). A
+/// frame holds totals since the child started, so a counter gets the growth
+/// of each total; a total below the last one adds nothing.
 #[derive(Debug, Default)]
 struct HandlerTotals {
-    handlers: HashMap<u32, Totals>,
-    span_reads: SpanReadCounts,
+    handlers: HashMap<usize, Totals>,
 }
 
 impl HandlerTotals {
-    /// Add the growth of each total of `stats` to the handler counters and
-    /// to `horsies.spans.worker_ended.read_failures`, and set the RSS of the
-    /// child.
+    /// Add the growth of each total of `stats` to the handler counters, and
+    /// set the RSS of the child.
     fn record(&mut self, metrics: &HandlerChildMetrics, stats: &HandlerStatsFrame) {
-        let reads = stats.span_reads;
-        let last = self.span_reads;
-        let _recorded = metrics.span_read_failures.add(
-            (SpanReadFailure::ReadFailed,),
-            reads.read_failed.saturating_sub(last.read_failed),
-        );
-        let _recorded = metrics.span_read_failures.add(
-            (SpanReadFailure::NotRead,),
-            reads.not_read.saturating_sub(last.not_read),
-        );
-        self.span_reads = reads;
-        for counts in stats.handlers.handlers() {
-            let label = metrics.handlers.value_of(counts.handler.as_str());
-            let last = self
-                .handlers
-                .get(&label.position())
-                .copied()
-                .unwrap_or_default();
+        for (position, counts) in stats.handlers.handlers().iter().enumerate() {
+            let last = self.handlers.get(&position).copied().unwrap_or_default();
             let errors = counts.errors.saturating_sub(last.errors);
             let dropped = counts.dropped.saturating_sub(last.dropped);
-            let _recorded = metrics.handler_errors.add((label,), errors);
-            let _recorded = metrics.handler_dropped.add((label,), dropped);
+            let _recorded = metrics.handler_errors.add((), errors);
+            let _recorded = metrics.handler_dropped.add((), dropped);
             let _previous = self.handlers.insert(
-                label.position(),
+                position,
                 Totals {
                     errors: counts.errors,
                     dropped: counts.dropped,

@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 
 import { commandFailedText, runCommand } from "./command.ts";
 
-const SHORT_LIMITS = { time: Temporal.Duration.from({ milliseconds: 500 }), outputBytes: 1024 };
+const SHORT_LIMITS = { timeMilliseconds: 500, outputBytes: 1024 };
 
 describe("runCommand", () => {
   test("a command that ends gives its exit code, stdout and stderr apart", () => {
@@ -21,7 +21,7 @@ describe("runCommand", () => {
   });
 
   test("NotStarted: a command that does not exist", () => {
-    const run = runCommand("horsies-no-such-command", [], process.cwd());
+    const run = runCommand("perennial-no-such-command", [], process.cwd());
 
     assert.equal(run.ok ? "ran" : run.error.kind, "NotStarted");
   });

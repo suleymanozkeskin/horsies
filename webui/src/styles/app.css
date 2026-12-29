@@ -22,6 +22,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-mark: var(--mark);
 
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
@@ -71,7 +72,7 @@
 /* Shell geometry. The top bar is --shell-header tall and sits on the
    backdrop; the window starts under it and keeps --shell-gap from the other
    viewport edges. The window's <main> is the scroll container, with
-   --shell-pad-* padding. --shell-block is the viewport height that a page
+   --shell-pad-* padding. A page grows up to --shell-content-max. --shell-block is the viewport height that a page
    filling the window does not get. A capsule is --capsule-height tall, a
    control inside it --capsule-item, a segment inside a track
    --segment-item. */
@@ -80,9 +81,11 @@
   --shell-header: 3.5rem;
   --shell-pad-inline: 1.5rem;
   --shell-pad-block: 1.25rem;
+  --shell-content-max: 130rem;
   --shell-block: calc(
     var(--shell-header) + var(--shell-gap) + 2 * var(--shell-pad-block)
   );
+  --shell-page-height: calc(100dvh - var(--shell-block));
   --capsule-height: 2.5rem;
   --capsule-item: calc(var(--capsule-height) - 0.5rem);
   --segment-item: calc(var(--capsule-item) - 0.375rem);
@@ -226,7 +229,7 @@
 }
 
 /* The backdrop: fixed behind the app and static. ::before paints the mesh,
-   `.app-backdrop-floor` draws the logo's grid floor in perspective, and
+   `.app-backdrop-floor` draws a grid floor in perspective, and
    ::after lays a film grain over both, so the glass reads as frosted and the
    gradients do not band. */
 .app-backdrop {
@@ -276,29 +279,11 @@
     );
 }
 
-.dark .app-backdrop::before {
-  background:
-    radial-gradient(
-      56% 40% at 50% -6% in oklab,
-      var(--mesh-halo),
-      transparent 70%
-    ),
-    radial-gradient(
-      86% 30% at 50% 104% in oklab,
-      var(--mesh-floor-glow),
-      transparent 72%
-    ),
-    radial-gradient(
-      40% 40% at 0% 40% in oklab,
-      var(--mesh-side),
-      transparent 70%
-    ),
-    linear-gradient(
-      180deg in oklab,
-      var(--mesh-base-1) 0%,
-      var(--mesh-base-2) 55%,
-      var(--mesh-base-3) 100%
-    );
+/* The dark ground is flat: only the background color of `.app-backdrop`. */
+.dark .app-backdrop::before,
+.dark .app-backdrop::after,
+.dark .app-backdrop-floor {
+  display: none;
 }
 
 /* The mask only reads alpha, so its color is not a palette color. */
@@ -331,27 +316,4 @@
   background-size: 200px 200px;
   mix-blend-mode: overlay;
   opacity: var(--mesh-grain-opacity);
-}
-
-/* The DAG canvas draws its own chrome; keep it on the token palette. The
-   xyflow dist stylesheet arrives in the route-split chunk AFTER this file,
-   so equal-specificity rule overrides lose by order — its own theming
-   variables cannot, because the dist rules consume them. */
-.react-flow {
-  --xy-controls-button-background-color: transparent;
-  --xy-controls-button-background-color-hover: var(--surface-hover);
-  --xy-controls-button-border-color: var(--hairline);
-  --xy-controls-button-color: var(--foreground);
-  --xy-controls-button-color-hover: var(--foreground);
-  --xy-controls-box-shadow: var(--liquid-rim), var(--liquid-glow),
-    var(--liquid-drop);
-}
-
-/* The zoom controls are navigation glass: a vertical capsule. The dist sets
-   no fill, filter or radius on the cluster, so this rule wins regardless of
-   load order; its shadow comes through the variable above. */
-.react-flow__controls {
-  @apply liquid-glass;
-  overflow: hidden;
-  border-radius: 9999px;
 }

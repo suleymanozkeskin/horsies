@@ -21,9 +21,9 @@ fn parsed(document: Value) -> WorkerProfile {
 fn the_log_line_states_the_resolved_sizes_of_each_kind() {
     let profile = parsed(json!({
         "isolated": {"kind": "isolated_children", "count": 2},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 25},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 25},
         "shared_thread": {
-            "kind": "shared_thread_children",
+            "kind": "shared_thread_children", "max_drain_time_micros": 15_000_000,
             "count": 1,
             "seats": 8,
             "pool": {"max_size": {"kind": "pool_size", "connections": 5}, "pre_ping": true},
@@ -34,19 +34,19 @@ fn the_log_line_states_the_resolved_sizes_of_each_kind() {
 
     assert!(line.starts_with("isolated=2 ("), "{line}");
     assert!(
-        line.contains("pool 0 to 1 connections, pre_ping off; task_send_pool 2 connections)"),
+        line.contains("pool 0 to 1 connections, pre_ping off)"),
         "{line}"
     );
     let shared_async = format!(
         "pool 0 to {} connections, derived from seats, pre_ping off; executor {} threads, \
-         derived from seats; task_send_pool 2 connections)",
+         derived from seats)",
         shared_async_pool_connections(async_seats).get(),
         shared_async_executor_threads(async_seats).get(),
     );
     assert!(line.contains(&shared_async), "{line}");
     assert!(line.contains("shared_thread=1x8 seats"), "{line}");
     assert!(
-        line.contains("pool 0 to 5 connections, pre_ping on; task_send_pool 2 connections)"),
+        line.contains("pool 0 to 5 connections, pre_ping on)"),
         "{line}"
     );
     assert!(

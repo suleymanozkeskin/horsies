@@ -1,22 +1,51 @@
 //! Test support of the library's tests: the test databases
-//! ([`database`]), the statements of the tests ([`sql`]), the core handle on
+//! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
+//! break their contract ([`broken_rows`]), the rules of a table where the
+//! schema keeps them ([`schema_rules`]), the prepared database with its
+//! partitions ([`classes_database`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
+//! drains of the owed notices ([`owed_notices`]), the listener on the
+//! doorbells of the claim routes ([`route_doorbells`]), the relay that holds
+//! the answers of the server ([`reply_relay`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
-//! child spec source of the workflow tests ([`child_specs`]), and the
-//! telemetry of a worker under test ([`telemetry`]).
+//! telemetry of a worker under test ([`telemetry`]), and the record of the protocol
+//! messages of a connection ([`wire_recorder`]). The test binary
+//! allocates through [`allocator`], which counts the heap bytes of each
+//! thread.
 
-pub(crate) mod child_specs;
+pub(crate) mod allocator;
+pub(crate) mod broken_rows;
+pub(crate) mod classes_database;
+pub(crate) mod commit_waits;
 mod database;
-pub(crate) mod history;
+mod database_drop_tests;
+pub(crate) mod gated_server;
+pub(crate) mod isolation;
+pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
+pub(crate) mod notices;
+pub(crate) mod overtaken;
+pub(crate) mod owed_notices;
+pub(crate) mod own_process;
+pub(crate) mod partitions;
+pub(crate) mod queue_plans;
+pub(crate) mod reply_relay;
+pub(crate) mod route_doorbells;
+pub(crate) mod schema_rules;
+pub(crate) mod silent_server;
 pub(crate) mod sql;
+pub(crate) mod stack;
+pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
-pub(crate) mod terminal_writes;
+pub(crate) mod wire_recorder;
 
 pub(crate) use database::{
-    connect, database_name_prefix, database_of_this_test, is_generated_name, is_valid_prefix,
-    new_test_database_name, resolve_server_url, server_url, with_database, TestDatabase,
-    DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
+    drop_database_now, is_generated_name, is_valid_prefix, proxied_url, resolve_server_url,
+    server_address, server_url, set_death_spans, set_settle_spans, with_database, PreparedDatabase,
+    TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    TERMINATE_WAIT_MS,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
@@ -26,82 +55,73 @@ pub(crate) use log_capture::{CapturedEvent, LogCapture};
 /// digit only in a redirection ("Bad fd number"); bash takes any.
 pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
 
+/// The registered workers of a copied fixture database started now: their rows
+/// are as old as the prepared database.
+pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE perennial.perennial_workers \
+     SET booted_at = perennial.perennial_now(), alive_at = perennial.perennial_now()";
+
+/// The app key horizon of the tests' app configs: one day.
+pub(crate) const TEST_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
+    Ok(horizon) => horizon,
+    Err(_) => panic!("one day is a key horizon"),
+};
+
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio_postgres::AsyncMessage;
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::{install_schema_on, InstallLockPlan};
-use crate::broker::pools::{core_pool_for_test_url, CoreHandle, PoolProfile};
-use crate::core::history::maintenance::coverage::{
-    ensure_partition_coverage_in_pool, CoverageOutcome,
-};
+use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
+use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::core::PostgresConfig;
 use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
+    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
+
+/// The time that a test gives one unit of work on a healthy test database.
+pub(crate) const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
+
+/// The deadline of a unit of work in a test, from now.
+pub(crate) fn test_deadline() -> WorkDeadline {
+    WorkDeadline::caller_work(TEST_WORK_BOUND)
+}
 
 /// The sessions of the pool that [`migrated_pool`] returns.
 const MIGRATED_POOL_CONNECTIONS: u32 = 5;
 
-/// The history horizon (days) and the heartbeat horizon (hours) of the
-/// coverage pass of [`migrated_pool`].
-pub(crate) const MIGRATED_HISTORY_DAYS: u32 = 2;
-pub(crate) const MIGRATED_HEARTBEAT_HOURS: u32 = 2;
-
 /// The database of the running test ([`database_of_this_test`]): a copy of
-/// the test template, with one coverage pass at the first call in the test
-/// (history leaves for two days, heartbeat leaves for two hours, on the core
-/// pool, as a worker's pass). Every call in one test gets the same database;
-/// it is dropped when the test's runtime shuts down.
+/// the test template holding the installed baseline schema. Every call in one
+/// test gets the same database; it is dropped when the test's runtime shuts
+/// down.
 pub(crate) async fn migrated_pool() -> sql::TestPool {
     let database = database_of_this_test().await;
-    let pool = sql::TestPoolOptions::new()
+    sql::TestPoolOptions::new()
         .max_connections(MIGRATED_POOL_CONNECTIONS)
         .connect(database.url())
         .await
-        .expect("connect the database of this test");
-    let _covered = database
-        .setup()
-        .get_or_init(|| cover_partitions(database.url()))
-        .await;
-    pool
+        .expect("connect the database of this test")
 }
 
-/// The URL of the database of the running test ([`migrated_pool`]), after
-/// its coverage pass.
+/// The URL of the database of the running test ([`migrated_pool`]).
 pub(crate) async fn migrated_database_url() -> String {
-    migrated_pool().await.close().await;
     database_of_this_test().await.url().to_owned()
-}
-
-/// One coverage pass on a core pool of `url`.
-pub(crate) async fn cover_partitions(url: &str) {
-    let core = core_pool_for_test_url(url);
-    let coverage = ensure_partition_coverage_in_pool(
-        &core,
-        StatementLog::Off,
-        MIGRATED_HISTORY_DAYS,
-        MIGRATED_HEARTBEAT_HOURS,
-        &[],
-    )
-    .await
-    .expect("partition coverage of the test database");
-    core.close();
-    assert!(
-        matches!(coverage, CoverageOutcome::Ensured(_)),
-        "partition coverage of the test database: {coverage:?}"
-    );
 }
 
 /// A core handle (producer pools) on the database of `url`. The caller
 /// closes it ([`CoreHandle::close`]) before the database is dropped, or
 /// leaves it to the forced drop at the end of the test.
 pub(crate) fn core_handle(url: &str) -> CoreHandle {
+    core_handle_with(&PostgresConfig::from_database_url(url))
+}
+
+/// A core handle (producer pools) with `config`, for a test that sets a
+/// pool value. The caller closes it as for [`core_handle`].
+pub(crate) fn core_handle_with(config: &PostgresConfig) -> CoreHandle {
     CoreHandle::open_with_environment(
-        &PostgresConfig::from_database_url(url),
+        config,
         PoolProfile::Producer,
         ConnectionEnvironment::capture().expect("read the connection environment of the test"),
     )
@@ -126,8 +146,13 @@ pub(crate) async fn connect_collecting_notices(
         ConnectionEnvironment::capture().expect("read the connection environment of the test");
     let settings = parse_connection_url(url, &environment)
         .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
-    let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
     let (client, mut connection) = open_connection(&plan)
         .await
         .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));
@@ -149,6 +174,64 @@ pub(crate) async fn connect_collecting_notices(
     (client, notices)
 }
 
+/// One notification: its channel and its payload.
+pub(crate) type ReceivedNotice = (String, String);
+
+/// Opens one direct connection to `url` that listens on each of `channels`
+/// and hands each notification it receives to the returned receiver, in
+/// arrival order. Its driver runs as a task of the current runtime and ends
+/// with it. The LISTEN statements have returned when this returns.
+///
+/// # Panics
+///
+/// When the URL is refused, the server cannot be reached, or a LISTEN
+/// fails: the test cannot run.
+pub(crate) async fn listening_connection(
+    url: &str,
+    channels: &[&str],
+) -> (
+    tokio_postgres::Client,
+    tokio::sync::mpsc::UnboundedReceiver<ReceivedNotice>,
+) {
+    let environment =
+        ConnectionEnvironment::capture().expect("read the connection environment of the test");
+    let settings = parse_connection_url(url, &environment)
+        .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+    let (client, mut connection) = open_connection(&plan)
+        .await
+        .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    drop(tokio::spawn(async move {
+        while let Some(Ok(message)) =
+            std::future::poll_fn(|context| connection.poll_message(context)).await
+        {
+            match message {
+                AsyncMessage::Notification(notification) => {
+                    let _sent = sender.send((
+                        notification.channel().to_owned(),
+                        notification.payload().to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }));
+    for channel in channels {
+        client
+            .batch_execute(&format!("LISTEN \"{channel}\""))
+            .await
+            .unwrap_or_else(|error| panic!("LISTEN {channel}: {error}"));
+    }
+    (client, receiver)
+}
+
 /// The server error of a statement that raises SQLSTATE `code` with the
 /// primary message `message`, on the test database of this test. `code` is
 /// five characters of `[0-9A-Z]` and `message` holds no quote.
@@ -160,7 +243,10 @@ pub(crate) async fn raised_server_error(
     code: &str,
     message: &str,
 ) -> tokio_postgres::error::DbError {
-    let pool = migrated_pool().await;
+    let database = TestDatabase::create_empty().await;
+    let pool = sql::TestPool::connect(database.url())
+        .await
+        .expect("connect the empty test database");
     let refused = sql::raw_sql(&format!(
         "DO $$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{code}'; END $$"
     ))
@@ -172,10 +258,47 @@ pub(crate) async fn raised_server_error(
         .expect("the refusal is a server error")
         .clone();
     pool.close().await;
+    database.drop().await;
     error
 }
 
-/// Installs the schema into the template of this process: the
+/// Sets the nesting depth of the workflow run `run`, which has no parent, so
+/// that a test needs no chain of parents. The schema binds a depth to a parent:
+/// the database of the test loses that rule (a second call finds it lifted).
+pub(crate) async fn set_run_depth(client: &tokio_postgres::Client, run: uuid::Uuid, depth: i16) {
+    broken_rows::lift_checks(
+        client,
+        "perennial_workflow_runs",
+        &["perennial_workflow_runs_parent_shape"],
+    )
+    .await;
+    let updated = client
+        .execute(
+            "UPDATE perennial.perennial_workflow_runs SET depth = $2 WHERE id = $1",
+            &[&run, &depth],
+        )
+        .await
+        .expect("set the depth of the run");
+    assert_eq!(updated, 1, "the run {run}");
+}
+
+/// Moves the client clock (its deadlines and its timers) `by` ahead, with no
+/// real wait. The clock of the server stays. For a test with a runtime of one
+/// thread.
+pub(crate) async fn pass_time(by: std::time::Duration) {
+    /// Starts the clock again, also when the future that moves it is dropped.
+    struct StandingClock;
+    impl Drop for StandingClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+    tokio::time::pause();
+    let _standing = StandingClock;
+    tokio::time::advance(by).await;
+}
+
+/// Installs the baseline schema into the template of this process: the
 /// statement-layer install for the Rust client, then the handle is closed so
 /// that the template has no session left.
 async fn install_template(url: &str) {
@@ -190,6 +313,7 @@ async fn install_template(url: &str) {
         StatementLog::Off,
     )
     .await
+    .map(|_ran: InstallRan| ())
     .expect("install the schema into the test template");
     drop(open);
     let _closed = handle.close().await;
@@ -200,13 +324,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_url_requires_horsies_test_database_url_and_ignores_legacy_variables() {
-        assert_eq!(SERVER_URL_VARIABLE, "HORSIES_TEST_DATABASE_URL");
+    fn server_url_requires_perennial_test_database_url_and_ignores_legacy_variables() {
+        assert_eq!(SERVER_URL_VARIABLE, "PERENNIAL_TEST_DATABASE_URL");
 
         let only_legacy = |name: &str| match name {
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             "HORSES_E2E_DB_URL" => Some("postgresql://postgres:pw@db-b:5432/old".to_owned()),
-            "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+            "PERENNIAL_TEST_DATABASE_URL_DIRECT" => {
                 Some("postgresql://postgres:pw@db-c:15432/direct".to_owned())
             }
             "DB_PASSWORD" => Some("secret".to_owned()),
@@ -221,12 +345,12 @@ mod tests {
         );
 
         let empty = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => Some("   ".to_owned()),
+            "PERENNIAL_TEST_DATABASE_URL" => Some("   ".to_owned()),
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             _ => None,
         };
         let Err(blank) = resolve_server_url(empty) else {
-            panic!("blank HORSIES_TEST_DATABASE_URL must fail closed");
+            panic!("blank PERENNIAL_TEST_DATABASE_URL must fail closed");
         };
         assert!(
             blank.contains(SERVER_URL_VARIABLE),
@@ -234,28 +358,28 @@ mod tests {
         );
 
         let configured = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => {
-                Some("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            "PERENNIAL_TEST_DATABASE_URL" => {
+                Some("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
             }
             "DATABASE_URL" => Some("postgresql://postgres:pw@prod:5432/prod".to_owned()),
             _ => None,
         };
         assert_eq!(
             resolve_server_url(configured),
-            Ok("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            Ok("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
         );
     }
 
     #[test]
     fn the_prefix_rule_is_python_s() {
-        for valid in ["horsies_test_", "pyexit_", "a_", "rs_run_2_"] {
+        for valid in ["perennial_test_", "pyexit_", "a_", "rs_run_2_"] {
             assert!(is_valid_prefix(valid), "{valid}");
         }
         for invalid in [
             "",
             "_",
-            "Horsies_",
-            "horsies",
+            "Perennial_",
+            "perennial",
             "9run_",
             "run-1_",
             "abcdefghijklmnopqrstuvwxy_",
@@ -263,30 +387,30 @@ mod tests {
             assert!(!is_valid_prefix(invalid), "{invalid}");
         }
         assert!(is_valid_prefix("abcdefghijklmnopqrstuvw_"));
-        assert_eq!(DEFAULT_DATABASE_PREFIX, "horsies_test_");
-        assert_eq!(DATABASE_PREFIX_VARIABLE, "HORSIES_TEST_DATABASE_PREFIX");
+        assert_eq!(DEFAULT_DATABASE_PREFIX, "perennial_test_");
+        assert_eq!(DATABASE_PREFIX_VARIABLE, "PERENNIAL_TEST_DATABASE_PREFIX");
     }
 
     #[test]
     fn only_generated_names_of_the_prefix_are_swept() {
         let hex = "0123456789abcdef0123456789abcdef";
         assert!(is_generated_name(
-            &format!("horsies_test_rs_{hex}"),
-            "horsies_test_"
+            &format!("perennial_test_rs_{hex}"),
+            "perennial_test_"
         ));
         assert!(is_generated_name(
-            &format!("horsies_test_rstpl_{hex}"),
-            "horsies_test_"
+            &format!("perennial_test_rstpl_{hex}"),
+            "perennial_test_"
         ));
         for other in [
-            format!("horsies_test_{hex}"),
-            format!("horsies_test_iso_{hex}"),
+            format!("perennial_test_{hex}"),
+            format!("perennial_test_iso_{hex}"),
             format!("pyexit_rs_{hex}"),
-            format!("horsies_test_rs_{}", &hex[..31]),
-            format!("horsies_test_rs_{}", hex.to_uppercase()),
-            "horsies-core".to_owned(),
+            format!("perennial_test_rs_{}", &hex[..31]),
+            format!("perennial_test_rs_{}", hex.to_uppercase()),
+            "perennial-core".to_owned(),
         ] {
-            assert!(!is_generated_name(&other, "horsies_test_"), "{other}");
+            assert!(!is_generated_name(&other, "perennial_test_"), "{other}");
         }
     }
 
@@ -306,6 +430,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_proxied_url_uses_the_proxy_address_and_disables_ssl() {
+        let proxy: std::net::SocketAddr = "127.0.0.1:4321".parse().expect("a socket address");
+        assert_eq!(
+            proxied_url("postgresql://u:p@host:5432/base", proxy),
+            "postgresql://u:p@127.0.0.1:4321/base?sslmode=disable"
+        );
+        assert_eq!(
+            proxied_url(
+                "postgresql://u@host/base?sslmode=require&application_name=x",
+                proxy
+            ),
+            "postgresql://u@127.0.0.1:4321/base?application_name=x&sslmode=disable"
+        );
+        assert_eq!(
+            proxied_url("postgresql://host/base", proxy),
+            "postgresql://127.0.0.1:4321/base?sslmode=disable"
+        );
+    }
+
     /// A copied database holds the installed schema and the Rust family; the
     /// shutdown of its test runtime drops it.
     #[test]
@@ -319,8 +463,8 @@ mod tests {
             let row = database
                 .client()
                 .query_one(
-                    "SELECT (SELECT family FROM horsies_client_family), \
-                            (SELECT max(version) FROM horsies_migrations)",
+                    "SELECT (SELECT family FROM perennial.perennial_client_family), \
+                            (SELECT max(version) FROM perennial.perennial_migrations)",
                     &[],
                 )
                 .await
@@ -328,7 +472,10 @@ mod tests {
             let family: String = row.get(0);
             let version: i64 = row.get(1);
             assert_eq!(family, "RUST");
-            assert_eq!(version, crate::broker::expected_schema_version());
+            assert_eq!(
+                version,
+                crate::broker::migrations::expected_schema_version()
+            );
             assert!(database.name().starts_with(&database_name_prefix()));
             database.name().to_owned()
         });
@@ -380,14 +527,17 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    /// An empty database has no horsies table; the explicit drop removes it
+    /// An empty database has no Perennial table; the explicit drop removes it
     /// while another session is still open on it.
     #[tokio::test]
     async fn an_empty_database_has_no_schema_and_drops_on_request() {
         let database = TestDatabase::create_empty().await;
         let row = database
             .client()
-            .query_one("SELECT to_regclass('horsies_migrations') IS NULL", &[])
+            .query_one(
+                "SELECT to_regclass('perennial.perennial_migrations') IS NULL",
+                &[],
+            )
             .await
             .expect("read the catalog");
         assert!(row.get::<_, bool>(0));

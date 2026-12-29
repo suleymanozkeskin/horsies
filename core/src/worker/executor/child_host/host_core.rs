@@ -4,11 +4,10 @@
 //! core; the child then ends itself as a Python child does at a refused core
 //! call (Python `child_main.end_child_after_core_refusal`):
 //!
-//! - Before the start write of a run: no start is written; the run ends
-//!   `StoppedBeforeRunning(OWNERSHIP_UNCONFIRMED)`, so the parent releases
-//!   the claim with no attempt charged.
-//! - Before the finalizing marker of a run: no marker is written; the frame
-//!   keeps what the body returned, so the parent writes that result.
+//! - Before the body of a run starts: no body runs; the run ends as a
+//!   worker failure with `child: ends_itself`.
+//! - After the body of a run returns: the frame keeps what the body returned
+//!   with `child: ends_itself`, so the parent writes that result.
 //!
 //! The frame says `child: ends_itself` (a `left_work_ended` frame has no
 //! such field: the parent retires that child anyway). The child then flushes
@@ -16,6 +15,18 @@
 //! [`CORE_STOPPED_EXIT_CODE`] (80). A shared child ends after the first such
 //! frame, as a Python shared child does; its other runs in flight take the
 //! crashed-child path.
+//!
+//! The child ends itself too when the workflow engine of a wake-up panics
+//! outside the wake-up's body ([`CoreStopCause::WakeUpEngine`]): it sends
+//! no end of that wake-up, flushes its frames, logs the panic as its last
+//! line and exits with its own code [`ENGINE_PANICKED_EXIT_CODE`] (84); the
+//! worker settles the wake-up, and every other occupant, by the exit of the
+//! child.
+//!
+//! A shared child whose seat panics outside the body of its task run ends in the
+//! same way ([`CoreStopCause::TaskSeat`]), with [`CORE_STOPPED_EXIT_CODE`] (80):
+//! the run has no end that the child could report, and its seat is never free
+//! again.
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,7 +35,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::link::{Flushed, FrameWriter};
-use crate::worker::executor::protocol::CORE_STOPPED_EXIT_CODE;
+use crate::worker::executor::protocol::{CORE_STOPPED_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE};
+use crate::worker::executor::wake_up_host::WakeUpEnginePanic;
 
 /// The longest wait for the frames queued before the end of a child whose
 /// host core stopped. The frames go to a local socket; the bound keeps a
@@ -113,10 +125,57 @@ impl CoreStopEnd {
     }
 }
 
-/// End the serve of a child whose run met the stopped host core: wait for
-/// the frames queued before this call, at most [`CORE_STOPPED_FLUSH_BOUND`],
-/// then log the cause. The caller exits with the core-stopped code.
-pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopEnd) {
+/// The seat of a task run panicked outside the body of the run, whose own panic
+/// is an end of its task: a defect of the core, or of a client that the seat
+/// calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TaskSeatPanic {
+    pub(super) task_id: Uuid,
+    /// The panic message, or a fixed text for a payload that is not text.
+    pub(super) cause: String,
+}
+
+/// Why a child ends itself after its queued frames: its core stopped or a seat
+/// of a task run panicked ([`CORE_STOPPED_EXIT_CODE`]), or the workflow engine of
+/// a wake-up panicked ([`ENGINE_PANICKED_EXIT_CODE`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CoreStopCause {
+    /// A run met the stopped host core.
+    HostCore(CoreStopEnd),
+    /// The seat of a task run panicked outside its body. No end of the run was
+    /// sent; the worker settles it as an occupant of the exit of the child.
+    TaskSeat(TaskSeatPanic),
+    /// The workflow engine of a wake-up panicked outside the wake-up's body
+    /// (the body's own panic is caught in the engine): a defect of the
+    /// core. No end of the wake-up was committed or sent; the worker
+    /// settles it as an occupant of the exit of the child.
+    WakeUpEngine(WakeUpEnginePanic),
+}
+
+impl CoreStopCause {
+    /// The last log line of the child. Pure.
+    pub(super) fn line(&self) -> String {
+        match self {
+            Self::HostCore(end) => end.line(),
+            Self::TaskSeat(panic) => format!(
+                "The seat of task {} panicked outside the body of the task ({}); the child ends \
+                 itself with exit code {CORE_STOPPED_EXIT_CODE}",
+                panic.task_id, panic.cause,
+            ),
+            Self::WakeUpEngine(panic) => format!(
+                "The workflow engine of the wake-up of workflow run {} (claim generation {}) \
+                 panicked outside its body ({}); the child ends itself with exit code \
+                 {ENGINE_PANICKED_EXIT_CODE}",
+                panic.workflow_run_id, panic.claim_generation, panic.cause,
+            ),
+        }
+    }
+}
+
+/// End the serve of a child that ends itself for `end`: wait for the
+/// frames queued before this call, at most [`CORE_STOPPED_FLUSH_BOUND`],
+/// then log the cause. The caller exits with the code of the cause.
+pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopCause) {
     match tokio::time::timeout(CORE_STOPPED_FLUSH_BOUND, writer.flush()).await {
         Ok(Flushed::Written) => {}
         // The writer thread exits the process when its write fails.
@@ -132,12 +191,12 @@ pub(super) async fn end_after_core_stop(writer: &FrameWriter, end: &CoreStopEnd)
 
 #[cfg(test)]
 mod tests {
+    use super::super::ChildHostExit;
     use super::*;
-    use crate::ChildHostExit;
 
     fn stop() -> HostCoreStop {
         HostCoreStop {
-            subject: "thread horsies-log-forwarder".to_owned(),
+            subject: "thread perennial-log-forwarder".to_owned(),
             cause: "planned panic (at forwarder.rs:9)".to_owned(),
         }
     }
@@ -153,7 +212,7 @@ mod tests {
             end.line(),
             format!(
                 "At the start of task {task_id}: the core of this child stopped after a panic in \
-                 a core background task (thread horsies-log-forwarder: planned panic (at \
+                 a core background task (thread perennial-log-forwarder: planned panic (at \
                  forwarder.rs:9)); the child ends itself with exit code 80"
             )
         );
@@ -164,6 +223,24 @@ mod tests {
         assert!(after
             .line()
             .starts_with(&format!("After the body of task {task_id}: ")));
+    }
+
+    #[test]
+    fn the_last_line_of_an_engine_panic_names_the_wake_up_and_the_panic() {
+        let run = Uuid::from_u128(7);
+        let cause = CoreStopCause::WakeUpEngine(WakeUpEnginePanic {
+            workflow_run_id: run,
+            claim_generation: 3,
+            cause: "the durable engine failed".to_owned(),
+        });
+        assert_eq!(
+            cause.line(),
+            format!(
+                "The workflow engine of the wake-up of workflow run {run} (claim generation 3) \
+                 panicked outside its body (the durable engine failed); the child ends itself \
+                 with exit code 84"
+            )
+        );
     }
 
     #[test]
@@ -178,11 +255,82 @@ mod tests {
     }
 
     #[test]
+    fn a_child_whose_engine_panicked_exits_with_84_not_the_core_stopped_code() {
+        assert_eq!(ChildHostExit::EnginePanicked.exit_code(), 84);
+        assert_eq!(
+            ChildHostExit::EnginePanicked.exit_code(),
+            ENGINE_PANICKED_EXIT_CODE
+        );
+        assert_ne!(ENGINE_PANICKED_EXIT_CODE, CORE_STOPPED_EXIT_CODE);
+    }
+
+    #[test]
     fn a_child_whose_host_core_stopped_exits_with_80() {
         assert_eq!(ChildHostExit::CoreStopped.exit_code(), 80);
         assert_eq!(
             ChildHostExit::CoreStopped.exit_code(),
             CORE_STOPPED_EXIT_CODE
         );
+    }
+
+    /// The end of a child whose host core stopped after a body: the frame of
+    /// the body goes out first, then the last log line names the moment, the
+    /// cause and the exit code.
+    #[tokio::test]
+    async fn a_core_stop_after_a_body_writes_the_frame_then_logs_the_cause() {
+        use std::os::unix::net::UnixStream;
+
+        use crate::process_exit::ProcessExit;
+        use crate::test_support::LogCapture;
+        use crate::worker::executor::protocol::{
+            decode_child_frame, ChildAfterFrame, ChildFrame, FrameReader, NoLeftWork,
+            ReportedResult, ResultFrame, RssReading, RunEnd,
+        };
+
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        theirs
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let writer = FrameWriter::start(ours, 4, ProcessExit::Standard).expect("the writer starts");
+        let task_id = Uuid::from_u128(9);
+        let end = CoreStopCause::HostCore(CoreStopEnd {
+            stop: stop(),
+            moment: CoreStopMoment::AfterBody(task_id),
+        });
+        writer
+            .send(ChildFrame::Result(ResultFrame {
+                task_id,
+                end: RunEnd::Result(ReportedResult::value(br#"{"ok":1}"#)),
+                started_at: crate::events::AttemptStart::Reported {
+                    started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                },
+                rss: RssReading::Unreadable,
+                task_loop: NoLeftWork::NoTaskLoop,
+                child: ChildAfterFrame::EndsItself,
+            }))
+            .await;
+
+        end_after_core_stop(&writer, &end).await;
+
+        let mut reader = FrameReader::new();
+        let mut parent = &theirs;
+        let raw = super::super::link::read_frame(&mut parent, &mut reader)
+            .expect("the frame was written");
+        match decode_child_frame(&raw.meta, raw.body) {
+            Ok(ChildFrame::Result(result)) => {
+                assert_eq!(result.task_id, task_id);
+                assert_eq!(result.child, ChildAfterFrame::EndsItself);
+                assert!(matches!(result.end, RunEnd::Result(_)), "{result:?}");
+            }
+            other => panic!("expected the result of the body, got {other:?}"),
+        }
+        let lines = capture.lines_starting(
+            tracing::Level::ERROR,
+            &format!("After the body of task {task_id}: the core of this child stopped"),
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].message.ends_with("exit code 80"), "{lines:?}");
     }
 }

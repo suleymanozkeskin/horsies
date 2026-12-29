@@ -2,7 +2,7 @@
 title: Migrating to 0.7.0
 section: site
 summary: What to change to upgrade from 0.6.x to 0.7.0, in upgrade order - psycopg 3.3.7, worker profiles in place of worker flags, child pools per child kind in place of the PostgresConfig child pool fields, the snapshot interval cap, new error code cases, result waits inside a task, workflow limits, a stop of every 0.6.x worker before schema v58, exit codes, and the changes in behaviour after the upgrade.
-related: [../changelog, ../workers/worker-profiles, ../workers/execution-modes, ../cli, ../configuration/recovery-config, migration-to-0-6-0]
+related: [../changelog, ../workers/execution-modes, ../cli, migration-to-0-6-0]
 tags: [migration, 0.7.0, breaking-changes, worker, profiles, cli, schema, execution]
 ---
 
@@ -18,7 +18,7 @@ tags: [migration, 0.7.0, breaking-changes, worker, profiles, cli, schema, execut
 
 ## Dependencies
 
-horsies 0.7.0 requires psycopg 3.3.7 or later. The `pg-binary` and `pg-c` extras require `psycopg[binary]` or `psycopg[c]` 3.3.7 or later, which install the C build of the same version as psycopg. Before 3.3.6, psycopg waited with no limit for an interrupted query to end. 3.3.7 also sends the cancel request when the cancel connection is not ready at once. The 5-second limit on the cancel request also needs libpq 17 or later. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq).
+horsies 0.7.0 requires psycopg 3.3.7 or later. The `pg-binary` and `pg-c` extras require `psycopg[binary]` or `psycopg[c]` 3.3.7 or later, which install the C build of the same version as psycopg. Before 3.3.6, psycopg waited with no limit for an interrupted query to end. 3.3.7 also sends the cancel request when the cancel connection is not ready at once. The 5-second limit on the cancel request also needs libpq 17 or later. See [psycopg and libpq](/perennial/configuration/broker-connections/#psycopg-and-libpq).
 
 ## Worker settings move into profiles
 
@@ -70,7 +70,7 @@ from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     ChildPreload,
     Horsies,
     IsolatedChildren,
@@ -82,6 +82,8 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     broker=PostgresConfig(
         database_url=SecretStr('postgresql+psycopg://user:pass@localhost:5432/mydb'),
     ),
@@ -115,9 +117,9 @@ horsies worker myapp.instance:app --profile default
 | `worker_child_pool_max_size=N` | `2` | `IsolatedChildren(pool=IsolatedPool(max_size=PoolSize(connections=N)))`, `SharedAsyncChildren(pool=SharedPool(max_size=PoolSize(connections=N)))`, `SharedThreadChildren(pool=SharedPool(max_size=PoolSize(connections=N)))` |
 | `worker_child_pool_check=False` | `True` | `IsolatedChildren(pool=IsolatedPool(check=False))`, `SharedAsyncChildren(pool=SharedPool(check=False))`, `SharedThreadChildren(pool=SharedPool(check=False))` |
 
-An isolated child opens 0 to 1 connections by default (0.6.x: 0 to 2). It runs one task at a time, and its two writes run one after the other, so it never uses a second connection. The checkout check is off by default in 0.7.0 (it was on in 0.6.x): each connection of a child pool is in autocommit, and each write of a child is one statement, so the check doubled its round trips. Set `check=True` on the `pool` of a kind to keep it. A shared child derives its pool size from its seats by default (`PoolSizeFromSeats()`); see [Sizes Derived from the Seats](/horsies/workers/worker-profiles/#sizes-derived-from-the-seats).
+An isolated child opens 0 to 1 connections by default (0.6.x: 0 to 2). It runs one task at a time, and its two writes run one after the other, so it never uses a second connection. The checkout check is off by default in 0.7.0 (it was on in 0.6.x): each connection of a child pool is in autocommit, and each write of a child is one statement, so the check doubled its round trips. Set `check=True` on the `pool` of a kind to keep it. A shared child derives its pool size from its seats by default (`PoolSizeFromSeats()`); see [Sizes Derived from the Seats](/perennial/workers/concurrency/#seats).
 
-The worker process no longer pre-pings its pooled connections by default. `PostgresConfig.worker_pool_pre_ping` (default `False`) sets it; `pool_pre_ping` applies to the other engines only. Set `worker_pool_pre_ping=True` to keep the 0.6.x behavior. See [Health Checks at High RTT](/horsies/configuration/remote-postgres/#health-checks-at-high-rtt).
+The worker process no longer pre-pings its pooled connections by default. `PostgresConfig.worker_pool_pre_ping` (default `False`) sets it; `pool_pre_ping` applies to the other engines only. Set `worker_pool_pre_ping=True` to keep the 0.6.x behavior. See [Health Checks at High RTT](/perennial/configuration/remote-postgres/#dead-connections).
 
 `pool_pre_ping` and `worker_pool_pre_ping` ping a pooled connection only when it waited in the pool for more than 1 s (`PRE_PING_AFTER_IDLE_S`); 0.6.x pinged at every checkout. A connection that dies within 1 s of its check-in fails its next statement with a retryable connection error (`TaskSendEnqueueFailed(retryable=True)` for a send): retry it with `retry_send`, or set `resend_on_transient_err=True`.
 
@@ -169,6 +171,7 @@ error[HRS-213]: worker_pool_size was removed in 0.7.0
 
 A 0.6.x config with `worker_pool_size=8` and `worker_max_overflow=2`, and the 0.7.0 profile:
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 from horsies import ParentPool
 
@@ -189,15 +192,14 @@ heartbeat to land. So the threshold is at least
 smaller value raises `ConfigurationError` with `HRS-204` when the config is
 built, and names the smallest valid value. With
 `auto_fail_stale_running=False`, the 0.6.x bound stays. See
-[When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats).
+[When the Worker Cannot Write Heartbeats](/perennial/workers/heartbeats-recovery/#the-watchdog).
 
 ## `worker_state_snapshot_interval_ms` is at most 60,000 ms
 
 0.6.x accepted `RecoveryConfig.worker_state_snapshot_interval_ms` up to
 300,000 ms. In 0.7.0 the cap is 60,000 ms, half of the 120 s window in which a
 worker reads as live. A larger value raises `ConfigurationError` with
-`HRS-204` when the config is built. Set the interval to 60,000 ms or less. See
-[Recovery Config](/horsies/configuration/recovery-config/).
+`HRS-204` when the config is built. Set the interval to 60,000 ms or less. The interval is a setting of `RecoveryConfig` in 0.7.0 to 0.8.x.
 
 ## Matches on error codes
 
@@ -213,7 +215,7 @@ An exhaustive `match` on these types needs a change:
 
 The new code strings are reserved. An `exception_mapper` or a `default_unhandled_error_code` with one of these values fails `horsies check` with `HRS-212`. A 0.6.x process cannot decode an error stored with one of the new `OperationalErrorCode` values, so upgrade every process that reads task results.
 
-New fields without a default: `WorkerStateSnapshot.slot_health`, `WorkerStateSnapshot.class_capacity` and the monitoring `LeafTaskInfo.execution`. Code that builds one of these types, for example a test fake, must pass them. See [Worker & Database Health](/horsies/monitoring/worker-health/).
+New fields without a default: `WorkerStateSnapshot.slot_health`, `WorkerStateSnapshot.class_capacity` and the monitoring `LeafTaskInfo.execution`. Code that builds one of these types, for example a test fake, must pass them. See [Worker & Database Health](/perennial/monitoring/worker-health/).
 
 ## A result wait inside a task is refused
 
@@ -224,7 +226,7 @@ In a worker child, a wait for the result of another task or workflow returns an 
 | `TaskHandle.get()` and `get_async()` on a sent task, `app.get_result()` and `get_result_async()`, `WorkflowHandle.get()` and `get_async()` | `RetrievalCode.WAIT_INSIDE_TASK` |
 | `app.get_raw_result()`, `broker.get_raw_result_record()` and their `*_async` forms | `Err(BrokerWaitInsideTask)` |
 
-The refusal also covers the threads that a task starts and the `on_child_process_start` hooks. `send()`, a workflow start, `TaskHandle.info()` and `workflow_ctx.result_for()` still work. Compose the steps as a workflow. See [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task).
+The refusal also covers the threads that a task starts and the `on_child_process_start` hooks. `send()`, a workflow start, `TaskHandle.info()` and `workflow_ctx.result_for()` still work. Compose the steps as a workflow.
 
 ## Workflow limits
 
@@ -232,7 +234,7 @@ The refusal also covers the threads that a task starts and the `on_child_process
 - A `WorkflowSpec` holds at most 10,000 nodes. A larger spec raises `HRS-038` when it is built. Split the nodes into `SubWorkflowNode`s: each child workflow has its own limit.
 - `horsies check` reports `HRS-036` for a nesting deeper than 32, and `HRS-037` for a definition that includes itself with the same kwargs, when no `SubWorkflowNode` on the path has `waits_for`.
 
-See [Limits](/horsies/concepts/workflows/subworkflows/#66-limits).
+See [Limits](/perennial/concepts/workflows/durable-functions/#limits).
 
 ## New validation
 
@@ -245,7 +247,7 @@ These were not checked before 0.7.0, because the values were command-line flags:
 
 Each bound of the old flags still applies: at least one child, a task limit of at least 1, a memory limit of at least 1 MB, and a drain timeout above 0. New upper bounds: 1024 isolated children, 2,147,483,647 tasks for a task limit, 16,777,216 MB for a memory limit, 24 hours for the drain timeout, and 1000 connections for a child pool, a task-send pool and the pool of the worker process.
 
-See [Worker Profiles](/horsies/workers/worker-profiles/) for every field and for the validation table.
+The worker profile and its validation table belong to 0.7.0 to 0.8.x. 0.9.0 has no worker profile: see [Running a Worker](/perennial/quick-start/running-a-worker/).
 
 ## Stop 0.6.x workers first
 
@@ -274,7 +276,7 @@ A 0.6.x process refuses a schema newer than its own when it sets up its schema: 
 | 75 | worker child | The child failed its boot, after it reported the cause | No such code |
 | 76 | worker child | A forked child that does not reparent to the worker | Code 74 |
 
-See [Exit Codes](/horsies/cli/#exit-codes).
+See [Exit Codes](/perennial/cli/#perennial-worker).
 
 ## After the upgrade
 
@@ -282,7 +284,7 @@ See [Exit Codes](/horsies/cli/#exit-codes).
 
 A scheduled run stores the options of its task: `timeout_ms`, `retry_policy`, `execution` and `cancel_grace_ms`. In 0.6.x a scheduled run had no timeout and no retries, and ran as `ISOLATED`. A scheduled task with `timeout_ms` now stops at its timeout, and a failure retries by its policy.
 
-The enqueue digest of every slot changes. A slot that a 0.6.x scheduler enqueued and did not record gets `PAYLOAD_MISMATCH` when 0.7.0 fires it. This happens when the 0.6.x scheduler stopped before it saved the schedule state. The scheduler then counts the slot as fired: it logs one warning, records the run with the task id of the slot, and moves to the next slot. That run keeps its 0.6.x row: no timeout, no retries, `ISOLATED`. See [Task Options](/horsies/scheduling/scheduler-overview/#task-options).
+The enqueue digest of every slot changes. A slot that a 0.6.x scheduler enqueued and did not record gets `PAYLOAD_MISMATCH` when 0.7.0 fires it. This happens when the 0.6.x scheduler stopped before it saved the schedule state. The scheduler then counts the slot as fired: it logs one warning, records the run with the task id of the slot, and moves to the next slot. That run keeps its 0.6.x row: no timeout, no retries, `ISOLATED`. See [Task Options](/perennial/scheduling/scheduler-overview/#the-parts).
 
 ### A keyed send that a 0.6.x process sent is a conflict
 
@@ -300,15 +302,15 @@ Sends of an `@app.task` function write valid options. This affects only code tha
 
 ### A child that cannot start does not always stop the worker
 
-A child that fails its start for a cause that can clear takes only its slot down: `EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN` in a start step (the spawn and the event loop among them), or a thread that the OS refuses. The worker runs on degraded, and starts a new child for the slot after a growing wait. In 0.6.x each such failure counted one of three attempts, and the third stopped the worker. A worker with every slot down still stops after three failed starts in a row. Read `WorkerStateSnapshot.slot_health` to see the slots that are down. See [Child Start Failures](/horsies/workers/worker-architecture/#child-start-failures).
+A child that fails its start for a cause that can clear takes only its slot down: `EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN` in a start step (the spawn and the event loop among them), or a thread that the OS refuses. The worker runs on degraded, and starts a new child for the slot after a growing wait. In 0.6.x each such failure counted one of three attempts, and the third stopped the worker. A worker with every slot down still stops after three failed starts in a row. Read `WorkerStateSnapshot.slot_health` to see the slots that are down.
 
 ### The worker process writes the runner heartbeats
 
-One thread of the worker writes the runner heartbeats of its RUNNING tasks, over one connection of its own. A worker opens one more Postgres connection than in 0.6.x. A task that holds the GIL in C code no longer stops its heartbeats. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats).
+One thread of the worker writes the runner heartbeats of its RUNNING tasks, over one connection of its own. A worker opens one more Postgres connection than in 0.6.x. A task that holds the GIL in C code no longer stops its heartbeats. See [When the Worker Cannot Write Heartbeats](/perennial/workers/heartbeats-recovery/#the-watchdog).
 
 ### A timed-out task moves after its child has exited
 
-The worker writes `TASK_TIMEOUT`, the retry and the next workflow step only after the child of the task has exited. So inside one live worker a retry never runs next to the attempt that it replaces. If the parent process of the worker stalls, its child can run on while the reaper retries the task: see [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock). When the child does not exit within 30 seconds of the kill, the worker writes nothing and logs at critical level, and stale-task recovery takes the task. With stale RUNNING recovery off (no `RecoveryConfig`, or `auto_fail_stale_running=False`), nothing else would move the row, so the worker waits for the exit and writes the row once it sees it; a stop of the worker ends that wait.
+The worker writes `TASK_TIMEOUT`, the retry and the next workflow step only after the child of the task has exited. So inside one live worker a retry never runs next to the attempt that it replaces. If the parent process of the worker stalls, its child can run on while the reaper retries the task: see [Worker Liveness Lock](/perennial/workers/heartbeats-recovery/#the-watchdog). When the child does not exit within 30 seconds of the kill, the worker writes nothing and logs at critical level, and stale-task recovery takes the task. With stale RUNNING recovery off (no `RecoveryConfig`, or `auto_fail_stale_running=False`), nothing else would move the row, so the worker waits for the exit and writes the row once it sees it; a stop of the worker ends that wait.
 
 ## Execution modes are new
 
@@ -317,4 +319,4 @@ A profile can start shared async children and shared thread children:
 - `shared_async=SharedAsyncChildren(count=N, seats=K)`: each child runs up to K `Execution.SHARED_ASYNC` tasks at once, as coroutines.
 - `shared_thread=SharedThreadChildren(count=N, seats=K)`: each child runs up to K `Execution.SHARED_THREAD` tasks at once, on threads.
 
-They are new in 0.7.0 and have no flag before them. A profile without them runs every task in isolated children, as 0.6.x did, also a task marked `SHARED_ASYNC` or `SHARED_THREAD`. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
+They are new in 0.7.0 and have no flag before them. A profile without them runs every task in isolated children, as 0.6.x did, also a task marked `SHARED_ASYNC` or `SHARED_THREAD`. See [Choosing an Execution Mode](/perennial/workers/execution-modes/).

@@ -1,531 +1,158 @@
 ---
-title: AppConfig
+title: App Configuration
 section: python
-summary: Root configuration for a horsies application.
-related: [broker-config, recovery-config, ../../concepts/queue-modes]
-tags: [configuration, AppConfig]
+summary: The arguments of AsyncPerennial.create - definitions, database, worker, scheduler, app databases, telemetry, value codec, refuse_sends_and_starts and give_up_after - what create checks, and the commands perennial check and perennial check --live.
+related: [broker-config, remote-postgres, ../workers/worker-architecture, ../quick-start/getting-started]
+tags: [configuration, app, create, check, telemetry, codec]
 ---
 
-## Basic Usage
+# App Configuration
 
+An app is one value of `AsyncPerennial`. `AsyncPerennial.create` builds it from plain configuration values. The blocking form `Perennial.create` takes the same arguments.
+
+<!-- check: skip elided -- the call with every argument, not a program -->
 ```python
-from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, QueueMode
-
-config = AppConfig(
-    queue_mode=QueueMode.DEFAULT,
-    database=PostgresConfig(database_url=SecretStr("postgresql://...")),
-)
-app = Horsies(config)
-```
-
-## Fields
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `queue_mode` | `QueueMode` | `DEFAULT` | Queue operating mode |
-| `custom_queues` | `list[CustomQueueConfig]` | `None` | Queue definitions (CUSTOM mode only) |
-| `database` | `PostgresConfig` | required | Database connection settings |
-| `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max in-flight tasks cluster-wide: `ClusterCap(tasks=N)`, or no cap |
-| `prefetch_buffer` | `int` | `0` | 0 = hard cap mode, >0 = soft cap with prefetch |
-| `claim_lease_ms` | `int` | `None` | Claim lease duration (required if prefetch_buffer > 0; optional override in hard cap mode) |
-| `max_claim_renew_age_ms` | `int` | `180000` | Max age (ms) of a CLAIMED task that heartbeat will renew. Older claims are left to expire, preventing indefinite renewal of orphaned tasks. Must be >= effective claim lease |
-| `payload` | `PayloadPolicy` | defaults | Payload-size guardrail (warn/reject thresholds) |
-| `recovery` | `RecoveryConfig` | defaults | Crash recovery settings |
-| `resilience` | `WorkerResilienceConfig` | defaults | Worker retry/backoff and notify polling |
-| `retention` | `RetentionConfig` | defaults | Record lifetime and partition coverage; see [Retention Config](/horsies/configuration/retention-config/) |
-| `schedule` | `ScheduleConfig` | `None` | Scheduled task configuration |
-| `exception_mapper` | `ExceptionMapper` | `ExceptionMapper()` | Maps exceptions to `TaskError` codes |
-| `default_unhandled_error_code` | `str` | `"UNHANDLED_EXCEPTION"` | Error code for uncaught exceptions |
-| `resend_on_transient_error` | `bool` | `False` | Auto-retry transient enqueue failures in workflow start |
-| `tracing` | `OtelTracing \| NoTracing` | `NoTracing()` | `OtelTracing()` traces the sends and each attempt that a worker runs with the OpenTelemetry API, and records the producer metrics with its meter. `OtelTracing(parentage=...)` places the span of an attempt: `ChildOfSend()` (the default) or `LinkedToSend()`. `OtelTracing(worker_ended_spans=...)` makes the span of each attempt that the worker ended (a timeout kill, a blocked-loop kill, a lost child) in the handler child: `WorkerEndedSpans.MAKE_SPANS` (the default) or `WorkerEndedSpans.NO_SPANS` ([Event Handlers](/horsies/workers/event-handlers/#spans-of-the-attempts-that-the-worker-ended)). It needs the extra `horsies[otel]` (`pip install 'horsies[otel]'`); without it the config is refused with `HRS-220`. With `NoTracing()` horsies does not import `opentelemetry`. See [Tracing Setup](/horsies/observability/tracing-setup/) |
-| `log_format` | `LogFormat` (`TextLogs \| JsonLogs`) | `TextLogs()` | The format of the horsies log records in `horsies worker`, `scheduler`, `check` and each worker child. `JsonLogs()`: one JSON object per line with the keys `ts`, `level`, `logger`, `message`, `process`, `task_id`, `task_name`, `attempt`, `trace_id`, `span_id`, `exc`. See [Log Setup](/horsies/observability/log-setup/) |
-| `worker_profiles` | `dict[str, WorkerProfile]` | `{}` | Named worker settings. `horsies worker <app> --profile <name>` runs the profile of that name; see [Worker Profiles](../../workers/worker-profiles) |
-
-Every config model refuses unknown keys. This includes the nested models (`PostgresConfig`, `RecoveryConfig`, `PayloadPolicy`, `CustomQueueConfig`, `RetentionConfig`, `WorkerResilienceConfig`, `ScheduleConfig`) and the schedule patterns. A misspelled field raises `ValidationError` with the type `extra_forbidden`.
-
-## Queue Mode Configuration
-
-The rules of each mode are on [Queue Modes](/horsies/concepts/queue-modes/).
-
-### DEFAULT Mode
-
-`custom_queues` must be `None` or omitted. A task names no queue: it goes to the `default` queue.
-
-```python
-from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
-from horsies import QueueMode
-
-config = AppConfig(
-    queue_mode=QueueMode.DEFAULT,
-    database=PostgresConfig(database_url=SecretStr("postgresql://...")),
-)
-app = Horsies(config)
-
-@app.task("cleanup_sessions")  # Goes to "default" queue
-def cleanup_sessions() -> Result[str, TaskError]:
-    return Ok("done")
-```
-
-### CUSTOM Mode
-
-Each task names its queue with `queue`.
-
-```python
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError, QueueMode, CustomQueueConfig
-
-config = AppConfig(
-    queue_mode=QueueMode.CUSTOM,
-    custom_queues=[
-        CustomQueueConfig(name="critical", priority=1, max_concurrency=10),
-        CustomQueueConfig(name="normal", priority=50, max_concurrency=5),
-        CustomQueueConfig(name="low", priority=100, max_concurrency=2),
-    ],
-    database=PostgresConfig(database_url=SecretStr("postgresql://...")),
-)
-app = Horsies(config)
-
-@app.task("urgent_alert", queue="critical")
-def urgent_alert() -> Result[str, TaskError]:
-    return Ok("alerted")
-
-@app.task("process_order", queue="normal")
-def process_order() -> Result[str, TaskError]:
-    return Ok("processed")
-
-@app.task("ship_item", queue="low")
-def ship_to_address() -> Result[str, TaskError]:
-    return Ok("shipped")
-```
-
-### Unknown Queue Names
-
-A `queue` that the config does not list raises `ConfigurationError` with code `HRS-103` when the decorator runs:
-
-```python
-# This raises ConfigurationError (HRS-103) at definition time:
-@app.task("bad_task", queue="nonexistent")
-def bad_task() -> Result[str, TaskError]:
-    ...
-```
-
-```text
-error[HRS-103]: invalid queue_name 'nonexistent'
-  --> /app/tasks.py:12
-   |
-12 | @app.task("bad_task", queue="nonexistent")
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: valid queues: ['critical', 'normal', 'low']
-
-   = help:
-        use one of the configured queue names
-```
-
-## Cluster-Wide Concurrency
-
-Limit total in-flight tasks across all workers:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-config = AppConfig(
-    queue_mode=QueueMode.DEFAULT,
-    database=PostgresConfig(...),
-    cluster_wide_cap=ClusterCap(tasks=100),  # Max 100 in-flight tasks (RUNNING + CLAIMED)
+AsyncPerennial.create(
+    definitions,
+    database=Database(url=...),
+    worker=Worker(...),
+    scheduler=Scheduler(check_interval=timedelta(seconds=5)),
+    app_databases=(AppDatabase(...),),
+    telemetry=Telemetry(...),
+    value_codec=MyCodec(),
+    refuse_sends_and_starts=False,
+    give_up_after=timedelta(seconds=5),
 )
 ```
 
-`NoClusterCap()` (the default) sets no cluster-wide cap.
+`create` returns `Ok(app)` or `Err(InvalidConfig)`. It starts no process. It reads the source files that declare the definitions, and no database. `error.problems` lists every problem at once, each with its code, its subject, its detail and its location in the source.
 
-**Note:** With `ClusterCap`, the system operates in hard cap mode (counts RUNNING + CLAIMED tasks). This ensures strict enforcement and fair distribution across workers.
+## Arguments
 
-## Prefetch Configuration
+| Argument | Required | Meaning |
+|----------|----------|---------|
+| `definitions` | yes | The `Definitions` of the program: tasks, workflows, code schedules and the `Cluster` settings of the database. |
+| `database` | yes | The Perennial database: `Database(url=...)`. See [Database Config](/perennial/configuration/broker-config/). |
+| `worker` | no | The `Worker` that `app.serve()` and `perennial worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/perennial/workers/worker-architecture/), which lists the other settings of the `Worker` and the `WorkflowPolicy`. |
+| `scheduler` | no | `Scheduler(check_interval=...)` runs the scheduler inside the worker: it fires the schedules of the code and of the database. With no `Scheduler` the worker fires none; when the definitions list a schedule, `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER`. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
+| `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/). |
+| `telemetry` | no | `Telemetry(logs=, metrics=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `metrics=MetricsEndpoint(port=9464)` serves the metrics and the health probes of the worker on `localhost`; `host="0.0.0.0"` serves them on every IPv4 address. `logs=LogFormat.JSON` writes one JSON object per line. |
+| `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |
+| `refuse_sends_and_starts` | no | `True` refuses every call that makes a run with `SENDS_AND_STARTS_TURNED_OFF`. It is for a rolling deploy. The default is `False`. |
+| `give_up_after` | no | How long the library repeats a lost or failed write inside one call before it answers `Not...` or `Maybe...`. 0 or more: zero is one try. The default is 5 s. |
 
-Control whether workers can prefetch tasks beyond their running capacity:
+## What `create` Refuses
 
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-# Hard cap mode (default) - strict enforcement, fair distribution
-config = AppConfig(
-    database=PostgresConfig(...),
-    prefetch_buffer=0,  # No prefetch, workers only claim what they can run
-)
+`create` refuses a configuration that cannot work. Each refusal is a `ConfigProblem` with a `CheckProblemCode`. Its `location` is a `SourceLocation(file, line, column)`, the place where you change the code, or a `NoSourceLocation(cause)`. `perennial check` prints the location and a suggested fix under each problem (see [CLI Reference](/perennial/cli/#perennial-check)). Examples:
 
-# Soft cap mode - allows prefetch with lease expiry
-config = AppConfig(
-    database=PostgresConfig(...),
-    prefetch_buffer=4,      # Prefetch up to 4 extra tasks per worker
-    claim_lease_ms=5000,    # Prefetched claims expire after 5 seconds
-)
+| Code | Cause |
+|------|-------|
+| `DATABASE_URL_MALFORMED` | The URL does not start with `postgresql://` or `postgres://`. A driver suffix such as `postgresql+psycopg://` is refused. |
+| `POOLER_SESSION_URL_EQUALS_DATABASE_URL` | `pooler_session_url` is the same as `url`. |
+| `WORKER_HAS_NO_CHILD_PROCESSES` | The `Worker` has no child process group. |
+| `WORKER_HAS_NO_SEAT_FOR_TASK_MODE` | A definition needs a mode that the `Worker` has no group for, and the `Worker` has no isolated group. |
+| `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS` | A shared group has `database_step_connections=0`, and a workflow of the mode of the group runs a database step. |
+| `WORKFLOW_POLICY_MISSING` | The definitions hold a workflow and the `Worker` has no `workflows=WorkflowPolicy(...)`. |
+| `CLUSTER_CAP_WITH_PREFETCH` | `prefetch_buffer` and `Cluster.cluster_cap` are both set. |
+| `VALUE_OUT_OF_BOUND` | A setting is outside its bound. The detail names the setting and the bound. |
+
+## The Value Codec
+
+`ValueCodec` has two methods, `encode(data: bytes, context: CodecContext) -> bytes` and `decode(data: bytes, context: CodecContext) -> bytes | None`. `context.role` is the kind of the value (`INPUT`, `OUTPUT`, `ERROR_DATA`, `SIGNAL_PAYLOAD`, `REPLY`, `PUBLISHED_VALUE`, `RECORDED_VALUE`, `OUTPUT_CHUNK`, `STORED_SCHEDULE_INPUT`, `KEY_TEXT`, `MATCH_KEY_TEXT`). `context.root` names the tree that owns the value (a task run, a workflow run, a schedule or a held call), so that one key per tree can protect it. `context.root.to_text()` is the same text in every client: a run id (`tr_...`, `wr_...`), `sc_` and the UUID of a schedule, or `hc_` and the UUID of a held call. A codec can store it as a key id.
+
+When the codec raises, the call answers `VALUE_CODEC_REFUSED` with the type of the exception. The text of the exception can hold a part of the value, so it is only in the log (`perennial.codec`).
+
+- A codec that raises gives `DeployError` with `VALUE_CODEC_REFUSED`.
+- `decode` that returns `None` means that the key of the value was destroyed. The reader gets `ValueErased`.
+
+## Check the Configuration
+
+```bash
+perennial check app:app
+perennial check app:app --live
 ```
 
-**Important:** `ClusterCap` cannot be used with `prefetch_buffer > 0`. If you need a global cap, hard cap mode is required.
+`perennial check` runs the checks of `create` and the static checks of the definitions: the graphs of the check inputs, retry policies, end hooks, run-limit keys and a scan of each body. It opens no database connection.
 
-See [Concurrency](../../workers/concurrency) for detailed explanation of hard vs soft cap modes.
+`perennial check app:app --live` also reads the database and the PostgreSQL server settings. It reports, for example, that no schema exists yet, that one worker needs more connections than the server allows, or that workers disagree on a task. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/) for the server settings.
 
-## Payload Size Guardrail
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No problem and no finding. |
+| 3 | The deployment refused the live check, for example a database with no schema. |
+| 4 | A transient error. The same command may succeed later. |
+| 6 | Importing the app failed. |
+| 7 | Findings only. |
+| 8 | At least one problem. |
+| 64 | The command line is wrong. |
+| 70 | A defect ended the check. |
 
-Serialized payload sizes are checked at the encode boundary — one integer
-comparison against the string that is being written anyway, no extra
-serialization pass.
+A finding does not stop `create` or a worker. A static problem (a result of `perennial check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `payload.warn_bytes` | `int \| None` | 1 MiB | Warn when a serialized payload exceeds this size in bytes of its UTF-8 text (a non-ASCII character counts 2 to 4 bytes); rate-limited to once per task name and payload kind per process. `None` disables |
-| `payload.reject_bytes` | `int \| None` | `None` | Reject an enqueue whose serialized kwargs exceed this size in bytes of their UTF-8 text before anything is written. A schedule over this size fails scheduler start and `horsies check`. Results are never rejected — completed work is never destroyed over size. `None` (default) disables |
+## Example: Stop New Runs During a Deploy
 
-Coverage by boundary:
+`refuse_sends_and_starts=True` gives a producer that keeps running but makes no new runs. Reads, waits and operator calls still work.
 
-| Boundary | Warn | Reject |
-|----------|------|--------|
-| `.send()` / `.send_async()` kwargs | yes | yes — `Err(PAYLOAD_TOO_LARGE)` |
-| Scheduled fires (TaskSchedule kwargs) | yes | yes — the slot fails, logged via the schedule's enqueue-failure path |
-| Workflow-node enqueues on a running flow (including `args_from` result injection) | yes | no — rejecting a mid-workflow node needs a defined node-failure path; deferred |
-| Subworkflow child-start kwargs and stored workflow definitions | not yet checked | not yet checked |
-| Task results at completion | yes | never — by design |
+`tasks.py`:
 
-```python
-from horsies import PayloadPolicy
-
-AppConfig(
-    database=database,
-    payload=PayloadPolicy(
-        warn_bytes=1_048_576,      # warn above 1 MiB (default)
-        reject_bytes=33_554_432,   # hard ceiling: reject above 32 MiB
-    ),
-)
-```
-
-Every claim ships the task's kwargs to a worker and the row's weight stays
-in the table until retention removes it, so persistent oversized payloads
-are usually better passed as references to external storage. Workloads
-that intend large payloads raise or disable the thresholds and lose
-nothing.
-
-## Recovery Configuration
-
-Override crash recovery defaults. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The heartbeat timing rules are on [Timing Guidelines](/horsies/workers/heartbeats-recovery/#timing-guidelines).
-
-```python
-from horsies import RecoveryConfig
-
-config = AppConfig(
-    database=database,
-    recovery=RecoveryConfig(
-        # Claimer detection
-        requeue_stale_claimed=True,
-        claimed_stale_threshold_ms=120_000,     # 2 minutes
-        claimer_heartbeat_interval_ms=30_000,   # 30 seconds
-
-        # Runner detection
-        fail_stale_running=True,
-        running_stale_threshold_ms=300_000,     # 5 minutes
-        finalizing_stale_threshold_ms=300_000,  # 5 minutes
-        runner_heartbeat_interval_ms=30_000,    # 30 seconds
-
-        # Check frequency
-        check_interval_ms=30_000,               # 30 seconds
-    ),
-)
-```
-
-### Threshold Rules
-
-`RecoveryConfig` raises `ConfigurationError` with code `HRS-204` when a threshold breaks a [timing rule](/horsies/workers/heartbeats-recovery/#rule-thresholds-hold-the-heartbeats). The error names the fields and the smallest valid value.
-
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Valid
-RecoveryConfig(
-    runner_heartbeat_interval_ms=30_000,  # 30s
-    running_stale_threshold_ms=64_000,    # 64s = 2 x (30s + 2s)
-    finalizing_stale_threshold_ms=60_000, # 60s (2x)
-)
-
-# Invalid - raises ConfigurationError (HRS-204)
-RecoveryConfig(
-    runner_heartbeat_interval_ms=30_000,  # 30s
-    running_stale_threshold_ms=60_000,    # half is 30s: no time for a heartbeat to land
-)
-```
-
-### Quick Tasks
-
-```python
-quick_recovery = RecoveryConfig(
-    runner_heartbeat_interval_ms=10_000,   # 10 seconds
-    running_stale_threshold_ms=40_000,     # 40 seconds
-)
-```
-
-### Disable Recovery
-
-```python
-no_recovery = RecoveryConfig(
-    requeue_stale_claimed=False,
-    fail_stale_running=False,
-)
-```
-
-Stale tasks then stay stuck until they are resolved by hand. See [Manual Recovery](/horsies/workers/heartbeats-recovery/#manual-recovery).
-
-## Retention Configuration
-
-How long records live, the retention classes and the partition settings are on [Retention Config](/horsies/configuration/retention-config/).
-
-```python
+```python title="tasks.py"
 from datetime import timedelta
-from horsies import AppConfig, RetentionConfig
 
-config = AppConfig(
-    database=database,
-    retention=RetentionConfig(
-        queue_retention={
-            'emails': timedelta(days=7),
-            'audit': None,
-        },
-        terminal_record_retention_hours=24 * 90,
-        retention_periods=(timedelta(days=365),),
-    ),
-)
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+
+
+@perennial.task("ping", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def ping(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    return Ok(f"pong {input}")
+
+
+DEFINITIONS = Definitions(tasks=(ping,))
 ```
 
-### Retention per Queue
+`producer.py`:
 
-`queue_retention` maps a queue name to a `timedelta` of whole days, or to `None` to keep the records of the queue forever.
+```python title="producer.py"
+import asyncio
+import os
 
-```python
-retention = RetentionConfig(
-    queue_retention={
-        'emails': timedelta(days=7),     # noisy, short-lived
-        'reports': timedelta(days=90),
-        'audit': None,                   # keep forever
-    },
-)
-```
+from perennial import AsyncPerennial, Database, Err, NotSent, Ok, Sent
 
-### Periods a Send Chooses
+from tasks import DEFINITIONS, ping
 
-List each finite period that a send asks for and no queue maps. The send is in [Send With a Listed Retention Period](/horsies/tasks/sending-tasks/#send-with-a-listed-retention-period).
 
-```python
-RetentionConfig(
-    retention_periods=(timedelta(days=365), timedelta(days=2)),
-)
-```
+async def main() -> None:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        refuse_sends_and_starts=True,
+    ):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-## Resilience Configuration
+    async with app:
+        match await app.send(ping, "a"):
+            case NotSent(reason):
+                print(f"send refused: {reason.code.value}")
+            case Sent():
+                raise SystemExit("the send committed, but the app refuses sends")
+            case other:
+                raise SystemExit(f"unexpected outcome: {other}")
 
-Configure worker retry/backoff and NOTIFY fallback polling. The fields and their ranges are on [Resilience](/horsies/workers/worker-architecture/#resilience).
 
-```python
-from horsies import WorkerResilienceConfig
-
-config = AppConfig(
-    database=database,
-    resilience=WorkerResilienceConfig(
-        database_retry_initial_ms=500,      # initial backoff on DB errors
-        database_retry_max_ms=30_000,       # backoff cap
-        database_retry_max_attempts=0,      # 0 = retry forever
-        notify_poll_interval_ms=5_000, # poll fallback when NOTIFY is silent
-    ),
-)
-```
-
-## Schedule Configuration
-
-Enable scheduled tasks:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-from horsies import ScheduleConfig, TaskSchedule, DailySchedule
-from datetime import time
-
-config = AppConfig(
-    database=PostgresConfig(...),
-    schedule=ScheduleConfig(
-        enabled=True,
-        check_interval_seconds=1,
-        schedules=[
-            TaskSchedule(
-                name="daily-cleanup",
-                task_name="cleanup_old_data",
-                pattern=DailySchedule(time=time(3, 0, 0)),
-            ),
-        ],
-    ),
-)
-```
-
-See [Scheduler Overview](../../scheduling/scheduler-overview) for details.
-
-## Validation
-
-`AppConfig` validates consistency at creation:
-
-- CUSTOM mode requires non-empty `custom_queues`
-- DEFAULT mode must not have `custom_queues`
-- Queue names must be unique
-- Each queue name must be non-empty, must have no leading or trailing whitespace, and must be at most 52 bytes of UTF-8 text (`ConfigurationError` `HRS-200`). A queue's NOTIFY channel is `task_queue_<name>`, and PostgreSQL refuses a channel name over 63 bytes
-- The `tasks` of a `ClusterCap` must be positive
-- `prefetch_buffer` must be non-negative
-- `claim_lease_ms` is required when `prefetch_buffer > 0`
-- `claim_lease_ms` is optional when `prefetch_buffer = 0` (overrides the default 60s lease)
-- A `ClusterCap` cannot be combined with `prefetch_buffer > 0`
-- Each claim value is within the bound of the worker: `prefetch_buffer`, the `tasks` of a `ClusterCap` and each queue's `max_concurrency` are at most 2,147,483,647, and `claim_lease_ms` and `max_claim_renew_age_ms` are at most 4,294,967,295. A larger value is refused with the code of its field: `HRS-202` for `prefetch_buffer`, `claim_lease_ms` and `max_claim_renew_age_ms`, `HRS-201` for `cluster_wide_cap.tasks`, `HRS-200` for `custom_queues[i].max_concurrency`
-- `payload.warn_bytes` and `payload.reject_bytes` are at most 18,446,744,073,709,551,615 (`ValidationError`)
-- Each worker profile has a valid name, at least one child, claim limits at or below its capacity (seats + `prefetch_buffer`; one seat per isolated child), and, when it sets `ParentPool(max_size=PoolSize(connections=N))`, an N of at least 3 (`PARENT_POOL_MIN_CONNECTIONS`). Each error names the profile and the field path (`ConfigurationError` `HRS-218`). Every profile is validated, not only the one a worker starts with
-
-Multiple validation errors within the same phase are collected and reported together (compiler-style), rather than stopping at the first error.
-
-## Startup Validation (`app.check()`)
-
-Use `app.check()` to run phased validation before starting a worker or scheduler. This is the programmatic equivalent of the [`horsies check`](/horsies/cli/#horsies-check) CLI command.
-
-```python
-report = app.check(live=True)
-if report.has_errors():
-    for refusal in report.refusals:
-        print(refusal)
-else:
-    print("All validations passed")
-```
-
-**Signature:**
-
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
-```python
-def check(self, *, live: bool = False) -> ValidationReport
-```
-
-**Phases:**
-
-| Phase | What it validates | Gating |
-|-------|-------------------|--------|
-| 1. Config | `AppConfig`, `RecoveryConfig`, `ScheduleConfig` and worker profile consistency | Validated at construction (implicit pass) |
-| 2. Task imports | Imports all discovered task modules, collects import/registration errors | Errors stop progression to Phases 4-6 |
-| 3. Workflows | `WorkflowSpec` DAG validation (triggered during module imports) | Collected alongside Phase 2 |
-| 3.1 Workflow definitions | Imported `WorkflowDefinition` subclasses declare a valid `definition_key` | Errors stop progression to Phases 3.2-6 |
-| 3.2 Workflow builders | Executes `@app.check_workflow_builder` functions, validates returned specs | Errors stop progression to Phases 3.3-6 |
-| 3.3 Undecorated builders | Detects top-level functions returning `WorkflowSpec` without `@app.check_workflow_builder` | Errors stop progression to Phases 5-6 |
-| 5. Runtime policy safety | Validates retry/exception-mapper policy metadata after imports | Errors stop progression to Phase 6 |
-| 6. Broker (if `live=True`) | Connects to PostgreSQL and runs `SELECT 1` | Only runs if Phases 2-5 pass |
-| 6.1 Worker connections (if `live=True`) | Compares each worker profile with the server connection limit (`HRS-219`). Skipped with no profiles or with `pgbouncer_transaction_mode=True`. See [Worker Profiles](../../workers/worker-profiles#connections) | Only runs if Phase 6 passes |
-
-**Returns** an empty list when all validations pass, or a list of `HorsiesError` instances with Rust-style formatting.
-
-**CLI equivalent:**
-
-```bash
-horsies check myapp.instance:app        # Phases 1-5
-horsies check myapp.instance:app --live  # Phases 1-6.1
-```
-
-### `@app.check_workflow_builder`
-
-Register workflow builder functions for check-phase validation. For full API reference and examples, see [Workflow API — @app.check_workflow_builder](/horsies/concepts/workflows/workflow-api/#appcheck_workflow_builder).
-
-### Guarantee Model
-
-`horsies check` has two validation paths with different guarantee levels:
-
-**Strong guarantee (decorated builders):** Functions registered with `@app.check_workflow_builder` are executed during check. Every `WorkflowSpec` they produce is fully validated — DAG structure, kwargs against function signatures, `args_from` type compatibility, missing required params, `definition_key`, and more. For the exercised builder cases, this catches structural workflow validity errors before runtime.
-
-**Best-effort (undecorated builder detection):** Check also scans discovered task modules for top-level functions whose return type annotation is `WorkflowSpec` but lack the `@app.check_workflow_builder` decorator. These produce HRS-030 check errors. This detection is heuristic:
-
-- It only scans modules directly listed in `discover_tasks()`, not sub-modules of discovered packages.
-- Functions re-exported in `__init__.py` from sub-modules may not be detected.
-
-HRS-030 is a safety net, not an absolute proof that no undecorated builders exist.
-
-### CI Playbook
-
-For deterministic, high-confidence workflow validity in CI:
-
-1. Decorate every workflow entrypoint with `@app.check_workflow_builder(...)`.
-2. For parameterized builders, provide `cases=` that cover all meaningful branches and shapes.
-3. Ensure all builder modules are imported by the app used in `horsies check` (no hidden or dynamic registration paths).
-4. Run `horsies check` in CI and fail the pipeline on any errors.
-5. Treat HRS-030 as additional lint signal, not the primary guarantee mechanism.
-
-## Example Configurations
-
-The limits that these configs set are on [Concurrency](/horsies/workers/concurrency/).
-
-### Single Worker, Simple
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-config = AppConfig(
-    queue_mode=QueueMode.DEFAULT,
-    database=PostgresConfig(...),
-)
-```
-
-```bash
-horsies worker myapp.instance:app --profile default
-```
-
-The `default` profile holds `isolated=IsolatedChildren(count=8)`.
-
-### Multi-Worker with Global Cap
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-config = AppConfig(
-    queue_mode=QueueMode.DEFAULT,
-    cluster_wide_cap=ClusterCap(tasks=20),
-    database=PostgresConfig(...),
-)
-```
-
-```bash
-# Machine 1
-horsies worker myapp.instance:app --profile default
-
-# Machine 2
-horsies worker myapp.instance:app --profile default
-
-# Total: 16 children (8 each), but max 20 RUNNING tasks cluster-wide
-```
-
-### Priority Queues with Rate Limiting
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-config = AppConfig(
-    queue_mode=QueueMode.CUSTOM,
-    custom_queues=[
-        CustomQueueConfig(name="stripe", priority=1, max_concurrency=3),
-        CustomQueueConfig(name="email", priority=50, max_concurrency=10),
-        CustomQueueConfig(name="reports", priority=100, max_concurrency=2),
-    ],
-    cluster_wide_cap=ClusterCap(tasks=15),
-    database=PostgresConfig(...),
-)
-```
-
-## Logging Configuration
-
-Log the configuration (with masked password):
-
-```python
-import logging
-logger = logging.getLogger("myapp")
-
-config.log_config(logger)
+asyncio.run(main())
 ```
 
 Output:
 
+```text
+send refused: SENDS_AND_STARTS_TURNED_OFF
 ```
-AppConfig:
-  queue_mode: DEFAULT
-  database:
-    database_url: postgresql://user:***@localhost/db
-    pool_size: 5
-    max_overflow: 10
-  recovery:
-    requeue_stale_claimed: True
-    ...
-```
+
+## Next Steps
+
+- [Database Config](/perennial/configuration/broker-config/)
+- [Remote PostgreSQL](/perennial/configuration/remote-postgres/)
+- [Retention](/perennial/configuration/retention-config/)

@@ -31,13 +31,15 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::run::RunFacts;
-use crate::broker::claims::RunWorkflow;
+use super::run::{RunFacts, RunLog};
+use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
-use crate::core::task::result::TaskResult;
 use crate::events::{AttemptNumber, RunTrace};
-use crate::Execution;
+use crate::telemetry::otlp::{OtlpBodySpans, OtlpTraceError};
+pub use crate::worker::executor::protocol::RunWorkflow;
+use crate::worker_manifest::WorkerEndedSpans;
+use crate::ExecutionMode;
 
 /// What the host does around each task body of a child.
 #[derive(Clone)]
@@ -46,6 +48,44 @@ pub enum BodyScope {
     NoScope,
     /// Each body runs inside the span that the client opens.
     Spans(Arc<dyn BodySpans>),
+}
+
+/// Where the task child gets its [`BodyScope`].
+#[derive(Clone)]
+pub enum BodyScopeSource {
+    /// The scope that the host built itself (a test child, an in-process
+    /// host).
+    Scope(BodyScope),
+    /// The setting of the worker: the task child builds its scope from the
+    /// `ended_spans` member of its init frame ([`BodyScope::from_manifest`]),
+    /// as the handler child does. Every client that serves a worker uses
+    /// this; none reads an endpoint itself.
+    WorkerSetting,
+}
+
+impl BodyScope {
+    /// Builds the scope of a task child from the worker manifest setting. The
+    /// exporter starts on the Tokio runtime that is entered.
+    ///
+    /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+    /// cannot be built. The child then boots with [`BodyScope::NoScope`].
+    pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
+        match spans {
+            WorkerEndedSpans::NoSpans => Ok(Self::NoScope),
+            WorkerEndedSpans::MakeSpans { endpoint } => Ok(Self::Spans(Arc::new(
+                OtlpBodySpans::from_endpoint(endpoint)?,
+            ))),
+        }
+    }
+
+    /// The child stops serving: gives the client the chance to hand on what
+    /// it buffers ([`BodySpans::finish`]).
+    pub(super) fn finish(&self) {
+        match self {
+            BodyScope::NoScope => {}
+            BodyScope::Spans(spans) => spans.finish(),
+        }
+    }
 }
 
 /// The spans of the task bodies of a child, opened by the client.
@@ -66,6 +106,11 @@ pub trait BodySpans: Send + Sync {
     /// span cannot: `Span::none()` has no id. The host drops its handle on
     /// the span after this call.
     fn close(&self, run: BodyRunKey, span: &tracing::Span, end: &BodyOutcome<'_>);
+
+    /// The child stops serving: hand on what the client still buffers. The
+    /// host calls it once, on the thread that boots the child, after the last
+    /// body ended. The default does nothing.
+    fn finish(&self) {}
 }
 
 /// The run that a body belongs to: the task and its attempt. It is the key
@@ -101,7 +146,7 @@ pub struct BodyRun<'a> {
     /// The worker that claimed the task.
     pub worker_id: &'a str,
     /// The execution class of the child that runs the body.
-    pub execution: Execution,
+    pub execution: ExecutionMode,
     /// The workflow node that links the task, as the start read it.
     pub workflow: RunWorkflow,
     /// The trace carrier that the send stored on the task row.
@@ -120,14 +165,14 @@ pub enum BodyCarrier {
 }
 
 impl BodyCarrier {
-    /// The carrier of the stored trace `trace` of a run frame.
+    /// The carrier of the stored trace `trace` of the frame of the run `run`.
     ///
     /// The decoder of the run frames takes only a carrier text that reads
     /// as one JSON object of texts, so the read here does not fail for the
     /// trace of a decoded frame. A text that does not read is a defect: it
     /// is logged at ERROR, and the run gets no carrier, because telemetry
     /// never changes how a task ends.
-    pub(super) fn of_trace(task_id: Uuid, trace: &RunTrace) -> BodyCarrier {
+    pub(super) fn of_trace(run: RunLog, trace: &RunTrace) -> BodyCarrier {
         let text = match trace {
             RunTrace::NoCarrier => return BodyCarrier::NoCarrier,
             RunTrace::Carrier { text } => text,
@@ -136,11 +181,14 @@ impl BodyCarrier {
             Ok(carrier) => BodyCarrier::Carrier(carrier),
             Err(error) => {
                 tracing::error!(
-                    task_id = %task_id,
+                    task_run_id = %run.task_id,
+                    attempt = run.attempt.get(),
+                    workflow_run_id = run.step.run_field(),
+                    step_seq = run.step.seq_field(),
                     error = %error,
-                    "the trace carrier of task {task_id} is not one JSON object of texts, which \
-                     the run frame decoder admits only: {error}; the attempt runs with no parent \
-                     span",
+                    "the trace carrier of task {} is not one JSON object of texts, which the run \
+                     frame decoder admits only: {error}; the attempt runs with no parent span",
+                    run.task_id,
                 );
                 BodyCarrier::NoCarrier
             }
@@ -158,19 +206,44 @@ pub enum BodyOutcome<'a> {
     /// The deadline of the run came before the end of the body: the run
     /// ends `TASK_TIMEOUT`, whatever the body returns later.
     TimedOut,
+    /// The body returned at a worker drain
+    /// ([`RawTaskResult::StopRequested`]): the worker releases its attempt to
+    /// the queue.
+    StoppedAtDrain,
     /// An operator cancelled the task before the end of the body: the task
     /// is `CANCELLED` (`TASK_CANCELLED`), whatever the body returns.
     Cancelled,
+    /// The claim of the run was lost before the end of the body (recovery
+    /// or another worker took the task), and the worker stopped the run:
+    /// this attempt writes nothing, whatever the body returns.
+    ClaimLost,
 }
 
 impl<'a> BodyOutcome<'a> {
     /// How a body ended that returned `result`. Pure.
     pub(super) fn of_result(result: &'a RawTaskResult) -> BodyOutcome<'a> {
         match result {
-            TaskResult::Ok(_) => BodyOutcome::Returned,
-            TaskResult::Err(error) => BodyOutcome::Failed {
+            RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) => BodyOutcome::Returned,
+            RawTaskResult::Err(error) => BodyOutcome::Failed {
                 error_code: &error.error_code,
             },
+            RawTaskResult::StopRequested => BodyOutcome::StoppedAtDrain,
+        }
+    }
+
+    /// How a body ended whose run's cancel signal fired first with
+    /// `cause`: its deadline, an operator cancel, or the stop of its lost
+    /// claim. Pure.
+    pub(super) fn of_parent_stop(cause: CancelCause) -> BodyOutcome<'a> {
+        match cause {
+            CancelCause::Deadline => BodyOutcome::TimedOut,
+            CancelCause::Operator
+            | CancelCause::WorkflowEnding
+            | CancelCause::WorkflowStopSteps
+            | CancelCause::RunCancel
+            | CancelCause::WakeUpTimeLimit
+            | CancelCause::WorkerDraining => BodyOutcome::Cancelled,
+            CancelCause::ClaimLost => BodyOutcome::ClaimLost,
         }
     }
 }
@@ -204,19 +277,20 @@ impl BodyScope {
     pub(super) fn open(
         &self,
         facts: &RunFacts,
-        execution: Execution,
+        execution: ExecutionMode,
         source: SpanSource<'_>,
     ) -> OpenBody {
         match self {
             BodyScope::NoScope => OpenBody::Unscoped,
             BodyScope::Spans(spans) => {
-                let carrier = BodyCarrier::of_trace(facts.task_id, source.trace);
+                let carrier = BodyCarrier::of_trace(facts.log(source.workflow), source.trace);
+                let worker_id = facts.worker_id.to_string();
                 let run = BodyRun {
                     task_id: facts.task_id,
                     task_name: &facts.task_name,
                     queue_name: facts.queue_name.as_str(),
                     attempt: facts.attempt,
-                    worker_id: &facts.worker_id,
+                    worker_id: &worker_id,
                     execution,
                     workflow: source.workflow,
                     carrier: &carrier,

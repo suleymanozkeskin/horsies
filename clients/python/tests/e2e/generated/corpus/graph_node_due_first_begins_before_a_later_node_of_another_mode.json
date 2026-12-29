@@ -1,0 +1,132 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "mixed",
+    "program": {
+      "end": {
+        "completes_when": {
+          "refs": [
+            {
+              "ended": false,
+              "node": "n4",
+              "t": "Ref"
+            }
+          ],
+          "t": "AllOf"
+        },
+        "output": "n4",
+        "t": "GraphEnd"
+      },
+      "nodes": [
+        {
+          "bind": [],
+          "id": "n2",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n2",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n3",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_slow",
+            "path": "r.n3",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n4",
+          "t": "TaskNode",
+          "waits_for": {
+            "k": 1,
+            "refs": [
+              {
+                "ended": false,
+                "node": "n2",
+                "t": "Ref"
+              },
+              {
+                "ended": true,
+                "node": "n3",
+                "t": "Ref"
+              }
+            ],
+            "t": "QuorumOf"
+          },
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n4",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "path": "r",
+      "t": "Graph"
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93b006",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/cause",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "graph_node_due_first_begins_before_a_later_node_of_another_mode",
+  "reason": "C2: n3 (shared async) is queued by the first wake-up and n4 (isolated) by the end of n2. The claim order is the due time across the execution modes of one queue, so n3 begins before n4, whose failure ends the graph (seed 73997201414).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "/cause",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

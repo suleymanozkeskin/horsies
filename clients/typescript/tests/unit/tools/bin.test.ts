@@ -3,12 +3,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const PACKAGE_DIR = fileURLToPath(new URL("../../../horsies/", import.meta.url));
+const PACKAGE_DIR = fileURLToPath(new URL("../../../perennial/", import.meta.url));
 const SOURCE_DIR = join(PACKAGE_DIR, "src");
 const BIN_SOURCE = join(SOURCE_DIR, "tools", "bin.ts");
 
@@ -44,35 +45,53 @@ function binModules(): readonly string[] {
 }
 
 describe("the bin of the package", () => {
-  test("the manifest names the bin horsies at the emitted file of src/tools/bin.ts", () => {
+  test("the manifest names the bin perennial at the emitted file of src/tools/bin.ts", () => {
     // SAFETY: the committed package.json is a JSON object.
     const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as { readonly bin?: Readonly<Record<string, string>> };
 
-    assert.deepEqual(manifest.bin, { horsies: "./dist/tools/bin.js" });
+    assert.deepEqual(manifest.bin, { perennial: "./dist/tools/bin.js" });
     assert.ok(readFileSync(BIN_SOURCE, "utf8").startsWith("#!/usr/bin/env node\n"));
   });
 
-  test("no module that the bin loads is a module of the native addon or of cli.run", () => {
+  test("no module that the bin loads at its start is a module of the native addon", () => {
     const modules = binModules();
 
     assert.ok(modules.includes(join("tools", "run.ts")));
     assert.deepEqual(
-      modules.filter((module) => module.startsWith(`native${"/"}`) || module.startsWith(`cli${"/"}`)),
+      modules.filter((module) => module.startsWith(`native${"/"}`) || module.startsWith(`v9${"/"}`)),
       [],
     );
   });
 
   for (const runtime of ["bun", "node"] as const) {
-    test(`it runs on ${runtime}: the help with exit code 0, a command of the app's entry with exit code 2`, () => {
+    test(`it runs on ${runtime}: the help and the version with exit code 0, and the skills install`, () => {
       const help = spawnSync(runtime, [BIN_SOURCE, "--help"], { encoding: "utf8", timeout: 30_000 });
 
       assert.equal(help.status, 0, help.stderr);
-      assert.match(help.stdout, /^usage: horsies \[-h\] \[-V\] \{get-docs,skills\}/u);
+      assert.match(help.stderr, /perennial get-docs/u);
 
-      const refused = spawnSync(runtime, [BIN_SOURCE, "worker"], { encoding: "utf8", timeout: 30_000 });
+      const version = spawnSync(runtime, [BIN_SOURCE, "--version"], { encoding: "utf8", timeout: 30_000 });
+      // SAFETY: the committed package.json is a JSON object with a version.
+      const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as { readonly version: string };
 
-      assert.equal(refused.status, 2, refused.stderr);
-      assert.match(refused.stderr, /`horsies worker` is not a command of this tool/u);
+      assert.equal(version.status, 0, version.stderr);
+      assert.equal(version.stdout.trim(), `perennial ${manifest.version}`);
+
+      const target = mkdtempSync(join(tmpdir(), "perennial-bin-skills-"));
+
+      try {
+        const installed = spawnSync(runtime, [BIN_SOURCE, "skills", "install", "--target", target], { encoding: "utf8", timeout: 30_000 });
+
+        assert.equal(installed.status, 0, installed.stderr);
+        assert.equal(installed.stdout.trim(), `installed 5 files to ${join(target, "perennial")}`);
+        assert.deepEqual(readdirSync(join(target, "perennial")).toSorted(), ["SKILL.md", "configs.md", "monitoring.md", "tasks.md", "workflows.md"]);
+
+        const again = spawnSync(runtime, [BIN_SOURCE, "skills", "install", "--target", target], { encoding: "utf8", timeout: 30_000 });
+
+        assert.equal(again.stdout.trim(), `${join(target, "perennial")} is already current`);
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
     });
   }
 });

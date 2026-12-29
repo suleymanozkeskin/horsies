@@ -1,6 +1,6 @@
 # PgBouncer Test Stack
 
-This stack is only for Horsies contract tests. It intentionally uses a static
+This stack is only for Perennial contract tests. It intentionally uses a static
 `userlist.txt` with plain local test credentials; managed providers may use a
 different authentication path. Authentication is not part of the contract under
 test here.
@@ -13,24 +13,22 @@ to avoid colliding with developer machines that already run Postgres or
 PgBouncer. The `16435` transaction-pool service has `default_pool_size = 1` and
 exists only for the prepared-statement collision control test.
 
-Run the commands from `clients/python/`:
+The core tests that need this stack are ignored unless the cargo feature
+`pgbouncer-fixture-tests` is on (`core/Cargo.toml`). Run the commands from the
+repository root:
 
 ```bash
-docker compose -f tests/fixtures/pgbouncer/compose.yaml up -d --wait
+docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
-HORSIES_PGBOUNCER_TEST=1 \
-HORSIES_TEST_DATABASE_URL=postgresql://postgres:testpassword@localhost:15432/horsies \
-HORSIES_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@localhost:16432/horsies \
-HORSIES_TEST_DATABASE_URL_PREPARED=postgresql://postgres:testpassword@localhost:16435/horsies \
-HORSIES_TEST_DATABASE_URL_SESSION=postgresql://postgres:testpassword@localhost:16433/horsies \
-HORSIES_TEST_DATABASE_URL_STATEMENT=postgresql://postgres:testpassword@localhost:16434/horsies \
-uv run pytest tests/integration/test_pgbouncer_contract.py \
-  tests/integration/test_pgbouncer_prepared_statements.py -q
+PERENNIAL_TEST_DATABASE_URL=postgresql://postgres:testpassword@localhost:15432/perennial \
+PERENNIAL_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@localhost:16432/perennial \
+PERENNIAL_TEST_DATABASE_URL_SESSION=postgresql://postgres:testpassword@localhost:16433/perennial \
+PERENNIAL_TEST_DATABASE_URL_STATEMENT=postgresql://postgres:testpassword@localhost:16434/perennial \
+cargo test -p perennial-core --features pgbouncer-fixture-tests --lib -- \
+  broker::pgbouncer_contract_tests::
+cargo test -p perennial-core --features pgbouncer-fixture-tests --test core_integration -- db_statement_layer::
 
-HORSIES_PGBOUNCER_TEST=1 \
-HORSIES_TEST_DATABASE_URL=postgresql://postgres:testpassword@localhost:15432/horsies \
-HORSIES_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@localhost:16432/horsies \
-uv run pytest tests/e2e/test_pgbouncer_smoke.py -q
-
-docker compose -f tests/fixtures/pgbouncer/compose.yaml down -v
+docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
 ```
+
+The `.github/workflows/tests-full.yml` job `rust-pgbouncer` runs the same commands.

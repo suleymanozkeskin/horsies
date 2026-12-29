@@ -3,9 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "horsies": "workspace:*",
-    "pg": "8.23.1",
-    "zod": "4.1.13"
+    "perennial-engine": "workspace:*",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@types/pg": "8.23.1"

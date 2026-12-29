@@ -13,21 +13,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::cancel_tests::{begun_attempt, WORKER_ID};
+use super::super::end_path::BlockingLatch;
+use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
-use super::super::run::{run_blocking_body, RunFacts};
+use super::super::run::{run_blocking_body, RunFacts, RunLog};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
 use super::super::seats::isolated_body;
-use super::super::start_tests::{remove_task, seed_claimed, WORKER_ID};
 use super::*;
-use crate::broker::claims::WorkflowNodeIndex;
-use crate::broker::{OrphanSelfHeal, PostgresBroker};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RegisteredTask, TaskMetadata, TaskModule,
 };
+use crate::core::task::ResultBlocks;
 use crate::events::{MaxRetries, QueueName, TraceCarrierText};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
 
 /// The task name of the row that `seed_claimed` writes.
@@ -95,7 +97,7 @@ struct OpenedRun {
     queue_name: String,
     attempt: AttemptNumber,
     worker_id: String,
-    execution: Execution,
+    execution: ExecutionMode,
     workflow: RunWorkflow,
     carrier: BodyCarrier,
 }
@@ -105,8 +107,10 @@ struct OpenedRun {
 enum ClosedEnd {
     Returned,
     Failed(TaskErrorCode),
+    StoppedAtDrain,
     TimedOut,
     Cancelled,
+    ClaimLost,
 }
 
 /// One call of a client scope.
@@ -187,8 +191,10 @@ impl BodySpans for RecordingSpans {
         let end = match end {
             BodyOutcome::Returned => ClosedEnd::Returned,
             BodyOutcome::Failed { error_code } => ClosedEnd::Failed((*error_code).clone()),
+            BodyOutcome::StoppedAtDrain => ClosedEnd::StoppedAtDrain,
             BodyOutcome::TimedOut => ClosedEnd::TimedOut,
             BodyOutcome::Cancelled => ClosedEnd::Cancelled,
+            BodyOutcome::ClaimLost => ClosedEnd::ClaimLost,
         };
         self.keep(ScopeCall::Closed {
             span: span_number(span),
@@ -243,11 +249,11 @@ impl BlockingTaskFn for SeeingBlocking {
 }
 
 fn returns_one() -> RawTaskResult {
-    TaskResult::Ok(b"1".to_vec())
+    RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec()))
 }
 
 fn declines() -> RawTaskResult {
-    TaskResult::Err(
+    RawTaskResult::Err(
         TaskError::custom(DECLINED, "the card was declined").expect("a free custom code"),
     )
 }
@@ -287,7 +293,7 @@ const SCOPE_QUEUE: &str = "scope-queue";
 fn scope_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0xf004),
-        node_index: WorkflowNodeIndex::try_from(4).expect("4 is a node index"),
+        step_seq: crate::events::StepNumber::try_from(4).expect("4 is a step number"),
         root_workflow_id: Uuid::from_u128(0xf001),
     }
 }
@@ -309,13 +315,16 @@ fn third_attempt() -> AttemptNumber {
 fn facts(task_id: Uuid) -> RunFacts {
     RunFacts {
         task_id,
+        operation_chain_root: task_id,
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scoped".to_owned(),
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
         max_retries: MaxRetries::SMALLEST,
-        worker_id: "scope-worker".to_owned(),
-        claimed_at: Utc::now(),
-        orphan_self_heal: OrphanSelfHeal::Off,
+        worker_id: 7,
+        retention_class_id: 1,
+        origin_code: 1,
+        begun_at: Utc::now(),
     }
 }
 
@@ -337,8 +346,10 @@ fn carrier_map() -> BTreeMap<String, String> {
 
 fn declined_code() -> TaskErrorCode {
     match declines() {
-        TaskResult::Err(error) => error.error_code,
-        TaskResult::Ok(_) => panic!("the body declines"),
+        RawTaskResult::Err(error) => error.error_code,
+        RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+            panic!("the body declines")
+        }
     }
 }
 
@@ -346,13 +357,17 @@ fn declined_code() -> TaskErrorCode {
 /// wrote; a row with no carrier gives none.
 #[test]
 fn a_stored_carrier_reaches_the_client_as_its_map() {
-    let task_id = Uuid::new_v4();
+    let run = RunLog {
+        task_id: Uuid::new_v4(),
+        attempt: AttemptNumber::SMALLEST,
+        step: LoggedStep::NotAStep,
+    };
     assert_eq!(
-        BodyCarrier::of_trace(task_id, &carrier_trace()),
+        BodyCarrier::of_trace(run, &carrier_trace()),
         BodyCarrier::Carrier(carrier_map())
     );
     assert_eq!(
-        BodyCarrier::of_trace(task_id, &RunTrace::NoCarrier),
+        BodyCarrier::of_trace(run, &RunTrace::NoCarrier),
         BodyCarrier::NoCarrier
     );
 }
@@ -376,7 +391,11 @@ fn the_end_of_a_body_is_what_it_returned() {
 #[test]
 fn no_scope_gives_the_body_no_span() {
     let trace = carrier_trace();
-    let open = BodyScope::NoScope.open(&facts(Uuid::new_v4()), Execution::Isolated, source(&trace));
+    let open = BodyScope::NoScope.open(
+        &facts(Uuid::new_v4()),
+        ExecutionMode::Isolated,
+        source(&trace),
+    );
     assert!(open.span().is_none());
     open.close(&BodyOutcome::Returned);
 }
@@ -390,7 +409,7 @@ fn a_client_scope_opens_with_the_run_facts_and_closes_with_the_end() {
     let scope = BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>);
     let task_id = Uuid::new_v4();
     let trace = carrier_trace();
-    let open = scope.open(&facts(task_id), Execution::SharedThread, source(&trace));
+    let open = scope.open(&facts(task_id), ExecutionMode::SharedThread, source(&trace));
     let span = span_number(&open.span());
     open.close(&BodyOutcome::TimedOut);
     assert_eq!(
@@ -402,8 +421,8 @@ fn a_client_scope_opens_with_the_run_facts_and_closes_with_the_end() {
                     task_name: "app.tasks.scoped".to_owned(),
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
-                    worker_id: "scope-worker".to_owned(),
-                    execution: Execution::SharedThread,
+                    worker_id: "7".to_owned(),
+                    execution: ExecutionMode::SharedThread,
                     workflow: scope_workflow(),
                     carrier: BodyCarrier::Carrier(carrier_map()),
                 },
@@ -446,7 +465,7 @@ fn a_close_names_the_run_that_its_open_saw() {
     let recording = Arc::new(RecordingSpans::new());
     let scope = BodyScope::Spans(Arc::clone(&recording) as Arc<dyn BodySpans>);
     scope
-        .open(&facts(task_id), Execution::SharedThread, source(&trace))
+        .open(&facts(task_id), ExecutionMode::SharedThread, source(&trace))
         .close(&BodyOutcome::Returned);
     assert_eq!(
         recording.closed_runs(),
@@ -461,7 +480,7 @@ fn a_close_names_the_run_that_its_open_saw() {
     });
     let scope = BodyScope::Spans(Arc::clone(&no_span) as Arc<dyn BodySpans>);
     scope
-        .open(&facts(task_id), Execution::Isolated, source(&trace))
+        .open(&facts(task_id), ExecutionMode::Isolated, source(&trace))
         .close(&BodyOutcome::Cancelled);
     assert_eq!(
         *no_span
@@ -488,16 +507,17 @@ async fn isolated_run_of(
     isolated_run_with(CancelBeforeBody::NoCancel, make_task, result).await
 }
 
-/// Whether the run of [`isolated_run_with`] has an operator cancel before
-/// its body starts.
+/// Whether the run of [`isolated_run_with`] has a stop of the parent before
+/// its body starts: an operator cancel, or the stop of a lost claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelBeforeBody {
     NoCancel,
     OperatorCancel,
+    ClaimLost,
 }
 
-/// [`isolated_run_of`], with an operator cancel fired on the run before the
-/// body starts when `cancel` says so.
+/// [`isolated_run_of`], with the stop that `cancel` names fired on the run
+/// before the body starts.
 async fn isolated_run_with(
     cancel: CancelBeforeBody,
     make_task: fn(&SeenInside, fn() -> RawTaskResult) -> RegisteredTask,
@@ -507,7 +527,11 @@ async fn isolated_run_with(
     let scope = BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>);
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let facts = facts(Uuid::new_v4());
-    let open = scope.open(&facts, Execution::Isolated, source(&RunTrace::NoCarrier));
+    let open = scope.open(
+        &facts,
+        ExecutionMode::Isolated,
+        source(&RunTrace::NoCarrier),
+    );
     let task = make_task(&seen_inside, result);
     let run_scope = RunScope::new(facts.task_attempt());
     match cancel {
@@ -515,8 +539,20 @@ async fn isolated_run_with(
         CancelBeforeBody::OperatorCancel => {
             let _fired = run_scope.fire_cancel(CancelCause::Operator);
         }
+        CancelBeforeBody::ClaimLost => {
+            let _fired = run_scope.fire_cancel(CancelCause::ClaimLost);
+        }
     }
-    let result = isolated_body(&run_scope, &facts.task_name, task, b"{}".to_vec(), open).await;
+    let result = isolated_body(
+        &run_scope,
+        &facts.task_name,
+        task,
+        b"{}".to_vec(),
+        open,
+        &mut IsolatedReports::NoParent,
+        no_relay_attempt(),
+    )
+    .await;
     (result, spans.calls(), seen(&seen_inside))
 }
 
@@ -533,7 +569,7 @@ fn opened_span(calls: &[ScopeCall]) -> u64 {
 #[tokio::test]
 async fn an_async_body_runs_inside_the_span_of_its_run() {
     let (result, calls, seen) = isolated_run_of(async_task, returns_one).await;
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     let span = opened_span(&calls);
     assert_eq!(seen, vec![Some(span), Some(span)]);
     assert_eq!(
@@ -550,7 +586,7 @@ async fn an_async_body_runs_inside_the_span_of_its_run() {
 #[tokio::test]
 async fn a_blocking_body_runs_inside_the_span_of_its_run_on_its_thread() {
     let (result, calls, seen) = isolated_run_of(blocking_task, returns_one).await;
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     let span = opened_span(&calls);
     assert_eq!(seen, vec![Some(span)]);
     assert_eq!(
@@ -567,7 +603,7 @@ async fn a_blocking_body_runs_inside_the_span_of_its_run_on_its_thread() {
 async fn a_failed_body_closes_its_scope_with_its_error_code() {
     for make_task in [async_task, blocking_task] {
         let (result, calls, _seen) = isolated_run_of(make_task, declines).await;
-        assert!(matches!(result, TaskResult::Err(_)));
+        assert!(matches!(result, RawTaskResult::Err(_)));
         let span = opened_span(&calls);
         assert_eq!(
             calls.last(),
@@ -614,10 +650,43 @@ async fn a_cancelled_body_closes_its_scope_as_cancelled() {
     }
 }
 
+/// A body whose claim was lost closes its scope as a lost claim, whatever
+/// it returned: not as an operator cancel.
+#[tokio::test]
+async fn a_body_whose_claim_was_lost_closes_its_scope_as_a_lost_claim() {
+    for make_task in [async_task, blocking_task] {
+        let (_result, calls, _seen) =
+            isolated_run_with(CancelBeforeBody::ClaimLost, make_task, returns_one).await;
+        let span = opened_span(&calls);
+        assert_eq!(
+            calls.last(),
+            Some(&ScopeCall::Closed {
+                span,
+                end: ClosedEnd::ClaimLost
+            })
+        );
+    }
+}
+
+/// The end of a body whose run's cancel signal fired first is its cause:
+/// the deadline a timeout, an operator cancel a cancel, a lost claim a lost
+/// claim.
+#[test]
+fn the_end_of_a_stopped_body_is_the_first_cause_of_its_signal() {
+    for (cause, end) in [
+        (CancelCause::Deadline, BodyOutcome::TimedOut),
+        (CancelCause::Operator, BodyOutcome::Cancelled),
+        (CancelCause::ClaimLost, BodyOutcome::ClaimLost),
+    ] {
+        assert_eq!(BodyOutcome::of_parent_stop(cause), end, "{cause:?}");
+    }
+}
+
 /// The body of a thread seat runs inside the span on the calling thread,
 /// and leaves it when it returns.
 #[test]
 fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let spans = RecordingSpans::new();
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let task: Arc<dyn BlockingTaskFn> = Arc::new(SeeingBlocking {
@@ -632,7 +701,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         queue_name: SCOPE_QUEUE,
         attempt: AttemptNumber::SMALLEST,
         worker_id: "scope-worker",
-        execution: Execution::SharedThread,
+        execution: ExecutionMode::SharedThread,
         workflow: RunWorkflow::NotInWorkflow,
         carrier: &carrier,
     });
@@ -642,10 +711,18 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         "app.tasks.scoped",
         TaskModule::default(),
         &span,
-        TaskAttempt::new(task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST),
+        TaskAttempt::new(
+            task_id,
+            task_id,
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+        ),
         RunCancelSignal::new(),
+        BlockingLatch::Signal,
+        no_relay_attempt(),
+        runtime.handle().clone(),
     );
-    assert!(matches!(result, TaskResult::Ok(_)));
+    assert!(matches!(result, RawTaskResult::Ok(_)));
     assert_eq!(seen(&seen_inside), vec![Some(span_number(&span))]);
     assert_eq!(innermost_entered(), None);
 }
@@ -657,8 +734,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
 /// closes the scope with the end.
 #[tokio::test]
 async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier() {
-    let pool = crate::test_support::migrated_pool().await;
-    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let (task_id, begun_at) = begun_attempt();
     let spans = Arc::new(RecordingSpans::new());
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let mut registry = TaskRegistry::new();
@@ -671,21 +747,27 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
         max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at: generation,
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
+        worker_id: WORKER_ID,
+        claim_generation: 1,
+        begun_at,
+        retention_class_id: 1,
+        tree_root: uuid::Uuid::from_u128(0x7007),
+        operation_chain_root: uuid::Uuid::from_u128(0x7007),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        origin: 1,
+        workflow: RunWorkflow::NotInWorkflow,
+        work: IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         trace: carrier_trace(),
         input: TaskInputText::new("{}".to_owned()),
     };
-    let broker = Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    ));
 
     let end = run_isolated_in_process_scoped(
-        broker,
-        Arc::new(registry),
+        registry,
         run,
         BodyScope::Spans(Arc::clone(&spans) as Arc<dyn BodySpans>),
     )
@@ -703,8 +785,8 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
                     task_name: SEEDED_TASK_NAME.to_owned(),
                     queue_name: SCOPE_QUEUE.to_owned(),
                     attempt: third_attempt(),
-                    worker_id: WORKER_ID.to_owned(),
-                    execution: Execution::Isolated,
+                    worker_id: WORKER_ID.to_string(),
+                    execution: ExecutionMode::Isolated,
                     workflow: RunWorkflow::NotInWorkflow,
                     carrier: BodyCarrier::Carrier(carrier_map()),
                 },
@@ -717,5 +799,18 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         ]
     );
     assert_eq!(seen(&seen_inside), vec![Some(span), Some(span)]);
-    remove_task(&pool, task_id).await;
+}
+
+/// A relayed attempt whose link answers nothing: for a body that makes no
+/// attempt call.
+fn no_relay_attempt() -> crate::client::AttemptHandle {
+    use crate::client::{AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+    use crate::operations::wire::WireCall;
+    struct NoCalls;
+    impl RelayCalls for NoCalls {
+        fn call(&self, _call: WireCall) -> RelayFuture<'_> {
+            Box::pin(std::future::ready(RelayOutcome::LinkEnded))
+        }
+    }
+    AttemptHandle::relayed(RelayLink::new(std::sync::Arc::new(NoCalls)))
 }

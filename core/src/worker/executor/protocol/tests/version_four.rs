@@ -1,7 +1,7 @@
 //! The content that version 4 adds: the operator cancel of a run. Pinned
-//! bytes for `cancel_run`, `cancel_fired`, the seat end `cancelled` and
-//! `run_cancelled`, a refusal for each malformed new field, and the named
-//! mismatch of a version-3 peer.
+//! bytes for `cancel_run` (with the `cause` of version 5), `cancel_fired`,
+//! the seat end `cancelled` and `run_cancelled`, a refusal for each
+//! malformed new field, and the named mismatch of a version-3 peer.
 
 use std::num::NonZeroU64;
 
@@ -19,66 +19,22 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
 }
 
 // ---------------------------------------------------------------------------
-// Version
-// ---------------------------------------------------------------------------
-
-#[test]
-fn this_build_speaks_version_four() {
-    assert_eq!(PROTOCOL_VERSION, 4);
-}
-
-/// A version-3 child: its ready frame is named as a mismatch.
-#[test]
-fn a_version_three_ready_frame_is_a_protocol_mismatch() {
-    let ready = framed(
-        r#"{"kind":"ready","protocol":3,"pid":4242,"rss_mb":27.25}"#,
-        b"",
-    );
-    assert_eq!(
-        decode_child_bytes(&ready),
-        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(3),
-        })),
-    );
-}
-
-/// A version-3 parent: its init frame is named as a mismatch.
-#[test]
-fn a_version_three_init_frame_is_a_protocol_mismatch() {
-    let init = framed(
-        concat!(
-            r#"{"kind":"init","protocol":3,"program":{"kind":"host"},"log_level":"info","#,
-            r#""database_url":"postgresql://u@h/db","#,
-            r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
-            r#""tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"#,
-            r#""process_name":"horsies-child","#,
-            r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
-            r#""check":true},"task_send_pool":2}}"#,
-        ),
-        b"",
-    );
-    assert_eq!(
-        decode_parent_bytes(&init),
-        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(3),
-        })),
-    );
-}
-
-// ---------------------------------------------------------------------------
 // cancel_run
 // ---------------------------------------------------------------------------
 
 #[test]
 fn the_cancel_of_an_isolated_run_names_its_task() {
     assert_parent_bytes(
-        &ParentFrame::CancelRun(CancelTarget::Isolated {
-            task_id: task_id(T1),
-        }),
+        &ParentFrame::CancelRun {
+            target: CancelTarget::Isolated {
+                task_id: task_id(T1),
+            },
+            cause: CancelRunCause::Operator,
+        },
         &framed(
             concat!(
                 r#"{"kind":"cancel_run","target":{"kind":"isolated","#,
-                r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000001"}}"#,
+                r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000001"},"cause":"operator"}"#,
             ),
             b"",
         ),
@@ -88,11 +44,14 @@ fn the_cancel_of_an_isolated_run_names_its_task() {
 #[test]
 fn the_cancel_of_a_shared_run_names_its_dispatch_and_task() {
     assert_parent_bytes(
-        &ParentFrame::CancelRun(CancelTarget::Shared(run_ref(7, T2))),
+        &ParentFrame::CancelRun {
+            target: CancelTarget::Shared(run_ref(7, T2)),
+            cause: CancelRunCause::Operator,
+        },
         &framed(
             concat!(
                 r#"{"kind":"cancel_run","target":{"kind":"shared","dispatch":7,"#,
-                r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000002"}}"#,
+                r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000002"},"cause":"operator"}"#,
             ),
             b"",
         ),
@@ -100,7 +59,7 @@ fn the_cancel_of_a_shared_run_names_its_dispatch_and_task() {
 }
 
 fn cancel_run_meta(target: &Value) -> Value {
-    json!({"kind": "cancel_run", "target": target})
+    json!({"kind": "cancel_run", "target": target, "cause": "operator"})
 }
 
 #[test]
@@ -108,14 +67,14 @@ fn each_malformed_cancel_run_is_refused_with_its_field() {
     let isolated = json!({"kind": "isolated", "task_id": T1});
     let cases: Vec<(Value, &[u8], MalformedFrame)> = vec![
         (
-            json!({"kind": "cancel_run"}),
+            json!({"kind": "cancel_run", "cause": "operator"}),
             b"",
             MalformedFrame::MissingField {
                 field: "target".to_owned(),
             },
         ),
         (
-            json!({"kind": "cancel_run", "target": isolated, "reason": "operator"}),
+            json!({"kind": "cancel_run", "target": isolated, "cause": "operator", "reason": "x"}),
             b"",
             MalformedFrame::UnknownField {
                 field: "reason".to_owned(),
@@ -442,7 +401,7 @@ fn each_malformed_run_cancelled_is_refused_with_its_field() {
             },
         ),
         (
-            with_key(&meta, "end", json!({"kind": "result"})),
+            with_key(&meta, "end", json!({"kind": "value"})),
             b"",
             MalformedFrame::UnknownField {
                 field: "end".to_owned(),

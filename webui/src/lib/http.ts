@@ -1,4 +1,4 @@
-// Typed fetch wrapper for the monitoring API.
+// Typed fetch wrapper for the web API.
 //
 // Two deliberate properties:
 //   1. HTTP status is preserved on the thrown error. 404 (retention removed the
@@ -9,6 +9,8 @@
 //      the action layer must be able to tell the two apart.
 
 import { uiConfig } from '@/lib/config';
+import { refusalOf } from '@/lib/refusal';
+import type { ErrorBody } from '@/types/api';
 
 /** A query value. Arrays serialize as repeated keys; null/undefined are dropped. */
 export type QueryValue = string | number | boolean | string[] | null | undefined;
@@ -18,25 +20,25 @@ export type QueryParams = Record<string, QueryValue>;
 /** The server answered with a non-2xx status. */
 export class ApiError extends Error {
   readonly status: number;
-  /** Machine-readable code from a 400/409 body, else null. */
+  /** The closed code of the refusal body, else null. */
   readonly code: string | null;
-  /** Freshly re-read entity status from a 409 body, else null. */
-  readonly currentStatus: string | null;
   /** Human-readable `detail` from the body, else null. */
   readonly detail: string | null;
+  /** The whole refusal, when the answer is of this server, else null. */
+  readonly refusal: ErrorBody | null;
 
   constructor(args: {
     status: number;
     code: string | null;
-    currentStatus: string | null;
     detail: string | null;
+    refusal?: ErrorBody | null;
   }) {
     super(args.detail ?? args.code ?? `HTTP ${args.status}`);
     this.name = 'ApiError';
     this.status = args.status;
     this.code = args.code;
-    this.currentStatus = args.currentStatus;
     this.detail = args.detail;
+    this.refusal = args.refusal ?? null;
   }
 }
 
@@ -52,8 +54,7 @@ export class NetworkError extends Error {
 }
 
 /**
- * Repeated-key serialization: `?status=A&status=B`, which is what FastAPI's
- * `list[str] = Query()` reads. Empty arrays, null and undefined are omitted so
+ * Repeated-key serialization: `?status=A&status=B`. Empty arrays, null and undefined are omitted so
  * an unset dimension never reaches the server as an empty filter.
  */
 export function serializeParams(params: QueryParams): string {
@@ -74,23 +75,22 @@ export function serializeParams(params: QueryParams): string {
   return query === '' ? '' : `?${query}`;
 }
 
-/** Pull `{code, current_status, detail}` out of an error body, tolerating any shape. */
+/** The code, the detail and the refusal of an error body of any shape. */
 function parseErrorBody(body: unknown): {
   code: string | null;
-  currentStatus: string | null;
   detail: string | null;
+  refusal: ErrorBody | null;
 } {
   if (body === null || typeof body !== 'object') {
-    return { code: null, currentStatus: null, detail: null };
+    return { code: null, detail: null, refusal: null };
   }
   const record = body as Record<string, unknown>;
   const detail = record.detail;
   const code = record.code;
-  const currentStatus = record.current_status;
   return {
     code: typeof code === 'string' ? code : null,
-    currentStatus: typeof currentStatus === 'string' ? currentStatus : null,
     detail: typeof detail === 'string' ? detail : null,
+    refusal: refusalOf(body),
   };
 }
 
@@ -133,7 +133,7 @@ export function apiGet<T>(path: string, params?: QueryParams): Promise<T> {
 }
 
 /**
- * Every mutating call carries `X-Horsies-Intent: action`. The server rejects a
+ * Every mutating call carries `X-Perennial-Intent: action`. The server rejects a
  * POST without it with 403, which stops a cross-site form post from reaching an
  * action endpoint.
  */
@@ -143,8 +143,37 @@ export function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      'X-Horsies-Intent': 'action',
+      'X-Perennial-Intent': 'action',
     },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * A GET whose answer is text (the event stream window). `signal` ends a
+ * request that the page no longer needs.
+ */
+export async function apiGetText(
+  path: string,
+  params: QueryParams,
+  signal: AbortSignal
+): Promise<string> {
+  const url = `${uiConfig.apiBase}${path}${serializeParams(params)}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'GET', headers: { Accept: 'text/event-stream' }, signal });
+  } catch (cause) {
+    throw new NetworkError(cause);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      body = { detail: text };
+    }
+    throw new ApiError({ status: response.status, ...parseErrorBody(body) });
+  }
+  return text;
 }

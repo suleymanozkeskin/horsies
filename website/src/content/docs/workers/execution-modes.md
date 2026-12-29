@@ -1,170 +1,281 @@
 ---
 title: Choosing an Execution Mode
 section: shared
-summary: Which execution mode fits a task - isolated, shared async or shared thread - what each mode requires, what a timeout and a crash do, the rules for task authors, and a worker profile for each, with measured conditions and results.
-related: [worker-profiles, shared-async-tasks, shared-thread-tasks, worker-architecture, concurrency, ../tasks/defining-tasks]
-tags: [workers, execution, isolated, shared-async, shared-thread, profiles, timeouts, free-threading]
+summary: The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for.
+related: [shared-async-tasks, shared-thread-tasks, worker-architecture, concurrency, heartbeats-recovery, ../quick-start/running-a-worker]
+tags: [workers, execution, isolated, shared-async, shared-thread, seats, crash]
 ---
 
 # Choosing an Execution Mode
 
-A task declares its execution mode with `execution=` on `@app.task()`. The mode sets how a worker runs the task: alone in a child process, as a coroutine next to other tasks in one process, or on a thread next to other tasks in one process. The worker profile sets how many children of each mode a worker starts. This page helps you choose a mode. The linked pages hold the details.
+A task and a workflow declare where they run. The declaration and the kind of the body together give one of three modes. The mode sets which child process group of a worker runs the work. Each client writes the declaration in its own way.
+
+| Mode | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Shared async | `execution=Execution.SHARED` with an `async def` body | `execution: "SHARED_ASYNC"` | `Execution::Shared` on a `Task` (async body) |
+| Shared thread | `execution=Execution.SHARED` with a `def` body | `execution: "SHARED_THREAD"` | `Execution::Shared` on a `BlockingTask` (blocking body) |
+| Isolated | `execution=Execution.ISOLATED` with an `async def` or `def` body | `execution: "ISOLATED"` | `Execution::Isolated` on a `Task` or a `BlockingTask` |
+
+- Python: the kind of the body (`async def` or `def`) completes the choice, so a declaration always fits its body.
+- TypeScript: every body is async, so the word itself names the seat (`"SHARED_ASYNC"` or `"SHARED_THREAD"`).
+- Rust: the trait of the definition (`Task` or `BlockingTask`, `DurableFunction` or `BlockingDurableFunction`) gives the kind of the body.
+
+The code examples on this page are Python.
 
 ## The Three Modes
 
-<!-- members: Execution -->
-| `execution` | A child runs | Function | `timeout_ms` | Details |
-| ----------- | ------------ | -------- | ------------ | ------- |
-| `Execution.ISOLATED` | one task at a time, in a process of its own. This is the default | `def` or `async def` | optional | [Worker Architecture](/horsies/workers/worker-architecture/) |
-| `Execution.SHARED_ASYNC` | up to `seats` tasks at once, as coroutines on one event loop | `async def` | required | [Shared Async Tasks](/horsies/workers/shared-async-tasks/) |
-| `Execution.SHARED_THREAD` | up to `seats` tasks at once, each on a thread of its own | `def` | required | [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/) |
+| Declaration | Mode | A seat is | Child process group |
+|-------------|------|-----------|---------------------|
+| `Execution.SHARED`, `async def` body | shared async | a coroutine on the event loop of a shared child | `SharedAsyncProcesses` |
+| `Execution.SHARED`, `def` body | shared thread | a thread in a shared child | `SharedThreadProcesses` |
+| `Execution.ISOLATED`, `async def` or `def` body | isolated | a child process that serves one run at a time | `IsolatedProcesses` |
 
-The decorator refuses a declaration that breaks these rules, one code per rule (`HRS-107` to `HRS-111`). See [Choose the Execution Class](/horsies/tasks/defining-tasks/#choose-the-execution-class).
+- A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
+- An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
+- A shared thread task takes no cancel grace, because a thread cannot be cancelled.
+  - Python: a `def` body of a shared task with `cancel_grace` is refused with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
+  - TypeScript: the type of `"SHARED_THREAD"` has no `cancelGrace` key.
+  - Rust: `cancel_grace` on a shared `BlockingTask` is a check problem, `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
 
-A worker gives a task more isolation than its row asks for, never less. A worker with no shared async children runs `SHARED_ASYNC` tasks in its isolated children, with the usual kill at `timeout_ms`. The same applies to `SHARED_THREAD` tasks on a worker with no shared thread children. So you can mark a task shared before any worker has shared children. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
+Both workflow forms (graph and durable function) declare `execution=` too. A wake-up of a workflow, which runs the builder or the body, takes a seat of the mode of the workflow in the same way as a task attempt does. Wake-ups and attempts of one mode share the seats of that mode.
 
 ## Choose by the Work
 
-| The work of the task | Mode |
-| -------------------- | ---- |
-| Waits on the network, a database or an API, with an async client | `SHARED_ASYNC` |
-| Waits on the network, a database or an API, with a sync client only | `SHARED_THREAD` |
-| CPU work in C code that releases the GIL, such as `zlib`, `hashlib` or many NumPy array operations | `SHARED_THREAD` |
-| CPU work in pure Python, on a free-threaded build (CPython 3.13t or 3.14t) | `SHARED_THREAD` |
-| CPU work in pure Python, on a standard build | `ISOLATED` |
-| Needs a process of its own (see [When to Keep a Task Isolated](#when-to-keep-a-task-isolated)) | `ISOLATED` |
+| The work | Mode |
+|----------|------|
+| Waits on the network or a database, with an async client | shared async |
+| Waits on the network or a database, with a blocking client | shared thread |
+| CPU work in C code that releases the GIL (Python) | shared thread |
+| CPU work in pure Python on a standard build (Python) | isolated |
+| Work that needs a process of its own: a native library with global state, a memory spike, code that may crash the process | isolated |
 
-### Waits on the Network: Shared Async
+## How a Worker Places a Mode That It Has No Group For
 
-A shared async seat is one coroutine on the event loop of the child. A seat that waits costs no process and no thread. It holds at least one socket while it waits, and the process has a limit of open files (`ulimit -n`, often 1024). `seats` is at most 1000 per child.
+A worker gives a run more isolation than it asked for, never less.
 
-The list below shows what a cancel did to common clients. Conditions: one shared async child, CPython 3.13, a local network, 30 runs per case. A paused database container stood in for a server that stops answering.
+- A worker with a group for the mode of a run claims the run into the seats of that group.
+- A worker with no shared group, but with an isolated group, claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
+- A run of an isolated task is never claimed into a shared seat.
+- A run keeps the mode that its task had when the run was sent. A deploy can change the mode of a task while runs of it wait (in Python: from `async def` to `def`). When a worker of the new build claims such a run and the seats of the old mode do not run the new body, the run goes to an isolated seat.
+- Some work must run alone although its definition is shared: the next wake-up of a workflow run after a wake-up that killed its child process, and the retry of a task attempt that did. A worker with no isolated group starts one isolated child for such work.
+  - A worker has at most one such child. It takes the place of one shared seat, so the worker never executes more runs at once than it has seats. When all seats are taken, the next free seat is kept for it.
+  - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
+  - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/perennial/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
+- `AsyncPerennial.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+- The retry of an attempt that ended with `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
 
-- A healthy server: httpx, aiohttp, psycopg, asyncpg and SQLAlchemy ended within 16 ms of the first cancel.
-- httpx and aiohttp, against a server that does not answer or stops mid-body: ended within 6 ms of the first cancel. One run took 64 ms, during a stall of the host.
-- psycopg 3.3.6 or later, against a server that stops answering: ended 10.0 s after the first cancel, and within 5 ms of the second cancel.
-- asyncpg, against a server that stops answering: did not end after the first cancel. The second cancel ended a connection within 1 ms. A pool needed one more cancel round, about 0.1 s.
-- `asyncio.to_thread()` and a DNS lookup: no cancel stopped the thread. It ran until the client timeout or the resolver gave up (9.7 s with glibc defaults).
+`SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 
-When the task is still alive at `timeout_ms + cancel_grace_ms`, the child sends the second cancel, then two more rounds. The full table is in [The Timeout](/horsies/workers/shared-async-tasks/#the-timeout).
+- The Python client runs all three for tasks and for both workflow forms.
+- The Rust client lists all three.
+- The TypeScript client runs all three for tasks. A workflow on `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
-A cancel of one task did not slow the other tasks of the loop. Conditions: one event loop with 25 tasks; 24 tasks sent HTTP requests to a server with a 100 ms delay through one shared `httpx.AsyncClient`; one task ran one of 13 cancel cases, among them servers that stop answering; 10 runs per case, about 26,500 requests per case. Result: the request latency of the 24 tasks stayed within 0.6 ms (p50) and 1.6 ms (p99) of runs with no cancelled task.
+## What a Crash or a Timeout Does in Each Mode
 
-### Waits in a Sync Client: Shared Thread
+The Python program below runs five runs one after the other against one worker with one shared async child, one shared thread child and one isolated child. The codes in the table hold for every client.
 
-A wait in a sync client releases the GIL, so the seat threads of a child wait at the same time. This case was not measured. A thread cannot be cancelled, so give each call a client timeout below `timeout_ms`. A call that hangs keeps its seat, and its child closes at the deadline of the task.
+`tasks.py`:
 
-### CPU Work in C That Releases the GIL: Shared Thread
+```python title="tasks.py"
+import asyncio
+import os
+import time
+from dataclasses import dataclass
+from datetime import timedelta
 
-C code that releases the GIL runs on several threads of one process at the same time. Conditions: Linux with 4 CPUs; CPython 3.13 and 3.14, standard and free-threaded builds; `zlib.compress` of 1 MB and `hashlib.sha256` of 10 MB. Results:
+import perennial
+from perennial import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
 
-- 4 threads did 2.6 to 3.8 times the work of 1 thread, on every build.
-- 4 threads did 0.89 to 1.13 times the work of 4 processes.
 
-The measurement covered `zlib` and `hashlib` only. Other C code scales in the same way only when it releases the GIL for the whole call.
+@dataclass(frozen=True)
+class Pause:
+    seconds: float
 
-A shared thread seat is an OS thread with a stack of its own: 8 MiB of address space by default on Linux with glibc, 512 KiB on macOS. `seats` is at most 256 per child.
 
-### CPU Work in Pure Python
+@perennial.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+async def fetch(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    return Ok("fetched")
 
-On a standard build, the GIL lets one thread run Python code at a time. Conditions as above, with a pure-Python loop and `json.loads` of 1 MB. Results:
 
-| Build | 4 threads against 1 thread | 4 threads against 4 processes |
-| ----- | -------------------------- | ----------------------------- |
-| Standard CPython 3.13 and 3.14 | 0.56 to 1.02 times: no gain | 0.22 to 0.40 |
-| Free-threaded CPython 3.13t and 3.14t | 1.9 to 3.6 times | 0.73 to 1.06 |
+@perennial.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+async def fetch_then_die(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    os._exit(9)
 
-- On a standard build, keep pure-Python CPU work `ISOLATED`. Each isolated child is a process, so the children use the CPUs at the same time.
-- On a free-threaded build, `SHARED_THREAD` scales like processes. The measurement used the standard library only.
-- On a free-threaded build, each C extension that the child imports must support free-threading, those of horsies and its dependencies included. An extension without that support turns the GIL back on. In a worker child, `sys._is_gil_enabled()` returns `False` when the GIL is off.
 
-### More Threads Than CPUs
+@perennial.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
+def hash_blocking(attempt: Attempt, input: Pause) -> TaskResult[str]:
+    time.sleep(input.seconds)
+    return Ok("hashed")
 
-For CPU work, more thread seats than CPUs added nothing. Conditions: 4 CPUs, all four builds, all four workloads above. Result: 8 and 16 threads stayed within the run-to-run spread of 4 threads. Processes showed the same limit.
 
-For CPU work, give all the thread children of a machine together at most one seat per CPU. For tasks that wait in a sync client, the seats needed are about the rate of tasks times their mean duration. See [Sizing](/horsies/workers/shared-thread-tasks/#sizing).
+@perennial.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
+async def render(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    os._exit(9)
 
-### When to Keep a Task Isolated
 
-Keep a task `ISOLATED` when one of these is true:
+DEFINITIONS = Definitions(tasks=(fetch, fetch_then_die, hash_blocking, render))
+```
 
-- It must be killed at its deadline (`timeout_ms`). The worker writes the outcome after the child has exited. An isolated task is killed at its deadline, with the subprocesses in its session. A shared task is not: see [Timeouts and Crashes](#timeouts-and-crashes).
-- It must stop within a known time after an operator cancel, also when its code does not read the cancel. Only an isolated task can have that kill: `cancel_grace_ms` on an `ISOLATED` task.
-- It runs native code that can crash the process. A crash of a shared child ends every task in it.
-- Its memory grows while it runs. The tasks of a shared child share one process and one memory limit.
-- It starts subprocesses or threads that must end with it.
-- It keeps module state that is not safe to share with other tasks.
-- It runs pure-Python CPU work on a standard build.
+`app.py`:
 
-## Timeouts and Crashes
+```python title="app.py"
+import os
+from datetime import timedelta
 
-| Event | `ISOLATED` | `SHARED_ASYNC` | `SHARED_THREAD` |
-| ----- | ---------- | -------------- | --------------- |
-| The task reaches `timeout_ms` | The worker kills the child and the subprocesses in its session | The child cancels the task: `asyncio.CancelledError` at its next `await` | The child reports the deadline and takes no new task. The task runs on, because a thread cannot be cancelled |
-| After that | `TASK_TIMEOUT`, after the child has exited | `TASK_TIMEOUT`, after the coroutine and the work that it started have ended. Still alive `cancel_grace_ms` later: a second cancel, and the child takes no new task. Still alive 0.3 s after the second cancel: the task is stuck | `TASK_TIMEOUT`, after the worker kills the child. The kill comes when no task in the child has time left |
-| The task returns while asyncio tasks that it started are alive | `async def` only. The child waits up to 1 s for them, then cancels them in three rounds 0.1 s apart. The worker writes what the task returned after they ended, and replaces the child. Still alive after the rounds: the worker kills the child, and writes what the task returned after the exit | The child waits up to `cancel_grace_ms` for them, then cancels them in three rounds 0.1 s apart and takes no new task. The worker writes what the task returned after they ended. Still alive after the rounds: the task is stuck, and keeps what it returned | Does not apply: a `def` task has no event loop |
-| The task blocks the process | Nothing else is affected | A loop that has not turned for 5 s: the worker kills the child at once. The task fails with `TASK_BLOCKED_LOOP`, each other task before its deadline with `NEIGHBOUR_BLOCKED_LOOP` | C code that holds the GIL stops every thread. When the child has not reported the deadline by `timeout_ms + 10 s`, the worker kills it |
-| The child crashes | That task fails with `WORKER_CRASHED` | Every task in the child fails with `WORKER_CRASHED` | Every task in the child fails with `WORKER_CRASHED` |
-| An operator cancels the running task | The task code gets the cancel: an async body at its next `await` (Python `asyncio.CancelledError`, Rust `cancelled()`, TypeScript `runtime.signal`), a sync body through the cancel state of `TaskRuntime`. The task is `CANCELLED` at once | As `ISOLATED` for an async body | The task code gets the cancel state of `TaskRuntime`. The task is `CANCELLED` at once |
-| The cancelled code does not stop | It runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after the cancel | After `cancel_grace_ms`: a second cancel and the cancel rounds, and the child takes no new task. Still alive: the task is stuck, and keeps its seat until no task in the child has time left | The thread runs until it returns |
+from perennial import (
+    AsyncPerennial,
+    Database,
+    Err,
+    IsolatedProcesses,
+    Ok,
+    SharedAsyncProcesses,
+    SharedThreadProcesses,
+    Worker,
+)
 
-A task retries only when its `retry_for` names the code. In every mode, the worker writes the outcome only after the attempt has ended, so inside one live worker a retry never runs next to the attempt that it replaces. If the parent process of the worker stalls (for example it is paused by `SIGSTOP`), its child runs on, and the reaper can retry the task while the child runs. Use the [fencing token](/horsies/concepts/fencing-token/) for the writes of the task to other systems. A shared task that the worker names as the cause of a kill or of a stuck stop retries in an isolated child.
+from tasks import DEFINITIONS
 
-## Rules for Task Authors
+WORKER = Worker(
+    "modes-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+    shared_thread=SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+    isolated=IsolatedProcesses(count=1),
+)
 
-Each mode adds rules to [Defining Tasks](/horsies/tasks/defining-tasks/). The pages of the modes explain each rule.
 
-Every mode:
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-- Read the cancel of an operator: let `asyncio.CancelledError` propagate in an async body, and read the cancel state of `TaskRuntime` between the steps of a sync body. See [Cancellation](/horsies/tasks/defining-tasks/#cancellation) (Python) and [Task Runtime](/horsies/rust/tasks/defining-tasks/#task-runtime) (Rust), and [Cancellation](/horsies/typescript/tasks/cancellation/) (TypeScript).
 
-`ISOLATED`:
+app = build_app()
+```
 
-- Set `timeout_ms` as a hang backstop above the normal runtime.
-- Set `cancel_grace_ms` when an operator cancel must stop the task also when its code does not read the cancel.
-- In an `async def` task, await the asyncio tasks that it starts. Work left on the loop delays the outcome by up to 1.3 s and costs a child restart. See [Async Tasks](/horsies/tasks/defining-tasks/#async-tasks).
+`producer.py`:
 
-`SHARED_ASYNC` ([Rules for Task Authors](/horsies/workers/shared-async-tasks/#rules-for-task-authors)):
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+from typing import Never
 
-- Let `asyncio.CancelledError` propagate. Catch it only to clean up, then raise it again.
-- Give each client call its own timeout, below `timeout_ms`.
-- Open long-lived clients in an `@app.on_shared_async_child_start` hook.
-- Do not block the event loop: no `time.sleep()`, no sync client, no long CPU work.
-- Await what you start.
-- Send with `send_async()`.
+from perennial import AsyncPerennial, Completed, Database, Err, NotCompleted, Ok, Sent, Task
 
-`SHARED_THREAD` ([Rules for Task Authors](/horsies/workers/shared-thread-tasks/#rules-for-task-authors)):
+from tasks import DEFINITIONS, Pause, fetch, fetch_then_die, hash_blocking, render
 
-- Use a lock for module state that a task changes.
-- Give each blocking call its own timeout, below `timeout_ms`.
-- Do not start threads that outlive the task.
 
-## Profile Examples
+async def run_one(app: AsyncPerennial, task: Task[Pause, str, Never], seconds: float) -> None:
+    match await app.send(task, Pause(seconds)):
+        case Sent(run):
+            pass
+        case other:
+            raise SystemExit(f"send did not commit: {other}")
+    match await app.wait(run, max_wait=timedelta(seconds=60)):
+        case Completed(value):
+            print(f"{task.name}: completed {value}")
+        case NotCompleted(reason):
+            print(f"{task.name}: {reason.code.value}")
+        case other:
+            raise SystemExit(f"wait gave no end: {other}")
 
-A worker profile sets the children of each mode. A profile can mix the modes. For example, an app with three profiles:
 
-| Profile | Children | For |
-| ------- | -------- | --- |
-| `default` | 8 isolated | Every task in an isolated child |
-| `io` | 2 isolated; 4 shared async with 25 seats each | Network waits on 4 × 25 = 100 seats; other tasks in the 2 isolated children |
-| `compute` | 2 isolated; 2 shared thread with 4 seats each | C code that releases the GIL, on a machine with 8 CPUs: 2 × 4 = 8 seats |
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-The app has one task of each mode. A worker with the `io` profile runs the `SHARED_ASYNC` task on a shared async seat. It runs the `SHARED_THREAD` task and the `ISOLATED` task in its isolated children, because the profile has no shared thread children. A worker with the `compute` profile runs the `SHARED_THREAD` task on a seat thread, and the `SHARED_ASYNC` task in an isolated child.
+    async with app:
+        await run_one(app, render, 0)
+        await run_one(app, fetch_then_die, 0.1)
+        await run_one(app, fetch, 0.1)
+        await run_one(app, fetch_then_die, 0.1)
+        await run_one(app, hash_blocking, 5)
 
-The Python example is in [Mix the Modes](/horsies/workers/worker-profiles/#mix-the-modes). The Rust profile types are in [Worker Setup](/horsies/rust/workers/worker-setup/#define-a-profile). The TypeScript profile types are in [Worker Setup](/horsies/typescript/workers/worker-setup/#define-a-profile).
 
-A TypeScript thread seat is a `worker_threads` isolate, not an OS thread of the core. The isolate does not load the addon: its sends, reads and workflow calls go to the main thread of its child. Shared thread children run on Node only. See [Thread Seats](/horsies/typescript/workers/thread-seats/).
+asyncio.run(main())
+```
 
-A profile can also hold only shared children. Its worker claims no `ISOLATED` rows, so another worker must have isolated children for them. The fleet check reports a class that no live worker serves. See [Does a live worker serve every pending class?](/horsies/monitoring/worker-health/#does-a-live-worker-serve-every-pending-class)
+With the worker running (`perennial worker app:app`), `python producer.py` prints:
 
-Each child opens one connection pool, whatever its seats, so a shared child counts as one child in the connection budget. See [Connections](/horsies/workers/worker-profiles/#connections).
+```text
+render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+fetch_then_die: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+fetch: completed fetched
+fetch_then_die: ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED
+hash_blocking: TASK_STUCK
+```
 
-## Things to Avoid
+| Event | Code of the run | Why |
+|-------|-----------------|-----|
+| A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
+| A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
+| A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
+| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
+| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
+| An isolated body is still running at its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace` (5 seconds with `LEAVE_TO_BODY`). Then the worker kills the child. |
+| A thread body runs past its timeout | `TASK_STUCK` or `TASK_TIMEOUT` | A thread cannot be cancelled. The child takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. A body that still runs then ends `TASK_STUCK`. A body that returns before that ends `TASK_TIMEOUT`. |
+| An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then Python cancels the coroutine, and Rust drops the future. |
+| An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
+| A body returned, and the encode and the send of its result make no progress | `TASK_STUCK_AFTER_RETURN` | The timeout ended with the return of the body. The worker kills the child when no new work was reported for the time window of the end. |
 
-**Don't mark CPU work `SHARED_ASYNC`.** It holds the event loop, and every other task of the child waits. A block of 5 seconds kills the child.
+A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/perennial/tasks/retry-policy/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
-**Don't mark pure-Python CPU work `SHARED_THREAD` on a standard build.** All its seats together get about one CPU.
+### Where the Next Attempt Runs
 
-**Don't add thread seats above the CPU count for CPU work.** They add no throughput.
+After a crash, the next attempt of a shared task leaves the shared seats, so that it cannot end other runs a second time:
 
-**Don't mark a task shared when it must stop exactly at its timeout.** A shared task stops at a cancel, or when its child is killed. Keep it `ISOLATED`.
+| Code of the attempt | The next attempt runs |
+|---------------------|-----------------------|
+| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | Once in an isolated child process |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
+| Every other code | On a seat of its own mode |
+
+The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
+
+A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `perennial check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
+
+## When a Seat Is Free Again
+
+A seat is free again when the body and the work that it started have ended, or when the child process is gone. Before that, no other run starts on the seat. No retry of the attempt starts on any seat, and no later wake-up runs the code of the workflow run.
+
+The work that a body started is:
+
+- Python: the asyncio tasks that an `async def` body creates, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). The tasks and the calls of such a task count too.
+- TypeScript: the timers that a body creates, but not on a `"SHARED_THREAD"` seat. See [Cancellation](/perennial/typescript/tasks/cancellation/#work-left-by-an-async-body).
+- Rust: none. A task that the body starts with `tokio::spawn` is not part of its run.
+
+A thread, an executor or a process that a body starts itself is not part of its run.
+
+A body can return, or raise, while work that it started goes on. The attempt then ends with what the body gave, but only after the work has ended or its child is gone. The work has the `cancel_grace` of the task (default 5 s). After that it is cancelled three times, 0.1 s apart.
+
+| The work that the body left | On a shared async seat | In an isolated child |
+|-----------------------------|------------------------|----------------------|
+| It ends within `cancel_grace`. | The child serves on. | A new child replaces the child. |
+| It ends when it is cancelled. | The child takes no new run, and a new child replaces it. | A new child replaces the child. |
+| It goes on after the last cancel. | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. | The worker kills the child. |
+
+A body on a shared async seat that goes on after a cancel or a timeout starts the same clock. In both cases, a run beside it that needs longer than `max_drain_time` is killed with the child and ends `NEIGHBOUR_STUCK`.
+
+- A body that awaits all its work leaves none, and costs no child.
+- Every isolated run that leaves work costs its child.
+- A thread cannot be cancelled. A body that gives up a call in a thread, as `asyncio.wait_for(asyncio.to_thread(call), timeout=5)` does, leaves that call.
+
+The body of a durable function follows the same rule in each wake-up. See [How a Run Executes](/perennial/concepts/workflows/durable-functions/#how-a-run-executes).
+
+## Next Steps
+
+- [Shared Async Tasks](/perennial/workers/shared-async-tasks/)
+- [Shared Thread Tasks](/perennial/workers/shared-thread-tasks/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)
+- [Concurrency](/perennial/workers/concurrency/)

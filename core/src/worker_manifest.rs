@@ -2,12 +2,14 @@
 //!
 //! One manifest holds everything the worker needs: the database settings,
 //! every worker profile of the app with the profile that the start asks for,
-//! the queues and claim settings of the app, the recovery, retention,
-//! resilience and payload settings of the worker's loops (`sections`), the
+//! the queues and claim settings of the app, the recovery, retention and
+//! payload settings of the worker's loops (`sections`), the
 //! execution class and the declared error codes of each registered task,
 //! the event handlers of the app and the worker-ended span switch (which
-//! decide the handler child), and how a child and the preload process
-//! start. The client resolves its
+//! decide the handler child), how a child and the preload process start,
+//! the app databases that the app declares (the worker relays the outbox of
+//! each separate one) and whether the process runs the scheduler. The
+//! client resolves its
 //! user config (Pydantic in Python) into it; the core picks and checks the
 //! profile ([`select_worker_profile`]), so one resolver serves every client.
 //! A client that holds the core's `AppConfig` builds the sections that the
@@ -20,48 +22,50 @@
 //!
 //! The JSON form of each choice is an object with a `kind` key whose value is
 //! the variant name in SCREAMING_SNAKE_CASE: `{"kind": "TASKS", "tasks": 100}`.
-//! A duration is a whole number of milliseconds, except where a field name
-//! gives another unit.
+//! A length of time is a whole number of microseconds.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::config::bounded::BoundedU32;
+use crate::client::config::OtlpEndpointText;
+use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
-    input, select_worker_profile, ChildPreload, ClaimLimits, DrainTimeout, ExecutorThreadCount,
-    ExecutorThreadsSetting, IsolatedChildCount, IsolatedChildren, IsolatedPool, IsolatedRecycle,
-    IsolatedSetting, MemoryLimitSetting, MemoryMb, ParentCpu, ParentPool, PoolConnectionCount,
-    PoolMinSize, PoolSize, PoolSizeSetting, ProfileRequest, ProfileSelectionRefused,
-    SelectedProfile, SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats,
-    SharedAsyncSetting, SharedPool, SharedRecycle, SharedThreadChildCount, SharedThreadChildren,
-    SharedThreadSeats, SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile,
-    MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
+    input, select_worker_profile, ChildPreload, ClaimLimits, DatabaseStepConnectionCount,
+    DrainTimeout, ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount,
+    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryBytes,
+    MemoryLimitSetting, ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize,
+    PoolSizeSetting, ProfileRequest, ProfileSelectionRefused, SelectedProfile,
+    SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool,
+    SharedRecycle, SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats,
+    SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT,
+    MAX_TASK_LIMIT,
 };
-use crate::core::task::{DeclaredErrorCodes, Execution};
+use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
     parse_manifest, DatabaseUrl, ManifestRefused, PoolRecycle, SendManifest, SessionDatabase,
-    WholeSeconds,
+    WholeMicroseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
-use crate::telemetry::labels::DeclaredSource;
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
 use crate::worker::executor::protocol::{MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS};
+use crate::worker::scheduler::service::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_INTERVAL_SECONDS};
 
 /// The one worker manifest version this core reads.
 pub const WORKER_MANIFEST_VERSION: u32 = 1;
 
-/// The shortest drain timeout of the manifest, in milliseconds.
-pub const MIN_DRAIN_TIMEOUT_MS: u64 = 1;
+/// The shortest drain timeout of the manifest, in microseconds.
+pub const MIN_DRAIN_TIMEOUT_MICROS: u64 = 1;
 
-/// The longest drain timeout, in milliseconds: [`MAX_DRAIN_TIMEOUT`].
-pub const MAX_DRAIN_TIMEOUT_MS: u64 = MAX_DRAIN_TIMEOUT.as_millis() as u64;
+/// The longest drain timeout, in microseconds: [`MAX_DRAIN_TIMEOUT`].
+pub const MAX_DRAIN_TIMEOUT_MICROS: u64 = MAX_DRAIN_TIMEOUT.as_micros() as u64;
 
 /// The lowest priority of a custom queue (Python `CustomQueueConfig.priority`,
 /// 1 first and 100 last).
@@ -92,8 +96,8 @@ bounded_count!(
     LimitTasks(TaskCount) as "TASK_LIMIT"
 );
 bounded_count!(
-    /// A memory limit of one child in MB.
-    LimitMb(MemoryMb) as "MEMORY_LIMIT_MB"
+    /// A memory limit of one child in bytes.
+    LimitBytes(MemoryBytes) as "MEMORY_LIMIT_BYTES"
 );
 bounded_count!(
     /// Isolated children of a profile.
@@ -124,6 +128,10 @@ bounded_count!(
     ChildPoolMinSize(PoolMinSize) as "CHILD_POOL_MIN_SIZE"
 );
 bounded_count!(
+    /// Per-child connection count for database steps (0 disables).
+    DatabaseStepConnections(DatabaseStepConnectionCount) as "DATABASE_STEP_CONNECTIONS"
+);
+bounded_count!(
     /// Threads of the default executor of a shared async child.
     DefaultExecutorThreadCount(ExecutorThreadCount) as "DEFAULT_EXECUTOR_THREADS"
 );
@@ -142,27 +150,30 @@ bounded_count!(
     QueuePriority(BoundedU32<1, MAX_QUEUE_PRIORITY>) as "QUEUE_PRIORITY"
 );
 bounded_count!(
-    /// A duration above zero in whole milliseconds that fits the core's
-    /// `u32` config fields.
-    Milliseconds(BoundedU32<1, { u32::MAX }>) as "MILLISECONDS"
+    /// A length above zero in whole microseconds.
+    Microseconds(BoundedU64<1, { u64::MAX }>) as "MICROSECONDS"
 );
 
 mod config_sections;
 mod sections;
+mod settings;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,
-    ManifestBoundRefused, PayloadField, RecoveryField, ResilienceField, RetentionField,
+    ManifestBoundRefused, PayloadField, RecoveryField, RefusedValue, RetentionField,
 };
 pub use sections::{
-    AuditIntervalMs, CheckIntervalMs, ClaimedStaleThresholdMs, DeleteBatchSize,
-    HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HistoryLeafHorizonDays,
-    MaintenanceIntervalSeconds, PausedAgeMicros, PausedWorkflowExpiry, PayloadBytes, PayloadLimit,
-    PayloadManifest, PollIntervalMs, QueueRetention, RecoveryGraceMs, RecoveryManifest,
-    RecoveryPassLimit, ResilienceManifest, RetentionManifest, RetentionPeriodDays,
-    RetryAttemptCount, RetryAttemptLimit, RetryInitialMs, RetryMaxMs, SnapshotIntervalMs,
-    StaleThresholdMs, SweepIntervalSeconds, TerminalRecordRetention, TerminalRecordRetentionHours,
-    WorkerStateRetention, WorkerStateRetentionHours, MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
+    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
+    LivenessMarginMicros, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
+    QueueRetention, RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMicros,
+    ShutdownWaitLimitMicros, SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit,
+    WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
+    MAX_PAYLOAD_BYTES,
+};
+pub(crate) use settings::{
+    scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, DatabaseStepModes, DatabaseStepUse,
+    WorkerManifestParts, WorkerSections, WorkerSettingCause, WorkerSettingField,
+    WorkerSettingRefused,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only
@@ -208,61 +219,61 @@ impl ManifestValue for WorkerManifestVersion {
     });
 }
 
-/// How long a stopping worker waits for running tasks, in milliseconds:
-/// [`MIN_DRAIN_TIMEOUT_MS`] to [`MAX_DRAIN_TIMEOUT_MS`] (Python `WorkerProfile.drain_timeout`,
+/// How long a stopping worker waits for running tasks, in microseconds:
+/// [`MIN_DRAIN_TIMEOUT_MICROS`] to [`MAX_DRAIN_TIMEOUT_MICROS`] (Python `WorkerProfile.drain_timeout`,
 /// above 0 and at most 24 hours).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-pub struct DrainTimeoutMs(u64);
+pub struct DrainTimeoutMicros(u64);
 
-impl DrainTimeoutMs {
+impl DrainTimeoutMicros {
     pub const fn get(self) -> u64 {
         self.0
     }
 
     /// The drain timeout of the config.
     pub fn drain_timeout(self) -> DrainTimeout {
-        match DrainTimeout::try_from(Duration::from_millis(self.0)) {
+        match DrainTimeout::try_from(Duration::from_micros(self.0)) {
             Ok(timeout) => timeout,
             Err(refused) => unreachable!(
-                "a parsed drain timeout of {} ms is above 0 and at most 24 hours: {refused}",
+                "a parsed drain timeout of {} microseconds is above 0 and at most 24 hours: {refused}",
                 self.0
             ),
         }
     }
 }
 
-impl TryFrom<u64> for DrainTimeoutMs {
+impl TryFrom<u64> for DrainTimeoutMicros {
     type Error = String;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         match value {
-            MIN_DRAIN_TIMEOUT_MS..=MAX_DRAIN_TIMEOUT_MS => Ok(Self(value)),
+            MIN_DRAIN_TIMEOUT_MICROS..=MAX_DRAIN_TIMEOUT_MICROS => Ok(Self(value)),
             _ => Err(format!(
-                "a drain timeout must be from {MIN_DRAIN_TIMEOUT_MS} to {MAX_DRAIN_TIMEOUT_MS} \
-milliseconds"
+                "a drain timeout must be from {MIN_DRAIN_TIMEOUT_MICROS} to {MAX_DRAIN_TIMEOUT_MICROS} \
+microseconds"
             )),
         }
     }
 }
 
-impl From<DrainTimeoutMs> for u64 {
-    fn from(timeout: DrainTimeoutMs) -> Self {
+impl From<DrainTimeoutMicros> for u64 {
+    fn from(timeout: DrainTimeoutMicros) -> Self {
         timeout.0
     }
 }
 
-impl ManifestValue for DrainTimeoutMs {
+impl ManifestValue for DrainTimeoutMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "DRAIN_TIMEOUT_MS",
-        min: MIN_DRAIN_TIMEOUT_MS,
-        max: MAX_DRAIN_TIMEOUT_MS,
+        name: "DRAIN_TIMEOUT_MICROS",
+        min: MIN_DRAIN_TIMEOUT_MICROS,
+        max: MAX_DRAIN_TIMEOUT_MICROS,
     });
 }
 
 /// The manifest of a worker process.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerManifest {
@@ -273,19 +284,20 @@ pub struct WorkerManifest {
     /// Every worker profile of the app, by name. The core checks all of them,
     /// as AppConfig validation does, not only the one that the worker runs.
     pub profiles: BTreeMap<String, WorkerProfileManifest>,
-    /// The profile that the start asks for (`horsies worker --profile`).
+    /// The profile that the start asks for (`perennial worker --profile`).
     pub profile: ProfileRequest,
-    /// The metrics endpoint that the start asks for (`horsies worker
-    /// --metrics-listen HOST:PORT`): a field of the process, not of the
+    /// The metrics endpoint that the start asks for (the `Telemetry` metrics
+    /// port of the selected Worker): a field of the process, not of the
     /// app's config.
     pub metrics_endpoint: MetricsEndpoint,
     pub claim: WorkerClaimManifest,
     pub recovery: RecoveryManifest,
     pub retention: RetentionManifest,
-    pub resilience: ResilienceManifest,
     pub payload: PayloadManifest,
-    /// The facts of each task that the worker registered, by task name.
-    pub tasks: BTreeMap<String, TaskManifest>,
+    /// The app's idempotency key horizon (`AppConfig.idempotency_key_horizon`),
+    /// in microseconds. The worker sends no keyed task; the field keeps the
+    /// worker's app config whole.
+    pub idempotency_key_horizon: KeyHorizon,
     /// The event handlers of the app. The worker starts its handler child
     /// when the app has one, or when `worker_ended_spans` is `MAKE_SPANS`.
     pub handlers: EventHandlers,
@@ -293,7 +305,52 @@ pub struct WorkerManifest {
     /// worker ended.
     pub worker_ended_spans: WorkerEndedSpans,
     pub child_launch: ChildLaunchManifest,
+    /// The app databases that the app declares, by name; empty when it
+    /// declares none (API `Perennial.create(..., app_databases=...)`). The
+    /// worker relays the outbox of each separate one.
+    pub app_databases: AppDatabasesManifest,
+    /// Whether the process runs the scheduler (API
+    /// `Perennial.create(..., scheduler=...)`).
+    pub scheduler: SchedulerChoice,
 }
+
+/// The wait between two ticks of the scheduler, in whole seconds: the
+/// bounds of the scheduler service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SchedulerCheckIntervalSeconds(
+    pub BoundedU32<MIN_CHECK_INTERVAL_SECONDS, MAX_CHECK_INTERVAL_SECONDS>,
+);
+
+impl ManifestValue for SchedulerCheckIntervalSeconds {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "SCHEDULER_CHECK_INTERVAL_SECONDS",
+        min: MIN_CHECK_INTERVAL_SECONDS as u64,
+        max: MAX_CHECK_INTERVAL_SECONDS as u64,
+    });
+}
+
+/// Whether the worker process runs the scheduler beside its loops. Several
+/// schedulers never fire a fire time twice.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum SchedulerChoice {
+    /// The process runs the scheduler: one tick, then one every
+    /// `check_interval_seconds` while no schedule is left due.
+    RunScheduler {
+        check_interval_seconds: SchedulerCheckIntervalSeconds,
+    },
+    /// The process runs no scheduler.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoScheduler,
+}
+
+/// The handler name that the manifest refuses. It was the `handler` label
+/// value of a name outside the declared handlers; the rule stays until the
+/// handler manifest changes.
+const REFUSED_HANDLER_NAME: &str = "(unknown)";
 
 /// The name of one event handler: 1 to [`MAX_HANDLER_NAME_CHARS`]
 /// characters, and not `(unknown)`, the `handler` label value of a name
@@ -313,7 +370,7 @@ impl TryFrom<String> for HandlerNameText {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let fallback = DeclaredSource::HandlerNames.fallback();
+        let fallback = REFUSED_HANDLER_NAME;
         match (value.chars().count(), value == fallback) {
             (0, _) => Err("a handler name is empty".to_owned()),
             (_, true) => Err(format!(
@@ -340,7 +397,7 @@ impl ManifestValue for HandlerNameText {
 
 /// One event handler of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct HandlerManifest {
@@ -413,7 +470,7 @@ impl ManifestValue for HandlerList {
 
 /// The event handlers that the app registered.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum EventHandlers {
@@ -431,21 +488,27 @@ pub enum EventHandlers {
 /// ended (a timeout kill, a crash, a blocked loop, a lost child). The child
 /// of such an attempt is gone, so the span that it opened never ends.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum WorkerEndedSpans {
-    /// The handler child makes these spans: the worker starts it also when
-    /// the app has no handler, and sends it the `AttemptEnded` events.
-    MakeSpans,
+    /// The handler child makes these spans and exports them over OTLP to
+    /// `endpoint`. The worker starts it also when the app has no handler, and
+    /// sends it a `worker_ended_span` frame for each such attempt.
+    MakeSpans {
+        /// The OTLP trace endpoint URL.
+        endpoint: OtlpEndpointText,
+    },
     /// No span of an attempt that the worker ended.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoSpans,
 }
 
 /// The metrics endpoint of a worker process. There is no default address:
-/// `--metrics-listen HOST:PORT` turns it on and names its address.
+/// the `Telemetry` metrics endpoint of its app turns it on and names its
+/// address.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MetricsEndpoint {
@@ -468,40 +531,17 @@ impl MetricsEndpoint {
     }
 }
 
-/// The facts of one registered task.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct TaskManifest {
-    /// How a worker runs the task.
-    pub execution: Execution,
-    /// The custom error codes that the task declares, each once: the values
-    /// of its `error_code` metric label besides the built-in codes and
-    /// `undeclared` (`error_code_label`). Empty when it declares none. The
-    /// parser refuses a code that fails the code-text rule, the name of a
-    /// built-in code and a repeated code (`DeclaredErrorCodes::parse`).
-    pub error_codes: DeclaredErrorCodes,
-}
-
-/// The declared codes of a task are a tuple of code texts in Python.
-impl ManifestValue for DeclaredErrorCodes {
-    const VALUE_TYPE: ValueType = ValueType::List(ItemType::Str);
-}
-
 /// The connection settings of a worker. The pool of the worker process
 /// holds the resolved pool of its profile with no overflow; the size and the
 /// overflow of the app's pool do not apply to a worker.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerDatabaseManifest {
     /// The URL of the worker process and of each child.
     pub database_url: DatabaseUrl,
     pub session_database: SessionDatabase,
-    /// The main URL points at a PgBouncer transaction-pool endpoint.
-    pub pgbouncer_transaction_mode: bool,
     /// Ping a pooled connection before use in every pool but the pool of the
     /// worker process, for example the pool that task code in a child sends
     /// through (`PostgresConfig.pool_pre_ping`).
@@ -509,8 +549,9 @@ pub struct WorkerDatabaseManifest {
     /// The same rule for the pool of the worker process
     /// (`PostgresConfig.worker_pool_pre_ping`).
     pub worker_pool_pre_ping: bool,
-    /// The longest a checkout waits for a free connection; 0 does not wait.
-    pub pool_timeout_seconds: WholeSeconds,
+    /// The longest a checkout waits for a free connection, in whole
+    /// microseconds; 0 does not wait.
+    pub pool_timeout_micros: WholeMicroseconds,
     pub pool_recycle: PoolRecycle,
     /// Log every statement through the log bridge.
     pub echo: bool,
@@ -522,55 +563,59 @@ pub struct WorkerDatabaseManifest {
 
 /// A limit on a number of tasks.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum TaskLimit {
     /// A limit of `tasks` tasks.
     Tasks { tasks: LimitTasks },
     /// No limit on the number of tasks.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
 /// A limit on the resident memory (RSS) of a child.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MemoryLimit {
-    /// A limit of `mb` MB of RSS.
-    Megabytes { mb: LimitMb },
+    /// A limit of `bytes` bytes of RSS.
+    Bytes { bytes: LimitBytes },
     /// No limit on the RSS of a child.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
 /// The most connections of a pool whose size can follow the seats.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PoolMaxSize {
     /// A pool of at most `connections` connections.
     Connections { connections: ChildPoolConnections },
     /// The size follows the seats (`core::config::child_sizing`).
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     FromSeats,
 }
 
 /// The threads of the default executor of a shared async child.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum DefaultExecutor {
     /// A default executor of `threads` threads.
     Threads { threads: DefaultExecutorThreadCount },
     /// The threads follow the seats of the child (`core::config::child_sizing`).
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     FromSeats,
 }
 
 /// When the worker replaces an isolated child with a new one.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedRecycleManifest {
@@ -582,19 +627,19 @@ pub struct IsolatedRecycleManifest {
 
 /// When the worker replaces a shared child with a new one.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycleManifest {
-    /// Replace a child after it completes this many tasks per seat.
-    pub after_per_seat: TaskLimit,
-    /// Replace a child when its own RSS reaches this limit.
+    /// Replace a child after it completes this many tasks in the child process.
+    pub after: TaskLimit,
+    /// Replace a child when its own RSS reaches this limit in bytes.
     pub above: MemoryLimit,
 }
 
 /// The connection pool that each isolated child opens.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedPoolManifest {
@@ -608,7 +653,7 @@ pub struct IsolatedPoolManifest {
 
 /// The connection pool that each shared child opens. Its seats share it.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedPoolManifest {
@@ -621,26 +666,68 @@ pub struct SharedPoolManifest {
 
 /// The isolated children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Isolated {
     /// `count` children; each runs one task at a time in its own process.
-    /// Task code that sends opens a pool of up to `task_send_pool`
-    /// connections in its child.
     Children {
         count: IsolatedCount,
         recycle: IsolatedRecycleManifest,
         pool: IsolatedPoolManifest,
-        task_send_pool: ChildPoolConnections,
     },
     /// The profile starts no isolated children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
+}
+
+/// Largest shared-child `max_drain_time_micros` accepted by the manifest.
+pub const MAX_DRAIN_TIME_MICROS: u64 = u64::MAX;
+
+/// The most time that a draining shared child runs before the worker kills
+/// it, in microseconds: `1..=MAX_DRAIN_TIME_MICROS`. Required: it has no
+/// built-in value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct MaxDrainTimeMicros(NonZeroU64);
+
+impl MaxDrainTimeMicros {
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    pub const fn non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for MaxDrainTimeMicros {
+    type Error = String;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::new(value)
+            .map(Self)
+            .ok_or_else(|| "max_drain_time_micros must be at least 1 microsecond".to_owned())
+    }
+}
+
+impl From<MaxDrainTimeMicros> for u64 {
+    fn from(value: MaxDrainTimeMicros) -> Self {
+        value.0.get()
+    }
+}
+
+impl ManifestValue for MaxDrainTimeMicros {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "MAX_DRAIN_TIME_MICROS",
+        min: 1,
+        max: MAX_DRAIN_TIME_MICROS,
+    });
 }
 
 /// The shared async children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SharedAsync {
@@ -652,15 +739,17 @@ pub enum SharedAsync {
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
         executor: DefaultExecutor,
-        task_send_pool: ChildPoolConnections,
+        max_drain_time_micros: MaxDrainTimeMicros,
+        database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared async children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
 }
 
 /// The shared thread children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SharedThread {
@@ -671,15 +760,17 @@ pub enum SharedThread {
         seats: SharedThreadSeatCount,
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
-        task_send_pool: ChildPoolConnections,
+        max_drain_time_micros: MaxDrainTimeMicros,
+        database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared thread children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
 }
 
 /// The connection pool of the worker process, with no overflow.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ParentPoolManifest {
@@ -688,7 +779,7 @@ pub struct ParentPoolManifest {
 
 /// Limits on the tasks that the worker claims.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ClaimLimitsManifest {
@@ -700,7 +791,7 @@ pub struct ClaimLimitsManifest {
 
 /// What a preload parent imports before it forks children (Linux only).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Preload {
@@ -714,7 +805,7 @@ pub enum Preload {
 
 /// The settings of one worker, every value given.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerProfileManifest {
@@ -724,27 +815,29 @@ pub struct WorkerProfileManifest {
     /// The connection pool of the worker process.
     pub pool: ParentPoolManifest,
     pub claim: ClaimLimitsManifest,
-    /// How long a stopping worker waits for running tasks, in milliseconds.
-    pub drain_timeout_ms: DrainTimeoutMs,
+    /// How long a stopping worker waits for running tasks, in microseconds.
+    pub drain_timeout_micros: DrainTimeoutMicros,
     pub preload: Preload,
     pub parent_cpu: ParentCpu,
 }
 
 /// The most RUNNING tasks of one custom queue.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum QueueConcurrency {
-    /// At most `tasks` RUNNING tasks; 0 pauses the claims of the queue.
+    /// At most `tasks` RUNNING tasks. The check of the queues refuses 0
+    /// (`CapOfZero`); a queue pause stops the claims of a queue.
     Tasks { tasks: QueueConcurrencyLimit },
     /// No limit of the queue; the worker and cluster limits still apply.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
 /// One custom queue of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct CustomQueueManifest {
@@ -756,43 +849,46 @@ pub struct CustomQueueManifest {
 /// The queues of the app. A worker serves
 /// every queue of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Queues {
     /// The custom queues, in the order of the config.
     Custom { queues: Vec<CustomQueueManifest> },
     /// The one queue `default`.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Default,
 }
 
 /// The lease of a claim.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ClaimLease {
     /// The app sets no lease: the worker uses its default lease.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     WorkerDefault,
-    /// A lease of `ms` milliseconds.
-    Milliseconds { ms: Milliseconds },
+    /// A lease of `micros` microseconds.
+    Microseconds { micros: Microseconds },
 }
 
 /// The most RUNNING tasks of the cluster.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ClusterWideCap {
     /// At most `tasks` RUNNING tasks over every worker.
     Tasks { tasks: LimitTasks },
     /// No limit of the cluster.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
 /// The queue and claim settings of the app, which every worker of it shares.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerClaimManifest {
@@ -801,9 +897,9 @@ pub struct WorkerClaimManifest {
     /// 0 is the hard cap mode.
     pub prefetch_buffer: ClaimCount,
     pub claim_lease: ClaimLease,
-    /// The oldest CLAIMED task whose lease the worker renews, in milliseconds
-    /// (`AppConfig.max_claim_renew_age_ms`).
-    pub max_claim_renew_age_ms: Milliseconds,
+    /// The oldest CLAIMED task whose lease the worker renews, in microseconds
+    /// (`AppConfig.max_claim_renew_age_micros`).
+    pub max_claim_renew_age_micros: Microseconds,
     pub cluster_wide_cap: ClusterWideCap,
 }
 
@@ -811,7 +907,7 @@ pub struct WorkerClaimManifest {
 /// interpreter flags included. The core appends the descriptor number of
 /// the child's socket and the worker pid.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChildCommandManifest {
@@ -822,7 +918,7 @@ pub struct ChildCommandManifest {
 /// How the preload process of a worker starts (Linux). A profile whose
 /// `preload` is `LIBRARY` or `APP` runs it.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PreloadLaunch {
@@ -832,12 +928,13 @@ pub enum PreloadLaunch {
     Command { command: ChildCommandManifest },
     /// The child program has no preload process: every child starts with
     /// `exec`.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoPreloadProgram,
 }
 
 /// What a child runs.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ChildProgram {
@@ -854,12 +951,13 @@ pub enum ChildProgram {
         parent_argv: Vec<String>,
     },
     /// The app program started again in child mode; its tasks are compiled in.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Host,
 }
 
-/// The log level of the worker and its children (`horsies worker --log-level`).
+/// The log level of the worker and its children (`perennial worker --log-level`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerLogLevel {
@@ -873,7 +971,7 @@ pub enum WorkerLogLevel {
 /// How each child of the worker starts. The children connect with the
 /// `database_url` of the database section.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChildLaunchManifest {
@@ -881,6 +979,65 @@ pub struct ChildLaunchManifest {
     pub preload: PreloadLaunch,
     pub program: ChildProgram,
     pub log_level: WorkerLogLevel,
+    /// The start hook that each child runs before it takes work, with its
+    /// time limit (the worker's child process start), or none.
+    pub start_hook: ChildStartHookManifest,
+}
+
+/// Largest start hook time limit accepted by the manifest, in microseconds:
+/// the `u64` of the init frame.
+pub const MAX_CHILD_START_HOOK_MICROS: u64 = u64::MAX;
+
+/// The time limit of a child's start hook, in microseconds:
+/// `1..=MAX_CHILD_START_HOOK_MICROS`. Required with a hook: it has no built-in
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct ChildStartHookMicros(NonZeroU64);
+
+impl ChildStartHookMicros {
+    pub const fn non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for ChildStartHookMicros {
+    type Error = String;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::new(value)
+            .map(Self)
+            .ok_or_else(|| "max_duration_micros must be at least 1 microsecond".to_owned())
+    }
+}
+
+impl From<ChildStartHookMicros> for u64 {
+    fn from(value: ChildStartHookMicros) -> Self {
+        value.0.get()
+    }
+}
+
+impl ManifestValue for ChildStartHookMicros {
+    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
+        name: "MAX_CHILD_START_HOOK_MICROS",
+        min: 1,
+        max: MAX_CHILD_START_HOOK_MICROS,
+    });
+}
+
+/// Whether each child runs a start hook before it takes work.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum ChildStartHookManifest {
+    /// Each child runs the app's start hook, for at most `max_duration_micros`.
+    StartHook {
+        max_duration_micros: ChildStartHookMicros,
+    },
+    /// The children run no start hook.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoStartHook,
 }
 
 /// Parse a worker manifest from its JSON text.
@@ -968,14 +1125,13 @@ impl WorkerManifest {
         PostgresConfig {
             database_url: database.database_url.expose().to_owned(),
             session_database,
-            pgbouncer_transaction_mode: database.pgbouncer_transaction_mode,
             pool_pre_ping: database.pool_pre_ping,
             worker_pool_pre_ping: database.worker_pool_pre_ping,
             // `worker_process_config` replaces both with the worker pool.
             pool_size: selected.profile.resolved_parent_pool().get(),
             max_overflow: 0,
             retain_rerun_input_default: self.send.retain_rerun_input_default,
-            pool_timeout_seconds: database.pool_timeout_seconds.get(),
+            pool_timeout: database.pool_timeout_micros,
             pool_recycle: database.pool_recycle,
             echo: database.echo,
             tcp_keepalives: database.tcp_keepalives.into(),
@@ -996,7 +1152,7 @@ impl TaskLimit {
 impl MemoryLimit {
     fn setting(self) -> MemoryLimitSetting {
         match self {
-            Self::Megabytes { mb } => MemoryLimitSetting::MemoryLimit { mb: mb.0 },
+            Self::Bytes { bytes } => MemoryLimitSetting::MemoryLimit { bytes: bytes.0 },
             Self::NoLimit => MemoryLimitSetting::NoMemoryLimit {},
         }
     }
@@ -1027,7 +1183,7 @@ impl DefaultExecutor {
 impl SharedRecycleManifest {
     fn setting(self) -> SharedRecycle {
         SharedRecycle {
-            after_per_seat: self.after_per_seat.setting(),
+            after: self.after.setting(),
             above: self.above.setting(),
         }
     }
@@ -1050,7 +1206,6 @@ impl Isolated {
                 count,
                 recycle,
                 pool,
-                task_send_pool,
             } => IsolatedSetting::IsolatedChildren(IsolatedChildren {
                 count: count.0,
                 recycle: IsolatedRecycle {
@@ -1062,7 +1217,6 @@ impl Isolated {
                     max_size: PoolSize::new(pool.max_size.0),
                     pre_ping: pool.pre_ping,
                 },
-                task_send_pool: PoolSize::new(task_send_pool.0),
             }),
             Self::NoChildren => IsolatedSetting::NoIsolatedChildren {},
         }
@@ -1078,14 +1232,16 @@ impl SharedAsync {
                 recycle,
                 pool,
                 executor,
-                task_send_pool,
+                max_drain_time_micros,
+                database_step_connections,
             } => SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
                 count: count.0,
                 seats: seats.0,
                 recycle: recycle.setting(),
                 pool: pool.setting(),
                 executor: executor.setting(),
-                task_send_pool: PoolSize::new(task_send_pool.0),
+                max_drain_time_micros: max_drain_time_micros.non_zero(),
+                database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedAsyncSetting::NoSharedAsyncChildren {},
         }
@@ -1100,13 +1256,15 @@ impl SharedThread {
                 seats,
                 recycle,
                 pool,
-                task_send_pool,
+                max_drain_time_micros,
+                database_step_connections,
             } => SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
                 count: count.0,
                 seats: seats.0,
                 recycle: recycle.setting(),
                 pool: pool.setting(),
-                task_send_pool: PoolSize::new(task_send_pool.0),
+                max_drain_time_micros: max_drain_time_micros.non_zero(),
+                database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedThreadSetting::NoSharedThreadChildren {},
         }
@@ -1138,7 +1296,7 @@ impl WorkerProfileManifest {
                 per_queue_per_pass: self.claim.per_queue_per_pass.setting(),
                 claimed_per_worker: self.claim.claimed_per_worker.setting(),
             },
-            drain_timeout: self.drain_timeout_ms.drain_timeout(),
+            drain_timeout: self.drain_timeout_micros.drain_timeout(),
             preload: self.preload.setting(),
             parent_cpu: self.parent_cpu,
         }

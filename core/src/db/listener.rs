@@ -13,8 +13,20 @@
 //!   doubling to 5 s, while any subscriber exists. After the LISTEN of every
 //!   channel, every subscriber reads a gap: notifications may have been lost,
 //!   so the subscriber reads its state again.
-//! - Health: a probe (`SELECT 1`) on the same connection after notification
-//!   activity at most once per second, and after 60 s with no activity.
+//! - Health: a probe on the same connection after notification activity at
+//!   most once per second, and after 60 s with no activity. The probe reads
+//!   whether the server takes writes ([`super::server_writes`]). The
+//!   listener of a process that writes ([`ConnectPurpose::Writes`]) connects
+//!   again, as after a lost connection, when its server takes none (a
+//!   standby, or an old primary that a failover fenced read-only): such a
+//!   server gets no notification of the primary. The listener of a
+//!   monitoring command ([`ConnectPurpose::MonitoringReads`]) follows its
+//!   pools, which may reach a primary through a read-only role, where
+//!   `LISTEN` works: only a standby makes it connect again
+//!   ([`probe_verdict`]).
+//! - A notification with the empty payload is the gap notice of a channel
+//!   ([`GAP_NOTICE_PAYLOAD`]): every subscriber of that channel reads a gap,
+//!   whatever its payload filter.
 //! - [`Listener::close`] stops every subscription; each reads `Stopped`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,14 +38,24 @@ use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_postgres::{AsyncMessage, Client};
+use tokio_postgres::{AsyncMessage, Client, SimpleQueryMessage, SimpleQueryRow};
 
-use super::connect::{open_connection, ConnectPlan, DriverConnection};
+use super::connect::{open_connection, ConnectPlan, ConnectPurpose, DriverConnection};
 use super::failure::{ConnectError, ConnectFailure, DriverErrorText, Transience};
+use super::server_writes::{
+    server_writes_of, ReadOnlyServer, ServerWrites, ServerWritesUnknown, SERVER_WRITES_SQL,
+};
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
 pub const MAX_CHANNEL_NAME_BYTES: usize = 63;
+
+/// The payload of the gap notice (`perennial_send_owed_notices`): notices of
+/// the channel were not sent because the outbox of owed
+/// notices was at its bound. No owed notice has this payload
+/// (`perennial_owe_notice` refuses it), and no notice that the core sends
+/// itself has it.
+pub const GAP_NOTICE_PAYLOAD: &str = "";
 
 /// The most subscriptions one listener holds.
 pub const MAX_SUBSCRIPTIONS: usize = 4096;
@@ -62,9 +84,7 @@ pub const LISTENER_STATEMENT_BOUND: Duration = Duration::from_secs(5);
 /// The longest [`Listener::close`] waits for the listener task.
 pub const LISTENER_CLOSE_BOUND: Duration = Duration::from_secs(5);
 
-const PROBE_SQL: &str = "SELECT 1";
-
-const LOG_TARGET: &str = "horsies.listener";
+const LOG_TARGET: &str = "perennial.listener";
 
 /// A channel name: 1 to 63 bytes, no NUL.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +128,19 @@ impl ChannelName {
 pub enum PayloadFilter {
     AnyPayload,
     Payload(String),
+    /// Every payload that does not start with this text.
+    NotWithPrefix(&'static str),
+}
+
+impl PayloadFilter {
+    /// Whether a notification with `payload` wakes the subscription. Pure.
+    fn admits(&self, payload: &str) -> bool {
+        match self {
+            Self::AnyPayload => true,
+            Self::Payload(expected) => expected == payload,
+            Self::NotWithPrefix(prefix) => !payload.starts_with(prefix),
+        }
+    }
 }
 
 /// The queue size of a [`PayloadSubscription`].
@@ -150,6 +183,15 @@ pub enum WakeEvent {
     Gap,
     /// The listener stopped; no further event comes.
     Stopped,
+}
+
+/// What [`WakeSubscription::take_pending`] took, with no wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingWake {
+    /// The event that was pending; it is taken.
+    Taken(WakeEvent),
+    /// No event was pending.
+    NothingPending,
 }
 
 /// What a [`PayloadSubscription`] reads.
@@ -210,6 +252,18 @@ impl SubscribeError {
             SubscribeError::StartFailed { cause } => cause.transience(),
         }
     }
+}
+
+/// Whether a listener has its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerLink {
+    /// The connection works, and every subscribed channel is LISTENed. A
+    /// connection that broke with no word from the server counts as working
+    /// until the next probe finds it.
+    Connected,
+    /// No connection since `since`: the listener has not connected yet, or it
+    /// lost its connection and connects again.
+    NotConnected { since: Instant },
 }
 
 /// How [`Listener::close`] ended.
@@ -284,20 +338,25 @@ impl WakeSlot {
     async fn recv(&self) -> WakeEvent {
         loop {
             let notified = self.notify.notified();
-            let current = {
-                let mut state = lock(&self.state);
-                let current = *state;
-                if let WakeState::Pending(_) = current {
-                    *state = WakeState::Empty;
-                }
-                current
-            };
-            match current {
-                WakeState::Pending(WakeSignal::Notified) => return WakeEvent::Notified,
-                WakeState::Pending(WakeSignal::Gap) => return WakeEvent::Gap,
-                WakeState::Stopped => return WakeEvent::Stopped,
-                WakeState::Empty => notified.await,
+            match self.take() {
+                PendingWake::Taken(event) => return event,
+                PendingWake::NothingPending => notified.await,
             }
+        }
+    }
+
+    /// Takes the pending event, with no wait. A stopped slot stays stopped.
+    fn take(&self) -> PendingWake {
+        let mut state = lock(&self.state);
+        let current = *state;
+        if let WakeState::Pending(_) = current {
+            *state = WakeState::Empty;
+        }
+        match current {
+            WakeState::Pending(WakeSignal::Notified) => PendingWake::Taken(WakeEvent::Notified),
+            WakeState::Pending(WakeSignal::Gap) => PendingWake::Taken(WakeEvent::Gap),
+            WakeState::Stopped => PendingWake::Taken(WakeEvent::Stopped),
+            WakeState::Empty => PendingWake::NothingPending,
         }
     }
 }
@@ -458,6 +517,7 @@ struct Shared {
     registry: Mutex<Registry>,
     task_wake: Notify,
     notifications: AtomicU64,
+    link: Mutex<ListenerLink>,
 }
 
 struct Snapshot {
@@ -478,8 +538,9 @@ impl Shared {
         }
     }
 
-    /// Delivers one notification to every subscriber of its channel. Never
-    /// waits for a consumer.
+    /// Delivers one notification to every subscriber of its channel: a
+    /// gap for the gap notice ([`GAP_NOTICE_PAYLOAD`]), else the
+    /// notification by each subscriber's filter. Never waits for a consumer.
     fn dispatch(&self, channel: &str, payload: &str) {
         let _previous = self.notifications.fetch_add(1, Ordering::Relaxed);
         let registry = lock(&self.registry);
@@ -488,17 +549,31 @@ impl Shared {
                 continue;
             }
             match &subscriber.sink {
-                Sink::Wake {
-                    filter: PayloadFilter::AnyPayload,
-                    slot,
-                } => slot.push(WakeSignal::Notified),
-                Sink::Wake {
-                    filter: PayloadFilter::Payload(expected),
-                    slot,
-                } if expected == payload => slot.push(WakeSignal::Notified),
+                sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
+                Sink::Wake { filter, slot } if filter.admits(payload) => {
+                    slot.push(WakeSignal::Notified);
+                }
                 Sink::Wake { .. } => {}
                 Sink::Payloads(queue) => queue.push_payload(payload),
             }
+        }
+    }
+
+    fn note_connected(&self) {
+        *lock(&self.link) = ListenerLink::Connected;
+    }
+
+    /// Notes that there is no connection. The time of the first such note
+    /// after a connection stays.
+    fn note_not_connected(&self) {
+        let mut link = lock(&self.link);
+        match *link {
+            ListenerLink::Connected => {
+                *link = ListenerLink::NotConnected {
+                    since: Instant::now(),
+                };
+            }
+            ListenerLink::NotConnected { .. } => {}
         }
     }
 
@@ -631,6 +706,9 @@ impl Listener {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         });
         let subscribe_bound = RECONNECT_BACKOFF_LIMIT
             .saturating_add(plan.attempt_bound())
@@ -693,6 +771,11 @@ impl Listener {
             _registration: registration,
             queue,
         })
+    }
+
+    /// Whether the listener has its connection now, or since when it has none.
+    pub fn link(&self) -> ListenerLink {
+        *lock(&self.owner.shared.link)
     }
 
     /// Whether the listener task still runs: it was not closed, and its
@@ -806,6 +889,12 @@ impl WakeSubscription {
     /// Waits for the next event.
     pub async fn recv(&self) -> WakeEvent {
         self.slot.recv().await
+    }
+
+    /// Takes the pending event, if one is pending, with no wait: the same
+    /// event that [`WakeSubscription::recv`] returns at once.
+    pub fn take_pending(&self) -> PendingWake {
+        self.slot.take()
     }
 }
 
@@ -922,8 +1011,12 @@ async fn run_listener(shared: Arc<Shared>, plan: Arc<ConnectPlan>) {
         }
         link = match link {
             Link::Down(down) => step_down(&shared, &plan, down, &snapshot).await,
-            Link::Up(up) => step_up(&shared, up, &snapshot).await,
+            Link::Up(up) => step_up(&shared, up, &snapshot, plan.purpose()).await,
         };
+        match &link {
+            Link::Up(_) => {}
+            Link::Down(_) => shared.note_not_connected(),
+        }
     }
 }
 
@@ -956,6 +1049,8 @@ async fn step_down(
     };
     match started {
         Ok(up) => {
+            // Before the subscribers read that they are confirmed.
+            shared.note_connected();
             shared.confirm_listened(&up.listened);
             match down.history {
                 History::ConnectedBefore => {
@@ -1008,7 +1103,12 @@ async fn bring_up(
     }
 }
 
-async fn step_up(shared: &Arc<Shared>, mut up: Box<UpState>, snapshot: &Snapshot) -> Link {
+async fn step_up(
+    shared: &Arc<Shared>,
+    mut up: Box<UpState>,
+    snapshot: &Snapshot,
+    purpose: ConnectPurpose,
+) -> Link {
     if let Err(failure) = reconcile(&mut up, &snapshot.desired).await {
         tracing::warn!(target: LOG_TARGET, %failure, "the listener lost its connection");
         up.driver.abort();
@@ -1033,7 +1133,7 @@ async fn step_up(shared: &Arc<Shared>, mut up: Box<UpState>, snapshot: &Snapshot
             Link::Down(DownState::after_loss())
         }
         () = shared.task_wake.notified() => Link::Up(up),
-        () = tokio::time::sleep(PROBE_AFTER_ACTIVITY) => probe_if_due(shared, up).await,
+        () = tokio::time::sleep(PROBE_AFTER_ACTIVITY) => probe_if_due(shared, up, purpose).await,
     }
 }
 
@@ -1097,7 +1197,7 @@ fn probe_due(activity: ActivitySinceProbe, since_probe: Duration) -> ProbeDue {
     }
 }
 
-async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
+async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>, purpose: ConnectPurpose) -> Link {
     let notifications = shared.notification_count();
     let activity = match notifications == up.notifications_at_probe {
         true => ActivitySinceProbe::NotSeen,
@@ -1106,11 +1206,24 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
     let due = probe_due(activity, up.last_probe.elapsed());
     match due {
         ProbeDue::Later => Link::Up(up),
-        ProbeDue::Now => match run_bounded(&up.client, PROBE_SQL).await {
-            Ok(()) => {
+        ProbeDue::Now => match probe_server(&up.client)
+            .await
+            .map(|server| probe_verdict(purpose, server))
+        {
+            Ok(ProbeVerdict::Keep) => {
                 up.last_probe = Instant::now();
                 up.notifications_at_probe = notifications;
                 Link::Up(up)
+            }
+            Ok(ProbeVerdict::ConnectAgain(reason)) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    %reason,
+                    "the listener connects again: {reason}, so it gets no notification of the \
+                     primary",
+                );
+                up.driver.abort();
+                Link::Down(DownState::after_loss())
             }
             Err(failure) => {
                 tracing::warn!(target: LOG_TARGET, %failure, "the listener probe failed");
@@ -1118,6 +1231,142 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
                 Link::Down(DownState::after_loss())
             }
         },
+    }
+}
+
+/// What the answer of a probe means for the listener connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeVerdict {
+    /// The connection stays.
+    Keep,
+    /// The listener connects again, as after a lost connection.
+    ConnectAgain(ReadOnlyServer),
+}
+
+/// The verdict of a probe that found `server` on a listener connection of
+/// `purpose`. Pure.
+///
+/// - [`ConnectPurpose::Writes`]: a server that takes no writes is a loss.
+///   Its events are not those of the primary that the process writes to.
+/// - [`ConnectPurpose::MonitoringReads`]: only a standby is a loss. The
+///   listener follows the pools of the monitoring command, which may reach
+///   a primary through a role whose transactions are read-only; `LISTEN`
+///   works there, and its notifications are those of the server that the
+///   pools read.
+fn probe_verdict(purpose: ConnectPurpose, server: ServerWrites) -> ProbeVerdict {
+    match (purpose, server) {
+        (_, ServerWrites::Accepted)
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
+        ) => ProbeVerdict::Keep,
+        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
+        ) => ProbeVerdict::ConnectAgain(reason),
+    }
+}
+
+/// Why a probe of the listener connection gave no answer.
+#[derive(Debug, thiserror::Error)]
+enum ProbeFailure {
+    /// The server refused the probe, or the connection failed during it.
+    #[error("the probe failed: {}", DriverErrorText(.0))]
+    Statement(tokio_postgres::Error),
+    /// The probe did not end within its bound.
+    #[error("the probe did not end within {bound:?}")]
+    TimedOut { bound: Duration },
+    /// The answer is outside the contract of the probe statement.
+    #[error("the probe answer does not decode: {0}")]
+    Answer(ProbeAnswerError),
+}
+
+/// Why the answer of a probe does not decode.
+#[derive(Debug, thiserror::Error)]
+enum ProbeAnswerError {
+    /// The probe answers one row.
+    #[error("{rows} rows; the probe answers one")]
+    RowCount { rows: usize },
+    /// A column is missing.
+    #[error("column {name}: {cause}")]
+    ColumnMissing {
+        name: &'static str,
+        cause: tokio_postgres::Error,
+    },
+    /// A column is NULL.
+    #[error("column {name} is NULL")]
+    ColumnNull { name: &'static str },
+    /// The two values are not an answer of a server.
+    #[error("{0}")]
+    Unknown(ServerWritesUnknown),
+}
+
+/// One probe of the listener connection ([`SERVER_WRITES_SQL`], simple
+/// query protocol), within [`LISTENER_STATEMENT_BOUND`]: whether its server
+/// takes writes.
+///
+/// Errors: [`ProbeFailure`].
+async fn probe_server(client: &Client) -> Result<ServerWrites, ProbeFailure> {
+    let messages = match tokio::time::timeout(
+        LISTENER_STATEMENT_BOUND,
+        client.simple_query(SERVER_WRITES_SQL),
+    )
+    .await
+    {
+        Ok(Ok(messages)) => messages,
+        Ok(Err(error)) => return Err(ProbeFailure::Statement(error)),
+        Err(_elapsed) => {
+            return Err(ProbeFailure::TimedOut {
+                bound: LISTENER_STATEMENT_BOUND,
+            })
+        }
+    };
+    server_writes_of_messages(&messages).map_err(ProbeFailure::Answer)
+}
+
+/// The answer of the messages of one [`SERVER_WRITES_SQL`]. Pure.
+///
+/// Errors: [`ProbeAnswerError`]: not exactly one row, or a column that is
+/// missing, NULL or outside the answers of [`server_writes_of`].
+fn server_writes_of_messages(
+    messages: &[SimpleQueryMessage],
+) -> Result<ServerWrites, ProbeAnswerError> {
+    let rows: Vec<&SimpleQueryRow> = messages
+        .iter()
+        .filter_map(|message| {
+            #[allow(
+                clippy::wildcard_enum_match_arm,
+                reason = "SimpleQueryMessage is non-exhaustive; command tags, row descriptions and later variants carry no row"
+            )]
+            match message {
+                SimpleQueryMessage::Row(row) => Some(row),
+                _ => None,
+            }
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(ProbeAnswerError::RowCount { rows: rows.len() });
+    };
+    server_writes_of(
+        text_column(row, "in_recovery")?,
+        text_column(row, "transaction_read_only")?,
+    )
+    .map_err(ProbeAnswerError::Unknown)
+}
+
+/// The text of column `name` of `row`. Pure.
+///
+/// Errors: [`ProbeAnswerError::ColumnMissing`],
+/// [`ProbeAnswerError::ColumnNull`].
+fn text_column<'row>(
+    row: &'row SimpleQueryRow,
+    name: &'static str,
+) -> Result<&'row str, ProbeAnswerError> {
+    match row.try_get(name) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(ProbeAnswerError::ColumnNull { name }),
+        Err(cause) => Err(ProbeAnswerError::ColumnMissing { name, cause }),
     }
 }
 
@@ -1144,6 +1393,54 @@ async fn drive_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The listener of a process that writes connects again on every
+    /// server that takes no writes; the listener of a monitoring command
+    /// only on a standby.
+    #[test]
+    fn each_purpose_and_server_answer_has_its_probe_verdict() {
+        let read_only = ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions);
+        let standby = ServerWrites::Refused(ReadOnlyServer::InRecovery);
+        let cases = [
+            (
+                ConnectPurpose::Writes,
+                ServerWrites::Accepted,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::Writes,
+                read_only,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::ReadOnlyTransactions),
+            ),
+            (
+                ConnectPurpose::Writes,
+                standby,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::InRecovery),
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                ServerWrites::Accepted,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                read_only,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                standby,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::InRecovery),
+            ),
+        ];
+        for (purpose, server, verdict) in cases {
+            assert_eq!(
+                probe_verdict(purpose, server),
+                verdict,
+                "{purpose:?} {server:?}"
+            );
+        }
+    }
 
     #[test]
     fn channel_names_are_bounded() {
@@ -1266,13 +1563,16 @@ mod tests {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         };
         let any = Arc::new(WakeSlot::new());
         let filtered = Arc::new(WakeSlot::new());
         let other_channel = Arc::new(WakeSlot::new());
         let queue = Arc::new(PayloadQueue::new(QueueCapacity::new(4).expect("capacity")));
         let channel = ChannelName::parse("task_done").expect("valid name");
-        let other = ChannelName::parse("workflow_done").expect("valid name");
+        let other = ChannelName::parse("perennial_run_done").expect("valid name");
         {
             let mut registry = lock(&shared.registry);
             for (id, channel, sink) in [
@@ -1330,6 +1630,76 @@ mod tests {
         assert_eq!(queue.recv().await, PayloadEvent::Stopped);
     }
 
+    /// The gap notice (the empty payload) of a channel is a gap for every
+    /// subscriber of that channel, a payload filter included, and nothing
+    /// for a subscriber of another channel.
+    #[tokio::test]
+    async fn the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel() {
+        let shared = Shared {
+            registry: Mutex::new(Registry {
+                lifecycle: Lifecycle::Running,
+                next_id: 0,
+                subscribers: HashMap::new(),
+            }),
+            task_wake: Notify::new(),
+            notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
+        };
+        let any = Arc::new(WakeSlot::new());
+        let filtered = Arc::new(WakeSlot::new());
+        let other_channel = Arc::new(WakeSlot::new());
+        let queue = Arc::new(PayloadQueue::new(QueueCapacity::new(4).expect("capacity")));
+        let channel = ChannelName::parse("task_queue_default").expect("valid name");
+        let other = ChannelName::parse("task_done").expect("valid name");
+        {
+            let mut registry = lock(&shared.registry);
+            for (id, channel, sink) in [
+                (
+                    0,
+                    channel.clone(),
+                    Sink::Wake {
+                        filter: PayloadFilter::AnyPayload,
+                        slot: Arc::clone(&any),
+                    },
+                ),
+                (
+                    1,
+                    channel.clone(),
+                    Sink::Wake {
+                        filter: PayloadFilter::Payload("new".to_owned()),
+                        slot: Arc::clone(&filtered),
+                    },
+                ),
+                (
+                    2,
+                    other,
+                    Sink::Wake {
+                        filter: PayloadFilter::AnyPayload,
+                        slot: Arc::clone(&other_channel),
+                    },
+                ),
+                (3, channel, Sink::Payloads(Arc::clone(&queue))),
+            ] {
+                let _previous = registry.subscribers.insert(
+                    SubscriberId(id),
+                    Subscriber {
+                        channel,
+                        sink,
+                        confirmation: Confirmation::Confirmed,
+                    },
+                );
+            }
+        }
+        shared.dispatch("task_queue_default", GAP_NOTICE_PAYLOAD);
+        assert_eq!(any.recv().await, WakeEvent::Gap);
+        assert_eq!(filtered.recv().await, WakeEvent::Gap);
+        assert_eq!(queue.recv().await, PayloadEvent::Gap);
+        shared.stop_all();
+        assert_eq!(other_channel.recv().await, WakeEvent::Stopped);
+    }
+
     /// A waiting subscriber is confirmed only when its channel is LISTENed;
     /// the others stay waiting.
     #[tokio::test]
@@ -1342,9 +1712,12 @@ mod tests {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         };
         let listened_channel = ChannelName::parse("task_done").expect("valid name");
-        let unlistened_channel = ChannelName::parse("workflow_done").expect("valid name");
+        let unlistened_channel = ChannelName::parse("perennial_run_done").expect("valid name");
         let mut receivers = Vec::new();
         {
             let mut registry = lock(&shared.registry);
@@ -1405,8 +1778,13 @@ mod tests {
             &environment,
         )
         .expect("the URL parses");
-        let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .expect("the plan loads");
+        let plan = ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .expect("the plan loads");
         let listener = Listener::start(Arc::new(plan));
         let channel = ChannelName::parse("task_done").expect("valid name");
 

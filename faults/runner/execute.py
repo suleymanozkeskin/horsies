@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, assert_never
 
+from faults.runner.cargo_names import parse_cargo_entry_id
 from faults.runner.model import (
     EntryResult,
     ManifestEntry,
@@ -20,13 +21,14 @@ from faults.runner.model import (
     Verdict,
 )
 from faults.runner.resolve import (
+    TS_BUN_TEST_IMPORT,
     _extract_fault_row_markers,
-    parse_cargo_entry_id,
+    cargo_package_selector,
     python_executable,
+    ts_title_pattern,
 )
 from faults.runner.safety import (
     NATIVE_ADDON_PATH_ENV,
-    PARITY_RUST_BIN_ENV,
     SafetyConfig,
     sanitized_subprocess_env,
 )
@@ -35,7 +37,16 @@ PYTEST_EXEC_TIMEOUT_S: Final = 900
 CARGO_EXEC_TIMEOUT_S: Final = 900
 TS_E2E_EXEC_TIMEOUT_S: Final = 1800
 TS_UNIT_EXEC_TIMEOUT_S: Final = 300
+TS_BUN_TEST_TIMEOUT_MS: Final = 600_000
+"""The time that `bun test` gives one test (its default is 5 s: a test of a call that waits for `give_up_after` needs more). Below
+the 1800 s of a whole entry."""
 HARNESS_EXEC_TIMEOUT_S: Final = 2400
+PYTEST_EXIT_TESTS_FAILED: Final = 1
+"""The exit code of a pytest run that ran its tests and had at least one failure (2 to 5 name other ends)."""
+PASSING_VERDICTS: Final = frozenset({Verdict.GREEN, Verdict.AMBER})
+
+type RowOutcome = tuple[Verdict, float, str, str | None]
+"""The verdict, the duration in seconds, the summary and the documentation reference of one row."""
 
 _CARGO_RESULT_RE: Final = re.compile(
     r'test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored',
@@ -62,28 +73,36 @@ class HostCapabilities:
     has_virt: bool
     has_scale: bool
     has_native_addon: bool
-    has_parity_rust_bin: bool
     has_bun: bool
     has_cargo: bool
+    has_docker_tier2: bool = False
 
 
 def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
-    if env.get('HORSIES_FAULTS_DOCKER_AVAILABLE') == '1':
+    if env.get('PERENNIAL_FAULTS_DOCKER_AVAILABLE') == '1':
         return True
     if shutil.which('docker') is None:
         return False
     if not (Path('/var/run/docker.sock').exists() or bool(env.get('DOCKER_HOST', '').strip())):
         return False
     dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
-    if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+    if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
         return True
     probe = subprocess.run(
-        ['docker', 'image', 'inspect', 'horsies-fault-tier1:local'],
+        ['docker', 'image', 'inspect', 'perennial-fault-tier1:local'],
         capture_output=True,
         check=False,
         timeout=10,
     )
     return probe.returncode == 0
+
+
+def _docker_tier2_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
+    if env.get('PERENNIAL_FAULTS_DOCKER_TIER2_AVAILABLE') == '1':
+        return True
+    if not (repo_root / 'faults' / 'tier2' / 'compose.yaml').is_file():
+        return False
+    return _docker_stack_available(repo_root, env)
 
 
 def detect_host_capabilities(
@@ -96,21 +115,18 @@ def detect_host_capabilities(
     """Probe the current host's environment and binaries."""
     addon_path = env.get(NATIVE_ADDON_PATH_ENV, '').strip()
     has_addon = (bool(addon_path) and Path(addon_path).is_file()) or (
-        env.get('HORSIES_E2E_ENTRY', '').strip() == 'package'
+        env.get('PERENNIAL_E2E_ENTRY', '').strip() == 'package'
     )
-    parity_bin_env = env.get(PARITY_RUST_BIN_ENV, '').strip()
-    default_parity_bin = repo_root / 'target' / 'debug' / 'horsies-parity-tests'
-    has_parity_bin = (bool(parity_bin_env) and Path(parity_bin_env).is_file()) or default_parity_bin.is_file()
 
     return HostCapabilities(
         has_postgres_createdb=safety.test_database_url is not None,
         has_pgbouncer=safety.pgbouncer_transaction_url is not None,
         has_docker_toxiproxy=_docker_stack_available(repo_root, env),
+        has_docker_tier2=_docker_tier2_stack_available(repo_root, env),
         profile=profile,
-        has_virt=env.get('HORSIES_FAULTS_VIRT', '').strip() == '1',
-        has_scale=env.get('HORSIES_FAULTS_SCALE', '').strip() == '1',
+        has_virt=env.get('PERENNIAL_FAULTS_VIRT', '').strip() == '1',
+        has_scale=env.get('PERENNIAL_FAULTS_SCALE', '').strip() == '1',
         has_native_addon=has_addon,
-        has_parity_rust_bin=has_parity_bin,
         has_bun=shutil.which('bun') is not None,
         has_cargo=shutil.which('cargo') is not None,
     )
@@ -136,6 +152,9 @@ def missing_requirements_for(
             case Requirement.DOCKER_TOXIPROXY:
                 if not caps.has_docker_toxiproxy:
                     missing.append(req.value)
+            case Requirement.DOCKER_TIER2:
+                if not caps.has_docker_tier2:
+                    missing.append(req.value)
             case Requirement.PROFILE_DEFAULT_BOUNDS:
                 if caps.profile != 'default-bounds':
                     missing.append(req.value)
@@ -147,9 +166,6 @@ def missing_requirements_for(
                     missing.append(req.value)
             case Requirement.NATIVE_ADDON:
                 if not caps.has_native_addon:
-                    missing.append(req.value)
-            case Requirement.PARITY_RUST_BIN:
-                if not caps.has_parity_rust_bin:
                     missing.append(req.value)
             case _ as unreachable:
                 assert_never(unreachable)
@@ -209,8 +225,10 @@ def _classify_pytest_output(returncode: int, output: str) -> tuple[Verdict, str]
 
 
 def _bun_title_passed(output: str, expected_title: str) -> bool:
+    # Bun prints `✓ ...` on a terminal and `(pass) ...` on a pipe; a test made once per mode ends in ` [mode]`, and the
+    # time of the test follows as ` [123.45ms]`.
     pattern = re.compile(
-        rf'^\s*[✓✔]\s+(?:.*>\s+)?{re.escape(expected_title)}(?:\s+\[[^\]]+\])?\s*$',
+        rf'^\s*(?:[✓✔]|\(pass\))\s+(?:.*>\s+)?{ts_title_pattern(expected_title)}(?:\s+\[[^\]]+\]){{0,2}}\s*$',
         re.MULTILINE,
     )
     return pattern.search(output) is not None
@@ -218,7 +236,7 @@ def _bun_title_passed(output: str, expected_title: str) -> bool:
 
 def _node_title_passed(output: str, expected_title: str) -> bool:
     pattern = re.compile(
-        rf'^\s*[✔✓]\s+{re.escape(expected_title)}\s+\([^)]+\)\s*$',
+        rf'^\s*[✔✓]\s+{ts_title_pattern(expected_title)}(?:\s+\[[^\]]+\])?\s+\([^)]+\)\s*$',
         re.MULTILINE,
     )
     return pattern.search(output) is not None
@@ -260,15 +278,14 @@ def _classify_bun_test_output(
     return Verdict.SETUP_FAILED, f'{label} exited {returncode} with 0 recorded failures: {_tail(output)}'
 
 
-def _classify_ts_e2e_output(
+def _classify_ts_output(
     returncode: int,
     output: str,
     *,
     runtime: str,
     expected_title: str,
-    layer: str,
+    label: str,
 ) -> tuple[Verdict, str]:
-    label = f'ts-e2e {layer!r} ({runtime})'
     if runtime == 'bun':
         return _classify_bun_test_output(
             returncode,
@@ -373,7 +390,9 @@ def _run_cargo_entry(
     env: dict[str, str],
 ) -> EntryResult:
     crate, test_path = parse_cargo_entry_id(entry.id)
-    cmd: list[str] = ['cargo', 'test', '-p', crate]
+    cmd: list[str] = ['cargo', 'test', *cargo_package_selector(crate, entry.cargo_manifest)]
+    if env.get('PERENNIAL_CARGO_OFFLINE') == '1':
+        cmd.append('--offline')
     if entry.cargo_features:
         cmd.extend(['--features', ','.join(entry.cargo_features)])
     if entry.cargo_target == 'lib':
@@ -412,83 +431,64 @@ def _run_cargo_entry(
     )
 
 
-def _run_ts_e2e_entry(
+def _ts_test_command(runtime: str, ts_rel: str, title: str) -> list[str]:
+    """The command that runs the one TypeScript test ``title`` of ``ts_rel`` (relative to ``clients/typescript``) on
+    ``runtime``. The title may end in a ``[mode]`` suffix that a test made once per mode adds. Pure."""
+    name = rf'(?:^| ){ts_title_pattern(title)}(?: \[[^\]]*\])?$'
+    match runtime:
+        case 'bun':
+            return ['bun', 'test', ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
+        case 'node':
+            return [
+                'node',
+                '--import',
+                './tests/support/dev_addon_preload.ts',
+                '--test',
+                f'--test-name-pattern={name}',
+                ts_rel,
+            ]
+        case _:
+            raise ValueError(f'unknown TypeScript runtime: {runtime!r}')
+
+
+def _run_ts_entry(
     repo_root: Path,
     entry: ManifestEntry,
     *,
     runtime: str,
+    timeout_s: int,
     env: dict[str, str],
 ) -> EntryResult:
-    layer, title = entry.id.split('::', 1)
-    pattern = f'^{re.escape(title)}$' if runtime == 'node' else f'(?:^| ){re.escape(title)}$'
-    cmd = ['bun', 'tests/e2e/run.ts', runtime, layer, '--test', pattern]
-    started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root / 'clients' / 'typescript'),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=TS_E2E_EXEC_TIMEOUT_S,
-            check=False,
-        )
-        verdict, detail = _classify_ts_e2e_output(
-            proc.returncode,
-            proc.stdout + '\n' + proc.stderr,
-            runtime=runtime,
-            expected_title=title,
-            layer=layer,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        verdict = Verdict.SETUP_FAILED
-        detail = f'ts-e2e {layer!r} ({runtime}) failed to finish: {exc}'
-    elapsed = time.monotonic() - started
-    return EntryResult(
-        cell=entry.cell,
-        guarantee=entry.guarantee,
-        client=entry.client,
-        runner=entry.runner,
-        id=entry.id,
-        kind=entry.kind,
-        verdict=verdict,
-        duration_s=round(elapsed, 3),
-        detail=detail,
-    )
-
-
-def _run_ts_unit_entry(
-    repo_root: Path,
-    entry: ManifestEntry,
-    *,
-    env: dict[str, str],
-) -> EntryResult:
+    """Run one ``ts-e2e`` or ``ts-unit`` entry (id ``<file>::<title>``) on ``runtime`` (``bun`` or ``node``). A file
+    that imports ``bun:test`` cannot run on Node: that entry is ``NOT_EXERCISED`` there."""
     rel_file, title = entry.id.split('::', 1)
     ts_rel = rel_file.removeprefix('clients/typescript/')
-    pattern = f'(?:^| ){re.escape(title)}$'
-    cmd = ['bun', 'test', ts_rel, '-t', pattern]
+    label = f'{entry.runner.value} {ts_rel!r} ({runtime})'
     started = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root / 'clients' / 'typescript'),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=TS_UNIT_EXEC_TIMEOUT_S,
-            check=False,
-        )
-        verdict, detail = _classify_bun_test_output(
-            proc.returncode,
-            proc.stdout + '\n' + proc.stderr,
-            expected_title=title,
-            label=f'bun test ({ts_rel})',
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        verdict = Verdict.SETUP_FAILED
-        detail = f'bun test failed to finish: {exc}'
-    elapsed = time.monotonic() - started
-
+    if runtime == 'node' and TS_BUN_TEST_IMPORT in (repo_root / rel_file).read_text(encoding='utf-8'):
+        verdict = Verdict.NOT_EXERCISED
+        detail = f'{label}: the file imports bun:test, which Node cannot run'
+    else:
+        try:
+            proc = subprocess.run(
+                _ts_test_command(runtime, ts_rel, title),
+                cwd=str(repo_root / 'clients' / 'typescript'),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            verdict, detail = _classify_ts_output(
+                proc.returncode,
+                proc.stdout + '\n' + proc.stderr,
+                runtime=runtime,
+                expected_title=title,
+                label=label,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            verdict = Verdict.SETUP_FAILED
+            detail = f'{label} failed to finish: {exc}'
     return EntryResult(
         cell=entry.cell,
         guarantee=entry.guarantee,
@@ -497,7 +497,7 @@ def _run_ts_unit_entry(
         id=entry.id,
         kind=entry.kind,
         verdict=verdict,
-        duration_s=round(elapsed, 3),
+        duration_s=round(time.monotonic() - started, 3),
         detail=detail,
     )
 
@@ -528,6 +528,71 @@ def parse_harness_report_rows(
     return parsed
 
 
+def parse_failed_row_tests(payload: Mapping[str, object]) -> dict[str, str]:
+    """``row_id -> "phase: reason"`` of each row whose own test failed in pytest. Pure."""
+    failed: dict[str, str] = {}
+    entries = payload.get('failed_tests')
+    if not isinstance(entries, list):
+        return failed
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        cause = f'{entry.get("phase")}: {entry.get("reason")}'
+        row = str(entry.get('row', ''))
+        failed[row] = f'{failed[row]}; {cause}' if row in failed else cause
+    return failed
+
+
+def rows_after_exit(
+    outcomes: Mapping[str, RowOutcome],
+    failed_tests: Mapping[str, str],
+    *,
+    exit_code: int,
+    exit_note: str,
+) -> dict[str, RowOutcome]:
+    """Take a passing verdict away from each row that the exit code of the test run puts in doubt. Pure.
+
+    - Exit 0: no row is in doubt.
+    - Exit 1 (tests failed) with failed tests named in the report: the rows of those tests are in doubt.
+    - Any other exit code, or exit 1 that no named test explains: every row is in doubt.
+
+    A row in doubt with a passing verdict becomes ``INCONCLUSIVE``. A row that did not pass keeps its verdict.
+    """
+    if exit_code == 0:
+        return dict(outcomes)
+    doubts: Mapping[str, str] = (
+        {row: f'its test failed in {cause}' for row, cause in failed_tests.items()}
+        if exit_code == PYTEST_EXIT_TESTS_FAILED and failed_tests
+        else dict.fromkeys(outcomes, exit_note)
+    )
+    settled: dict[str, RowOutcome] = {}
+    for row, (verdict, duration_s, summary, doc_ref) in outcomes.items():
+        if row in doubts and verdict in PASSING_VERDICTS:
+            settled[row] = (Verdict.INCONCLUSIVE, duration_s, f'{summary} | {doubts[row]}', doc_ref)
+        else:
+            settled[row] = (verdict, duration_s, summary, doc_ref)
+    return settled
+
+
+def _harness_row_pytest_targets(
+    row_markers: Mapping[str, set[str]],
+    unique_rows: Sequence[str],
+) -> tuple[list[str], set[str]]:
+    """Map selected manifest row IDs to container pytest node IDs (and missing IDs). Pure."""
+    test_nodes: list[str] = []
+    missing_rows: set[str] = set()
+    for row_id in unique_rows:
+        nodes = row_markers.get(row_id)
+        if not nodes:
+            missing_rows.add(row_id)
+            continue
+        for node in sorted(nodes):
+            container_node = f'/workspace/{node}'
+            if container_node not in test_nodes:
+                test_nodes.append(container_node)
+    return test_nodes, missing_rows
+
+
 def _run_harness_rows_batch(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -539,24 +604,13 @@ def _run_harness_rows_batch(
     """Run all selected Tier 1 harness rows in one isolated Compose lifecycle."""
     row_markers = _extract_fault_row_markers(repo_root)
     unique_rows = sorted({e.id for e in entries})
-    test_files: list[str] = []
-    missing_rows: set[str] = set()
-    for row_id in unique_rows:
-        nodes = row_markers.get(row_id)
-        if not nodes:
-            missing_rows.add(row_id)
-            continue
-        for node in sorted(nodes):
-            rel_file = node.split('::', 1)[0]
-            container_path = f'/workspace/{rel_file}'
-            if container_path not in test_files:
-                test_files.append(container_path)
+    test_nodes, missing_rows = _harness_row_pytest_targets(row_markers, unique_rows)
 
     outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {
         row_id: (Verdict.SETUP_FAILED, 0.0, f'row {row_id!r} has no @pytest.mark.fault_row test', None)
         for row_id in missing_rows
     }
-    if not test_files:
+    if not test_nodes:
         return outcomes
 
     compose_file = repo_root / 'faults' / 'tier1' / 'compose.yaml'
@@ -564,7 +618,7 @@ def _run_harness_rows_batch(
     host_out_dir.mkdir(parents=True, exist_ok=True)
 
     compose_env = dict(env)
-    compose_env['FAULT_COMPOSE_PROJECT'] = f'horsies-faults-{run_id}'
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'perennial-faults-{run_id}'
     compose_env['FAULT_PROFILE'] = profile
 
     base_cmd = ['docker', 'compose', '-f', str(compose_file)]
@@ -572,9 +626,32 @@ def _run_harness_rows_batch(
     setup_error: str | None = None
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
-        if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+        build_services: list[str] = []
+        create_services: list[str] = [
+            'worker',
+            'reaper',
+            'worker-direct',
+            'worker-oom',
+            'client-direct',
+            'web-python',
+            'metrics-python',
+        ]
+        if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
+            build_services.append('worker')
+        if (dist_dir / 'rust' / 'perennial-fault-rust').is_file():
+            build_services.append('worker-rust')
+            create_services.extend(
+                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust', 'metrics-rust'],
+            )
+        if (dist_dir / 'ts' / 'perennial.linux-x64-gnu.node').is_file():
+            build_services.append('worker-ts')
+            create_services.extend(
+                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts', 'metrics-ts'],
+            )
+
+        if build_services:
             build = subprocess.run(
-                [*base_cmd, 'build', 'worker'],
+                [*base_cmd, 'build', *build_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -600,7 +677,7 @@ def _run_harness_rows_batch(
 
         if setup_error is None:
             create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
+                [*base_cmd, 'create', *create_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -628,7 +705,7 @@ def _run_harness_rows_batch(
                 '/workspace/faults/tier1/pytest.ini',
                 '-v',
                 '--tb=short',
-                *test_files,
+                *test_nodes,
             ]
             run_proc = subprocess.run(
                 run_cmd,
@@ -643,7 +720,17 @@ def _run_harness_rows_batch(
             if report_json.is_file():
                 data = json.loads(report_json.read_text(encoding='utf-8'))
                 if isinstance(data, dict):
-                    outcomes.update(parse_harness_report_rows(data))
+                    outcomes.update(
+                        rows_after_exit(
+                            parse_harness_report_rows(data),
+                            parse_failed_row_tests(data),
+                            exit_code=run_proc.returncode,
+                            exit_note=(
+                                f'harness runner exited {run_proc.returncode}: '
+                                f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                            ),
+                        ),
+                    )
             elif run_proc.returncode != 0:
                 setup_error = f'harness runner exited {run_proc.returncode} with no report.json: {_tail(run_proc.stdout + run_proc.stderr)}'
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
@@ -664,6 +751,257 @@ def _run_harness_rows_batch(
         if row_id not in outcomes:
             reason = setup_error or 'row produced no record in harness report.json'
             outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
+    return outcomes
+
+
+def _split_harness_entries_by_tier(
+    entries: Sequence[ManifestEntry],
+) -> tuple[list[ManifestEntry], list[ManifestEntry]]:
+    """Split runnable ``HARNESS_ROW`` entries into ``(tier1_entries, tier2_entries)``. Pure."""
+    tier1: list[ManifestEntry] = []
+    tier2: list[ManifestEntry] = []
+    for entry in entries:
+        if Requirement.DOCKER_TIER2 in entry.requires:
+            tier2.append(entry)
+        else:
+            tier1.append(entry)
+    return tier1, tier2
+
+
+TIER2_BUILD_TIMEOUT_S: Final = 600
+TIER2_UP_TIMEOUT_S: Final = 180
+TIER2_CREATE_TIMEOUT_S: Final = 120
+TIER2_DOWN_TIMEOUT_S: Final = 120
+TIER2_FAKETIME_TEST_FILES: Final = frozenset(
+    {
+        'faults/tier2/tests/test_l8_clock_skew.py',
+        'faults/tier2/tests/test_l12_partition_lapse.py',
+        'faults/tier2/tests/test_l19_db_clock_forward.py',
+        'faults/tier2/tests/test_l42_db_clock_backward.py',
+        'faults/tier2/tests/test_partition_lifetimes.py',
+    },
+)
+
+
+def _build_tier1_base_image(
+    repo_root: Path, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Build the Tier 1 fault image that the Tier 2 image extends."""
+    return subprocess.run(
+        [
+            'docker',
+            'build',
+            '-f',
+            str(repo_root / 'faults' / 'tier1' / 'Dockerfile'),
+            '-t',
+            'perennial-fault-tier1:local',
+            str(repo_root / 'faults'),
+        ],
+        cwd=str(repo_root),
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        timeout=TIER2_BUILD_TIMEOUT_S,
+        check=False,
+    )
+
+
+def _run_tier2_harness_rows_batch(
+    repo_root: Path,
+    entries: Sequence[ManifestEntry],
+    *,
+    env: dict[str, str],
+    profile: str,
+    run_id: str,
+) -> dict[str, tuple[Verdict, float, str, str | None]]:
+    """Run all selected Tier 2 harness rows in one isolated multi-node Compose lifecycle."""
+    row_markers = _extract_fault_row_markers(repo_root)
+    unique_rows = sorted({e.id for e in entries})
+    test_nodes, missing_rows = _harness_row_pytest_targets(row_markers, unique_rows)
+
+    outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {
+        row_id: (Verdict.SETUP_FAILED, 0.0, f'row {row_id!r} has no @pytest.mark.fault_row test', None)
+        for row_id in missing_rows
+    }
+    if not test_nodes:
+        return outcomes
+
+    compose_file = repo_root / 'faults' / 'tier2' / 'compose.yaml'
+    host_out_dir = repo_root / 'faults' / 'tier2' / 'out' / run_id
+    host_out_dir.mkdir(parents=True, exist_ok=True)
+
+    compose_env = dict(env)
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'perennial-faults-t2-{run_id}'
+    compose_env['FAULT_PROFILE'] = profile
+
+    base_cmd = ['docker', 'compose', '-f', str(compose_file)]
+    started = time.monotonic()
+    setup_error: str | None = None
+    runner_error: str | None = None
+    teardown_error: str | None = None
+    try:
+        needs_faketime = any(
+            node.removeprefix('/workspace/').split('::', 1)[0] in TIER2_FAKETIME_TEST_FILES
+            for node in test_nodes
+        )
+        svc_proc = subprocess.run(
+            [*base_cmd, 'config', '--services'],
+            cwd=str(repo_root),
+            env=compose_env,
+            capture_output=True,
+            text=True,
+            timeout=TIER2_CREATE_TIMEOUT_S,
+            check=False,
+        )
+        if svc_proc.returncode != 0:
+            setup_error = (
+                f'tier2 compose config --services failed: {_tail(svc_proc.stdout + svc_proc.stderr)}'
+            )
+            all_services: list[str] = []
+        else:
+            all_services = [line.strip() for line in svc_proc.stdout.splitlines() if line.strip()]
+
+        if setup_error is None:
+            dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+            build_services: list[str] = []
+            if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
+                build_services.append('worker')
+            if 'pg-standby' in all_services:
+                build_services.append('pg-standby')
+            if 'worker' in build_services:
+                base_build = _build_tier1_base_image(repo_root, compose_env)
+                if base_build.returncode != 0:
+                    setup_error = (
+                        'tier1 base image build failed: '
+                        f'{_tail(base_build.stdout + base_build.stderr)}'
+                    )
+            if setup_error is None and build_services:
+                build = subprocess.run(
+                    [*base_cmd, 'build', *build_services],
+                    cwd=str(repo_root),
+                    env=compose_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=TIER2_BUILD_TIMEOUT_S,
+                    check=False,
+                )
+                if build.returncode != 0:
+                    setup_error = f'tier2 compose build failed: {_tail(build.stdout + build.stderr)}'
+
+        if setup_error is None:
+            up = subprocess.run(
+                [*base_cmd, 'up', '-d', 'pg-primary', 'toxiproxy', 'pg-standby'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_UP_TIMEOUT_S,
+                check=False,
+            )
+            if up.returncode != 0:
+                setup_error = f'tier2 compose up failed: {_tail(up.stdout + up.stderr)}'
+
+        if setup_error is None:
+            core_or_runner = {'pg-primary', 'toxiproxy', 'pg-standby', 'runner'}
+            create_services = [
+                svc
+                for svc in all_services
+                if svc not in core_or_runner and (svc != 'pg-faketime' or needs_faketime)
+            ]
+            if create_services:
+                create = subprocess.run(
+                    [*base_cmd, 'create', *create_services],
+                    cwd=str(repo_root),
+                    env=compose_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=TIER2_CREATE_TIMEOUT_S,
+                    check=False,
+                )
+                if create.returncode != 0:
+                    setup_error = (
+                        f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+                    )
+
+        if setup_error is None:
+            run_cmd = [
+                *base_cmd,
+                'run',
+                '--rm',
+                '-e',
+                f'FAULT_REPORT_DIR=/fault-out/{run_id}',
+                '-e',
+                f'FAULT_PROFILE={profile}',
+                'runner',
+                'python',
+                '-m',
+                'pytest',
+                '-c',
+                '/workspace/faults/tier2/pytest.ini',
+                '-v',
+                '--tb=short',
+                *test_nodes,
+            ]
+            run_proc = subprocess.run(
+                run_cmd,
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=HARNESS_EXEC_TIMEOUT_S,
+                check=False,
+            )
+            report_json = host_out_dir / 'report.json'
+            if report_json.is_file():
+                data = json.loads(report_json.read_text(encoding='utf-8'))
+                if run_proc.returncode != 0:
+                    runner_error = (
+                        f'tier2 harness runner exited {run_proc.returncode}: '
+                        f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                    )
+                if isinstance(data, dict):
+                    outcomes.update(
+                        rows_after_exit(
+                            parse_harness_report_rows(data),
+                            parse_failed_row_tests(data),
+                            exit_code=run_proc.returncode,
+                            exit_note=runner_error or '',
+                        ),
+                    )
+            elif run_proc.returncode != 0:
+                setup_error = (
+                    f'tier2 harness runner exited {run_proc.returncode} with no report.json: '
+                    f'stdout={_tail(run_proc.stdout, 240)} stderr={_tail(run_proc.stderr, 240)}'
+                )
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        setup_error = f'tier2 harness execution error: {exc}'
+    finally:
+        try:
+            down = subprocess.run(
+                [*base_cmd, 'down', '-v', '--remove-orphans'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_DOWN_TIMEOUT_S,
+                check=False,
+            )
+            if down.returncode != 0:
+                teardown_error = (
+                    f'tier2 compose down exited {down.returncode}: '
+                    f'{_tail(down.stdout + down.stderr)}'
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            teardown_error = f'tier2 compose down error: {exc}'
+
+    elapsed = round(time.monotonic() - started, 3)
+    for row_id in unique_rows:
+        if row_id not in outcomes:
+            reason = setup_error or runner_error or 'row produced no record in tier2 harness report.json'
+            outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
+        elif teardown_error is not None:
+            verdict, dur, summary, doc_ref = outcomes[row_id]
+            outcomes[row_id] = (verdict, dur, f'{summary} | {teardown_error}', doc_ref)
     return outcomes
 
 
@@ -720,13 +1058,27 @@ def execute_entries(
 
     harness_outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {}
     if runnable_harness:
-        harness_outcomes = _run_harness_rows_batch(
-            repo_root,
-            runnable_harness,
-            env=default_env,
-            profile=profile,
-            run_id=run_id,
-        )
+        tier1_harness, tier2_harness = _split_harness_entries_by_tier(runnable_harness)
+        if tier1_harness:
+            harness_outcomes.update(
+                _run_harness_rows_batch(
+                    repo_root,
+                    tier1_harness,
+                    env=default_env,
+                    profile=profile,
+                    run_id=run_id,
+                ),
+            )
+        if tier2_harness:
+            harness_outcomes.update(
+                _run_tier2_harness_rows_batch(
+                    repo_root,
+                    tier2_harness,
+                    env=default_env,
+                    profile=profile,
+                    run_id=run_id,
+                ),
+            )
 
     results: list[EntryResult] = []
 
@@ -778,15 +1130,16 @@ def execute_entries(
                 results.append(_run_cargo_entry(repo_root, entry, env=entry_env))
             case RunnerKind.TS_E2E:
                 results.append(
-                    _run_ts_e2e_entry(
-                        repo_root,
-                        entry,
-                        runtime=ts_runtime,
-                        env=entry_env,
+                    _run_ts_entry(
+                        repo_root, entry, runtime=ts_runtime, timeout_s=TS_E2E_EXEC_TIMEOUT_S, env=entry_env
                     ),
                 )
             case RunnerKind.TS_UNIT:
-                results.append(_run_ts_unit_entry(repo_root, entry, env=entry_env))
+                results.append(
+                    _run_ts_entry(
+                        repo_root, entry, runtime=ts_runtime, timeout_s=TS_UNIT_EXEC_TIMEOUT_S, env=entry_env
+                    ),
+                )
             case RunnerKind.MISSING:
                 results.append(
                     EntryResult(

@@ -1,6 +1,6 @@
-//! The address that a metrics endpoint binds, as a `--metrics-listen HOST:PORT`
-//! argument gives it. A metrics endpoint has no
-//! default address: the argument turns it on and names where it listens.
+//! The address that a metrics endpoint binds, as the `Telemetry` metrics
+//! port of a worker gives it. A metrics endpoint has no default address: the
+//! worker setting turns it on and names where it listens.
 //!
 //! The worker manifest carries the address as its two parts, [`ListenHost`]
 //! and [`ListenPort`]; each has one bound and one parser, here.

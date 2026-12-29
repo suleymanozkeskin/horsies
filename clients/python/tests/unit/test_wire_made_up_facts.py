@@ -1,0 +1,113 @@
+"""No made-up fact at the wire boundary: the modules that decode answers of the core hold no literal in place of a value.
+
+`x or ''`, `d.get(key, 0)`, `getattr(o, name, [])`, `'' if x is None else x`, a constructor keyword `limit=''` and the nil
+UUID are refused in the decoder modules. A fact that the core always gives is a defect when it is missing
+(`PerennialDefect`); a fact that may be absent has its own variant.
+
+A site that stays is in `ALLOWED` with its reason. A reason that starts with `OPEN:` is a site that is not settled: the
+spec has no form for the absent fact, or the fix is not in this package. Each of them needs a decision. A stale entry
+fails the test, so the list only shrinks.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from made_up_fact_scan import Site, SiteKind, made_up_fact_sites
+from source_scan_support import PACKAGE_FOLDER
+
+# The modules that decode answers of the core, read the dictionaries of the bridge, or turn them into public values.
+DECODER_MODULES: tuple[str, ...] = (
+    'core/caller_tx.py',
+    'core/codec.py',
+    'core/durable.py',
+    'core/events_conv.py',
+    'core/held_calls.py',
+    'core/lost_calls.py',
+    'core/outcome_map.py',
+    'core/refusals.py',
+    'core/wire_reads.py',
+    'core/wire_sends.py',
+)
+
+type Key = tuple[str, str, SiteKind, str]
+
+_REFLECTION = (
+    'Python reflection: a class or function without this attribute has none by the language, and the empty value is the '
+    'language answer, not a fact of the core.'
+)
+
+ALLOWED: dict[Key, str] = {
+    ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
+    ('core/codec.py', '_type_arguments', SiteKind.GET_DEFAULT, "getattr(cls, '__parameters__', ())"): _REFLECTION,
+    ('core/codec.py', 'undeclared_member', SiteKind.GET_DEFAULT, "getattr(value, '__dict__', {})"): _REFLECTION,
+    ('core/codec.py', 'undeclared_member', SiteKind.OR_LITERAL, "cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}"): (
+        'A pydantic model that allows no extra members has `model_extra` `None`: the empty mapping is the true value, a '
+        'model with no extra member, not a fact of the core.'
+    ),
+    ('core/codec.py', 'model_problems', SiteKind.OR_LITERAL, "place or '<root>'"): (
+        'A pydantic problem of the model itself has an empty place; `<root>` is the name of that place in the text of '
+        'the problem, not a fact of the core.'
+    ),
+    ('core/codec.py', '_types_of_fields', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
+    ('core/codec.py', 'extract_callable_types', SiteKind.GET_DEFAULT, "getattr(fn, '__annotations__', {})"): _REFLECTION,
+    ('core/codec.py', 'extract_signal_reply_type', SiteKind.GET_DEFAULT, "getattr(sig_cls, '__orig_bases__', ())"): _REFLECTION,
+    ('core/codec.py', '_decode_hook_end_value', SiteKind.IF_EXPRESSION, "cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}"): (
+        'The hook input of a step end holds `end_cause` for the end kinds that have a cause and `outcome` for the others; '
+        'each branch reads only the member of its kind.'
+    ),
+    ('core/codec.py', '_decode_hook_end_value', SiteKind.IF_EXPRESSION, "cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}"): (
+        'The hook input of a step end holds `end_cause` for the end kinds that have a cause and `outcome` for the others; '
+        'each branch reads only the member of its kind.'
+    ),
+}
+
+
+def _sites_by_key(source_by_module: dict[str, str]) -> dict[Key, int]:
+    found: Counter[Key] = Counter()
+    for module, source in source_by_module.items():
+        site: Site
+        for site in made_up_fact_sites(source):
+            found[(module, site.function, site.kind, site.text)] += 1
+    return dict(found)
+
+
+def _decoder_sources() -> dict[str, str]:
+    return {module: (PACKAGE_FOLDER / module).read_text(encoding='utf-8') for module in DECODER_MODULES}
+
+
+def test_the_decoder_modules_hold_no_made_up_fact_beyond_the_allowed_ones() -> None:
+    unlisted = sorted((key for key in _sites_by_key(_decoder_sources()) if key not in ALLOWED), key=str)
+    assert not unlisted, 'a literal stands in for a fact of the core:\n' + '\n'.join(map(str, unlisted))
+
+
+def test_every_allowed_site_is_still_in_the_code() -> None:
+    found = _sites_by_key(_decoder_sources())
+    stale = sorted((key for key in ALLOWED if key not in found), key=str)
+    assert not stale, 'allowed sites that no longer exist (remove them):\n' + '\n'.join(map(str, stale))
+
+
+def test_the_scan_finds_each_kind_of_made_up_fact_in_one_wrong_line() -> None:
+    wrong_lines: dict[SiteKind, str] = {
+        SiteKind.OR_LITERAL: "def f(x: str | None) -> str:\n    return x or ''\n",
+        SiteKind.GET_DEFAULT: "def f(d: dict[str, int]) -> int:\n    return d.get('k', 0)\n",
+        SiteKind.IF_EXPRESSION: "def f(x: str | None) -> str:\n    return '' if x is None else x\n",
+        SiteKind.EMPTY_KEYWORD: "def f() -> object:\n    return make(limit='')\n",
+        SiteKind.NIL_UUID: 'def f() -> object:\n    return uuid.UUID(int=0)\n',
+        SiteKind.EPOCH: 'def f() -> object:\n    return datetime.fromtimestamp(0, tz)\n',
+    }
+    assert set(wrong_lines) == set(SiteKind)
+    for kind, source in wrong_lines.items():
+        assert [site.kind for site in made_up_fact_sites(source)] == [kind], kind
+
+
+def test_the_scan_passes_a_value_that_is_there_and_a_choice_between_two_literals() -> None:
+    right_lines = (
+        'def f(x: str | None) -> str:\n    return x if x is not None else other()\n',
+        "def f(flag: bool) -> str:\n    return 'A' if flag else 'B'\n",
+        "def f(d: dict[str, int]) -> int:\n    return d['k']\n",
+        "def f(d: dict[str, int]) -> int | None:\n    return d.get('k')\n",
+        "def f(a: int, b: int) -> str:\n    return 'x' if a == b else 'y'\n",
+    )
+    for source in right_lines:
+        assert made_up_fact_sites(source) == [], source

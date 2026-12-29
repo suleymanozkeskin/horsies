@@ -3,10 +3,13 @@
 //! exit with them. Codes 77 and 79 belong to the worker process itself
 //! ([`crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE`],
 //! [`crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE`]); no child uses
-//! them.
+//! them. Code 82 is kept for the worker process too.
 
 /// The parent is gone: the socket reached EOF, or the parent-death check
-/// found another parent.
+/// found another parent. A parent that lives can see this code too: a body that
+/// closes every descriptor of its process closes the socket of the child. The
+/// slot then treats the exit as any other death of the child, and boots a new
+/// one; it is no reason to stop the worker.
 pub const PARENT_GONE_EXIT_CODE: i32 = 71;
 /// The parent sent a frame over the bounds, or a malformed frame.
 pub const BAD_PARENT_FRAME_EXIT_CODE: i32 = 72;
@@ -22,20 +25,31 @@ pub const REPARENT_FAILED_EXIT_CODE: i32 = 76;
 /// The init frame named another protocol version than the child speaks.
 pub const PROTOCOL_MISMATCH_EXIT_CODE: i32 = 78;
 /// The core of the child stopped (a panic in a core background task), or
-/// the process was forked after its core started. The child ends itself at
-/// its next core call: at the start of a task, after it reported the stop
-/// with `OWNERSHIP_UNCONFIRMED` so that the worker released the claim (no
-/// attempt charged); after a task body, with no report, so that the
-/// crashed-child path and the retry policy of the task apply. The child's
-/// last log line names the cause. A child that ends with this code while it
-/// holds no task is replaced.
+/// the process was forked after its core started (`exit_kind = 2,
+/// exit_value = 80`). A child that ends with this code while it holds no
+/// occupant is replaced; its occupants are settled by its exit.
 pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// The resident memory of a shared thread child went above its
-/// `recycle_above` limit while it ran. The child ends itself. The worker
-/// reads the end as a memory recycle ([`ReplaceReason::MemoryLimit`](crate::events::ReplaceReason)),
-/// not as a crash of the child. A run that the child held is lost with it:
-/// it takes the path of a lost child, as the retry policy of its task says.
+/// `recycle_above` limit while it ran. The child ends itself.
 pub const MEMORY_LIMIT_EXIT_CODE: i32 = 81;
+/// The monotonic seat occupant lease of the child expired while it held at
+/// least one occupant (`ended_how = 24`, not blamed).
+pub const RUN_LEASE_ENDED_EXIT_CODE: i32 = 83;
+/// The workflow engine of a wake-up panicked outside the wake-up's body (a
+/// defect of the core; the body's own panic is caught in the engine): the
+/// child sent no end of the wake-up, wrote its queued frames, logged the
+/// panic and ended itself. Its own code, not [`CORE_STOPPED_EXIT_CODE`]:
+/// the two causes never share one code. The worker settles the wake-up and
+/// every other occupant by the exit (`exit_kind = 3, exit_value = 84`).
+pub const ENGINE_PANICKED_EXIT_CODE: i32 = 84;
+/// A seat of a thread child was lost while the child held runs: a seat worker
+/// thread ended, failed, broke its protocol or could not start, or the
+/// bridge failed to hand a run to its seat. The seat is a part of the child,
+/// so the child ends itself; every run that it holds is lost with it and
+/// takes the blame rule of a lost child (no second blame rule for seats).
+/// Its own code, not [`CORE_STOPPED_EXIT_CODE`] and not
+/// [`RUN_LEASE_ENDED_EXIT_CODE`]: the causes never share one code.
+pub const SEAT_LOST_EXIT_CODE: i32 = 85;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -51,12 +65,15 @@ pub enum ChildExitCode {
     ProtocolMismatch,
     CoreStopped,
     MemoryLimit,
+    RunLeaseEnded,
+    EnginePanicked,
+    SeatLost,
     ChildHookFailed,
 }
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
@@ -66,6 +83,9 @@ impl ChildExitCode {
         Self::ProtocolMismatch,
         Self::CoreStopped,
         Self::MemoryLimit,
+        Self::RunLeaseEnded,
+        Self::EnginePanicked,
+        Self::SeatLost,
         Self::ChildHookFailed,
     ];
 
@@ -80,6 +100,9 @@ impl ChildExitCode {
             Self::ProtocolMismatch => PROTOCOL_MISMATCH_EXIT_CODE,
             Self::CoreStopped => CORE_STOPPED_EXIT_CODE,
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,
+            Self::RunLeaseEnded => RUN_LEASE_ENDED_EXIT_CODE,
+            Self::EnginePanicked => ENGINE_PANICKED_EXIT_CODE,
+            Self::SeatLost => SEAT_LOST_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }

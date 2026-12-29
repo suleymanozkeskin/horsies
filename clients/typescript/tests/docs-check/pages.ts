@@ -3,7 +3,7 @@
 import { type Dirent, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Result } from "../../horsies/src/wire/result.ts";
+import type { Result } from "../packages/json.ts";
 import { type PageKind, pageKindOf } from "./extract.ts";
 
 /** A docs page: its path from the repository folder, its kind and its text. */
@@ -146,6 +146,20 @@ export function readRoot(repositoryDir: string, root: string, bounds: WalkBounds
   const walked = walkFolder(walk, root, 0);
 
   return walked.ok ? { ok: true, value: { state: "read", root, pages: walk.pages } } : walked;
+}
+
+/**
+ * The page at `path` (a `.md` or `.mdx` file from `repositoryDir`), for a docs file that stands outside the roots, such
+ * as a package README. It must be there. Reads the file system only.
+ */
+export function readDocFile(repositoryDir: string, path: string, bounds: WalkBounds = WALK_BOUNDS): Result<Page, WalkFailed> {
+  const kind = pageKindOf(path);
+
+  if (kind === "notAPage") {
+    return { ok: false, error: { kind: "ReadFailed", path, cause: "not a .md or .mdx file" } };
+  }
+
+  return readPage({ repositoryDir, root: path, bounds, pages: [] }, path, kind);
 }
 
 /** Whether a docs root may have no folder (`mayBeAbsent`) or must have one (`required`). */

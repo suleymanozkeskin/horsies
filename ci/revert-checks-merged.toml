@@ -1,0 +1,2 @@
+# Revert checks for 0.9.0 build phases. Reset at branch transition; new entries are added as phases land.
+# Format: ci/README.md.

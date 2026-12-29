@@ -1,12 +1,12 @@
-// The manifest of the `horsies` package (`horsies/package.json`) as the npm package checks read it, and the manifest
+// The manifest of the `perennial-engine` package (`perennial/package.json`) as the npm package checks read it, and the manifest
 // that the packed package carries.
 
 import { readFileSync } from "node:fs";
 
-import { isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import type { Result } from "../../horsies/src/wire/result.ts";
-import type { ParsedJson } from "../public-api/package.ts";
-import { PACKAGE_DIR } from "../public-api/tools.ts";
+import { isPlainObject, isString } from "./json.ts";
+import type { Result } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
+import { PACKAGE_DIR } from "./tools.ts";
 import { platformPackageOf } from "./platforms.ts";
 import type { ReleasePlatform } from "./platforms.ts";
 
@@ -14,13 +14,13 @@ import type { ReleasePlatform } from "./platforms.ts";
 export type JsonObject = Readonly<Record<string, ParsedJson>>;
 
 /**
- * The `imports` map of the packed `horsies`: the committed manifest has none, or its map with each source target
+ * The `imports` map of the packed `perennial-engine`: the committed manifest has none, or its map with each source target
  * `./src/<path>.ts` written as the built file `./dist/<path>.js`.
  */
 export type PackedImports = { readonly kind: "none" } | { readonly kind: "map"; readonly map: JsonObject };
 
-/** The manifest of `horsies`: its version, the one version of the release, the whole document, and the packed imports. */
-export type HorsiesManifest = { readonly version: string; readonly document: JsonObject; readonly packedImports: PackedImports };
+/** The manifest of `perennial-engine`: its version, the one version of the release, the whole document, and the packed imports. */
+export type PerennialManifest = { readonly version: string; readonly document: JsonObject; readonly packedImports: PackedImports };
 
 export type ManifestRefused =
   | { readonly kind: "NotAnObject" }
@@ -37,8 +37,8 @@ const SOURCE_TARGET_FORM = /^\.\/src\/(.+)\.ts$/u;
 /** The deepest nesting of conditions in the `imports` map that the reader reads. */
 const IMPORTS_DEPTH_BOUND = 4;
 
-/** The manifest of `horsies` from its document: an object with a version of the npm form. Pure. */
-export function horsiesManifestOf(document: ParsedJson): Result<HorsiesManifest, ManifestRefused> {
+/** The manifest of `perennial-engine` from its document: an object with a version of the npm form. Pure. */
+export function perennialManifestOf(document: ParsedJson): Result<PerennialManifest, ManifestRefused> {
   if (!isPlainObject(document)) {
     return { ok: false, error: { kind: "NotAnObject" } };
   }
@@ -131,24 +131,24 @@ function packedTargetOf(specifier: string, target: ParsedJson, depth: number): R
 export function manifestRefusedText(refusal: ManifestRefused): string {
   switch (refusal.kind) {
     case "NotAnObject":
-      return "horsies/package.json is not a JSON object";
+      return "perennial/package.json is not a JSON object";
     case "NoVersion":
-      return "horsies/package.json has no version";
+      return "perennial/package.json has no version";
     case "VersionForm":
-      return `horsies/package.json: the version ${JSON.stringify(refusal.version)} is not of the form <major>.<minor>.<patch>`;
+      return `perennial/package.json: the version ${JSON.stringify(refusal.version)} is not of the form <major>.<minor>.<patch>`;
     case "ImportsTarget":
-      return `horsies/package.json: the import ${refusal.specifier} has the target ${refusal.target}, not ./src/<path>.ts or conditions of such targets`;
+      return `perennial/package.json: the import ${refusal.specifier} has the target ${refusal.target}, not ./src/<path>.ts or conditions of such targets`;
   }
 }
 
-/** Read `horsies/package.json`. Effects: reads the file; a file that is not JSON throws (a defect of the repository). */
-export function readHorsiesManifest(): Result<HorsiesManifest, ManifestRefused> {
+/** Read `perennial/package.json`. Effects: reads the file; a file that is not JSON throws (a defect of the repository). */
+export function readPerennialManifest(): Result<PerennialManifest, ManifestRefused> {
   // SAFETY: JSON.parse gives a parsed JSON document.
-  return horsiesManifestOf(JSON.parse(readFileSync(`${PACKAGE_DIR}package.json`, "utf8")) as ParsedJson);
+  return perennialManifestOf(JSON.parse(readFileSync(`${PACKAGE_DIR}package.json`, "utf8")) as ParsedJson);
 }
 
 /**
- * The optional dependencies of the packed `horsies`: the platform package of each row that the release publishes, at
+ * The optional dependencies of the packed `perennial-engine`: the platform package of each row that the release publishes, at
  * the one version. A held row is not listed. Pure.
  */
 export function optionalDependenciesOf(rows: readonly ReleasePlatform[], version: string): Readonly<Record<string, string>> {
@@ -156,12 +156,12 @@ export function optionalDependenciesOf(rows: readonly ReleasePlatform[], version
 }
 
 /**
- * The manifest that the packed `horsies` carries: the committed manifest without the field `private`, with the packed
+ * The manifest that the packed `perennial-engine` carries: the committed manifest without the field `private`, with the packed
  * `imports` map (built files of `dist/` in place of the source files) and the optional dependencies. The committed file
  * stays private until the release, so no publish from the source folder can happen; the packed tarball is the
  * publishable form that the checks read. Pure.
  */
-export function packedManifestOf(manifest: HorsiesManifest, rows: readonly ReleasePlatform[]): JsonObject {
+export function packedManifestOf(manifest: PerennialManifest, rows: readonly ReleasePlatform[]): JsonObject {
   return {
     ...withoutPrivate(manifest.document),
     ...packedImportsMember(manifest.packedImports),

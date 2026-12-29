@@ -9,8 +9,10 @@ pub(crate) mod error_data;
 pub(crate) mod result_envelope;
 mod task_input;
 mod task_options;
+mod text_forms;
 mod trace_carrier;
-mod workflow_spec_data;
+mod value_codec;
+mod workflow_ends;
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -79,7 +81,7 @@ pub(crate) fn task_error_of(
         },
     };
     let data = data_value.map(|value| {
-        crate::core::codec::JsonText::of(value)
+        crate::core::codec::JsonText::of(value, crate::core::codec::TextRule::Stored)
             .unwrap_or_else(|refused| panic!("{name}: the data does not write: {refused}"))
     });
     let exception = match &notation["exception"] {

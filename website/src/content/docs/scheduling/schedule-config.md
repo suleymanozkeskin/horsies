@@ -1,227 +1,419 @@
 ---
 title: Schedule Config
 section: python
-summary: ScheduleConfig and TaskSchedule configuration models.
-related: [scheduler-overview, schedule-patterns]
-tags: [scheduling, configuration, TaskSchedule]
+summary: Declare a code schedule with Schedule and Scheduler, read its state and fires, and make, change, pause, fire and remove a data schedule.
+related: [scheduler-overview, schedule-patterns, ../quick-start/running-a-worker, ../monitoring/health-reads]
+tags: [scheduling, configuration, Schedule, Scheduler, schedules]
 ---
 
-## ScheduleConfig
+# Schedule Config
 
-Top-level scheduler configuration added to `AppConfig`.
+A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/perennial/scheduling/scheduler-overview/) for the rules of a fire.
 
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-from horsies.core.models.schedule import ScheduleConfig, TaskSchedule
+## A Program with Two Code Schedules
 
-config = AppConfig(
-    database=PostgresConfig(...),
-    schedule=ScheduleConfig(
-        enabled=True,
-        check_interval_seconds=1,
-        schedules=[...],
+The target of a schedule is a task, a durable function or a graph. This program has one schedule for a task and one for a graph.
+
+`tasks.py`:
+
+```python title="tasks.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import perennial
+from perennial import AsyncAttempt, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class DigestInput:
+    audience: str
+
+
+@dataclass(frozen=True)
+class RollupInput:
+    day_offset: int
+
+
+@perennial.task("send_digest", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def send_digest(attempt: AsyncAttempt, input: DigestInput) -> TaskResult[str]:
+    return Ok(f"digest for {input.audience}")
+
+
+@perennial.task("rollup_step", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[int]:
+    return Ok(input.day_offset)
+
+
+@perennial.graph(
+    "nightly_rollup",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    check_inputs=(RollupInput(day_offset=0),),
+)
+def nightly_rollup(g: GraphBuilder, input: RollupInput) -> GraphEnd[int]:
+    step = g.task("step", rollup_step, input)
+    return g.end(output=step, completes_when=perennial.AllOf(step))
+
+
+TASKS = (send_digest, rollup_step)
+WORKFLOWS = (nightly_rollup,)
+```
+
+`app.py`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from perennial import (
+    AsyncPerennial,
+    Database,
+    Definitions,
+    Err,
+    Ok,
+    Schedule,
+    SchedulePattern,
+    ScheduleSet,
+    Scheduler,
+    SharedAsyncProcesses,
+    Worker,
+    WorkflowPolicy,
+)
+
+from tasks import TASKS, WORKFLOWS, DigestInput, RollupInput, nightly_rollup, send_digest
+
+UTC = ZoneInfo("UTC")
+
+DEFINITIONS = Definitions(
+    tasks=TASKS,
+    workflows=WORKFLOWS,
+    schedules=ScheduleSet(
+        "scheduling-docs",
+        (
+            Schedule(
+                "digest_every_2s",
+                send_digest,
+                DigestInput(audience="all"),
+                pattern=SchedulePattern.interval(timedelta(seconds=2)),
+                timezone=UTC,
+                catch_up=1,
+            ),
+            Schedule(
+                "rollup_daily",
+                nightly_rollup,
+                RollupInput(day_offset=1),
+                pattern=SchedulePattern.daily(hour=2, minute=30),
+                timezone=ZoneInfo("Europe/Berlin"),
+                catch_up=3,
+            ),
+        ),
     ),
 )
-```
 
-### Fields
-
-| Field | Type | Default | Description |
-| ----- | ---- | ------- | ----------- |
-| `enabled` | `bool` | `True` | Enable/disable scheduler |
-| `check_interval_seconds` | `int` | 1 | Seconds between schedule checks (1-60) |
-| `schedules` | `list[TaskSchedule]` | `[]` | Schedule definitions |
-
-## TaskSchedule
-
-Defines a single scheduled task.
-
-```python
-from horsies.core.models.schedule import TaskSchedule, DailySchedule
-from datetime import time
-
-TaskSchedule(
-    name="daily-report",
-    task_name="generate_report",
-    pattern=DailySchedule(time=time(9, 0, 0)),
-    kwargs={"format": "pdf"},
-    queue=None,  # Use task's default queue
-    enabled=True,
-    timezone="UTC",
-    catch_up_missed=False,
+WORKER = Worker(
+    "scheduling-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=2),
 )
+
+
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+        scheduler=Scheduler(),
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+
+app = build_app()
 ```
 
-### Fields
+Run it:
 
-| Field | Type | Default | Description |
-| ----- | ---- | ------- | ----------- |
-| `name` | `str` | required | Unique schedule identifier |
-| `task_name` | `str` | required | Registered task name |
-| `pattern` | `SchedulePattern` | required | When to run |
-| `kwargs` | `dict` | `{}` | Keyword arguments passed to the task. Schedules are kwargs-only; `TaskSchedule` rejects any other field (including `args`) at construction. |
-| `queue` | `str` | `None` | Queue override (CUSTOM mode); `None` uses the task's queue |
-| `enabled` | `bool` | `True` | Enable/disable this schedule |
-| `timezone` | `str` | `"UTC"` | Timezone for schedule evaluation |
-| `catch_up_missed` | `bool` | `False` | `True`: replay missed runs on restart, except when the state row of the schedule was deleted: the scheduler then creates the row again and replays no backlog. `False`: drop missed runs, fire only the most recent due slot |
-| `max_catch_up_runs` | `int` | `100` | Maximum runs to enqueue per scheduler tick when `catch_up_missed=True` (range: 1–10000) |
-
-### Name
-
-Must be unique across all schedules. Used for state tracking:
-
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
-```python
-TaskSchedule(name="hourly-sync", ...)
-TaskSchedule(name="daily-cleanup", ...)
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial check app:app
+perennial worker app:app
 ```
 
-### Task Name
+```text
+check passed: 5 definitions, 1 builders
+[DEFAULT] queue (task send_digest): default (priority 50)
+[DEFAULT] retry (task send_digest): none (at most one attempt)
+[DEFAULT] retention (task send_digest): 7 days
+[DEFAULT] cancel_grace (task send_digest): 5 s
+[DEFAULT] output_limit (task send_digest): 1 GiB
+[DEFAULT] queue (task rollup_step): default (priority 50)
+[DEFAULT] retry (task rollup_step): none (at most one attempt)
+[DEFAULT] retention (task rollup_step): 7 days
+[DEFAULT] cancel_grace (task rollup_step): 5 s
+[DEFAULT] output_limit (task rollup_step): 1 GiB
+[DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
+[DEFAULT] retention (workflow nightly_rollup version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+```
 
-Must match a registered `@app.task()`:
+The worker installs the schedules in the database, then fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
 
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
+## `Schedule`
+
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
-@app.task("send_notification")
-def send_notification(*, user_id: int) -> Result[None, TaskError]:
-    ...
+Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, start_within=None)
+```
 
-TaskSchedule(
-    name="notify-users",
-    task_name="send_notification",  # Must match
-    ...
+| Parameter | Meaning |
+|-----------|---------|
+| `name` | The name of the schedule. It is unique across code and data schedules. 1 to 255 bytes. |
+| `target` | A task, a durable function or a graph of the same `Definitions`. A target that `Definitions` does not list gives the check problem `DEFINITION_REFERENCED_NOT_LISTED`. |
+| `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
+| `pattern` | A [`SchedulePattern`](/perennial/scheduling/schedule-patterns/). |
+| `timezone` | A `ZoneInfo`. The pattern is read in this zone. |
+| `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). |
+| `retention` | The retention of the runs. The default is the retention of the target. |
+| `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
+| `start_within` | The length after the fire time in which every attempt, retries too, must begin. A task target only. The default is no bound. |
+
+A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
+
+## `ScheduleSet`
+
+<!-- check: skip elided -- the signature of a declaration, not a program -->
+```python
+ScheduleSet(name, schedules)
+```
+
+`Definitions(schedules=ScheduleSet("billing", (a, b)))` gives the code schedules of an app. `name` is 1 to 255 bytes. It names the service that owns the schedules. `schedules` is a tuple of up to 10,000 schedules.
+
+Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+
+## `Scheduler`
+
+<!-- check: skip elided -- the signature of a declaration, not a program -->
+```python
+Scheduler(*, check_interval=timedelta(seconds=1))
+```
+
+`check_interval` is 1 to 60 seconds. `AsyncPerennial.create(..., scheduler=Scheduler())` with a `Worker` is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `perennial worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
+
+A worker with no `Scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
+
+An app with no `Worker` fires nothing, but it can still read and change schedules.
+
+## Read a Schedule
+
+`read_schedules.py`:
+
+```python title="read_schedules.py"
+import asyncio
+import os
+
+from perennial import AsyncPerennial, Database, Err, FiredRun, Found, Ok
+
+from app import DEFINITIONS
+
+
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+    async with app:
+        match await app.schedules.state("digest_every_2s"):
+            case Found(state):
+                print(state.state.value, state.owner.value, state.target, state.next_fire_at is not None)
+            case other:
+                raise SystemExit(f"state not read: {other}")
+
+        match await app.schedules.fires("digest_every_2s", page_size=100):
+            case Found(page):
+                made_runs = [fire for fire in page.items if isinstance(fire, FiredRun)]
+                print("fires that made a run:", len(made_runs) > 0)
+            case other:
+                raise SystemExit(f"fires not read: {other}")
+
+
+asyncio.run(main())
+```
+
+```text
+FIRING CODE send_digest True
+fires that made a run: True
+```
+
+| Call | Returns |
+|------|---------|
+| `app.schedules.state(name)` | `Found(ScheduleState)` with `state` (`FIRING` or `PAUSED`), `owner` (`CODE` or `DATA`), `target` and `next_fire_at`. `NotRead` when no schedule has the name or the schedule was removed. |
+| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run_id, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. The `code` is a `FireRefusalCode`, a closed list of [eight causes](/perennial/scheduling/scheduler-overview/#refused-fire-times). `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
+
+## Data Schedules
+
+A data schedule is a schedule that a call makes. It needs no deploy.
+
+`manage.py`:
+
+```python title="manage.py"
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from perennial import (
+    AlreadyFired,
+    AlreadyInTargetState,
+    Applied,
+    AsyncPerennial,
+    Database,
+    Err,
+    Fired,
+    NotApplied,
+    Ok,
+    ScheduleAlreadyCreated,
+    ScheduleCreated,
+    ScheduleNameTaken,
+    SchedulePattern,
 )
+
+from app import DEFINITIONS
+from tasks import DigestInput, send_digest
+
+UTC = ZoneInfo("UTC")
+
+
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+    async with app:
+        match await app.schedules.create(
+            "digest_hourly",
+            send_digest,
+            DigestInput(audience="ops"),
+            pattern=SchedulePattern.hourly(minute=15),
+            timezone=UTC,
+            catch_up=1,
+            reason="ops asked for an hourly digest",
+        ):
+            case ScheduleCreated(name, first_fire_at):
+                print(f"created {name}, first fire {first_fire_at.isoformat()}")
+            case ScheduleAlreadyCreated(name, _):
+                print(f"{name} exists already")
+            case ScheduleNameTaken():
+                print("another schedule has the name digest_hourly")
+            case other:
+                raise SystemExit(f"create refused: {other}")
+
+        match await app.schedules.change(
+            "digest_hourly",
+            send_digest,
+            DigestInput(audience="ops"),
+            pattern=SchedulePattern.hourly(minute=45),
+            timezone=UTC,
+            catch_up=2,
+            reason="move the digest to minute 45",
+        ):
+            case Applied():
+                print("changed to minute 45")
+            case other:
+                raise SystemExit(f"change refused: {other}")
+
+        match await app.schedules.pause("digest_hourly", reason="holiday"):
+            case Applied():
+                print("paused")
+            case AlreadyInTargetState():
+                print("was paused already")
+            case other:
+                raise SystemExit(f"pause refused: {other}")
+
+        match await app.schedules.resume("digest_hourly", reason="holiday is over"):
+            case Applied():
+                print("resumed")
+            case other:
+                raise SystemExit(f"resume refused: {other}")
+
+        fire_time = datetime.now(timezone.utc).replace(minute=45, second=0, microsecond=0) + timedelta(hours=1)
+        match await app.schedules.fire("digest_hourly", fire_time=fire_time, reason="send it now"):
+            case Fired(run, at):
+                print(f"fired {at.isoformat()} as {run.id.to_text()}")
+            case AlreadyFired(run, at):
+                print(f"fire time {at.isoformat()} had fired already as {run.id.to_text()}")
+            case other:
+                raise SystemExit(f"fire refused: {other}")
+
+        match await app.schedules.remove("digest_every_2s", reason="try to remove a code schedule"):
+            case NotApplied(reason):
+                print(f"refused: {reason.code.value}")
+            case other:
+                raise SystemExit(f"unexpected: {other}")
+
+        match await app.schedules.remove("digest_hourly", reason="done"):
+            case Applied():
+                print("removed")
+            case other:
+                raise SystemExit(f"remove refused: {other}")
+
+
+asyncio.run(main())
 ```
 
-### Arguments
-
-Pass arguments to the scheduled task via `kwargs`. Schedules are keyword-only: `TaskSchedule` has no `args` field, and passing one raises a validation error at construction.
-
-```python
-@app.task("process_region")
-def process_region(*, region: str, full_sync: bool) -> Result[None, TaskError]:
-    ...
-
-TaskSchedule(
-    name="sync-us-east",
-    task_name="process_region",
-    pattern=IntervalSchedule(every=timedelta(hours=1)),
-    kwargs={"region": "us-east", "full_sync": True},
-)
+```text
+created digest_hourly, first fire 2026-12-18T14:15:00+00:00
+changed to minute 45
+paused
+resumed
+fired 2026-12-18T14:45:00+00:00 as tr_...
+refused: SCHEDULE_OWNED_BY_CODE
+removed
 ```
 
-The kwargs are encoded once per scheduler start (see [Validation](/horsies/scheduling/scheduler-overview/#validation)). A kwargs model field with a `default_factory`, or a validator that reads the clock, runs once per start, not once per fire.
+Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
-### Task Options
+| Call | Outcomes |
+|------|----------|
+| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `ScheduleCreated(name, first_fire_at)`, `ScheduleAlreadyCreated(name, next_fire_at)`, `ScheduleNameTaken`, `ScheduleNotCreated`, `MaybeScheduleCreated`. |
+| `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
+| `schedules.remove(name, *, reason)` | The same as `change`. |
+| `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |
+| `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |
 
-`TaskSchedule` has no task options. A scheduled run stores the options that the task declares on `@app.task()` (`timeout_ms`, `retry_policy`, `execution`, `cancel_grace_ms`), as a plain `.send()` of the task does. See [Task Options](/horsies/scheduling/scheduler-overview/#task-options).
+- `create` compares the target, the input, the pattern, the time zone, `catch_up`, the retention, `priority` and `start_within` with the stored schedule. All the same gives `ScheduleAlreadyCreated`; its `next_fire_at` is `None` while the schedule is paused. A difference, or a code schedule with the name, gives `ScheduleNameTaken`. Both write nothing.
+- `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
+- `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
+- The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
+- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (retention deletes the day of the fire time, or deleted it), and `TransientError` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 
-`@app.task()` encodes the options once, when the task is defined. If the options do not encode, `@app.task()` raises `ValueError` with the task name and the cause, and the task is not registered. `horsies scheduler` then exits 1 at startup: the startup check reports the module import with `MODULE_IMPORT_ERROR`, and `Scheduler.start()` refuses the schedule with `TASK_NOT_REGISTERED`.
+## Closed Codes
 
-### Queue Override
-
-In CUSTOM mode, override the task's default queue:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-@app.task("background_job", queue="normal")
-def background_job() -> Result[None, TaskError]:
-    ...
-
-TaskSchedule(
-    name="priority-job",
-    task_name="background_job",
-    pattern=...,
-    queue="critical",  # Override to higher priority queue
-)
-```
-
-### Timezone
-
-Schedule evaluated in specified timezone:
-
-```python
-# Runs at 9 AM New York time (EST/EDT)
-TaskSchedule(
-    name="morning-task",
-    task_name="...",
-    pattern=DailySchedule(time=time(9, 0, 0)),
-    timezone="America/New_York",
-)
-```
-
-`timezone` is an IANA name that Python `zoneinfo` reads. Common values:
-
-- `"UTC"` - Coordinated Universal Time
-- `"America/New_York"` - US Eastern
-- `"America/Los_Angeles"` - US Pacific
-- `"Europe/London"` - UK
-- `"Asia/Tokyo"` - Japan
-
-### Catch-Up
-
-When `catch_up_missed=True`, missed runs are executed:
-
-```python
-TaskSchedule(
-    name="hourly-sync",
-    task_name="sync_data",
-    pattern=IntervalSchedule(every=timedelta(hours=1)),
-    catch_up_missed=True,
-)
-```
-
-Use for:
-
-- Data synchronization (must process all intervals)
-- Compliance reporting (all periods must be covered)
-
-Avoid for:
-
-- Notifications (users don't want 24 emails at once)
-- Status updates (only latest matters)
-
-What happens with each setting is on [Catch-Up Logic](/horsies/scheduling/scheduler-overview/#catch-up-logic).
-
-## Disabling Schedules
-
-Disable individual schedules:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-TaskSchedule(
-    name="deprecated-job",
-    task_name="old_task",
-    pattern=...,
-    enabled=False,  # Won't run
-)
-```
-
-Disable entire scheduler:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-ScheduleConfig(
-    enabled=False,  # No schedules run
-    schedules=[...],
-)
-```
-
-## Configuration Changes
-
-A changed schedule takes a new `next_run_at` at the next scheduler start. See [Configuration Changes](/horsies/scheduling/scheduler-overview/#configuration-changes).
-
-## Validation
-
-The scheduler validates each schedule at startup. The rules are on [Validation](/horsies/scheduling/scheduler-overview/#validation).
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-# Will fail at startup:
-TaskSchedule(
-    name="bad",
-    task_name="task_requiring_arg",  # def task_requiring_arg(required_param: str)
-    pattern=...,
-    # Missing: kwargs={"required_param": "value"}
-)
-```
+| Where | Code | Cause |
+|-------|------|-------|
+| `perennial check`, `AsyncPerennial.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the schedule input lacks the key field, holds a key text that is not in its canonical form, is not valid UTF-8, or is not strict JSON. |
+| `perennial check`, `AsyncPerennial.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
+| `perennial check`, `AsyncPerennial.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
+| `perennial check`, `AsyncPerennial.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
+| `perennial check`, `AsyncPerennial.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron minute, hour or day of the month outside its range. |
+| `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
+| `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
+| `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
+| `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |
+| `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the stored schedule input lacks the key field or holds a key text that is not in its canonical form. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |

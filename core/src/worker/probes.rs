@@ -11,18 +11,23 @@
 //!   database start, the listener, the liveness lock) and the stop (the
 //!   drain timeout) has its own bound, and a step that passes it ends the
 //!   run.
-//! - Claim loop: before each pass and before each wait, the loop sets the
-//!   deadline of its next turn: the bound of the wait (the poll interval or
-//!   the backoff delay) plus [`LIVEZ_TURN_ALLOWANCE`]. Live while the clock
-//!   is at or before the deadline; past it, the loop is stuck (a pass that
-//!   does not end, or a process runtime that does not run the loop).
+//! - Claim loop: before each pass, before each database step of a pass and
+//!   before each wait, the loop sets the deadline of its next turn: the
+//!   bound of what runs next plus [`LIVEZ_TURN_ALLOWANCE`]. The bound of a
+//!   database step is the bound of the longest step of a claim pass of the
+//!   worker (its statements, each to its deadline and the cancel grace after
+//!   it); the bound of a wait is the poll interval or the backoff delay. Live
+//!   while the clock is at or before the deadline; past it, the loop is stuck
+//!   (a step that does not end by its bound, or a process runtime that does
+//!   not run the loop).
 //!
 //! `/readyz`: the worker can claim.
 //! - Start and stop: not ready.
 //! - Claim loop: ready when the pools serve (no pool failure), one or more
-//!   slots have a serving child, and the liveness lock is held. A worker
-//!   that claims without its lock fails closed at its next watch, so a
-//!   lock that is not held is not ready.
+//!   slots have a serving child, and the claim gate of the liveness rule is
+//!   open. A worker whose gate is closed (its liveness is lost, an operator
+//!   drain is asked, or the end path asked for a stop) claims nothing, so it
+//!   is not ready.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,10 +35,11 @@ use std::time::{Duration, Instant};
 
 use crate::worker::executor::slots::board::PoolHealth;
 use crate::worker::executor::slots::PoolBoard;
-use crate::worker::liveness::{LockHold, LockHoldView};
+use crate::worker::liveness::LivenessGate;
 
-/// The time that one pass of the claim loop, or the wake after one of its
-/// waits, may take before `/livez` answers that the loop is stuck.
+/// The time past the bound of what the claim loop runs next (a database step
+/// of a pass, or a wait) that the loop may take before `/livez` answers that
+/// the loop is stuck.
 // Provisional value: the telemetry overhead measurement (the no-op drain
 // with the worker endpoint on, against telemetry off) sets it.
 pub const LIVEZ_TURN_ALLOWANCE: Duration = Duration::from_secs(30);
@@ -43,8 +49,8 @@ pub const LIVEZ_TURN_ALLOWANCE: Duration = Duration::from_secs(30);
 pub(crate) struct ServingFacts {
     /// The board of every slot of the worker.
     pub(crate) board: Arc<PoolBoard>,
-    /// What the holder of the liveness lock last found.
-    pub(crate) lock: LockHoldView,
+    /// The claim gate of the liveness rule of the worker.
+    pub(crate) liveness: LivenessGate,
 }
 
 /// The phase of the run of a worker.
@@ -54,7 +60,7 @@ enum ProbePhase {
     Starting,
     /// The claim loop runs.
     Claiming(ServingFacts),
-    /// The claim loop ended; the stop drains.
+    /// The serve stop was raised: the loops end, then the stop drains.
     Stopping,
 }
 
@@ -93,8 +99,8 @@ pub enum ReadyAnswer {
     /// No slot has a serving child: every slot boots, retires, closes or
     /// is down.
     NoChildServing,
-    /// The liveness lock is not held, for `cause`.
-    LockNotHeld { cause: String },
+    /// The claim gate of the liveness rule is closed.
+    ClaimGateClosed,
 }
 
 /// Whether a probe passes: HTTP 200, else 503.
@@ -134,7 +140,7 @@ impl ReadyAnswer {
             | Self::Stopping
             | Self::PoolsFailed
             | Self::NoChildServing
-            | Self::LockNotHeld { .. } => ProbeStatus::Fail,
+            | Self::ClaimGateClosed => ProbeStatus::Fail,
         }
     }
 
@@ -146,8 +152,8 @@ impl ReadyAnswer {
             Self::Stopping => "not ready: the worker stops\n".to_owned(),
             Self::PoolsFailed => "not ready: the pools of the worker failed\n".to_owned(),
             Self::NoChildServing => "not ready: no child serves\n".to_owned(),
-            Self::LockNotHeld { cause } => {
-                format!("not ready: the worker liveness lock is not held: {cause}\n")
+            Self::ClaimGateClosed => {
+                "not ready: the claim gate of the worker is closed\n".to_owned()
             }
         }
     }
@@ -182,7 +188,8 @@ impl WorkerProbes {
         self.set_phase(ProbePhase::Claiming(facts));
     }
 
-    /// The claim loop ended.
+    /// The worker stops: the claim loop turns no more, so its deadline counts
+    /// no longer, and the worker is not ready.
     pub(crate) fn stopping(&self) {
         self.set_phase(ProbePhase::Stopping);
     }
@@ -196,9 +203,14 @@ impl WorkerProbes {
 
     /// The answer of `/livez` now.
     pub(crate) fn live(&self) -> LiveAnswer {
+        self.live_at(Instant::now())
+    }
+
+    /// The answer of `/livez` at `now`.
+    pub(crate) fn live_at(&self, now: Instant) -> LiveAnswer {
         match self.phase() {
             ProbePhase::Starting => LiveAnswer::Starting,
-            ProbePhase::Claiming(_) => live_of_turn(self.turns.check(Instant::now())),
+            ProbePhase::Claiming(_) => live_of_turn(self.turns.check(now)),
             ProbePhase::Stopping => LiveAnswer::Stopping,
         }
     }
@@ -210,7 +222,10 @@ impl WorkerProbes {
             ProbePhase::Claiming(facts) => ready_of(
                 facts.board.health(),
                 facts.board.serving_slots(),
-                facts.lock.hold(),
+                match facts.liveness.is_claim_allowed() {
+                    true => ClaimGateState::Open,
+                    false => ClaimGateState::Closed,
+                },
             ),
             ProbePhase::Stopping => ReadyAnswer::Stopping,
         }
@@ -274,15 +289,22 @@ fn live_of_turn(check: TurnCheck) -> LiveAnswer {
 }
 
 /// The readiness of a worker whose claim loop runs: the health of its
-/// pools, its slots with a serving child, and its liveness lock. Pure.
-fn ready_of(health: PoolHealth, serving_slots: usize, lock: LockHold) -> ReadyAnswer {
-    match (health, serving_slots, lock) {
+/// pools, its slots with a serving child, and its claim gate. Pure.
+fn ready_of(health: PoolHealth, serving_slots: usize, gate: ClaimGateState) -> ReadyAnswer {
+    match (health, serving_slots, gate) {
         (PoolHealth::Failed(_), _, _) => ReadyAnswer::PoolsFailed,
         (PoolHealth::Stopping, _, _) => ReadyAnswer::Stopping,
         (PoolHealth::Serving, 0, _) => ReadyAnswer::NoChildServing,
-        (PoolHealth::Serving, _, LockHold::NotHeld { cause }) => ReadyAnswer::LockNotHeld { cause },
-        (PoolHealth::Serving, _, LockHold::Held) => ReadyAnswer::Ready,
+        (PoolHealth::Serving, _, ClaimGateState::Closed) => ReadyAnswer::ClaimGateClosed,
+        (PoolHealth::Serving, _, ClaimGateState::Open) => ReadyAnswer::Ready,
     }
+}
+
+/// Whether the claim gate of the liveness rule lets the worker claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimGateState {
+    Open,
+    Closed,
 }
 
 #[cfg(test)]

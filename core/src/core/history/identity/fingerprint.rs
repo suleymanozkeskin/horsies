@@ -1,9 +1,171 @@
-//! Version-1 canonical enqueue-command fingerprint.
+//! Request digests and version-1 canonical enqueue-command fingerprint.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::core::value_codec::digest_plain_bytes;
+
+/// Domain tag for task send/fire 128-bit request digests.
+pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"perennial:0.9:task_request";
+
+/// Domain tag for task rerun (`origin = 3`) 128-bit request digests.
+pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"perennial:0.9:task_rerun_request";
+
+/// Domain tag for workflow start/fire/rerun 128-bit request digests.
+pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"perennial:0.9:workflow_request";
+
+/// Domain tag for workflow run rerun (`origin = 4`) 128-bit request digests.
+pub const DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST: &[u8] = b"perennial:0.9:workflow_rerun_request";
+
+/// Domain tag for deterministic synthetic codec roots of stored schedule inputs.
+pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"perennial:0.9:schedule_codec_root";
+
+/// Domain tag for schedule target + constant plain input 128-bit request digests.
+pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"perennial:0.9:schedule_request";
+
+/// Derive the deterministic [`crate::core::value_codec::CodecRoot::Schedule`]
+/// for a schedule's stored constant input (`CodecRole::StoredScheduleInput`).
+pub fn schedule_codec_root(schedule_name: &str) -> crate::core::value_codec::CodecRoot {
+    crate::core::value_codec::CodecRoot::Schedule(digest_plain_bytes(
+        DOMAIN_SCHEDULE_CODEC_ROOT,
+        &[schedule_name.as_bytes()],
+    ))
+}
+
+/// Compute the 128-bit domain-separated `request_digest` for a task-targeted
+/// schedule strictly over the target name, plain canonical input bytes, and
+/// fire options BEFORE any [`crate::ValueCodec`] encoding.
+pub fn schedule_task_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    priority: Option<i16>,
+    deadline_after_us: Option<i64>,
+    retention_class_id: i16,
+) -> Uuid {
+    let mut opts = Vec::with_capacity(14);
+    opts.push(1_u8); // target_kind = task
+    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    match priority {
+        Some(p) => {
+            opts.push(1);
+            opts.extend_from_slice(&p.to_be_bytes());
+        }
+        None => opts.push(0),
+    }
+    match deadline_after_us {
+        Some(us) => {
+            opts.push(1);
+            opts.extend_from_slice(&us.to_be_bytes());
+        }
+        None => opts.push(0),
+    }
+    digest_plain_bytes(
+        DOMAIN_SCHEDULE_REQUEST_DIGEST,
+        &[task_name.as_bytes(), plain_input_bytes, &opts],
+    )
+}
+
+/// Compute the 128-bit domain-separated `request_digest` for a workflow-targeted
+/// schedule strictly over the workflow name, plain canonical input bytes, and
+/// retention class BEFORE any [`crate::ValueCodec`] encoding.
+pub fn schedule_workflow_request_digest(
+    workflow_name: &str,
+    plain_input_bytes: &[u8],
+    retention_class_id: i16,
+) -> Uuid {
+    let mut opts = Vec::with_capacity(3);
+    opts.push(2_u8); // target_kind = workflow
+    opts.extend_from_slice(&retention_class_id.to_be_bytes());
+    digest_plain_bytes(
+        DOMAIN_SCHEDULE_REQUEST_DIGEST,
+        &[workflow_name.as_bytes(), plain_input_bytes, &opts],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a task
+/// request strictly over plain canonical bytes before any [`crate::ValueCodec`]
+/// encoding.
+pub fn task_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_TASK_REQUEST_DIGEST,
+        &[task_name.as_bytes(), plain_input_bytes, options_fingerprint],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a task
+/// rerun (`origin = 3`) strictly over plain canonical bytes and rerun lineage
+/// before any [`crate::ValueCodec`] encoding.
+pub fn task_rerun_request_digest(
+    task_name: &str,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+    rerun_of_task_run_id: Uuid,
+    rerun_root_task_run_id: Uuid,
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_TASK_RERUN_REQUEST_DIGEST,
+        &[
+            task_name.as_bytes(),
+            plain_input_bytes,
+            options_fingerprint,
+            rerun_of_task_run_id.as_bytes(),
+            rerun_root_task_run_id.as_bytes(),
+        ],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) for a workflow
+/// start request strictly over plain canonical bytes before any
+/// [`crate::ValueCodec`] encoding.
+///
+/// The version is not a part of the request: it is the one of the definition
+/// that the caller has, and the same start after a deploy of a new version is
+/// the same start.
+pub fn workflow_request_digest(
+    workflow_name: &str,
+    plain_input_bytes: &[u8],
+    options_fingerprint: &[u8],
+) -> Uuid {
+    digest_plain_bytes(
+        DOMAIN_WORKFLOW_REQUEST_DIGEST,
+        &[
+            workflow_name.as_bytes(),
+            plain_input_bytes,
+            options_fingerprint,
+        ],
+    )
+}
+
+/// Compute the 128-bit domain-separated request digest (`Uuid`) of a workflow
+/// run rerun over plain canonical bytes before any [`crate::ValueCodec`]
+/// encoding: the workflow, its version, the input, the source run and the
+/// rerun chain root. Its own domain keeps a keyed rerun from replaying a keyed
+/// start of the same key and input.
+pub fn workflow_rerun_request_digest(
+    workflow_name: &str,
+    version: i16,
+    plain_input_bytes: &[u8],
+    rerun_of_workflow_run_id: Uuid,
+    rerun_root_workflow_run_id: Uuid,
+) -> Uuid {
+    let version_bytes = version.to_be_bytes();
+    digest_plain_bytes(
+        DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST,
+        &[
+            workflow_name.as_bytes(),
+            &version_bytes,
+            plain_input_bytes,
+            rerun_of_workflow_run_id.as_bytes(),
+            rerun_root_workflow_run_id.as_bytes(),
+        ],
+    )
+}
 
 pub const COMMAND_FINGERPRINT_VERSION: i16 = 1;
 
@@ -237,5 +399,74 @@ mod tests {
         for command in changed {
             assert_ne!(command.fingerprint().unwrap(), base_digest);
         }
+    }
+
+    #[test]
+    fn task_and_workflow_request_digests_are_domain_separated_and_framed() {
+        let base = task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1");
+        assert_eq!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.refund", br#"{"amt":10}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":11}"#, b"opt1")
+        );
+        assert_ne!(
+            base,
+            task_request_digest("orders.charge", br#"{"amt":10}"#, b"opt2")
+        );
+        // Boundary framing prevents concatenation ambiguity.
+        assert_ne!(
+            task_request_digest("ab", b"c", b"d"),
+            task_request_digest("a", b"bc", b"d")
+        );
+        // The request digest of a workflow start has its own domain.
+        let start = workflow_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1");
+        assert_ne!(start, base);
+
+        // Schedule codec roots and request digests are deterministic and domain-separated.
+        let root_a = schedule_codec_root("nightly");
+        assert_eq!(root_a, schedule_codec_root("nightly"));
+        assert_ne!(root_a, schedule_codec_root("hourly"));
+
+        let sched_a =
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(50), None, 1);
+        assert_eq!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(50), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":11}"#, Some(50), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_task_request_digest("orders.charge", br#"{"amt":10}"#, Some(40), None, 1)
+        );
+        assert_ne!(
+            sched_a,
+            schedule_workflow_request_digest("orders.charge", br#"{"amt":10}"#, 1)
+        );
+    }
+
+    /// The request digest of a fixed send, computed outside this code from
+    /// the framing of [`digest_plain_bytes`]. A change of the digest changes
+    /// the replay and conflict answer of every keyed send.
+    #[test]
+    fn a_task_request_digest_of_a_fixed_send_keeps_its_released_value() {
+        let options_fingerprint = [0_u8, 0, 50, 0, 3, 0, 1];
+        assert_eq!(
+            task_request_digest(
+                "billing.charge",
+                br#"{"amount":1e-06}"#,
+                &options_fingerprint
+            ),
+            Uuid::parse_str("9ba4f71c-a2cd-f606-484f-d44fff90bd33").unwrap()
+        );
     }
 }

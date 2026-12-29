@@ -1,0 +1,1678 @@
+# Perennial API v10: the catalogs, the code families and the code profiles.
+# The master of the three clients. A language file is a projection of this model; tools/check_parity.py compares them.
+#
+# - [retry]: the closed list of retry values. Every reason states one.
+# - [catalog.*]: the closed code lists. The lists of TransientCode, DeployCode, InvalidCallCode, BuiltInCode,
+#   WorkflowFailureCause, CancelCause, DeadlineCause, QuarantineReason and CheckProblemCode come from the core catalog
+#   (core/src/catalog/closed_codes.rs, core/src/check/problem_code.rs on program/durable-execution) with the v10
+#   changes listed in [catalog_changes]. tools/gen_code_sets.py reads the core and reports every difference.
+# - [remedy.CheckProblemCode]: the suggested fix of each check problem code, mirrored from the core enum
+#   (core/src/check/problem_code.rs, #[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every
+#   difference.
+# - [family.*]: named parts of one catalog, each with the core files that produce its codes.
+# - [profile.*]: the code set of a group of calls, per coded reason class, as a list of families.
+#   tools/gen_code_sets.py expands each profile to its exact sets (model/generated/code-sets.toml) and the Python
+#   Literal aliases (python/perennial/_codes.pyi).
+
+[retry]
+members = [
+  "AFTER_CALL_CHANGE", "NEVER", "AFTER_DEPLOYMENT_CHANGE", "LATER", "AFTER_TARGET_STATE_CHANGE", "ONLY_AS_REPEAT",
+  "SAME_CALL_AGAIN", "SAME_CALL_READS_THE_STATE", "RECONCILE_BY_IDS", "AFTER_CALLER_TRANSACTION_RESTART",
+]
+
+[retry.meaning]
+AFTER_CALL_CHANGE = "The same call is refused again. Change the call or its input."
+NEVER = "The target is gone for good, or the run ended. A second try never helps."
+AFTER_DEPLOYMENT_CHANGE = "The same call can work after a deployment change (registration, grant, schema, setting, build)."
+LATER = "Nothing was written. The same call later can work with no other change."
+AFTER_TARGET_STATE_CHANGE = "Nothing was written. The state of the target refuses the call now."
+ONLY_AS_REPEAT = "The write may have happened and the call had no key. Only app.repeat(maybe) is safe: it keeps the ids of the first call."
+SAME_CALL_AGAIN = "The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe."
+SAME_CALL_READS_THE_STATE = "The write may have happened (a command, a schedule create, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. app.repeat does not take it. The call row states the answers in `called_again`."
+RECONCILE_BY_IDS = "No call can tell whether the first call committed. Reconcile by the run ids."
+AFTER_CALLER_TRANSACTION_RESTART = "The caller transaction can only roll back. Run the whole transaction again."
+
+[catalog_changes]
+# Each v10 change of a core list, with its source. The core follows in its own packages.
+BuiltInCode = [
+  { add = "UNHANDLED_FAILED_OUTCOME", source = "a failed outcome that a body never looked at ends the task or run as failed with its own built-in code" },
+  { add = "FAILED_OUTCOME_RETURNED", source = "a body that returns the failed outcome of one of its calls ends failed with its own built-in code (a sibling of UNHANDLED_FAILED_OUTCOME); a task attempt with it is retried only when Retry.on lists it" },
+  { add = "UNHANDLED_MAYBE_OUTCOME", source = "a Maybe outcome that a body never looked at ends the task or run as failed with its own built-in code (a sibling of UNHANDLED_FAILED_OUTCOME: a forgotten certain failure and a forgotten Maybe are two situations); no retry takes it, and a retry policy that names it is refused at create (RETRY_ON_UNHANDLED_MAYBE_OUTCOME)" },
+  { remove = "DEADLINE_PASSED_BEFORE_ATTEMPT", source = "a passed task deadline is no system failure; DeadlineCause owns the three task deadline codes (the end cause of a task run, a step and an attempt), so one list owns each code" },
+  { remove = "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", source = "owned by DeadlineCause" },
+  { remove = "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", source = "owned by DeadlineCause" },
+]
+CheckProblemCode = [
+  { remove = "BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS", source = "the TypeScript call-site check found no exact anchor on Bun" },
+  { remove = "APP_CALL_INSIDE_WORKER_CHILD_PROCESS", source = "the run-time defect stays" },
+  { remove = "SIGNAL_PAYLOAD_IS_END_REQUEST", source = "typed code cannot write it" },
+  { remove = "SIGNAL_REPLY_ON_GRAPH", source = "typed code cannot write it" },
+  { remove = "INLINE_STEP_HAS_DEADLINE", source = "typed code cannot write it" },
+  { remove = "INLINE_STEP_HAS_PRIORITY", source = "typed code cannot write it" },
+  { add = "BODY_SOURCE_NOT_AVAILABLE", source = "a finding of Perennial check, never a refusal at create" },
+  { add = "BODY_SCAN_BOUND_REACHED", source = "a finding of Perennial check, never a refusal at create" },
+  { add = "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", source = "the sibling of GRAPH_BUILDER_RAISED_ON_CHECK_INPUT" },
+  { add = "OUTCOME_DISCARDED_WITHOUT_IGNORE", source = "Python perennial check scans for `_ = <perennial call>`; clients = python" },
+  { add = "DECLARED_ERROR_IS_FINAL", source = "typing test C3, a declared error class must not be final (the run-time copy subclasses it); clients = python" },
+  { add = "RETRY_ON_UNHANDLED_MAYBE_OUTCOME", source = "a retry policy that names UNHANDLED_MAYBE_OUTCOME is refused at create, because the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice; clients = python, typescript, rust" },
+  { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
+  { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
+  { add = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", source = "the worker config sets database_step_connections to 0 for a shared group, and a workflow version of the mode of the group lists a database step task; reachable from `create` in every client" },
+  { add = "WORKER_HAS_NO_SCHEDULER", source = "a finding, never a problem: the definitions list a schedule, and the app has a worker and no scheduler; a worker lists every schedule of its set, because its start deletes the ones that it does not list, so another worker can be the one that fires them; `perennial check` lists it in every client" },
+  { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
+  { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },
+  { add = "DURATION_NOT_WHOLE_SECONDS", source = "the interval of a schedule is a whole number of seconds (the sibling of DURATION_NOT_WHOLE_MICROSECONDS)" },
+  { add = "GRAPH_JOIN_WITHOUT_MEMBERS", source = "a join of a graph with no member (a join node with no waits_for, an empty AllOf/AnyOf/QuorumOf in a waits_for, a nested join or the end join); check routed it to a client defect and panicked" },
+  { add = "GRAPH_JOIN_MEMBER_REPEATED", source = "one level of a join (a waits_for or the end join) names the same node twice; the Python builder makes it; check routed it to a client defect and panicked; one cause, one code for both joins, as GRAPH_JOIN_WITHOUT_MEMBERS" },
+  { add = "OUTPUT_NODE_HAS_NO_VALUE", source = "g.end(output=...) names a node that gives no value (a sleep or a join); the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; check panicked" },
+  { add = "NODE_VALUE_OF_NODE_WITHOUT_VALUE", source = "a node input reads the value of a node that gives no value (a sleep or a join); the sibling of NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR; check panicked" },
+  { add = "RETRY_WAIT_COUNT_MISMATCH", source = "a fixed retry policy lists no wait, or a number of waits that is neither 1 nor its retries (attempts minus 1); a shape of the policy, no number out of its bound; it was VALUE_OUT_OF_BOUND" },
+  { add = "DURATION_NOT_WHOLE_DAYS", source = "a window of the cluster settings is a whole number of days (the sibling of DURATION_NOT_WHOLE_MICROSECONDS and DURATION_NOT_WHOLE_SECONDS); it was VALUE_OUT_OF_BOUND in TypeScript and Rust, and Python floored it" },
+  { add = "SCHEDULE_OPTION_NOT_FOR_TARGET", source = "a schedule names an option that its target does not take (an option of the target call, or priority or start_within on a workflow target); typed Rust code can write it; it was VALUE_OUT_OF_BOUND; clients = rust" },
+  { add = "TEXT_NOT_UTF8", source = "a text of a check that is not valid UTF-8 (a name, a node id, a worker command); the subject names which text; all clients" },
+  { add = "APP_DATABASE_NAME_REPEATED", source = "the configuration lists one app database name twice; it was VALUE_OUT_OF_BOUND in Rust and silently one entry in Python and TypeScript" },
+  { add = "CONFIG_KEY_UNKNOWN", source = "the configuration of Perennial.create has a key that it does not take; a program with no type check can give one, and it was ignored" },
+  { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
+  { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
+  { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
+  { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body or a graph builder with an unnameable step, child or node target, an unreadable body, or a context or a builder passed on, or a durable body that observes another run, must declare the possible targets in other_targets; check refuses it otherwise; the version's wait edges are named sites plus other_targets" },
+  { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member with the name of the fact that holds its code: kind in TypeScript (the error is one flat object, so the member replaces the code and the reader sees another error), code in Python; also passed_up in Python, the method that every declared error has; clients = python, typescript" },
+  { add = "ENDED_NODE_REQUIRED_BY_END_JOIN", source = "a node waits for the end of another node that completes_when needs to complete, so the node never runs after a failure; the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; found on the graphs of the check inputs; all clients" },
+  { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of Perennial check, never a refusal at create: a body or a graph builder that declares other_targets has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no other_targets" },
+  { add = "STOP_REQUEST_NOT_READ", source = "a finding of Perennial check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
+  { add = "WAIT_MEMBER_NAME_REPEATED", source = "two members of one wait_first have the same name, so an answer cannot say which of them came first; the sibling of NODE_ID_REPEATED" },
+  { add = "WAIT_MEMBER_LIST_NOT_LITERAL", source = "a wait_first takes its members from a list or an object that the call does not write (*members in Python): their count and their names are not fixed in the call" },
+  { add = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM", source = "a wait_first with more than 8 members in the call; the types refuse it, and an untyped caller can write it; the sibling of END_HOOK_COUNT_ABOVE_MAXIMUM" },
+  { add = "WAIT_MEMBER_NAME_EMPTY", source = "the name of a member of a wait_first is an empty text, which says nothing about the member; another remedy than the two sibling codes" },
+  { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier ([A-Za-z_][A-Za-z0-9_]*, and not _ alone, which names nothing): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
+  { add = "WAIT_MEMBER_NAME_NOT_LITERAL", source = "the name of a member of a wait_first is a computed value, so the check cannot compare it and the type of the answer cannot carry it" },
+  { add = "HELD_CALLS_REFUSED", source = "a finding of check --live, never a problem: held calls were refused at their apply in the last 24 hours, with the count of each refusal code; a program that never reads the answer of a held call does not learn of the refusal" },
+  { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
+  { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE", source = "a signal wait of a graph gives a match key of 0 bytes or of more than 255; no send can have such a key, so the wait never ends before its bound; a send and a wait of a durable function give TEXT_SIZE_OUT_OF_RANGE for the same key; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CONFLICT", source = "two declarations of one signal name of a workflow differ in the match key rule, so a send of one form never reaches the wait of the other; the sibling of SIGNAL_BUFFER_LIMIT_CONFLICT; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CHANGED", source = "a finding of the live check: the registry holds another match key rule of a signal than this build declares, so another service registered it; a change of the rule is a legal deployment, so it is no refusal; all clients" },
+  { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
+]
+TransientCode = [
+  { add = "DATABASE_SERVER_INTERNAL_ERROR", source = "SQLSTATE XX000 (internal_error) is a failure of the server that may clear; the SQLSTATE stays in the detail" },
+]
+DeployCode = [
+  { add = "DATABASE_DATA_CORRUPTED", source = "SQLSTATE XX001 (data_corrupted) and XX002 (index_corrupted) do not clear by waiting; an operator repairs the data; the SQLSTATE stays in the detail" },
+  { add = "DATABASE_SERVER_VERSION_UNSUPPORTED", source = "PostgreSQL 16 is the minimum: the schema install reads server_version_num before any install statement and refuses a server below 160000 with this code and writes nothing; no upper bound" },
+  { add = "WAKE_UP_ROUTE_NOT_REGISTERED", source = "the wake-up route of a registered workflow version is not registered; it was refused with WORKFLOW_VERSION_NOT_REGISTERED" },
+  { add = "TASK_NOT_QUEUED", source = "a registered task that is not a queued task (an inline task or a database step task) cannot be sent; it was refused with TASK_NOT_REGISTERED" },
+  { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that Perennial does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
+  { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
+  { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
+  { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
+  { add = "DATABASE_PARTITION_MISSING", source = "a required partition leaf of a live run's window is missing and partition maintenance does not cover that window (earlier period window or closed-purged, detaching or dropped range); operator repair recreates and attaches the partition" },
+]
+InvalidCallCode = [
+  { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
+  { add = "OPTION_KEY_UNKNOWN", source = "an option object of a TypeScript call has a key that the call does not take; a program with no type check, or with a wider object, can give one, and it was ignored" },
+  { add = "CALLER_TRANSACTION_NOT_OPEN", source = "the Python and TypeScript adapters ask the driver for its transaction state and refuse a caller-transaction call on a connection in autocommit or with no open transaction, before anything is written" },
+  { add = "WORKER_ENTRY_NOT_RERUNNABLE", source = "a worker started by the user's own program starts each child as its own command line again; serve() refuses at its start an entry that no child can run (an interactive interpreter, a command text, a script from standard input, a path that does not exist from the working directory), and the detail names the cause and the entry; clients = python, typescript (the worker binary of the Rust client always runs itself)" },
+  { remove = "TIME_ZONE_PRESENT", source = "no producer in the core or the clients" },
+  { remove = "TEXT_OF_ANOTHER_LIST", source = "no producer in the core or the clients" },
+  { remove = "NO_NODE_NAMED", source = "no producer in the core or the clients" },
+  { remove = "GRAPH_BUILD_REFUSED", source = "declared in core/src/workflow_engine/graph_blueprint_data.rs (RefusalOf) and reached by no call; a refused blueprint is the quarantine reason GRAPH_BUILD_REFUSED" },
+  { add = "SIGNAL_NAME_RESERVED", source = "the reserved name of the end request is a signal name that a call cannot use; a name of illegal length stays NAME_INVALID" },
+  { add = "WINDOW_ENDS_BEFORE_START", source = "the end of a fire_times window is before its start; an interval whose fire times from its anchor overflow stays DURATION_OUT_OF_RANGE" },
+  { add = "BATCH_EMPTY", source = "a batch of no item; a batch of more items than the maximum stays COUNT_OUT_OF_RANGE" },
+  { add = "QUEUE_NAME_INVALID", source = "the queue name of a rerun is not a registered-name text; a task name stays NAME_INVALID" },
+  { add = "CALL_STORAGE_MISMATCH", source = "a held call whose storage is not the storage of its held_answer path; a call of another app database stays CALL_OF_ANOTHER_DATABASE" },
+  { add = "INPUT_NOT_JSON", source = "an input text that is not strict JSON; a JSON text that is no user value (a reserved key, a depth above the bound) stays INPUT_REFUSED" },
+  { add = "ID_GENERATION_FAILED", source = "the clock or the entropy source of the client cannot mint a run id; it was refused with COUNT_OUT_OF_RANGE" },
+  { add = "TEXT_HAS_NUL", source = "a key, a name, a reason or a queue name with a NUL character (U+0000): PostgreSQL stores no such text (SQLSTATE 22021); the call panicked or raised a defect before" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "the declaration of the signal requires a match key, and the send or the wait gives none; the signal went to the buffer and no wait took it" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "the declaration of the signal takes no match key, and the send or the wait gives one; the sibling of SIGNAL_MATCH_KEY_MISSING" },
+]
+
+[catalog.TransientCode]
+members = [
+  "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
+  "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
+  "DATABASE_TRANSACTION_CONFLICT", "DATABASE_TRANSACTION_ROLLED_BACK", "DATABASE_LOCK_WAIT_TIMED_OUT",
+  "DATABASE_STATEMENT_TIMED_OUT", "DATABASE_SERVER_UNAVAILABLE", "DATABASE_STATEMENT_COMPLETION_UNKNOWN",
+  "ID_RANGE_NOT_OPEN", "KEY_MOVED_DURING_CALL", "APP_DATABASE_UNREACHABLE", "DATABASE_SERVER_INTERNAL_ERROR",
+  "DATABASE_CONNECTION_EXCEPTION",
+  "DATABASE_CONNECTION_REJECTED",
+  "DATABASE_CONNECTION_CLOSED",
+  "DATABASE_CONNECTION_DISCARDED",
+  "DATABASE_PROTOCOL_VIOLATION",
+  "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT",
+  "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN",
+  "DATABASE_DEADLOCK_DETECTED",
+  "DATABASE_TRANSACTION_INTEGRITY_VIOLATION",
+  "DATABASE_SERVER_ADMIN_SHUTDOWN",
+  "DATABASE_SERVER_CRASH_SHUTDOWN",
+  "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE",
+  "DATABASE_OBJECT_IN_USE",
+  "DATABASE_STORAGE_FAILED",
+]
+
+[catalog.DeployCode]
+members = [
+  "DATABASE_SERVER_DISK_FULL", "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_PERMISSION_DENIED",
+  "DATABASE_SCHEMA_OBJECT_MISSING", "DATABASE_SCHEMA_NEWER_THAN_CLIENT", "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+  "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+  "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_READ_ONLY", "DATABASE_CONFIGURATION_LIMIT_REACHED",
+  "DATABASE_DROPPED", "TASK_NOT_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED",
+  "NAME_NEVER_REGISTERED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE",
+  "RETENTION_CLASS_NOT_REGISTERED", "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+  "OPTIONS_OF_DEFINITION_DIFFER", "SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED", "CLUSTER_SETTINGS_NOT_REGISTERED",
+  "SENDS_AND_STARTS_TURNED_OFF", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT",
+  "BATCH_TOO_LARGE", "CALLER_CONNECTION_OTHER_DATABASE", "APP_DATABASE_READ_REFUSED",
+  "RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED",
+  "END_HOOK_TARGET_MAXIMUM_REACHED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "RUN_LIMIT_DEFINITION_CONFLICT",
+  "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "WORKER_HOST_NAME_INVALID", "REGISTRY_ID_RANGE_EXHAUSTED",
+  "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
+  "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM",
+  "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
+  "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED", "SESSION_URL_KEEPS_NO_SESSION_STATE",
+  "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_DATA_CORRUPTED",
+  "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+  "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
+  "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID",
+  "DATABASE_TABLE_MISSING",
+  "DATABASE_COLUMN_MISSING",
+  "DATABASE_FUNCTION_MISSING",
+  "DATABASE_SCHEMA_MISSING",
+  "DATABASE_INSTALLATION_NOT_RECORDED",
+  "DATABASE_INSTALLATION_TABLE_MISSING",
+  "WORKER_STOPPED_DURING_CHECK",
+  "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
+  "DATABASE_CONNECTION_VARIABLE_REFUSED",
+  "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_PARTITION_MISSING",
+]
+
+[catalog.CallerTransactionCode]
+members = ["TRANSACTION_ALREADY_ABORTED"]
+meaning = "The causes of CallerTransactionFailed that are neither a TransientCode nor a DeployCode."
+
+[catalog.InvalidCallCode]
+members = [
+  "INPUT_REFUSED", "OPTION_KEY_UNKNOWN", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE",
+  "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE",
+  "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE",
+  "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "CALLER_TRANSACTION_NOT_OPEN", "TEXT_NOT_UTF8",
+  "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION",
+  "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN",
+  "WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE",
+  "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN",
+  "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH",
+  "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE",
+  "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT",
+  "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK",
+  "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY",
+  "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS",
+  "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH",
+  "INPUT_NOT_JSON", "ID_GENERATION_FAILED",
+  "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
+]
+
+[catalog.BuiltInCode]
+members = [
+  "UNHANDLED_EXCEPTION",
+  "RETURN_TYPE_MISMATCH",
+  "RETURN_NOT_A_TASK_RESULT",
+  "RESULT_DOES_NOT_READ_BACK",
+  "RETURN_VALUE_NOT_STORABLE",
+  "RETURN_TEXT_NOT_JSON",
+  "STORED_INPUT_UNREADABLE",
+  "TASK_RUN_RECORD_UNREADABLE",
+  "TASK_RUN_BEGIN_REFUSED",
+  "RESULT_TOO_LARGE",
+  "TASK_TIMEOUT",
+  "TASK_STUCK",
+  "TASK_STUCK_AFTER_RETURN",
+  "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+  "STEP_TRANSACTION_ABORTED",
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
+  "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+  "ATTEMPT_LOST_WITH_WORKER",
+  "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
+  "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
+  "ATTEMPT_LOST_SEAT_DEFECT",
+  "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+  "ATTEMPT_LOST_SEAT_START_FAILED",
+  "NEIGHBOUR_BLOCKED_LOOP",
+  "NEIGHBOUR_STUCK",
+  "TASK_BLOCKED_EVENT_LOOP",
+  "STEP_INPUT_REFUSED",
+  "RUN_LIMIT_FULL",
+  "CHILD_DEPTH_LIMIT_REACHED",
+  "SIGNAL_WAIT_TIMED_OUT",
+  "UNHANDLED_FAILED_OUTCOME",
+  "FAILED_OUTCOME_RETURNED",
+  "UNHANDLED_MAYBE_OUTCOME",
+  "WORKER_RESOLUTION_ERROR",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
+  "RESULT_REFUSED_BY_DATABASE",
+  "TASK_CANCELLED",
+  "VALUE_TOO_LARGE_TO_RECORD",
+  "VALUE_TOO_LARGE_TO_PUBLISH",
+]
+
+[catalog.WorkflowFailureCause]
+members = [
+  "FAILED_BY_OPERATOR", "FAILED_BY_RUN", "END_JOIN_NOT_MET",
+]
+
+[catalog.CancelCause]
+members = [
+  "TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE",
+  "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT",
+  "END_REQUEST_ACCEPTED_BY_CODE", "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE",
+  "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED", "REFUSED_BY_RUN_LIMIT",
+]
+
+[catalog.DeadlineCause]
+members = [
+  "DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+  "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+]
+
+[catalog.QuarantineReason]
+members = [
+  "WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH", "STEP_INPUT_CHANGED",
+  "WAKE_UP_CRASH_LIMIT_REACHED", "STEP_NOT_IN_DEFINITIONS", "SENT_RUN_NOT_IN_DEFINITIONS",
+  "OBSERVED_RUN_NOT_IN_DEFINITIONS", "SEGMENT_FULL", "RECORD_UNREADABLE",
+  "GRAPH_BUILD_REFUSED", "WAKE_UP_END_NOT_RECORDED",
+  "END_HOOK_TARGET_NOT_IN_DEFINITIONS", "NEW_SEGMENT_VERSION_NOT_REGISTERED", "DURABLE_SUSPEND_SWALLOWED",
+  "STEP_START_DEPLOYMENT_PROBLEM", "DATABASE_STATEMENT_REFUSED", "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL", "NEW_SEGMENT_CHANGES_RUN_LIMIT",
+  "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON",
+  "RESULT_DOES_NOT_READ_BACK",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
+]
+
+[catalog.CheckProblemCode]
+members = [
+  "NODE_ID_REPEATED", "NODE_ID_INVALID", "NODE_INPUT_TYPE_MISMATCH", "NODE_VALUE_USED_OUTSIDE_INPUT",
+  "NODE_INPUT_NOT_A_DEPENDENCY", "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR", "NODE_OF_ANOTHER_BUILDER",
+  "QUORUM_ABOVE_DEPENDENCY_COUNT", "QUORUM_NOT_ABOVE_ZERO", "GRAPH_TOO_MANY_NODES",
+  "GRAPH_TOO_LARGE", "GRAPH_JOIN_TREE_TOO_DEEP", "GRAPH_JOIN_TREE_TOO_LARGE",
+  "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
+  "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT",
+  "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER", "RUN_LIMIT_WAIT_CYCLE",
+  "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
+  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN", "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE",
+  "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
+  "TYPE_CANNOT_CROSS_WIRE", "RETRY_CODE_NOT_DECLARED_BY_TASK", "RETRY_CODE_NAMED_TWICE", "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
+  "VALUE_OUT_OF_BOUND", "DURATION_NOT_WHOLE_MICROSECONDS", "NAME_INVALID",
+  "DEFINITION_REFERENCED_NOT_LISTED", "END_HOOK_TARGET_NOT_QUEUED_TASK", "SCHEDULE_TARGET_NOT_QUEUED_TASK",
+  "DEFINITION_LIST_ABOVE_MAXIMUM", "DATABASE_URL_MALFORMED", "POOLER_SESSION_URL_EQUALS_DATABASE_URL",
+  "WORKFLOW_POLICY_MISSING", "WORKER_HAS_NO_CHILD_PROCESSES", "WORKER_SERVES_NO_QUEUE",
+  "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT", "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL", "CLUSTER_CAP_WITH_PREFETCH",
+  "TASK_NAME_REPEATED", "WORKFLOW_VERSION_LISTED_TWICE", "QUEUE_NAME_REPEATED",
+  "SIGNAL_NAME_REPEATED", "SIGNAL_BUFFER_LIMIT_CONFLICT", "SIGNAL_MATCH_KEY_RULE_CONFLICT", "PUBLISHED_VALUE_NAME_REPEATED",
+  "RUN_LIMIT_NAME_REPEATED", "SCHEDULE_NAME_REPEATED", "WORKFLOW_NAME_REPEATED",
+  "WORKFLOW_FORM_MISMATCH", "SCHEDULE_INPUT_DOES_NOT_FIT", "DURABLE_BODY_READS_CLOCK",
+  "DURABLE_BODY_READS_RANDOMNESS", "DURABLE_BODY_CALLS_NETWORK", "DURABLE_BODY_CALLS_DATABASE",
+  "END_HOOK_INPUT_TYPE_MISMATCH", "END_HOOK_COUNT_ABOVE_MAXIMUM", "SIGNAL_NOT_DECLARED",
+  "PUBLISHED_VALUE_NOT_DECLARED", "SLEEP_LONGER_THAN_DEADLINE", "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT",
+  "NODE_DEFINITION_NOT_IN_DEFINITIONS", "NODE_DEFINITION_NOT_IN_CANDIDATES", "NODE_QUEUE_NOT_IN_DEFINITIONS",
+  "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR", "CHILD_NESTING_CANNOT_END",
+  "RUN_LIMIT_SCOPE_INVALID", "RUN_LIMIT_KEY_IS_NODE_REFERENCE", "NODE_INPUT_TOO_LARGE",
+  "DURATION_NOT_ABOVE_ZERO", "EXECUTION_MODE_BODY_KIND_MISMATCH", "CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES",
+  "RETRY_POLICY_HAS_NO_CODES", "DEFINITION_NOT_LISTED", "IMPLEMENTATION_NOT_LISTED",
+  "BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND", "PANIC_STRATEGY_IS_ABORT", "INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "INLINE_STEP_OF_LIMITED_TASK",
+  "DURABLE_BODY_READS_ENVIRONMENT", "DURABLE_BODY_READS_FILE", "DURABLE_BODY_UNORDERED_ITERATION",
+  "DURABLE_BODY_CONCURRENCY_PRIMITIVE", "DURABLE_BODY_SWALLOWS_SUSPEND", "STEP_CALL_NOT_IN_DEFINITIONS",
+  "INLINE_STEP_ISOLATION_REFUSED", "OBSERVED_RUN_NOT_IN_DEFINITIONS", "SENT_RUN_NOT_IN_DEFINITIONS",
+  "END_HOOK_CYCLE", "END_HOOK_TARGET_MAXIMUM_REACHED", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
+  "RECORD_FUNCTION_CALLS_ENGINE", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
+  "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
+  "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
+  "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED", "SIGNAL_MATCH_KEY_RULE_CHANGED",
+  "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
+  "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
+  "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
+  "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS", "WAITING_WORK_ON_UNSERVED_ROUTE", "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS",
+  "WORKERS_DISAGREE_ON_SCHEDULES",
+  "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
+  "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
+  "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
+  "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
+  "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
+  "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
+  "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
+  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "WORKER_HAS_NO_SCHEDULER", "TIME_ZONE_UNKNOWN",
+  "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
+  "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
+  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "CONFIG_KEY_UNKNOWN", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
+  "NAME_TEXT_INVALID",
+  "ON_STOP_REQUEST_ON_SHARED_TASK",
+  "ERROR_DATA_MEMBER_RESERVED",
+  "ENDED_NODE_REQUIRED_BY_END_JOIN", "WAIT_TARGET_NOT_NAMED", "STOP_REQUEST_NOT_READ",
+  "WAIT_MEMBER_NAME_REPEATED", "WAIT_MEMBER_NAME_NOT_LITERAL", "WAIT_MEMBER_NAME_EMPTY",
+  "WAIT_MEMBER_NAME_NOT_IDENTIFIER", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+  "WAIT_MEMBER_LIST_NOT_LITERAL",
+  "HELD_CALLS_REFUSED",
+]
+
+[catalog.ReasonCode]
+# The code of each reason that has exactly one code. A coded reason class (TransientError, DeployError, InvalidCall,
+# BuiltInFailure, Cancelled, DeadlinePassed) carries a code of its own catalog instead.
+members = [
+  "INVALID_CONFIG", "LOST_REPLY", "OUTCOME_UNKNOWABLE", "CALLER_TRANSACTION_FAILED", "APPLY_REFUSED",
+  "RUN_LIMIT_FULL", "RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_DROPPED_OUTSIDE_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+  "RUN_OF_ANOTHER_DEFINITION", "RUN_ALREADY_ENDED", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "SIGNAL_BUFFER_FULL",
+  "SIGNAL_DEDUP_KEY_CONFLICT", "COMMAND_NOT_ALLOWED_IN_STATE", "CANCEL_REFUSED_TASK_RUNNING",
+  "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", "COMMAND_ON_OWN_RUN", "ATTEMPT_LOST_CLAIM", "NOT_QUARANTINED", "QUARANTINE_NOT_CURRENT",
+  "VERSION_MOVE_CHANGES_RUN_LIMIT", "VERSION_MOVE_DROPS_BUFFERED_SIGNAL", "VALUE_ERASED", "ID_RANGE_CLOSED",
+  "BATCH_ITEM_REFUSED", "BATCH_ITEM_KEY_CONFLICT", "BATCH_ITEM_RUN_LIMIT_FULL",
+  "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "RERUN_SOURCE_IS_CHILD", "RERUN_REFUSED_SOURCE_COMPLETED",
+  "RERUN_REFUSED_SOURCE_NOT_ENDED", "KEY_RUN_ENDING", "KEY_RUN_ENDED_INSIDE_WINDOW", "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
+  "TOKEN_OF_ANOTHER_RUN", "WAIT_TARGET_RUNS_INSIDE_WAKE_UP", "NEW_SEGMENT_WITH_OPEN_STEPS",
+  "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", "SCHEDULE_OWNED_BY_CODE", "SCHEDULE_WAS_REMOVED", "STEP_NOT_IN_GRAPH",
+  "STEP_NOT_RECORDED_YET", "GRAPH_NOT_BUILT_YET", "FEED_GAP", "FEED_READER_NOT_REGISTERED",
+  "FEED_POSITION_AHEAD_OF_READER", "WORKER_NOT_FOUND", "WORKER_ALREADY_DECLARED_DEAD", "ITEM_LIMIT_REACHED",
+  "END_JOIN_NOT_MET", "NODE_SKIPPED", "CHILD_STEP_KEPT_RUNNING",
+]
+
+[catalog_client_only]
+# A code that only some clients can give, keyed per catalog: a code that appears in two catalogs has the fact of
+# each catalog. Every code not listed for a catalog is in all three clients of that catalog. A code with an empty list is
+# in the core only.
+[catalog_client_only.InvalidCallCode]
+WORKER_ENTRY_NOT_RERUNNABLE = ["python", "typescript"]  # the Rust worker binary runs itself, so every entry can be run again
+TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text that UTF-8 cannot encode
+CALLER_TRANSACTION_NOT_OPEN = ["python", "typescript"]  # a Rust adapter whose type guarantees a transaction has no producer
+OPTION_KEY_UNKNOWN = ["typescript"]  # the Python and the Rust calls refuse an unknown name by their language
+[catalog_client_only.CheckProblemCode]
+OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
+NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
+BODY_SOURCE_NOT_AVAILABLE = ["python", "typescript"]  # a Rust body always carries its tokens at compile time (the attribute is required)
+DECLARED_ERROR_IS_FINAL = ["python"]
+ERROR_DATA_MEMBER_RESERVED = ["python", "typescript"]  # a Rust error gives its code by a method, which no field replaces
+UNION_MEMBERS_SHARE_JSON_FORM = ["python"]  # a TypeScript schema has no union of value kinds, and the Rust client cannot read the shape of a type
+SCHEDULE_OPTION_NOT_FOR_TARGET = ["rust"]  # a Python and a TypeScript schedule type takes no option that its target refuses
+BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = ["rust"]
+PANIC_STRATEGY_IS_ABORT = ["rust"]  # a Rust program built with panic = "abort"; two causes, two codes
+TYPE_CANNOT_CROSS_WIRE = ["python"]  # each schema of the TypeScript client has a wire form, and serde decides it for a Rust type at compile time
+END_HOOK_INPUT_TYPE_MISMATCH = ["python"]  # the TypeScript and the Rust types refuse the target
+SCHEDULE_TARGET_NOT_QUEUED_TASK = ["python"]  # the TypeScript and the Rust types refuse the target
+DURABLE_BODY_UNORDERED_ITERATION = ["python"]  # a TypeScript set and map have a fixed order; a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_SWALLOWS_SUSPEND = ["python"]  # the suspend of a TypeScript body is no exception; a Rust body, builder or record function with this mistake does not compile
+EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT = ["typescript"]  # the Python and the Rust client run every mode
+EXECUTION_MODE_BODY_KIND_MISMATCH = ["typescript"]  # the body decides the seat in Python (def or async def) and in Rust (the trait)
+CONFIG_KEY_UNKNOWN = ["typescript"]  # the Python and the Rust configuration refuse an unknown name by their language
+DURATION_NOT_WHOLE_MICROSECONDS = ["typescript", "rust"]  # a Python timedelta is a whole number of microseconds
+TIME_ZONE_UNKNOWN = ["python", "typescript"]  # a Rust time zone is a member of the closed type Tz
+TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text that UTF-8 cannot encode
+GRAPH_TOO_LARGE = ["python", "typescript"]  # a Rust builder makes its graph with no data text
+APP_IMPORT_RAISED = ["python", "typescript"]  # a Rust app is compiled into the program
+NEW_SEGMENT_OF_ANOTHER_WORKFLOW = ["python", "typescript"]  # the type of a Rust new segment names its workflow
+GRAPH_BUILDER_READS_CLOCK = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_READS_CLOCK = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_READS_RANDOMNESS = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_CALLS_NETWORK = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_CALLS_DATABASE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_READS_ENVIRONMENT = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_READS_FILE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+WAIT_MEMBER_NAME_REPEATED = ["python"]  # a TypeScript object literal and the arms of the Rust macro with a repeated name do not compile
+WAIT_MEMBER_NAME_NOT_LITERAL = ["python", "typescript"]  # a member of a Rust wait is an arm of the macro, so its name is always written
+WAIT_MEMBER_NAME_NOT_IDENTIFIER = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier
+WAIT_MEMBER_LIST_NOT_LITERAL = ["python", "typescript"]  # each member of a Rust wait is an arm of the macro
+WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = ["python", "typescript"]  # the macro of a Rust wait does not compile with more arms
+WAIT_MEMBER_NAME_EMPTY = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier, which is never empty
+RECORD_FUNCTION_CALLS_ENGINE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
+SIGNAL_MATCH_KEY_MISSING = ["python", "typescript"]  # the type of a Rust signal refuses the wait
+SIGNAL_MATCH_KEY_NOT_TAKEN = ["python", "typescript"]  # the type of a Rust signal refuses the wait
+ERROR_CODE_REPEATED = ["python", "typescript"]  # a Rust error enum with one code on two variants does not compile
+# The guards of the core: the declarations of the three clients cannot make the problem, so no client lists the code.
+WORKFLOW_NAME_REPEATED = []
+RUN_LIMIT_SCOPE_INVALID = []
+DEFINITION_NOT_LISTED = []
+IMPLEMENTATION_NOT_LISTED = []
+RETRY_WAIT_COUNT_MISMATCH = []
+OBSERVED_RUN_NOT_IN_DEFINITIONS = []
+
+# --- Code families. `catalog` names the list; `codes` are its members; `source` names the core files that give them.
+
+[family.t_database]
+catalog = "TransientCode"
+source = "core/src/db/failure.rs, core/src/refusal/convert/database.rs: every statement on the Perennial database"
+codes = [
+  "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
+  "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
+  "DATABASE_TRANSACTION_CONFLICT", "DATABASE_TRANSACTION_ROLLED_BACK", "DATABASE_LOCK_WAIT_TIMED_OUT",
+  "DATABASE_STATEMENT_TIMED_OUT", "DATABASE_SERVER_UNAVAILABLE", "DATABASE_SERVER_INTERNAL_ERROR",
+  "DATABASE_CONNECTION_EXCEPTION",
+  "DATABASE_CONNECTION_REJECTED",
+  "DATABASE_CONNECTION_CLOSED",
+  "DATABASE_CONNECTION_DISCARDED",
+  "DATABASE_PROTOCOL_VIOLATION",
+  "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT",
+  "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN",
+  "DATABASE_DEADLOCK_DETECTED",
+  "DATABASE_TRANSACTION_INTEGRITY_VIOLATION",
+  "DATABASE_SERVER_ADMIN_SHUTDOWN",
+  "DATABASE_SERVER_CRASH_SHUTDOWN",
+  "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE",
+  "DATABASE_OBJECT_IN_USE",
+  "DATABASE_STORAGE_FAILED",
+]
+
+[family.t_read_completion]
+catalog = "TransientCode"
+source = "core/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
+codes = ["DATABASE_STATEMENT_COMPLETION_UNKNOWN"]
+
+[family.t_id_range]
+catalog = "TransientCode"
+source = "core/src/operations/sends/*/convert.rs, core/src/operations/commands/run_commands/convert.rs"
+codes = ["ID_RANGE_NOT_OPEN"]
+
+[family.t_key_moved]
+catalog = "TransientCode"
+source = "core/src/operations/sends/signals/signal_or_start_convert.rs"
+codes = ["KEY_MOVED_DURING_CALL"]
+
+[family.t_app_database]
+catalog = "TransientCode"
+source = "core/src/operations/reads/refusals.rs (v9 CTX-10): a call that reaches an app database"
+codes = ["APP_DATABASE_UNREACHABLE"]
+
+[family.d_database]
+catalog = "DeployCode"
+source = "core/src/db/failure.rs: the SQLSTATE classes of a statement"
+codes = [
+  "DATABASE_SERVER_DISK_FULL", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING",
+  "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "DATABASE_DATA_CORRUPTED",
+  "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID", "DATABASE_TABLE_MISSING", "DATABASE_COLUMN_MISSING",
+  "DATABASE_FUNCTION_MISSING", "DATABASE_SCHEMA_MISSING", "DATABASE_PARTITION_MISSING",
+]
+
+[family.d_database_write]
+catalog = "DeployCode"
+source = "core/src/db/failure.rs (SQLSTATE 25006): only a call that writes"
+codes = ["DATABASE_READ_ONLY"]
+
+[family.d_connect]
+catalog = "DeployCode"
+source = "core/src/refusal/convert/connect.rs: the first connect and the schema gate; core/src/refusal/convert/worker_boot.rs: the check of the session URL"
+codes = [
+  "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
+  "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+  "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+  "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_INSTALLATION_NOT_RECORDED",
+  "DATABASE_INSTALLATION_TABLE_MISSING", "SESSION_URL_KEEPS_NO_SESSION_STATE",
+]
+
+[family.d_migration]
+catalog = "DeployCode"
+source = "core/src/broker/migrations/schema_refusal.rs: the schema install of serve and of the test runtime"
+codes = ["SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SERVER_VERSION_UNSUPPORTED"]
+
+[family.d_task_target]
+catalog = "DeployCode"
+source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/wire/families/sends/resolve.rs"
+codes = [
+  "TASK_NOT_REGISTERED", "TASK_NOT_QUEUED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED",
+  "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+]
+
+[family.d_workflow_target]
+catalog = "DeployCode"
+source = "core/src/operations/sends/workflow_start/convert.rs, core/src/operations/wire/families/sends/resolve.rs"
+codes = [
+  "WORKFLOW_VERSION_NOT_REGISTERED", "WAKE_UP_ROUTE_NOT_REGISTERED", "RETENTION_CLASS_NOT_REGISTERED",
+  "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS",
+]
+
+# The call left an option out, and the definition has another value for it now than when the call was made. The repeat
+# wrote nothing. The code is only the `refusal` inside the reason of an unknown outcome
+# (REPEAT_REFUSED_FIRST_MAY_ARRIVE, REPEAT_REFUSED_FIRST_STILL_RUNS), never the refusal of a call by itself.
+[family.d_options_left_out]
+catalog = "DeployCode"
+source = "core/src/refusal/kind.rs (WhyUnknown): a repeat of a task send, or of the start of one workflow run"
+codes = ["OPTIONS_OF_DEFINITION_DIFFER"]
+
+[family.d_store_value]
+catalog = "DeployCode"
+source = "core/src/operations/sends/*/convert.rs, core/src/core/value_codec.rs: a write that stores a value"
+codes = [
+  "CLUSTER_SETTINGS_NOT_REGISTERED", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT",
+  "VALUE_CODEC_REFUSED",
+]
+
+[family.d_store_value_for_outbox]
+catalog = "DeployCode"
+source = "core/src/operations/wire/families/caller/outbox.rs, core/src/core/value_codec.rs: the value check of an outbox call"
+codes = ["VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED"]
+
+[family.d_new_runs]
+catalog = "DeployCode"
+source = "core/src/core/history/enqueue.rs, core/src/client/client_core.rs: refuse_sends_and_starts"
+codes = ["SENDS_AND_STARTS_TURNED_OFF"]
+
+[family.d_batch]
+catalog = "DeployCode"
+source = "core/src/core/history/enqueue.rs"
+codes = ["BATCH_TOO_LARGE"]
+
+[family.d_cluster_settings]
+catalog = "DeployCode"
+source = "core/src/broker/schedules.rs (check_cluster_value_limit): a schedule call before the first registration of the cluster settings"
+codes = ["CLUSTER_SETTINGS_NOT_REGISTERED"]
+
+[family.d_clock]
+catalog = "DeployCode"
+source = "core/src/operations/dispatch.rs (first_copy_of_a_clock_behind): the clock of the client is behind the sweep of the command records"
+codes = ["CLIENT_CLOCK_SKEW_TOO_LARGE"]
+
+[family.d_holding_class]
+catalog = "DeployCode"
+source = "core/src/operations/wire/families/sends/resolve.rs, core/src/operations/wire/families/caller/step_tx.rs: no class can hold a signal to a run that the call does not find"
+codes = ["RETENTION_CLASS_NOT_REGISTERED"]
+
+[family.d_key_compare]
+catalog = "DeployCode"
+source = "core/src/operations/sends/*/convert.rs: a keyed or deduplicated call reads the stored request"
+codes = ["RUN_VALUE_UNREADABLE"]
+
+[family.d_decode]
+catalog = "DeployCode"
+source = "core/src/operations/reads/refusals.rs: a read that decodes a stored value or error code"
+codes = ["RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED"]
+
+[family.x_already_aborted]
+catalog = "CallerTransactionCode"
+source = "SQLSTATE 25P02 on a caller connection: the caller's transaction was aborted before this call (a statement or a Perennial call before it failed); the core gives it"
+codes = ["TRANSACTION_ALREADY_ABORTED"]
+
+[family.d_caller_connection]
+catalog = "DeployCode"
+source = "core/src/operations/caller/task_send/convert.rs"
+codes = ["CALLER_CONNECTION_OTHER_DATABASE"]
+
+[family.d_app_database]
+catalog = "DeployCode"
+source = "core/src/operations/reads/refusals.rs (v9 CTX-10)"
+codes = ["APP_DATABASE_READ_REFUSED"]
+
+[family.d_app_outbox]
+catalog = "DeployCode"
+source = "core/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
+codes = ["APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
+
+[family.d_schedule]
+catalog = "DeployCode"
+source = "core/src/operations/commands/schedules.rs"
+codes = ["SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED"]
+
+[family.d_schedule_store]
+catalog = "DeployCode"
+source = "core/src/operations/commands/schedules.rs"
+codes = [
+  "SCHEDULE_TARGET_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED",
+  "VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED",
+]
+
+[family.d_queue]
+catalog = "DeployCode"
+source = "core/src/operations/commands/queues.rs, core/src/refusal/convert/worker_start.rs"
+codes = ["QUEUE_NOT_REGISTERED"]
+
+[family.d_run_limit]
+catalog = "DeployCode"
+source = "core/src/operations/commands/limits.rs"
+codes = ["RUN_LIMIT_NOT_REGISTERED"]
+
+[family.d_name]
+catalog = "DeployCode"
+source = "core/src/operations/ops/mod.rs"
+codes = ["NAME_NEVER_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED"]
+
+[family.d_version]
+catalog = "DeployCode"
+source = "core/src/operations/commands/run_commands/convert.rs: move to a version"
+codes = ["WORKFLOW_VERSION_NOT_REGISTERED"]
+
+[family.d_registration]
+catalog = "DeployCode"
+source = "core/src/refusal/convert/worker_start.rs: the registration of the definitions"
+codes = [
+  "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
+]
+
+[family.d_worker_start]
+catalog = "DeployCode"
+source = "core/src/refusal/convert/worker_start.rs, core/src/refusal/convert/worker_boot.rs: only serve"
+codes = [
+  "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
+  "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",
+  "WORKER_THREADS_ABOVE_MAXIMUM", "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED",
+  "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED",
+  "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
+  "WORKER_STOPPED_DURING_CHECK",
+]
+
+[family.i_option_key]
+catalog = "InvalidCallCode"
+source = "clients/typescript/perennial/src/engine/option_keys.ts: a key that a call does not take"
+codes = ["OPTION_KEY_UNKNOWN"]
+
+[family.i_input]
+catalog = "InvalidCallCode"
+source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/wire/scalars.rs: a run input"
+codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
+
+[family.i_payload]
+catalog = "InvalidCallCode"
+source = "core/src/operations/sends/signals/convert.rs, core/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
+codes = ["PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "SIGNAL_NOT_DECLARED", "SIGNAL_NAME_RESERVED"]
+
+[family.i_match_key]
+catalog = "InvalidCallCode"
+source = "core/src/workflow_engine/signals.rs (MatchKeyRule::take): a match key against the declaration of its signal"
+codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
+
+[family.i_value]
+catalog = "InvalidCallCode"
+source = "core/src/workflow_engine/durable: a recorded value"
+codes = ["VALUE_TOO_LARGE"]
+
+[family.i_text]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs: a text argument (a reason, a key, a match key, a dedup key)"
+codes = ["TEXT_SIZE_OUT_OF_RANGE"]
+
+[family.i_text_nul]
+catalog = "InvalidCallCode"
+source = "core/src/refusal/text_has_nul.rs: a key, a name, a reason or a queue name with a NUL character"
+codes = ["TEXT_HAS_NUL"]
+
+[family.i_time_maximum]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs, clients/typescript/perennial/src/engine/call_arguments.ts: a point in time that is no due time, above the last one that the wire holds; TypeScript also for an invalid Date"
+codes = ["DUE_TIME_OVER_MAXIMUM"]
+
+[family.i_time]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs: a point in time"
+codes = ["TIME_ZONE_MISSING", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS"]
+
+[family.i_duration]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs, core/src/testing/refusal.rs: a length of time"
+codes = ["DURATION_OUT_OF_RANGE", "DURATION_OVER_MAXIMUM", "DURATION_NOT_WHOLE_MICROSECONDS"]
+
+[family.i_count]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs: a bounded number (a priority, a page size, a count)"
+codes = ["COUNT_OUT_OF_RANGE"]
+
+[family.i_due]
+catalog = "InvalidCallCode"
+source = "core/src/operations/sends/*/convert.rs: a delay and a deadline"
+codes = ["DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM"]
+
+[family.i_name]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/scalars.rs, core/src/operations/reads/refusals.rs: a registered name"
+codes = ["NAME_INVALID"]
+
+[family.i_batch]
+catalog = "InvalidCallCode"
+source = "core/src/core/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
+codes = ["KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "BATCH_EMPTY"]
+
+[family.i_parse]
+catalog = "InvalidCallCode"
+source = "core/src/text_forms/convert.rs, core/src/broker/repeat.rs: a text form"
+codes = ["TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT"]
+
+[family.i_parse_definition]
+catalog = "InvalidCallCode"
+source = "core/src/operations/reads/task_wait.rs, workflow_wait.rs: a text form of another definition"
+codes = ["TEXT_OF_ANOTHER_DEFINITION"]
+
+[family.i_signal_name]
+catalog = "InvalidCallCode"
+source = "core/src/operations/repeat/call.rs: a repeat applies the signal now, and the workflow does not declare its name"
+codes = ["SIGNAL_NOT_DECLARED"]
+
+[family.i_state_token]
+catalog = "InvalidCallCode"
+source = "core/src/operations/reads/workflow_wait.rs: the change token of a wait for a published value"
+codes = ["TEXT_OF_ANOTHER_KIND"]
+
+[family.i_value_token]
+catalog = "InvalidCallCode"
+source = "core/src/operations/reads/task_wait.rs, core/src/operations/reads/workflow_wait.rs: the change token of a state wait or of another published value"
+codes = ["TEXT_OF_ANOTHER_KIND", "TEXT_OF_ANOTHER_DEFINITION"]
+
+[family.i_cursor]
+catalog = "InvalidCallCode"
+source = "core/src/core/history/reads/pages.rs, core/src/operations/reads/paging.rs"
+codes = ["CURSOR_OF_ANOTHER_LIST", "TEXT_FORM_MALFORMED", "TEXT_FROM_NEWER_FORMAT"]
+
+[family.i_published]
+catalog = "InvalidCallCode"
+source = "core/src/operations/reads/published.rs"
+codes = ["PUBLISHED_VALUE_NOT_DECLARED"]
+
+[family.i_app_database]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/families/caller/database.rs"
+codes = ["APP_DATABASE_NOT_IN_CONFIG"]
+
+[family.i_call_database]
+catalog = "InvalidCallCode"
+source = "core/src/broker/outbox.rs, core/src/operations/caller/task_send/convert.rs"
+codes = ["CALL_OF_ANOTHER_DATABASE", "CALL_STORAGE_MISMATCH"]
+
+[family.i_pattern]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/families/commands/schedules.rs: a schedule pattern document"
+codes = ["TEXT_FORM_MALFORMED"]
+
+[family.i_fire_time]
+catalog = "InvalidCallCode"
+source = "core/src/operations/commands/schedules.rs"
+codes = ["NOT_A_FIRE_TIME_OF_PATTERN"]
+
+[family.i_caller_transaction]
+catalog = "InvalidCallCode"
+source = "the clients: clients/python/perennial/core/caller_tx.py and clients/typescript/perennial/src/engine/caller_tx.ts ask the driver for its transaction state; a Rust adapter whose type guarantees a transaction has no producer"
+codes = ["CALLER_TRANSACTION_NOT_OPEN"]
+
+[family.i_text_utf8]
+catalog = "InvalidCallCode"
+source = "the clients: a key, a match key, a dedup key or a name that UTF-8 cannot encode (a lone surrogate); checked before the call is built, so the core never sees it"
+codes = ["TEXT_NOT_UTF8"]
+
+[family.i_window]
+catalog = "InvalidCallCode"
+source = "core/src/worker/scheduler/calculator.rs: the window of fire_times"
+codes = ["WINDOW_ENDS_BEFORE_START"]
+
+[family.i_queue_name]
+catalog = "InvalidCallCode"
+source = "core/src/operations/sends/task_send/convert.rs, core/src/core/history/rerun/steps.rs: the queue override of a rerun"
+codes = ["QUEUE_NAME_INVALID"]
+
+[family.i_id_generation]
+catalog = "InvalidCallCode"
+source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/sends/workflow_start/convert.rs: the run id that a write mints"
+codes = ["ID_GENERATION_FAILED"]
+
+[family.i_time_zone]
+catalog = "InvalidCallCode"
+source = "core/src/operations/commands/schedules.rs, core/src/worker/scheduler/calculator.rs"
+codes = ["TIME_ZONE_MISSING"]
+
+[family.i_worker_config]
+catalog = "InvalidCallCode"
+source = "core/src/client/serve.rs; the clients: clients/python/perennial/core/worker/child_entry.py and the TypeScript serve path give WORKER_ENTRY_NOT_RERUNNABLE"
+codes = ["WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE"]
+
+[family.i_test_database]
+catalog = "InvalidCallCode"
+source = "core/src/testing/refusal.rs"
+codes = ["TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE"]
+
+[family.i_feed_start]
+catalog = "InvalidCallCode"
+source = "core/src/operations/feed/convert.rs"
+codes = ["FEED_START_POSITION_OUT_OF_RANGE"]
+
+[family.i_step]
+catalog = "InvalidCallCode"
+source = "core/src/operations/reads/steps.rs, core/src/operations/reads/hooks.rs"
+codes = ["STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN"]
+
+[family.i_limit_key_value]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/families/commands/queues_limits.rs: a key that is neither a text nor an integer (true in Python, NaN in TypeScript)"
+codes = ["INPUT_REFUSED"]
+
+[family.i_limit_key]
+catalog = "InvalidCallCode"
+source = "core/src/operations/commands/limits.rs"
+codes = ["RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN"]
+
+[family.i_byte_size]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/read.rs:361 (Reader::slot: a bytes slot over its bound), core/src/operations/attempts/facts.rs:226 (OutputChunkRefused), core/src/operations/wire/families/attempts/values.rs:125: the byte bound of a wire slot and of an output chunk. Public form: none; the client bounds each byte slot before the call (a chunk over its bound is a defect, a progress write gives no outcome). It has a producer."
+codes = ["BYTE_SIZE_OUT_OF_RANGE"]
+
+[family.i_durable_body]
+catalog = "InvalidCallCode"
+source = "core/src/workflow_engine/durable/invalid_call.rs:217-238 (the codes), produced by durable/frontier.rs:1767, :2679, :6795 (await_step, stop_steps, the run limit key), durable/waits.rs:384, :400 and waits/frontier_record.rs:149 (wait members), durable/step_hooks.rs:90, :95 (step end hooks), durable/database_step.rs:1445, inline_step.rs:570, durable/mod.rs:758 (declared error codes). Public form: a wrong call of a durable body quarantines the run (WORKFLOW_CODE_RAISED, the code in the quarantine detail); no public call gives them. Kept: each has a producer."
+codes = [
+  "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK",
+  "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY",
+]
+
+[family.b_task_end]
+catalog = "BuiltInCode"
+source = "core/src/catalog/closed_codes.rs: the codes that end a task run (a passed deadline ends a run as DeadlinePassed with a DeadlineCause, not here); FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
+codes = [
+  "UNHANDLED_EXCEPTION", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME", "RETURN_TYPE_MISMATCH",
+  "RETURN_NOT_A_TASK_RESULT", "RESULT_DOES_NOT_READ_BACK", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON", "STORED_INPUT_UNREADABLE", "TASK_RUN_RECORD_UNREADABLE", "TASK_RUN_BEGIN_REFUSED",
+  "RESULT_TOO_LARGE",
+  "TASK_TIMEOUT", "TASK_STUCK", "TASK_STUCK_AFTER_RETURN",
+  "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+  "STEP_TRANSACTION_ABORTED",
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER",
+  "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT",
+  "ATTEMPT_LOST_SEAT_START_TIMED_OUT", "ATTEMPT_LOST_SEAT_START_FAILED",
+  "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP",
+]
+
+[family.b_step_start]
+catalog = "BuiltInCode"
+source = "core/src/workflow_engine/steps.rs: a step or a child that made no run"
+codes = ["STEP_INPUT_REFUSED", "RUN_LIMIT_FULL"]
+
+[family.b_child_start]
+catalog = "BuiltInCode"
+source = "core/src/workflow_engine/steps.rs: a child workflow that made no run"
+codes = ["CHILD_DEPTH_LIMIT_REACHED"]
+
+[family.b_signal_wait_node]
+catalog = "BuiltInCode"
+source = "core/src/workflow_engine/steps.rs:2328, :2921: a graph signal-wait node whose wait timed out; public as the failure code of that node's step outcome (step reads, history). Kept with its producer."
+codes = ["SIGNAL_WAIT_TIMED_OUT"]
+
+[family.b_workflow_end]
+catalog = "BuiltInCode"
+source = "core/src/workflow_engine: the built-in codes that end a workflow run; FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
+codes = ["RESULT_TOO_LARGE", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME"]
+
+[family.b_returned_outcome]
+catalog = "BuiltInCode"
+source = "core/src/host/unhandled_failed_outcome.rs: a body that returned the failed outcome of one of its calls ends failed with FAILED_OUTCOME_RETURNED, carried by the separate reason FailedOutcomeReturned"
+codes = ["FAILED_OUTCOME_RETURNED"]
+
+[family.b_task_family_operational]
+catalog = "BuiltInCode"
+source = "core/src/core/task/error.rs OperationalCode: a task end carries any code of this family"
+codes = ["UNHANDLED_EXCEPTION", "WORKER_RESOLUTION_ERROR", "RESULT_REFUSED_BY_VALUE_CODEC", "RESULT_REFUSED_BY_DATABASE", "NEIGHBOUR_BLOCKED_LOOP"]
+
+[family.b_task_family_contract]
+catalog = "BuiltInCode"
+source = "core/src/core/task/error.rs ContractCode: a task end carries any code of this family"
+codes = ["RETURN_TYPE_MISMATCH", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON"]
+
+[family.b_task_family_outcome]
+catalog = "BuiltInCode"
+source = "core/src/core/task/error.rs OutcomeCode: a task end carries any code of this family"
+codes = ["TASK_CANCELLED", "TASK_TIMEOUT"]
+
+[family.b_durable_step_limit]
+catalog = "BuiltInCode"
+source = "core/src/workflow_engine/durable/mod.rs: a durable step that ends itself because a value is over the stored size limit"
+codes = ["VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"]
+
+[family.b_attempt_cancelled]
+catalog = "BuiltInCode"
+source = "core/src/catalog/closed_codes.rs TASK_CANCELLED_CODE: the end code of an attempt that a stop request reached"
+codes = ["TASK_CANCELLED"]
+
+[family.w_failure]
+catalog = "WorkflowFailureCause"
+source = "core/src/catalog/closed_codes.rs (END_JOIN_NOT_MET is its own reason, EndJoinNotMet)"
+codes = ["FAILED_BY_OPERATOR", "FAILED_BY_RUN"]
+
+[family.w_end_join]
+catalog = "WorkflowFailureCause"
+source = "core/src/workflow_engine/steps.rs:3448 (build_graph_failure_envelope), core/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
+codes = ["END_JOIN_NOT_MET"]
+
+[family.c_task]
+catalog = "CancelCause"
+source = "core/src/catalog/closed_codes.rs and core/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
+codes = ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_RUN", "REFUSED_BY_RUN_LIMIT"]
+
+[family.c_workflow_ending]
+catalog = "CancelCause"
+source = "core/src/broker/workflow_reads.rs (cancelled_outcome): the end of the run stopped a step that runs no task run and no child run (a wait)"
+codes = ["CANCELLED_BY_WORKFLOW_ENDING"]
+
+[family.c_workflow]
+catalog = "CancelCause"
+source = "core/src/catalog/closed_codes.rs: the cancel causes of a workflow run"
+codes = [
+  "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE",
+  "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
+  "REFUSED_BY_RUN_LIMIT",
+]
+
+[family.l_task]
+catalog = "DeadlineCause"
+source = "core/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/workflow_engine/steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
+codes = ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"]
+
+[family.l_workflow]
+catalog = "DeadlineCause"
+source = "core/src/catalog/closed_codes.rs: where a workflow run waited when its deadline passed"
+codes = [
+  "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
+  "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+]
+
+# --- Code profiles: the exact code set of a group of calls. A key names a coded reason class; its value lists
+# families. `from` copies another profile first; `drop` removes classes; `add_<Class>` adds families to a copied class.
+# A class with no code is not in the reason set of a call that uses the profile.
+
+[profile.send]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key", "i_text_nul"]
+
+[profile.keyed_send]
+from = "send"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
+
+[profile.batch_send]
+from = "send"
+add_DeployError = ["d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.keyed_batch_send]
+from = "keyed_send"
+add_DeployError = ["d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.start]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key"]
+
+[profile.keyed_start]
+from = "start"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
+
+# A start batch reads the retention class of its versions for each call, so it never gives a code of
+# d_options_left_out: its DeployError list is written out.
+[profile.batch_start]
+from = "start"
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.keyed_batch_start]
+from = "keyed_start"
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.signal]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_store_value", "d_key_compare"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.signal_or_start]
+TransientError = ["t_database", "t_id_range", "t_key_moved"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
+
+[profile.task_rerun]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
+
+[profile.keyed_task_rerun]
+from = "task_rerun"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_duration"]
+
+[profile.workflow_rerun]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.keyed_workflow_rerun]
+from = "workflow_rerun"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_duration"]
+
+# A repeat applies the stored request of its first call. When that call did not commit, the repeat applies it now:
+# the deadline of the request can have passed, and the workflow can declare no such signal. It checks no other
+# argument, and a rerun has none that can be refused later.
+# Its first call may have written, so a fault of the database never answers "nothing was sent": the repeat answers its
+# Maybe outcome with the text of the first call. So a repeat has no code of a database statement, of the connect or of
+# an id range that is not open. `DeployError` states the other families of the first call.
+[profile.repeat_send]
+from = "send"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
+InvalidCall = ["i_due"]
+
+[profile.repeat_keyed_send]
+from = "repeat_send"
+add_DeployError = ["d_key_compare"]
+
+[profile.repeat_batch_send]
+from = "batch_send"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_options_left_out", "d_store_value", "d_new_runs", "d_batch"]
+InvalidCall = ["i_due"]
+
+[profile.repeat_keyed_batch_send]
+from = "repeat_batch_send"
+add_DeployError = ["d_key_compare"]
+
+[profile.repeat_start]
+from = "start"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
+InvalidCall = ["i_due"]
+
+[profile.repeat_keyed_start]
+from = "repeat_start"
+add_DeployError = ["d_key_compare"]
+
+[profile.repeat_batch_start]
+from = "batch_start"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
+InvalidCall = ["i_due"]
+
+[profile.repeat_keyed_batch_start]
+from = "repeat_batch_start"
+add_DeployError = ["d_key_compare"]
+
+[profile.repeat_signal]
+from = "signal"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_store_value", "d_key_compare"]
+InvalidCall = ["i_signal_name"]
+
+[profile.repeat_signal_or_start]
+from = "signal_or_start"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
+InvalidCall = ["i_due", "i_signal_name"]
+
+[profile.repeat_task_rerun]
+from = "task_rerun"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
+
+[profile.repeat_keyed_task_rerun]
+from = "repeat_task_rerun"
+add_DeployError = ["d_key_compare"]
+
+[profile.repeat_workflow_rerun]
+from = "workflow_rerun"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
+
+[profile.repeat_keyed_workflow_rerun]
+from = "repeat_workflow_rerun"
+add_DeployError = ["d_key_compare"]
+
+[profile.command]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.command_request_end]
+from = "command"
+add_DeployError = ["d_store_value", "d_version"]
+add_InvalidCall = ["i_duration"]
+
+[profile.version_move]
+from = "command"
+add_DeployError = ["d_version"]
+add_InvalidCall = ["i_count"]
+
+[profile.recorded_command]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.recorded_request_end]
+InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.recorded_version_move]
+InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.state_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_decode"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+# `app.end_hooks` of a run: the read of a state, with an option object.
+[profile.end_hooks_read]
+from = "state_read"
+add_InvalidCall = ["i_option_key"]
+
+[profile.read_by_id]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect"]
+
+[profile.input_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_decode"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.published_read]
+from = "input_read"
+add_InvalidCall = ["i_published"]
+
+[profile.read_pages]
+from = "state_read"
+add_InvalidCall = ["i_count", "i_cursor", "i_option_key"]
+
+[profile.durable_step_read]
+from = "input_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+
+[profile.graph_step_read]
+from = "input_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+
+[profile.durable_step_end_hooks_read]
+from = "state_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul", "i_option_key"]
+
+[profile.graph_step_end_hooks_read]
+from = "state_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul", "i_option_key"]
+
+[profile.run_wait]
+from = "input_read"
+add_InvalidCall = ["i_duration", "i_option_key"]
+
+[profile.change_wait]
+from = "state_read"
+add_InvalidCall = ["i_duration", "i_option_key"]
+
+[profile.published_wait]
+from = "published_read"
+add_InvalidCall = ["i_duration", "i_option_key"]
+
+[profile.token_change_wait]
+from = "change_wait"
+add_InvalidCall = ["i_state_token"]
+
+[profile.token_published_wait]
+from = "published_wait"
+add_InvalidCall = ["i_value_token"]
+
+[profile.output_wait]
+from = "input_read"
+add_InvalidCall = ["i_duration", "i_count", "i_option_key"]
+
+[profile.reply_wait]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_decode"]
+InvalidCall = ["i_duration", "i_option_key"]
+
+[profile.run_for_key]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_decode"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.held_answer]
+TransientError = ["t_database", "t_read_completion", "t_app_database"]
+DeployError = ["d_database", "d_connect", "d_decode", "d_app_database"]
+InvalidCall = ["i_call_database", "i_app_database"]
+
+[profile.list_runs]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect"]
+InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text_nul", "i_time_maximum", "i_option_key"]
+
+# The caller-transaction profiles: a transient or deploy fault of a
+# statement on the caller connection aborts the caller's transaction, so it is a cause of CallerTransactionFailed
+# (retry AFTER_CALLER_TRANSACTION_RESTART), never a TransientError or a DeployError of the call (which would promise
+# that the same call can be made again). TRANSACTION_ALREADY_ABORTED (SQLSTATE 25P02): the transaction was aborted
+# before this call.
+[profile.tx_send]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_caller_connection"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_text_nul", "i_option_key"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+
+[profile.tx_begin_commit]
+TransientError = ["t_database"]
+
+[profile.tx_keyed_send]
+from = "tx_send"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
+
+[profile.tx_batch_send]
+from = "tx_send"
+add_DeployError = ["d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.tx_keyed_batch_send]
+from = "tx_keyed_send"
+add_DeployError = ["d_batch"]
+add_InvalidCall = ["i_batch"]
+
+[profile.tx_start]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_option_key"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+
+[profile.tx_keyed_start]
+from = "tx_start"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
+
+[profile.tx_batch_start]
+from = "tx_start"
+add_DeployError = ["d_batch"]
+add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
+
+[profile.tx_signal]
+DeployError = ["d_store_value", "d_caller_connection", "d_holding_class"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul", "i_option_key"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+
+[profile.tx_signal_or_start]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+
+[profile.tx_rerun]
+DeployError = ["d_store_value", "d_new_runs", "d_caller_connection", "d_key_compare"]
+InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
+CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
+
+[profile.tx_keyed_rerun]
+from = "tx_rerun"
+add_DeployError = ["d_key_compare"]
+add_InvalidCall = ["i_duration"]
+
+# A call on a separate app database writes one outbox row with the caller connection; Perennial applies it later.
+[profile.outbox_call]
+DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul", "i_option_key"]
+CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
+
+[profile.apply_refused]
+# ApplyRefused.cause of a held call: the deployment or the call check at the apply.
+DeployError = ["d_task_target", "d_workflow_target", "d_store_value", "d_new_runs", "d_connect", "d_batch", "d_key_compare"]
+InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8", "i_due"]
+
+[profile.schedule_create]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store", "d_cluster_settings", "d_clock"]
+InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern", "i_text_nul", "i_option_key"]
+
+[profile.schedule_change]
+from = "schedule_create"
+add_DeployError = ["d_schedule"]
+
+[profile.schedule_pause]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_clock"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.schedule_fire]
+TransientError = ["t_database", "t_id_range"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_schedule_store", "d_clock"]
+InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8", "i_input", "i_text_nul", "i_time_maximum", "i_option_key"]
+
+[profile.schedule_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_schedule"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.schedule_fires]
+from = "schedule_read"
+add_InvalidCall = ["i_count", "i_cursor", "i_time", "i_time_maximum", "i_option_key"]
+
+[profile.queue_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_queue"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.queue_command]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_queue", "d_clock"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.limit_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_run_limit"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.limit_runs_read]
+from = "limit_read"
+add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul", "i_option_key"]
+
+[profile.limit_set_max_open]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit", "d_clock"]
+InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.feed_register]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect"]
+InvalidCall = ["i_name", "i_duration", "i_feed_start", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.feed_unregister]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.feed_read]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect"]
+InvalidCall = ["i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.ops_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect"]
+
+[profile.ops_registered_workflow]
+from = "ops_read"
+add_DeployError = ["d_name"]
+InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.worker_drain]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
+InvalidCall = ["i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.outbox_install]
+TransientError = ["t_database", "t_app_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_app_database", "d_app_outbox"]
+InvalidCall = ["i_text", "i_app_database", "i_text_utf8", "i_text_nul"]
+
+[profile.replay_test]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect"]
+InvalidCall = ["i_count", "i_option_key"]
+
+[profile.serve]
+TransientError = ["t_database", "t_app_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_migration", "d_registration", "d_app_outbox", "d_worker_start", "d_queue"]
+InvalidCall = ["i_worker_config"]
+
+[profile.test_create]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_migration", "d_registration"]
+InvalidCall = ["i_test_database", "i_count"]
+
+[profile.test_clock_advance]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect"]
+InvalidCall = ["i_duration"]
+
+[profile.test_clock_now]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect"]
+
+[profile.test_run]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect"]
+
+[profile.test_run_until_idle]
+from = "test_run"
+InvalidCall = ["i_count"]
+
+[profile.parse]
+InvalidCall = ["i_parse"]
+
+[profile.parse_lost]
+InvalidCall = ["i_parse", "i_parse_definition"]
+
+[profile.parse_held_call]
+InvalidCall = ["i_parse", "i_call_database"]
+
+[profile.fire_times]
+InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration", "i_option_key"]
+
+[profile.recorded_send]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul", "i_option_key"]
+
+[profile.recorded_keyed_send]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.recorded_signal]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.recorded_signal_or_start]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
+
+[profile.recorded_read]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.recorded_published_read]
+InvalidCall = ["i_name", "i_published", "i_text_utf8", "i_text_nul"]
+
+[profile.recorded_value]
+InvalidCall = ["i_value"]
+
+# The run-end codes of NotCompleted, per kind of run.
+[profile.task_run_end]
+BuiltInFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled"]
+Cancelled = ["c_task"]
+DeadlinePassed = ["l_task"]
+
+[profile.step_end]
+BuiltInFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_step_start"]
+Cancelled = ["c_task"]
+DeadlinePassed = ["l_task"]
+
+[profile.workflow_run_end]
+BuiltInFailure = ["b_workflow_end", "w_failure"]
+Cancelled = ["c_workflow"]
+DeadlinePassed = ["l_workflow"]
+
+[profile.child_end]
+BuiltInFailure = ["b_workflow_end", "w_failure", "b_step_start", "b_child_start"]
+Cancelled = ["c_workflow"]
+DeadlinePassed = ["l_workflow"]
+
+[profile.node_end]
+BuiltInFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_workflow_end", "w_failure", "b_step_start", "b_child_start", "b_signal_wait_node"]
+Cancelled = ["c_task", "c_workflow"]
+DeadlinePassed = ["l_task", "l_workflow"]
+
+# The ends of a signal wait node that `app.step` reads with its signal: no signal came before its `until`, or the end of
+# the run stopped the wait.
+[profile.signal_wait_end]
+BuiltInFailure = ["b_signal_wait_node"]
+Cancelled = ["c_workflow_ending"]
+
+[remedy.CheckProblemCode]
+# The suggested fix of each CheckProblemCode member, mirrored from core/src/check/problem_code.rs
+# (#[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every difference.
+NODE_ID_REPEATED = "Give each node of the graph a node id that no other node of the graph uses."
+NODE_ID_INVALID = "Give the node an id of 1 to 255 UTF-8 bytes."
+NODE_INPUT_TYPE_MISMATCH = "Give the static input a value of the input type of the node's task or workflow, or change that input type."
+NODE_VALUE_USED_OUTSIDE_INPUT = "Place the node in the input of the node that needs its value; never use its value as a plain value in builder code."
+NODE_INPUT_NOT_A_DEPENDENCY = "Add the node whose value this input reads to the node's `waits_for`, or remove the read."
+NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR = "Make the node's `waits_for` require the source node to complete (`AllOf` with it), or read `outcome()` instead of `value()`."
+NODE_OF_ANOTHER_BUILDER = "Use only nodes that this builder made; pass data between graphs through run inputs or child nodes."
+QUORUM_ABOVE_DEPENDENCY_COUNT = "Lower the quorum to at most the number of nodes it names, or name more nodes."
+QUORUM_NOT_ABOVE_ZERO = "Set the quorum to 1 or more."
+GRAPH_TOO_MANY_NODES = "Move a part of the graph into a child graph (`g.child`) so that each graph stays under the node limit."
+GRAPH_TOO_LARGE = "Make the stored graph smaller: move large static inputs into the run input, or split the graph into child graphs."
+GRAPH_JOIN_TREE_TOO_DEEP = "Flatten the nested joins, or give a part of them its own join node (`g.join`)."
+GRAPH_JOIN_TREE_TOO_LARGE = "Name fewer members in one join; group members under join nodes (`g.join`)."
+GRAPH_BUILDER_READS_CLOCK = "Do not read the clock in a graph builder: take the time from the run input, or read it in a task node."
+GRAPH_BUILDER_RAISED_ON_CHECK_INPUT = "Make the builder build a graph for this check input (the location is the raising line), or correct the check input."
+GRAPH_CHECK_INPUT_DOES_NOT_ENCODE = "Give `check_inputs` values that the input type of the workflow accepts and the codec stores."
+SINK_NODE_NOT_IN_END_JOIN = "Add the node to `completes_when` of `g.end`, or make another node wait for it."
+OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = "Make `completes_when` of `g.end` require the output node to succeed."
+RUN_LIMIT_KEY_OF_ANOTHER_INPUT = "Key the run limit by a field of this definition's own input type."
+RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = "Key the run limit by a field that each input has and whose type is a text or an integer."
+RUN_LIMIT_WAIT_CYCLE = "Break the cycle: a run that holds a place of one limit must not wait for a run that needs a place of the same limits; drop one limit or one wait."
+LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever."
+SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."
+GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
+SIGNAL_MATCH_KEY_MISSING = "Give the signal wait a match key: the declaration of the signal requires one."
+SIGNAL_MATCH_KEY_NOT_TAKEN = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
+ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
+ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
+ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."
+TYPE_CANNOT_CROSS_WIRE = "Use a type that the codec stores and reads back (records, primitives, lists, maps with text keys); the detail names the part that does not."
+RETRY_CODE_NOT_DECLARED_BY_TASK = "Retry only on codes that the task declares, or declare the error on the task."
+RETRY_CODE_NAMED_TWICE = "Name each retry code once."
+RETRY_ON_UNHANDLED_MAYBE_OUTCOME = "Remove `UNHANDLED_MAYBE_OUTCOME` from the retry codes and handle the Maybe outcome in the body."
+VALUE_OUT_OF_BOUND = "Set the value inside the bound of its field; the detail states the field and the value."
+DURATION_NOT_WHOLE_MICROSECONDS = "Give the duration as a whole number of microseconds."
+NAME_INVALID = "Change the name to 1 to the maximum bytes that the detail states."
+DEFINITION_REFERENCED_NOT_LISTED = "Add the named definition to the definitions of the app: a task, workflow, run limit or retention class."
+END_HOOK_TARGET_NOT_QUEUED_TASK = "Make the end hook target a queued task or a workflow; a database step task cannot be a hook target."
+SCHEDULE_TARGET_NOT_QUEUED_TASK = "Make the schedule target a queued task or a workflow; a database step task cannot be a schedule target."
+DEFINITION_LIST_ABOVE_MAXIMUM = "List fewer entries: split the list or the workflow; the detail states the maximum."
+DATABASE_URL_MALFORMED = "Give the database a `postgresql://` URL."
+POOLER_SESSION_URL_EQUALS_DATABASE_URL = "Set the pooler session URL to the session-mode address of the pooler, or remove it."
+WORKFLOW_POLICY_MISSING = "Give the worker a workflow policy with a wake-up crash limit, because the definitions have workflows."
+WORKER_HAS_NO_CHILD_PROCESSES = "Give the worker profile at least one group of child processes."
+WORKER_SERVES_NO_QUEUE = "Make the worker profile serve at least one queue."
+WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT = "Make the wake-up time slice plus the linger less than the wake-up time limit."
+SELF_STOP_NOT_ABOVE_BEAT_INTERVAL = "Set `self_stop_after` above the beat interval."
+CLUSTER_CAP_WITH_PREFETCH = "Set the prefetch buffer to 0 while a cluster cap is set, or remove the cluster cap."
+TASK_NAME_REPEATED = "Give each task its own name."
+WORKFLOW_VERSION_LISTED_TWICE = "List each workflow version once."
+QUEUE_NAME_REPEATED = "Give each queue its own name."
+SIGNAL_NAME_REPEATED = "Declare each signal name once in the workflow and in the version."
+SIGNAL_BUFFER_LIMIT_CONFLICT = "Declare one buffer limit for the signal name in every place that declares it."
+SIGNAL_MATCH_KEY_RULE_CONFLICT = "Declare one match key rule for the signal name in every place that declares it. For another rule in a new version, give the signal a new name while the old version stays declared."
+PUBLISHED_VALUE_NAME_REPEATED = "Give each published value its own name."
+RUN_LIMIT_NAME_REPEATED = "Give each run limit its own name."
+SCHEDULE_NAME_REPEATED = "Give each schedule its own name."
+WORKFLOW_NAME_REPEATED = "Give each workflow its own name; add a version to the existing workflow instead of a second workflow."
+WORKFLOW_FORM_MISMATCH = "Use one form for a workflow name: all its declarations and versions are graphs or all are durable functions."
+SCHEDULE_INPUT_DOES_NOT_FIT = "Give the schedule an input of its target's input type."
+DURABLE_BODY_READS_CLOCK = "Read the time with `ctx.now()`, which the journal records, not with the system clock."
+DURABLE_BODY_READS_RANDOMNESS = "Get ids with `ctx.new_id()` and other random values through `ctx.record(...)`."
+DURABLE_BODY_CALLS_NETWORK = "Move the network call into a step (`run_step` or `run_inline_step`)."
+DURABLE_BODY_CALLS_DATABASE = "Move the database call into a database step (`run_database_step`) or a task step."
+END_HOOK_INPUT_TYPE_MISMATCH = "Give the hook target the end hook input of the subject as its input."
+END_HOOK_COUNT_ABOVE_MAXIMUM = "Name fewer end hooks; let one hook start a workflow that does the rest."
+SIGNAL_NOT_DECLARED = "Declare the signal on the workflow (its `signals`)."
+PUBLISHED_VALUE_NOT_DECLARED = "Declare the published value on the workflow (its `published`)."
+SLEEP_LONGER_THAN_DEADLINE = "Make the sleep shorter than the run deadline, or raise the deadline."
+EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT = "Choose an execution mode that this client runs; the detail names the mode it does not run."
+NODE_DEFINITION_NOT_IN_DEFINITIONS = "List the task or workflow of the node in `Definitions`."
+NODE_DEFINITION_NOT_IN_CANDIDATES = "Add the task or workflow of the node to `among` of the call, or pick one of its list."
+NODE_QUEUE_NOT_IN_DEFINITIONS = "Name the queue on a task or a workflow of `Definitions`, or remove it from the node."
+GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = "Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends."
+CHILD_NESTING_CANNOT_END = "Make the child nesting end: let the input decide when to stop, before the depth limit."
+RUN_LIMIT_SCOPE_INVALID = "Fit the scope to the key: `per_key` with a `field`, `per_creating_run` or an unkeyed limit without one."
+RUN_LIMIT_KEY_IS_NODE_REFERENCE = "Key the run limit by a field of the input, not by a node value."
+NODE_INPUT_TOO_LARGE = "Make the static node input smaller than the stored value limit; pass large data by reference."
+DURATION_NOT_ABOVE_ZERO = "Set the duration above zero."
+EXECUTION_MODE_BODY_KIND_MISMATCH = "Match the body to its execution mode: an async body for a shared async definition, a blocking body for a shared thread definition."
+CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES = "Add the process-loss codes to the retry codes, or do not retry a crash."
+RETRY_POLICY_HAS_NO_CODES = "Name the codes to retry, or use no retry."
+DEFINITION_NOT_LISTED = "Add the definition of this body or builder to the definitions of the app."
+IMPLEMENTATION_NOT_LISTED = "Give the definition its body or builder in the app, or remove the definition."
+BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = "Build the program with `panic = \"unwind\"` to run a blocking durable body."
+PANIC_STRATEGY_IS_ABORT = "Set `panic = \"unwind\"` in the Cargo profile that builds the program."
+INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Lower the task timeout below the wake-up time limit, or run the task as a queued step."
+INLINE_STEP_OF_LIMITED_TASK = "Run the task as a queued step (`run_step`): an inline step cannot wait for a run limit place."
+DURABLE_BODY_READS_ENVIRONMENT = "Pass the setting in the run input, or read it inside a step."
+DURABLE_BODY_READS_FILE = "Move the file access into a step."
+DURABLE_BODY_UNORDERED_ITERATION = "Iterate in a fixed order: sort the set first, or use a list."
+DURABLE_BODY_CONCURRENCY_PRIMITIVE = "Start steps with `start_step` and wait with `wait_all` or `wait_first`, not with threads or language tasks."
+BODY_SOURCE_NOT_AVAILABLE = "Ship the source of the body with the app, so that the check can scan it."
+BODY_SCAN_BOUND_REACHED = "Split the body into smaller functions or steps; the detail names the bound."
+DURABLE_BODY_SWALLOWS_SUSPEND = "Catch only the errors that the body handles; a bare `except`, `except BaseException`, or `catch_unwind` catches the suspend."
+STEP_CALL_NOT_IN_DEFINITIONS = "List the called task or workflow in `Definitions`."
+INLINE_STEP_ISOLATION_REFUSED = "Run the task as a queued step: a wake-up of this mode cannot run it inline."
+OBSERVED_RUN_NOT_IN_DEFINITIONS = "List the observed task or workflow in `Definitions`."
+SENT_RUN_NOT_IN_DEFINITIONS = "List the sent task or the started workflow in `Definitions`."
+END_HOOK_CYCLE = "Break the cycle: a run end hook must not lead back to its own workflow."
+END_HOOK_TARGET_MAXIMUM_REACHED = "Name fewer end hook targets in this build; the detail states how many rows they make."
+RUN_LIMIT_KEY_ON_END_HOOK_TARGET = "Use a hook target whose run limit is not keyed by an input field, or remove the hook."
+RECORD_FUNCTION_CALLS_ENGINE = "Do not call Perennial or the context inside a `record` function: record only a computation."
+RECORD_FUNCTION_DOES_IO = "Move the I/O out of the `record` function into a step."
+PATCH_NOT_DECLARED = "List the patch in `patches` of the durable function."
+NEW_SEGMENT_OF_ANOTHER_WORKFLOW = "Start a new segment of this same workflow; start another workflow with `ctx.start`."
+INLINE_STEP_TASK_PUBLISHES_VALUE = "Run the publishing task as a queued step."
+APP_IMPORT_RAISED = "Fix the error that the import raised; the location is the line that raised."
+SCHEDULE_INPUT_TOO_LARGE = "Make the schedule input smaller than the stored value limit."
+VERSION_DEFINITION_CONFLICT = "Give the changed definition a new version number: a registered version keeps its definition."
+WORKFLOW_FORM_CONFLICT = "Give the workflow of the other form a new name: every version of a workflow keeps its form."
+VERSION_WITH_OPEN_RUNS_REMOVED = "Keep the version in this build until its open runs end, or move them to another version first (`move_to_version`)."
+IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Set `idle_in_transaction_session_timeout` of the server below the wake-up time limit."
+STORED_OUTCOME_TYPE_CHANGED = "Keep the stored output type readable (add new fields with defaults), or let the runs end on the old build first."
+AWAITED_SIGNAL_REMOVED = "Keep the signal declared until no run awaits it."
+SIGNAL_MATCH_KEY_RULE_CHANGED = "Deploy one match key rule of the signal in every service: a signal sent under one rule does not reach a wait of the other. When a deploy changes the rule in every service, this stays until the first new worker registers."
+REFERENCED_TASK_REMOVED = "Keep the task in this build until no open run references it."
+BUILDER_WITH_PENDING_CHILD_CHANGED = "Keep the graph shape until the runs with pending children end, or make the change a new version."
+APP_DATABASE_OUTBOX_MISSING = "Install the outbox table: call `ops.install_outbox` with the name of this app database."
+APP_DATABASE_OUTBOX_SCHEMA_OLD = "Drain the outbox, drop the old table and call `ops.install_outbox` again."
+APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = "Give this app a schema of its own for the outbox in this app database, and call `ops.install_outbox` again."
+CONNECTIONS_ABOVE_SERVER_LIMIT = "Lower the pool sizes of the worker profile, or raise `max_connections` of the server."
+WORKERS_DISAGREE_ON_TASK_MODE = "Deploy one execution mode for the task on every worker: finish the rollout."
+WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "Deploy the same queue and options for the task on every worker."
+WAITING_WORK_ON_UNSERVED_ROUTE = "Start a worker that serves this queue and mode, or move the work to a served queue."
+WORKERS_DISAGREE_ON_CLUSTER_SETTINGS = "Deploy the same cluster settings on every worker."
+WORKERS_DISAGREE_ON_SCHEDULES = "Deploy the same schedules in this schedule set on every worker: finish the rollout."
+RUN_LIMIT_DEFINITION_CONFLICT = "Give the changed run limit a new name, or declare the stored values again."
+RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL = "An operator changed `max_open` at run time: set the definition to the live value, or set the live value back."
+TASK_RUN_LIMIT_CONFLICT = "Give the task the run limit that its stored definition names, or bind it to a new limit name."
+SCHEDULE_NAME_OWNED_BY_DATA = "Rename the code schedule: an operator made a data schedule with this name."
+SCHEDULE_NAME_OWNED_BY_OTHER_SET = "Rename the schedule, or deploy its old schedule set without it first: another schedule set owns this name."
+CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
+SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
+SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
+VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
+IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
+SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
+VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."
+TASK_RUNS_WITHOUT_LIVE_WORKER = "Start a worker that registers the task."
+SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."
+GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
+APP_DATABASE_IS_ENGINE_DATABASE = "Point the app database at another database than the Perennial database, or remove it from the configuration."
+APP_DATABASE_UNREADABLE = "Check the URL of the app database and grant its role read access."
+APP_DATABASE_RELAY_WITHOUT_LISTEN = "Check that the app database answers on its LISTEN URL. The worker tries the LISTEN again by itself; its log has the cause."
+SERVER_CONNECTION_LIMIT_UNREADABLE = "Grant the role of Perennial the right to read `max_connections`."
+OUTCOME_DISCARDED_WITHOUT_IGNORE = "Handle the outcome, or discard it on purpose with `perennial.ignore(...)`."
+DECLARED_ERROR_IS_FINAL = "Remove `@final` from the declared error class."
+CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "Remove the cancel grace: a thread seat cannot be cancelled."
+WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
+WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
+WORKER_HAS_NO_SCHEDULER = "Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong."
+TIME_ZONE_UNKNOWN = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
+CRON_EXPRESSION_MALFORMED = "Correct the cron expression; the detail names the term that is wrong."
+DURATION_NOT_WHOLE_SECONDS = "Give the duration as a whole number of seconds."
+GRAPH_JOIN_WITHOUT_MEMBERS = "Name at least one node in the join."
+GRAPH_JOIN_MEMBER_REPEATED = "Name each node once in the join."
+OUTPUT_NODE_HAS_NO_VALUE = "Name a node that gives a value as the output, not a sleep or a join node."
+NODE_VALUE_OF_NODE_WITHOUT_VALUE = "Read the value of a node that gives one; for a sleep or a join node, wait for it with `ended()` instead."
+RETRY_WAIT_COUNT_MISMATCH = "List one wait, or one wait for each retry (attempts minus 1)."
+DURATION_NOT_WHOLE_DAYS = "Give the window as a whole number of days."
+SCHEDULE_OPTION_NOT_FOR_TARGET = "Remove the option: the target of the schedule does not take it."
+TEXT_NOT_UTF8 = "Give a text that UTF-8 can encode; remove any lone surrogate."
+APP_DATABASE_NAME_REPEATED = "List each app database name once."
+CONFIG_KEY_UNKNOWN = "Remove the key, or write the name that the configuration has."
+RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
+UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
+SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
+WAIT_TARGETS_NOT_DECLARED = "Name each step, child or node target directly at its call site, or list every possible target in `other_targets`. List there also the definition of every run that the body observes."
+NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the rule that it breaks."
+ON_STOP_REQUEST_ON_SHARED_TASK = "Remove `on_stop_request`, or run the task isolated."
+ERROR_DATA_MEMBER_RESERVED = "Rename the member that the detail names: its name belongs to a member that every declared error has."
+ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+WAIT_MEMBER_LIST_NOT_LITERAL = "Write each member in the call, or pass the list to `wait_first_list`."
+WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
+WAIT_MEMBER_NAME_EMPTY = "Write a text that says which member this is."
+WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
+WAIT_MEMBER_NAME_NOT_LITERAL = "Write the name of the member as a text in the call."
+WAIT_MEMBER_NAME_REPEATED = "Give each member of the wait a name of its own."
+WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."
+HELD_CALLS_REFUSED = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
+STOP_REQUEST_NOT_READ = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."

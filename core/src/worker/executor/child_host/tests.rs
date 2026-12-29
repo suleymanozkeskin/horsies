@@ -9,22 +9,31 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::event_loop::{HostCulprit, HostLoopWatched};
+use super::event_loop::{HostCulprit, HostLoopWatched, WatchPasses};
 use super::link::{read_frame, start_control_thread, FrameWriter, QueuedFrames, ReadEnd};
-use super::run::{refusal_end, result_end};
+use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
     end_seat_run, end_seat_run_blocking, BodyStart, DeadlineFire, GateCancel, GateEnd,
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
+use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use crate::core::codec::{JsonText, MAX_JSON_DEPTH};
 use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
+use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
+use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
+use crate::test_support::allocator::{
+    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+};
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, LoopCulprit,
-    ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame,
-    StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
+    encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
+    LoopCulprit, ParentFrame, RefusalReason, ReportedError, RssReading, RunEnd, RunRef, SeatEnd,
+    SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
+    MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
 };
 
 /// The polls of a wait for a seat to free its run, and the time between two.
@@ -100,16 +109,32 @@ fn every_end_has_its_protocol_code() {
     assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
 }
 
+/// The task name that the tests of the result envelope pass to `result_end`.
+const RESULT_TASK_NAME: &str = "app.tasks.work";
+
 fn envelope_of(end: RunEnd) -> String {
     match end {
-        RunEnd::Result(envelope) => envelope.into_string(),
+        RunEnd::Result(envelope) => envelope.to_envelope_text(),
         other => panic!("expected a result envelope, got {other:?}"),
     }
 }
 
+/// A body that returned at a worker drain has no envelope: its end releases
+/// the attempt.
+#[test]
+fn a_stop_request_returned_at_a_drain_is_the_end_that_releases_the_attempt() {
+    assert_eq!(
+        result_end(RESULT_TASK_NAME, RawTaskResult::StopRequested),
+        RunEnd::StoppedAtDrain
+    );
+}
+
 #[test]
 fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
-    let envelope = envelope_of(result_end(TaskResult::Ok(br#"{"b":1,"a":2}"#.to_vec())));
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(br#"{"b":1,"a":2}"#.to_vec())),
+    ));
     // The form of Python 0.7.0 `dumps_json(encode_task_result(..))`.
     assert_eq!(
         envelope,
@@ -118,26 +143,283 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 }
 
 #[test]
-fn a_value_that_is_not_json_is_a_serialization_error() {
-    let envelope = envelope_of(result_end(TaskResult::Ok(b"{not json".to_vec())));
+fn a_value_that_is_not_json_is_refused_by_storage() {
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(b"{not json".to_vec())),
+    ));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RETURN_TEXT_NOT_JSON");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
 }
 
+/// The result of a body is written in blocks, and no byte of it is copied:
+/// `result_end` of a 4 MiB value holds about one pointer's worth of new
+/// heap, at its end and at its peak. Building the envelope as one text would
+/// hold the 4 MiB again. The bytes of the blocks in order are the envelope.
+#[test]
+fn result_end_copies_no_byte_of_the_result() {
+    const RESULT_BYTES: usize = 4 << 20;
+    const FIXED_BOOKKEEPING_BYTES: isize = 4096;
+    let mut returned = Vec::with_capacity(RESULT_BYTES);
+    returned.push(b'"');
+    returned.resize(RESULT_BYTES - 1, b'a');
+    returned.push(b'"');
+    let before = held_bytes_of_this_thread();
+    start_peak_of_this_thread();
+
+    let end = result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(returned)),
+    );
+
+    let peak = peak_bytes_of_this_thread() - before;
+    let kept = held_bytes_of_this_thread() - before;
+    assert!(
+        peak < FIXED_BOOKKEEPING_BYTES,
+        "result_end held {peak} more heap bytes at its peak for a result of {RESULT_BYTES} bytes"
+    );
+    assert!(
+        kept < FIXED_BOOKKEEPING_BYTES,
+        "result_end kept {kept} more heap bytes for a result of {RESULT_BYTES} bytes"
+    );
+    match end {
+        RunEnd::Result(envelope) => {
+            assert_eq!(
+                envelope.byte_len(),
+                RESULT_BYTES + VALUE_CODEC_HEADER_LENGTH
+            );
+        }
+        other => panic!("expected a result envelope, got {other:?}"),
+    }
+}
+
+/// White space around the value of a body is not part of its envelope.
+#[test]
+fn the_white_space_around_a_returned_value_is_not_in_its_envelope() {
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(
+            b" \n\t{\"b\": 1, \"a\": 2}\r\n ".to_vec(),
+        )),
+    ));
+    assert_eq!(
+        envelope,
+        r#"{"__h_task_result__":true,"ok":{"b": 1, "a": 2},"err":null}"#
+    );
+}
+
+/// The data and the message of the over-bound error of `RESULT_TASK_NAME`
+/// in `envelope`. Panics when the envelope is not that error.
+fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(envelope).unwrap();
+    match parsed {
+        TaskResult::Err(error) => {
+            assert_eq!(error.error_code.to_string(), "RESULT_TOO_LARGE");
+            let message = error.message.expect("the error has a message");
+            let data: serde_json::Value = error
+                .data
+                .expect("the error names the bound")
+                .decode()
+                .expect("the data is JSON");
+            (data, message)
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
+/// A value text above `MAX_RESULT_VALUE_BYTES` and still within the frame
+/// body bound (its envelope is 1 byte over) ends `RESULT_TOO_LARGE`
+/// with the bound of the host in its data and its message. The bytes are
+/// zeros, which are not JSON: the length decides before a byte is read.
+#[test]
+fn a_value_within_the_envelope_of_the_frame_bound_is_refused_by_its_length() {
+    let above =
+        usize::try_from(MAX_RESULT_VALUE_BYTES).expect("the bound fits the address space") + 1;
+    assert!(u64::try_from(above).unwrap() <= MAX_BODY_BYTES);
+    let envelope = envelope_of(result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(vec![0_u8; above])),
+    ));
+
+    let (data, message) = over_bound_parts(&envelope);
+
+    assert_eq!(
+        data,
+        serde_json::json!({
+            "task_name": RESULT_TASK_NAME,
+            "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+            "refused_outcome": "value",
+        })
+    );
+    assert_eq!(
+        message,
+        format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")
+    );
+}
+
+/// A body that ended its output at the bound of its blocks
+/// ([`RawTaskResult::OverBound`]) ends the run with the same error as a value
+/// that is read to be above it: the task name and the bound come from the
+/// host. The blocks had a bound of 4, and the stored bound is the host's.
+#[test]
+fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host() {
+    let mut output = ResultBlocks::with_bound(4);
+    let over = output.append(b"12345").unwrap_err();
+    let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::OverBound(over)));
+
+    let (data, message) = over_bound_parts(&envelope);
+
+    assert_eq!(
+        data,
+        serde_json::json!({
+            "task_name": RESULT_TASK_NAME,
+            "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+            "refused_outcome": "value",
+        })
+    );
+    assert_eq!(message, result_over_bound_message());
+}
+
+/// An error envelope above the bound is the over-bound error for an error:
+/// it keeps the code of the refused error in its data, for a built-in code
+/// and for a custom code, and it names an error, not a value.
+#[test]
+fn an_error_above_the_bound_keeps_its_code_in_the_over_bound_data() {
+    let custom = TaskError::custom("PAYMENT_DECLINED", "x".repeat(4096)).expect("a custom code");
+    let built_in = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
+    for (error, code) in [
+        (built_in, "UNHANDLED_EXCEPTION"),
+        (custom, "PAYMENT_DECLINED"),
+    ] {
+        let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
+
+        let (data, message) = over_bound_parts(&envelope);
+
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "task_name": RESULT_TASK_NAME,
+                "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                "refused_outcome": "error",
+                "refused_error_code": code,
+            })
+        );
+        assert_eq!(message, result_over_bound_message());
+    }
+}
+
+/// An error envelope at the bound is stored as it is.
+#[test]
+fn an_error_within_the_bound_is_stored_whole() {
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "boom");
+    let whole = envelope_of(error_end_under(RESULT_TASK_NAME, error.clone(), u64::MAX));
+    let at_the_bound = u64::try_from(whole.len()).expect("a length fits u64");
+
+    let kept = envelope_of(error_end_under(RESULT_TASK_NAME, error, at_the_bound));
+
+    assert_eq!(kept, whole);
+}
+
+/// Each error that a body can end with reads in the worker, so no mistake of a
+/// task author makes a bad frame of the child: data that no value may have,
+/// data at the depth bound, the longest code, and texts with every kind of
+/// character.
+#[test]
+fn every_error_that_a_body_can_end_with_reads_in_the_worker() {
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let data = [
+        nested(MAX_VALUE_JSON_DEPTH),
+        nested(MAX_VALUE_JSON_DEPTH + 1),
+        nested(MAX_JSON_DEPTH),
+        r#"{"__h_task_result__":true}"#.to_owned(),
+        "340282366920938463463374607431768211455".to_owned(),
+        "null".to_owned(),
+    ];
+    let mut errors: Vec<TaskError> = data
+        .iter()
+        .map(|text| {
+            let mut error = TaskError::custom("DECLARED", "with data").expect("a custom code");
+            error.data = Some(JsonText::parse(text).expect("strict JSON"));
+            error
+        })
+        .collect();
+    errors.push(TaskError::custom("C".repeat(64), "\0\u{1f}\"\\ é \u{2028}").expect("a code"));
+    errors.push(TaskError::built_in(OperationalCode::UnhandledException, ""));
+
+    for error in errors {
+        let envelope = envelope_of(result_end(
+            RESULT_TASK_NAME,
+            RawTaskResult::Err(error.clone()),
+        ));
+        let read = ReportedError::read(envelope);
+        assert!(read.is_ok(), "{error:?}: {read:?}");
+    }
+}
+
+/// The error envelope of a run is above its bound, and only for an error: the
+/// stored code of the over-bound error is `RESULT_TOO_LARGE`, so
+/// no retry rule that lists the refused code applies.
+#[test]
+fn the_over_bound_error_of_an_error_is_stored_as_a_result_too_large() {
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
+    let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+    match parsed {
+        TaskResult::Err(stored) => {
+            assert_eq!(stored.error_code.to_string(), "RESULT_TOO_LARGE");
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
+/// The largest error envelope that the Rust client writes fits
+/// `MIN_STORED_SIZE`: each text of a panic at its cut, each byte a control
+/// character that JSON writes as `\u00XX` (6 bytes), and the longest task
+/// name and module.
+#[test]
+fn the_largest_panic_envelope_fits_the_least_stored_size() {
+    use crate::core::task::exception_text::{
+        cut_exception_text_head, ExceptionTextBound, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
+    };
+    use crate::core::task::fn_trait::TaskModule;
+    use crate::core::task::MIN_STORED_SIZE;
+
+    let longest_name: &'static str = Box::leak("\u{1}".repeat(255).into_boxed_str());
+    let record = super::panic::PanicRecord {
+        text: cut_exception_text_head(
+            "\u{1}".repeat(MAX_EXCEPTION_TEXT_BYTES + 1),
+            ExceptionTextBound::Text,
+        ),
+        backtrace: super::panic::backtrace_record("\u{1}".repeat(MAX_TRACEBACK_BYTES + 1)),
+    };
+    let error = super::panic::panic_error(longest_name, TaskModule::Path(longest_name), record);
+
+    let envelope = crate::core::codec::task_result_to_json_string(
+        &TaskResult::<serde_json::Value>::Err(error),
+    )
+    .expect("a task error encodes");
+
+    assert!(
+        u64::try_from(envelope.len()).expect("a length fits u64") <= MIN_STORED_SIZE,
+        "{} bytes",
+        envelope.len()
+    );
+}
+
 #[test]
 fn a_task_error_becomes_the_error_envelope() {
-    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
-    let envelope = envelope_of(result_end(TaskResult::Err(error)));
+    let error = TaskError::built_in(OperationalCode::UnhandledException, "boom");
+    let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::Err(error)));
     assert!(
         envelope.starts_with(r#"{"__h_task_result__":true,"ok":null,"err":{"#),
         "{envelope}"
     );
-    assert!(envelope.contains("TASK_EXCEPTION"), "{envelope}");
+    assert!(envelope.contains("UNHANDLED_EXCEPTION"), "{envelope}");
 }
 
 #[test]
@@ -145,15 +427,15 @@ fn a_refusal_fails_the_task_with_its_reason() {
     let envelope = envelope_of(refusal_end(
         "app.tasks.work",
         &StoredOptionsRefusal::TimeoutValueInvalid(RefusalReason::cut(
-            "stored timeout_ms is below 1000 ms",
+            "stored timeout_micros is below 1000000 microseconds",
         )),
     ));
     assert!(
-        envelope.contains("WORKER_SERIALIZATION_ERROR"),
+        envelope.contains("TASK_RUN_RECORD_UNREADABLE"),
         "{envelope}"
     );
     assert!(
-        envelope.contains("stored timeout_ms is below 1000 ms"),
+        envelope.contains("stored timeout_micros is below 1000000 microseconds"),
         "{envelope}"
     );
 }
@@ -166,7 +448,7 @@ fn a_thread_run_whose_body_returned_first_ignores_the_deadline_and_a_cancel() {
     assert_eq!(gate.begin_body(), BodyStart::Start);
     assert_eq!(gate.finish(), GateEnd::Returned);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
 }
 
 /// The deadline of a thread run fires first: the return reads it, and a
@@ -176,7 +458,7 @@ fn a_thread_run_whose_deadline_fired_first_ignores_a_cancel() {
     let gate = RunGate::new();
     assert_eq!(gate.begin_body(), BodyStart::Start);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Won);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
     assert_eq!(gate.finish(), GateEnd::DeadlineFired);
 }
@@ -187,10 +469,70 @@ fn a_thread_run_whose_deadline_fired_first_ignores_a_cancel() {
 fn an_operator_cancel_while_the_thread_body_runs_wins_over_the_deadline() {
     let gate = RunGate::new();
     assert_eq!(gate.begin_body(), BodyStart::Start);
-    assert_eq!(gate.cancel(), GateCancel::BodyRunning);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
-    assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
-    assert_eq!(gate.finish(), GateEnd::CancelFired);
+    assert_eq!(
+        gate.cancel(CancelRunCause::Operator),
+        GateCancel::BodyRunning
+    );
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
+    assert_eq!(gate.fire_deadline(), DeadlineFire::AfterStop);
+    assert_eq!(
+        gate.finish(),
+        GateEnd::CancelFired {
+            cause: CancelRunCause::Operator
+        }
+    );
+}
+
+/// The stop of a lost claim of a thread run whose body runs wins over a
+/// later deadline and a later operator cancel, and the return reads it
+/// with its own cause: the body ends as a lost claim, not as cancelled.
+#[test]
+fn a_lost_claim_while_the_thread_body_runs_is_read_with_its_cause() {
+    let gate = RunGate::new();
+    assert_eq!(gate.begin_body(), BodyStart::Start);
+    assert_eq!(
+        gate.cancel(CancelRunCause::ClaimLost),
+        GateCancel::BodyRunning
+    );
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
+    assert_eq!(gate.fire_deadline(), DeadlineFire::AfterStop);
+    assert_eq!(
+        gate.finish(),
+        GateEnd::CancelFired {
+            cause: CancelRunCause::ClaimLost
+        }
+    );
+}
+
+/// Each stop of the parent while the body runs leaves the time limit of the
+/// body in place. A stop in the end path does not bring it back: the body
+/// returned.
+#[test]
+fn a_stop_does_not_remove_the_deadline_of_a_running_thread_body() {
+    for cause in [
+        CancelRunCause::Operator,
+        CancelRunCause::ClaimLost,
+        CancelRunCause::WakeUpTimeLimit,
+        CancelRunCause::WorkflowEnding,
+        CancelRunCause::WorkflowStopSteps,
+        CancelRunCause::RunCancel,
+    ] {
+        let running = RunGate::new();
+        assert_eq!(running.begin_body(), BodyStart::Start);
+        assert_eq!(running.cancel(cause), GateCancel::BodyRunning, "{cause:?}");
+        assert_eq!(
+            running.fire_deadline(),
+            DeadlineFire::AfterStop,
+            "{cause:?}"
+        );
+        assert_eq!(running.finish(), GateEnd::CancelFired { cause });
+
+        let returned = RunGate::new();
+        assert_eq!(returned.begin_body(), BodyStart::Start);
+        let _latched = returned.enter_end_path();
+        assert_eq!(returned.cancel(cause), GateCancel::EndPath, "{cause:?}");
+        assert_eq!(returned.fire_deadline(), DeadlineFire::Lost, "{cause:?}");
+    }
 }
 
 /// An operator cancel before the body starts keeps the body from starting,
@@ -198,11 +540,17 @@ fn an_operator_cancel_while_the_thread_body_runs_wins_over_the_deadline() {
 #[test]
 fn an_operator_cancel_before_the_thread_body_keeps_it_from_starting() {
     let gate = RunGate::new();
-    assert_eq!(gate.cancel(), GateCancel::BeforeBody);
+    assert_eq!(
+        gate.cancel(CancelRunCause::Operator),
+        GateCancel::BeforeBody
+    );
     assert_eq!(gate.begin_body(), BodyStart::CancelledBeforeBody);
 
     let no_body = RunGate::new();
-    assert_eq!(no_body.cancel(), GateCancel::BeforeBody);
+    assert_eq!(
+        no_body.cancel(CancelRunCause::Operator),
+        GateCancel::BeforeBody
+    );
     assert_eq!(no_body.end_without_body(), BodyStart::CancelledBeforeBody);
 }
 
@@ -211,7 +559,7 @@ fn an_operator_cancel_before_the_thread_body_keeps_it_from_starting() {
 fn a_thread_run_with_no_body_ignores_a_later_cancel() {
     let gate = RunGate::new();
     assert_eq!(gate.end_without_body(), BodyStart::Start);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
 }
 
 fn seat_run(number: u64) -> RunRef {
@@ -313,12 +661,112 @@ fn a_blocked_poll_is_reported_once_with_its_run() {
     match &reports[0] {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
-            assert!(blocked.blocked_ms >= 5_000);
+            assert!(blocked.blocked_micros >= 5_000_000);
             assert_eq!(blocked.location.as_str(), "app.tasks.spin");
         }
         other => panic!("expected a loop report, got {other:?}"),
     }
     assert!(watch.blocked_reports().is_empty(), "reported once");
+}
+
+/// The container of the worker was paused for 60 s while a body was in a
+/// poll. The first pass after the pause comes before the poll ends: no code
+/// ran in the pause, so the body did not block. A poll that goes on is
+/// reported one limit after that pass.
+#[test]
+fn a_poll_that_a_pause_of_the_process_interrupted_is_not_blocked() {
+    const LIMIT_MS: u64 = 5_000;
+    let epoch = Instant::now()
+        .checked_sub(Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
+    let watch = PollWatch::without_thread(epoch);
+    let run = RunRef {
+        dispatch: DispatchNumber::new(3).unwrap(),
+        task_id: Uuid::nil(),
+    };
+    let polls = watch.register(run);
+    // The poll started 200 ms after the epoch, and the last pass was 250 ms
+    // after it.
+    polls
+        .start_of(0, "app.tasks.fetch")
+        .store(200, Ordering::Release);
+    let mut passes = WatchPasses::starting_at(250);
+
+    let reports = watch.reports_of_pass(&mut passes);
+    assert!(reports.is_empty(), "no code ran in the pause: {reports:?}");
+
+    let after_pause = passes.count_from(millis_after(epoch));
+    let just_under = after_pause + LIMIT_MS - 1;
+    assert!(watch
+        .reports_counted_from(after_pause, just_under, LOOP_BLOCK_LIMIT)
+        .is_empty());
+    let reports = watch.reports_counted_from(after_pause, just_under + 1, LOOP_BLOCK_LIMIT);
+    match reports.as_slice() {
+        [ChildFrame::LoopBlocked(blocked)] => {
+            assert_eq!(blocked.culprit, LoopCulprit::Run(run));
+            assert_eq!(blocked.blocked_micros, LIMIT_MS * 1_000);
+        }
+        other => panic!("expected one loop report, got {other:?}"),
+    }
+}
+
+/// The milliseconds from `epoch` to now.
+fn millis_after(epoch: Instant) -> u64 {
+    u64::try_from(epoch.elapsed().as_millis()).unwrap()
+}
+
+/// A poll of the body of a wake-up that holds its thread past the limit is
+/// reported once, as `loop_blocked`, with the location of a wake-up body and
+/// the wake-up (its dispatch number and its workflow run) as the culprit. The body
+/// leaves the watch when it ends, so a later read reports nothing.
+#[test]
+fn a_blocked_poll_of_a_wake_up_body_is_reported_once_with_its_wake_up() {
+    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    const HELD: Duration = Duration::from_millis(600);
+    const LIMIT: Duration = Duration::from_millis(100);
+    let watch = PollWatch::without_thread(Instant::now());
+    let dispatch = DispatchNumber::new(9).unwrap();
+    let workflow_run_id = Uuid::from_u128(9);
+    let body = watch.timed(
+        dispatch,
+        workflow_run_id,
+        Box::pin(async {
+            std::thread::sleep(HELD);
+            WakeUpBodyDecision::Yield { steps_recorded: 0 }
+        }),
+    );
+    let polling = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime")
+            .block_on(body)
+    });
+    std::thread::sleep(HELD / 3);
+    let reports = watch.blocked_reports_after(LIMIT);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    match &reports[0] {
+        ChildFrame::LoopBlocked(blocked) => {
+            assert_eq!(
+                blocked.culprit,
+                LoopCulprit::WakeUp {
+                    dispatch,
+                    workflow_run_id
+                }
+            );
+            assert_eq!(blocked.location.as_str(), "wake_up_body");
+        }
+        other => panic!("expected a loop report, got {other:?}"),
+    }
+    assert!(
+        watch.blocked_reports_after(LIMIT).is_empty(),
+        "reported once"
+    );
+    let decision = polling.join().expect("the body ends");
+    assert_eq!(decision, WakeUpBodyDecision::Yield { steps_recorded: 0 });
+    assert!(
+        watch.blocked_reports_after(Duration::ZERO).is_empty(),
+        "the body left the watch"
+    );
 }
 
 /// #875 (Python: the loop watchdog names the run of the mark that the
@@ -352,7 +800,7 @@ fn a_blocked_poll_of_work_of_a_run_is_reported_with_its_run() {
     match &reports[0] {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
-            assert!(blocked.blocked_ms >= 59_000);
+            assert!(blocked.blocked_micros >= 59_000_000);
             assert_eq!(blocked.location.as_str(), "fetch.page");
         }
         other => panic!("expected a loop report, got {other:?}"),
@@ -371,9 +819,9 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
         task_id: Uuid::from_u128(5),
     };
     let _polls = watch.register(run);
-    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit) {
+    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit, None) {
         ChildFrame::LoopBlocked(blocked) => {
-            assert_eq!(blocked.blocked_ms, 5_000);
+            assert_eq!(blocked.blocked_micros, 5_000_000);
             assert_eq!(
                 blocked.location.as_str(),
                 "the event loop of the host program"
@@ -391,6 +839,50 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
         LoopCulprit::Unknown
     );
     assert_eq!(culprit_of(HostCulprit::Unknown), LoopCulprit::Unknown);
+    let line = "app/tasks.py:12 in fetch";
+    match watch.host_loop_frame(5_000, HostCulprit::Unknown, Some(line)) {
+        ChildFrame::LoopBlocked(blocked) => assert_eq!(blocked.location.as_str(), line),
+        other => panic!("expected a loop report, got {other:?}"),
+    }
+}
+
+/// The frame of a blocked host loop names the held wake-up, with its dispatch
+/// number, while its body is in flight; not before, not after, and not for
+/// another workflow run or for a task run with the same id.
+#[test]
+fn a_host_loop_frame_names_the_wake_up_in_flight_of_the_held_workflow_run() {
+    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    let watch = PollWatch::without_thread(Instant::now());
+    let dispatch = DispatchNumber::new(6).unwrap();
+    let workflow_run_id = Uuid::from_u128(6);
+    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit, None) {
+        ChildFrame::LoopBlocked(blocked) => blocked.culprit,
+        other => panic!("expected a loop report, got {other:?}"),
+    };
+    let held = HostCulprit::WakeUp(workflow_run_id);
+    assert_eq!(culprit_of(held), LoopCulprit::Unknown, "not in flight yet");
+    let body = watch.timed(
+        dispatch,
+        workflow_run_id,
+        Box::pin(std::future::pending::<WakeUpBodyDecision>()),
+    );
+    assert_eq!(
+        culprit_of(held),
+        LoopCulprit::WakeUp {
+            dispatch,
+            workflow_run_id,
+        }
+    );
+    assert_eq!(
+        culprit_of(HostCulprit::WakeUp(Uuid::from_u128(7))),
+        LoopCulprit::Unknown
+    );
+    assert_eq!(
+        culprit_of(HostCulprit::Run(workflow_run_id)),
+        LoopCulprit::Unknown
+    );
+    drop(body);
+    assert_eq!(culprit_of(held), LoopCulprit::Unknown, "ended");
 }
 
 /// The watch of the main thread of a shared thread child: a host loop that
@@ -410,7 +902,11 @@ async fn the_main_thread_watch_reports_a_host_loop_that_stops_turning() {
     match frame {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Unknown);
-            assert!(blocked.blocked_ms >= 5_000, "{}", blocked.blocked_ms);
+            assert!(
+                blocked.blocked_micros >= 5_000_000,
+                "{}",
+                blocked.blocked_micros
+            );
         }
         other => panic!("expected a loop report, got {other:?}"),
     }
@@ -432,27 +928,47 @@ fn a_blocking_read_takes_one_frame_and_names_the_eof() {
     ));
 }
 
-/// After a body returned with work left, the child
-/// ends that work (the grace and the cancel rounds) and writes the
-/// finalizing marker, whose statement a cancel ends at its bound, before
-/// the parent's backstop kills it.
+/// A parent that closes in the middle of a frame ends the read as the end
+/// of the stream, at every cut of the frame: in the header, in the metadata
+/// and in the body.
+#[test]
+fn a_parent_gone_in_the_middle_of_a_frame_is_the_end_of_the_stream() {
+    let bytes = encode_parent_frame(&ParentFrame::Stop).unwrap().to_bytes();
+    for cut in [1, 11, 12, bytes.len() - 1] {
+        let mut reader = FrameReader::new();
+        let mut stream: &[u8] = &bytes[..cut];
+        assert!(
+            matches!(read_frame(&mut stream, &mut reader), Err(ReadEnd::Eof)),
+            "a frame cut after {cut} bytes"
+        );
+    }
+}
+
+/// After a body returned with work left, the child ends that work (the task's
+/// grace and the cancel rounds) well inside the parent's backstop.
 #[test]
 fn the_parent_waits_past_the_end_of_left_work_and_the_marker() {
     let rounds =
         super::run_work::CANCEL_ROUND_INTERVAL * (1 + super::run_work::EXTRA_CANCEL_ROUNDS);
-    let child_end = super::run_work::ISOLATED_LEFTOVER_GRACE
-        + rounds
-        + crate::broker::child_writes::FINALIZING_MARKER_END;
-    assert!(
-        crate::worker::executor::slots::isolated::ISOLATED_LEFTOVER_BACKSTOP > child_end,
-        "{child_end:?}"
-    );
+    for micros in [
+        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+        3_000_000,
+        5_000_000,
+    ] {
+        let grace = crate::worker::executor::protocol::CancelGraceMicros::new(micros).unwrap();
+        let child_end = Duration::from_micros(micros) + rounds;
+        let backstop = crate::worker::executor::slots::isolated::isolated_leftover_backstop(grace);
+        assert!(
+            backstop > child_end,
+            "grace={micros}: {backstop:?} <= {child_end:?}"
+        );
+    }
 }
 
 /// Set only in the process that
 /// [`an_immediate_child_exit_gives_its_code_while_a_body_thread_is_blocked`]
 /// starts; names the case.
-const CHILD_EXIT_PROBE_ENV: &str = "HORSIES_TEST_CHILD_EXIT_PROBE";
+const CHILD_EXIT_PROBE_ENV: &str = "PERENNIAL_TEST_CHILD_EXIT_PROBE";
 const CHILD_EXIT_PROBE_TEST: &str = "worker::executor::child_host::tests::child_exit_probe";
 /// The longest run of a child exit probe.
 const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);
@@ -474,8 +990,15 @@ fn child_exit_probe() {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
     let _blocked_body = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(600)));
     let start_control = |socket| {
-        start_control_thread(socket, FrameReader::new(), 4, exit.clone())
-            .expect("the control thread starts")
+        start_control_thread(
+            socket,
+            FrameReader::new(),
+            4,
+            exit.clone(),
+            super::link::LeaseIntake::HandOnAll,
+            super::relay::ReplyIntake::NotServed,
+        )
+        .expect("the control thread starts")
     };
     match case.to_str() {
         Some("eof") => {

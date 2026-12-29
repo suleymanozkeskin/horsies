@@ -4,8 +4,9 @@
 //! Text bounds count characters (Unicode scalar values), as Python's `len`.
 
 use super::values::BoundedCount;
-pub use crate::worker::retry::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+use crate::core::config::recovery::SELF_STOP_AFTER_MAX_MICROS;
+pub use crate::worker::retry::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// A report of work left on a task loop names at most this many tasks.
 pub const MAX_LEFTOVER_TASK_NAMES: usize = 10;
@@ -32,20 +33,31 @@ pub const MAX_REFUSAL_REASON_CHARS: usize = 4096;
 /// more.
 pub const MAX_EVENTS_PER_FRAME: usize = 256;
 /// The most bytes of the wire form of one event in an `events` frame. The
-/// largest event is the `AttemptEnded` of an attempt that the worker ended:
-/// its internal trace carrier has at most
-/// [`crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES`] bytes of
-/// printable ASCII, which the JSON escape at most doubles (4,096 bytes), and
-/// its task name and its internal worker id have at most 255 characters
-/// each, and its queue name 52, of at most 6 JSON bytes each (3,372 bytes).
-/// Together with its other fields that is less than 7,800 bytes.
-pub const MAX_EVENT_WIRE_BYTES: usize = 8 * 1024;
+/// largest wire event of contract 21 has 65,708 bytes (the test
+/// `the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it`
+/// computes it from the closed types of the contract, with every text at its
+/// bound and 6 JSON bytes for each character). It is a child process incident
+/// whose suspect groups take the most bytes that the stored incident row
+/// holds (`INCIDENT_SUSPECTS_MAXIMUM`, 65,536 bytes: the wire form of a group
+/// holds the facts of the stored group and none of its field names, so it is
+/// never larger), and 172 bytes for the other fields. The next event in size
+/// is the end of a workflow run with 6,799 bytes (a reason of 1,024
+/// characters and a declared error code of 64 characters). The bound is
+/// 66 KiB (67,584 bytes), which leaves 1,876 bytes for a field that a later
+/// contract version adds. An `events` frame of 256 such events has at most
+/// 16.5 MiB, far inside [`super::header::MAX_BODY_BYTES`].
+pub const MAX_EVENT_WIRE_BYTES: usize = 66 * 1024;
 /// The most event handlers of one handler child, and so the most entries of
 /// one `handler_stats` frame.
 pub const MAX_EVENT_HANDLERS: usize = 32;
 /// The most characters of the name of an event handler. A name has one
 /// character or more.
 pub const MAX_HANDLER_NAME_CHARS: usize = 255;
+
+/// The longest run lease that a frame carries, in microseconds: the
+/// largest `self_stop_after_micros` liveness bound (one hour). The parent
+/// never sends a lease longer than its own liveness self-stop bound.
+pub const MAX_RUN_LEASE_MICROS: u64 = SELF_STOP_AFTER_MAX_MICROS;
 
 /// The most seats of one shared async child.
 pub const MAX_SEATS_PER_SHARED_ASYNC_CHILD: u64 = 1000;
@@ -56,11 +68,14 @@ pub const MAX_CHILD_POOL_CONNECTIONS: u64 = 1000;
 /// The most threads of the default executor of a shared async child.
 pub const MAX_EXECUTOR_THREADS: u64 = 256;
 
-/// The deadline of a task, in milliseconds after the child takes it.
-pub type TaskTimeoutMs = BoundedCount<MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS>;
+/// The deadline of a task, in microseconds after the child takes it.
+pub type TaskTimeoutMicros = BoundedCount<MIN_TASK_TIMEOUT_MICROS, MAX_TASK_TIMEOUT_MICROS>;
 /// The time an async task gets to stop after its first cancel, in
 /// milliseconds.
-pub type CancelGraceMs = BoundedCount<MIN_CANCEL_GRACE_MS, MAX_CANCEL_GRACE_MS>;
+pub type CancelGraceMicros = BoundedCount<MIN_CANCEL_GRACE_MICROS, MAX_CANCEL_GRACE_MICROS>;
+/// The time that a run lease leaves, in microseconds after the child
+/// received its frame. 0 is valid: the lease ended at the send.
+pub type RunLeaseMicros = BoundedCount<0, MAX_RUN_LEASE_MICROS>;
 /// The seats of a shared async child.
 pub type AsyncSeats = BoundedCount<1, MAX_SEATS_PER_SHARED_ASYNC_CHILD>;
 /// The seats of a shared thread child.
@@ -71,5 +86,18 @@ pub type ExecutorThreads = BoundedCount<1, MAX_EXECUTOR_THREADS>;
 pub type PoolMinSize = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
 /// The most connections of a child pool.
 pub type PoolMaxSize = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
-/// The connections of the pool that task code opens when it sends.
-pub type TaskSendPool = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
+/// The connections of the pool of a shared child for the bodies of its
+/// database steps; 0 opens no such pool.
+pub type DatabaseStepConnections = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
+/// The most time that a draining shared child runs before the worker kills
+/// it, in microseconds (the `u64` of the worker manifest).
+pub type MaxDrainTimeMicros = BoundedCount<1, { u64::MAX }>;
+/// The most time of a child's start hook, in microseconds (the `u64` of the
+/// worker manifest).
+pub type StartHookMicros = BoundedCount<1, { u64::MAX }>;
+/// The registered stored value limit of the cluster, in bytes: the bounds
+/// of `perennial_cluster_settings.stored_value_limit`.
+pub type StoredValueLimitBytes = BoundedCount<
+    { crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs() },
+    { crate::core::defaults::STORED_VALUE_MAXIMUM as u64 },
+>;

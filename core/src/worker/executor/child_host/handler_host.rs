@@ -1,7 +1,7 @@
 //! A Rust child of the `handler` kind: it runs the event handlers of the
 //! app and no task (Python: the handler branch of the child program).
 //!
-//! Boot, after the log setup and the producer handle of the child:
+//! Boot, after the log setup of the child:
 //!
 //! 1. the child's runtime;
 //! 2. the start hooks of the handler child, each with the facts
@@ -13,55 +13,49 @@
 //! 4. the writer and the control thread of the socket;
 //! 5. the ready frame.
 //!
-//! Service: each event of an `events` frame is decoded on its own. The span
-//! step of an attempt that the worker ended comes first
-//! ([`StartedSpans::step`]: the span of a plain task is made; the span of a
-//! workflow task goes to the queue of the reader task, which reads its
-//! node), then the event goes to the queue of each handler of its type. The
-//! dispatch never waits for a handler or for the database. An event that
-//! does not decode is logged and reaches no handler. A `handler_stats`
-//! frame goes out every [`HANDLER_STATISTICS_INTERVAL`]. A run frame or a second
-//! init frame ends the child with the bad-frame code.
+//! Service: each event of an `events` frame is decoded on its own and goes
+//! to the queue of each handler. A `worker_ended_span` frame makes the span
+//! of an attempt that the worker ended ([`EndedSpans::make`]). The dispatch
+//! never waits for a handler or for the database. An event that does not
+//! decode is logged and reaches no handler. A `handler_stats` frame goes out
+//! every [`HANDLER_STATISTICS_INTERVAL`]. A run frame or a second init frame
+//! ends the child with the bad-frame code.
 //!
-//! Stop frame: the queues close; the handlers and the reader task get
-//! [`HANDLER_DRAIN`] together for the events and the spans left; each span
-//! still waiting for its node is made with no node within
-//! [`NODE_READER_STOP_BOUND`]; the last `handler_stats` frame is written
-//! within [`HANDLER_LAST_STATS_BOUND`]; the child exits 0.
-//!
-//! [`NODE_READER_STOP_BOUND`]: super::ended_spans::NODE_READER_STOP_BOUND
+//! Stop frame: the queues close; the handlers get [`HANDLER_DRAIN`] for the
+//! events left; the last `handler_stats` frame is written within
+//! [`HANDLER_LAST_STATS_BOUND`]; the child exits 0.
 
 use std::io;
 use std::num::NonZeroUsize;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::ended_spans::{EndedSpans, SpanReadFailures, StartedSpans, NODE_READ_QUEUE_SPANS};
+use super::ended_spans::{EndedSpanScope, EndedSpans, HandlerSpanSource};
 use super::handlers::{
     HandlerChildApp, HandlerTallies, RunningHandlers, HANDLER_DRAIN, HANDLER_ERROR_LOG_EVERY,
     HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS, HANDLER_STATISTICS_INTERVAL,
 };
 use super::host::{
-    boot_failed, run_start_hook, shortage_or, start_child_runtime, AfterHookFailure, ChildHostExit,
-    ChildStartFacts, CHILD_START_HOOK_BOUND,
+    boot_failed, log_no_spans, run_start_hook, shortage_or, start_child_runtime, start_hook_failed,
+    AfterHookFailure, ChildHostExit, ChildStartFacts, CHILD_START_HOOK_BOUND,
 };
-use super::link::{start_control_thread, Flushed, FrameWriter};
+use super::link::{start_control_thread, Flushed, FrameWriter, LeaseIntake};
+use super::relay::ReplyIntake;
 use super::rss::read_rss;
 use super::seats::ServeEnd;
 use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
 use crate::process_exit::ProcessExit;
+use crate::telemetry::otlp::OtlpTraceError;
 use crate::worker::executor::protocol::{
     ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
     ReportedBootCause,
 };
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The runtime threads of a handler child: the dispatch of the events, the
-/// `handler_stats` frames, the reader task of the workflow nodes of spans,
-/// and the connections of the producer handle. The handlers run on threads
-/// of their own.
+/// `handler_stats` frames. The handlers run on threads of their own.
 const HANDLER_RUNTIME_THREADS: NonZeroUsize = match NonZeroUsize::new(2) {
     Some(threads) => threads,
     None => panic!("2 is not zero"),
@@ -81,8 +75,7 @@ pub(super) struct HandlerChildTimes {
     /// The interval of the `handler_stats` frames.
     pub(super) stats_every: Duration,
     /// After the stop frame: the longest wait for the handlers to take the
-    /// events of their queues, and for the reader task to make the spans
-    /// of its queue.
+    /// events of their queues.
     pub(super) drain: Duration,
     /// After the drain: the longest wait for the write of the last
     /// `handler_stats` frame.
@@ -103,6 +96,7 @@ impl HandlerChildTimes {
 /// control threads end the process through `exit`.
 pub(super) fn boot_and_serve_handlers(
     app: HandlerChildApp,
+    worker_setting: &WorkerEndedSpans,
     socket: &UnixStream,
     reader: FrameReader,
     exit: ProcessExit,
@@ -113,13 +107,14 @@ pub(super) fn boot_and_serve_handlers(
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
         }
     };
-    boot_and_serve_handlers_on(runtime, app, socket, reader, exit)
+    boot_and_serve_handlers_on(runtime, app, worker_setting, socket, reader, exit)
 }
 
 /// [`boot_and_serve_handlers`] on `runtime`, the runtime of the child.
 pub(super) fn boot_and_serve_handlers_on(
     runtime: &tokio::runtime::Runtime,
     app: HandlerChildApp,
+    worker_setting: &WorkerEndedSpans,
     socket: &UnixStream,
     reader: FrameReader,
     exit: ProcessExit,
@@ -129,14 +124,21 @@ pub(super) fn boot_and_serve_handlers_on(
         start_hook,
         ended_spans,
     } = app;
-    if let Err(exit) = run_start_hook(
+    let ended_spans = match span_scope_of(runtime, ended_spans, worker_setting) {
+        Ok(scope) => scope,
+        Err(error) => {
+            log_no_spans(&error);
+            EndedSpanScope::NoSpans
+        }
+    };
+    if let Err(failed) = run_start_hook(
         runtime,
         start_hook,
         ChildStartFacts::Handler,
         CHILD_START_HOOK_BOUND,
         AfterHookFailure::HandlerChildStaysDown,
     ) {
-        return exit;
+        return start_hook_failed(socket, &failed);
     }
     let running = match handlers.start(HANDLER_QUEUE_EVENTS) {
         Ok(running) => running,
@@ -175,6 +177,26 @@ pub(super) fn boot_and_serve_handlers_on(
     }
 }
 
+/// The span scope of the handler child: the scope of the host, or the one
+/// that `worker_setting` (the init frame) describes. The exporter starts on
+/// `runtime`.
+///
+/// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+/// cannot be built. The child then makes no span ([`log_no_spans`]).
+pub(super) fn span_scope_of(
+    runtime: &tokio::runtime::Runtime,
+    source: HandlerSpanSource,
+    worker_setting: &WorkerEndedSpans,
+) -> Result<EndedSpanScope, OtlpTraceError> {
+    match source {
+        HandlerSpanSource::Scope(scope) => Ok(scope),
+        HandlerSpanSource::WorkerSetting => {
+            let _entered = runtime.enter();
+            EndedSpanScope::from_manifest(worker_setting)
+        }
+    }
+}
+
 /// Start the writer thread and the control thread of `socket`; both end the
 /// process through `exit`.
 fn start_links(
@@ -192,17 +214,19 @@ fn start_links(
         reader,
         HANDLER_CHILD_FRAMES.get(),
         exit,
+        LeaseIntake::HandOnAll,
+        ReplyIntake::NotServed,
     )?;
     Ok((writer, frames))
 }
 
 /// Serve a ready handler child: the events of the parent frames go to the
-/// handlers of `running`, after the span step of `ended_spans` for an
-/// attempt that the worker ended, and a `handler_stats` frame goes out each
+/// handlers of `running`, a `worker_ended_span` frame makes a span through
+/// `ended_spans`, and a `handler_stats` frame goes out each
 /// `times.stats_every`, until the stop frame, the end of the control thread
 /// or a frame that a handler child does not take. After the stop frame the
-/// handlers and the reader task of the spans get `times.drain` together,
-/// and the last `handler_stats` frame is written within `times.last_stats`.
+/// handlers get `times.drain`, and the last `handler_stats` frame is
+/// written within `times.last_stats`.
 pub(super) async fn serve_handlers(
     running: RunningHandlers,
     ended_spans: &EndedSpans,
@@ -211,17 +235,14 @@ pub(super) async fn serve_handlers(
     times: HandlerChildTimes,
 ) -> ServeEnd {
     let tallies = running.tallies();
-    let read_failures = ended_spans.read_failures();
     let stats = tokio::spawn(send_stats_every(
         writer.clone(),
         Counts {
             tallies: tallies.clone(),
-            read_failures: Arc::clone(&read_failures),
         },
         times.stats_every,
     ));
-    let spans = ended_spans.start(NODE_READ_QUEUE_SPANS);
-    let end = dispatch_frames(&running, &spans, frames).await;
+    let end = dispatch_frames(&running, ended_spans, frames).await;
     stats.abort();
     // The task ends at an await, so no stats frame of it follows the last
     // one.
@@ -232,11 +253,8 @@ pub(super) async fn serve_handlers(
     }
     match end {
         ServeEnd::Stopped => {
-            let ((), _drained) = tokio::join!(spans.stop(times.drain), running.stop(times.drain));
-            let counts = Counts {
-                tallies,
-                read_failures,
-            };
+            let _drained = running.stop(times.drain).await;
+            let counts = Counts { tallies };
             send_last_stats(&writer, &counts, times.last_stats).await;
             ServeEnd::Stopped
         }
@@ -246,10 +264,10 @@ pub(super) async fn serve_handlers(
 
 /// Take the parent frames until the stop frame, the end of the control
 /// thread, or a frame that a handler child does not take. Each decoded
-/// event gets its span step first, then goes to the handlers.
+/// event goes to the handlers; each span frame makes its span.
 async fn dispatch_frames(
     running: &RunningHandlers,
-    spans: &StartedSpans,
+    spans: &EndedSpans,
     frames: &mut mpsc::Receiver<ParentFrame>,
 ) -> ServeEnd {
     let mut undecoded: u64 = 0;
@@ -260,10 +278,7 @@ async fn dispatch_frames(
             Some(ParentFrame::Events(frame)) => {
                 for text in frame.events.events() {
                     match decode_wire_event(text) {
-                        Ok(event) => {
-                            let _step = spans.step(&event);
-                            running.offer(&event);
-                        }
+                        Ok(event) => running.offer(&event),
                         Err(refusal) => {
                             undecoded = undecoded.saturating_add(1);
                             log_undecoded(undecoded, &refusal);
@@ -271,17 +286,31 @@ async fn dispatch_frames(
                     }
                 }
             }
-            Some(ParentFrame::CancelRun(target)) => {
+            Some(ParentFrame::WorkerEndedSpan(frame)) => {
+                let _step = spans.make(&frame);
+            }
+            Some(ParentFrame::CancelRun { target, .. }) => {
                 // A handler child runs no task: the cancel names no run here.
                 tracing::debug!(
                     cancel = ?target,
                     "the handler child got a cancel_run; it runs no task, so the cancel is ignored",
                 );
             }
-            Some(ParentFrame::Init(_) | ParentFrame::Run(_) | ParentFrame::SharedRun(_)) => {
+            Some(
+                ParentFrame::Init(_)
+                | ParentFrame::Run { .. }
+                | ParentFrame::SharedRun { .. }
+                | ParentFrame::RunWakeUp { .. }
+                | ParentFrame::SharedRunWakeUp { .. }
+                | ParentFrame::WakeUpLingerWake { .. }
+                | ParentFrame::SuspendLingerNow { .. }
+                | ParentFrame::CancelWakeUp { .. }
+                | ParentFrame::AttemptReply(_)
+                | ParentFrame::RunLease(_),
+            ) => {
                 tracing::error!(
-                    "the handler child got an init or a run frame, which it does not take; it \
-                     exits",
+                    "the handler child got an init, a run or a run lease frame, which it does \
+                     not take; it exits",
                 );
                 return ServeEnd::BadParentFrame;
             }
@@ -322,18 +351,15 @@ fn log_undecoded(count: u64, refusal: &UndecodedEvent) {
     }
 }
 
-/// The totals that a `handler_stats` frame carries: those of each handler,
-/// and the spans made with no workflow node.
+/// The totals that a `handler_stats` frame carries: those of each handler.
 struct Counts {
     tallies: HandlerTallies,
-    read_failures: Arc<SpanReadFailures>,
 }
 
 /// The `handler_stats` frame of `counts` now.
 fn stats_frame(counts: &Counts) -> ChildFrame {
     ChildFrame::HandlerStats(HandlerStatsFrame {
         handlers: counts.tallies.counts(),
-        span_reads: counts.read_failures.counts(),
         rss: read_rss(),
     })
 }

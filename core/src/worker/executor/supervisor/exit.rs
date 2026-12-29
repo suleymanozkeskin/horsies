@@ -2,7 +2,17 @@
 
 use std::fmt;
 
-use crate::worker::executor::protocol::{ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE};
+use crate::catalog::ChildProcessExitKind;
+use crate::core::lifecycle::ExitFacts;
+use crate::worker::executor::protocol::{
+    ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE,
+};
+
+/// What the text of a reaped exit adds after the code of a child whose
+/// run lease ended ([`ChildExitCode::RunLeaseEnded`]). The crash end of
+/// each run of that child carries it.
+pub(crate) const RUN_LEASE_ENDED_TEXT: &str = "the run lease ended";
 
 /// The exit of a child that the spawner thread reaped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,7 +55,15 @@ impl ReapedExit {
 impl fmt::Display for ReapedExit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ExitedWith(code) => write!(f, "exit code {code}"),
+            Self::ExitedWith(code) => match self.meaning() {
+                ExitMeaning::Protocol(ChildExitCode::RunLeaseEnded) => {
+                    write!(f, "exit code {code} ({RUN_LEASE_ENDED_TEXT})")
+                }
+                ExitMeaning::Clean
+                | ExitMeaning::Protocol(_)
+                | ExitMeaning::OtherCode(_)
+                | ExitMeaning::Signal(_) => write!(f, "exit code {code}"),
+            },
             Self::KilledBySignal(signal) => match signal_name(*signal) {
                 Some(name) => write!(f, "signal {signal} ({name})"),
                 None => write!(f, "signal {signal}"),
@@ -77,6 +95,51 @@ pub enum ChildExit {
     ReapedElsewhere,
     /// No exit was seen within the wait after a `SIGKILL`.
     ExitUnknown,
+}
+
+impl ChildExit {
+    /// Maps this observed child exit into persisted 0.9.0 [`ExitFacts`]: a
+    /// signal is kind 1, [`CORE_STOPPED_EXIT_CODE`] kind 2, every other exit
+    /// code (the engine panic code
+    /// [`crate::worker::executor::protocol::ENGINE_PANICKED_EXIT_CODE`]
+    /// included) kind 3 with its code, an exit that was not seen kind 5.
+    pub fn to_exit_facts(self) -> ExitFacts {
+        match self {
+            Self::Reaped(ReapedExit::KilledBySignal(sig)) => ExitFacts {
+                kind: ChildProcessExitKind::OsSignal,
+                value: Some(sig),
+            },
+            Self::Reaped(ReapedExit::ExitedWith(CORE_STOPPED_EXIT_CODE)) => ExitFacts {
+                kind: ChildProcessExitKind::CoreStopped,
+                value: Some(CORE_STOPPED_EXIT_CODE),
+            },
+            Self::Reaped(ReapedExit::ExitedWith(code)) => ExitFacts {
+                kind: ChildProcessExitKind::ExitCode,
+                value: Some(code),
+            },
+            Self::ReapedElsewhere | Self::ExitUnknown => ExitFacts {
+                kind: ChildProcessExitKind::NotSeen,
+                value: None,
+            },
+        }
+    }
+
+    /// True when the child exited with [`PARENT_GONE_EXIT_CODE`] (`71`), which
+    /// is a protocol/OS defect if observed by a still-live parent.
+    pub fn is_live_parent_gone_defect(self) -> bool {
+        matches!(
+            self,
+            Self::Reaped(ReapedExit::ExitedWith(PARENT_GONE_EXIT_CODE))
+        )
+    }
+
+    /// True when the child exited because its seat occupant lease expired (`83`).
+    pub fn is_seat_lease_expired(self) -> bool {
+        matches!(
+            self,
+            Self::Reaped(ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE))
+        )
+    }
 }
 
 impl fmt::Display for ChildExit {
@@ -122,6 +185,9 @@ impl EndWithoutTask {
                 | ChildExitCode::BootFailed
                 | ChildExitCode::ReparentFailed
                 | ChildExitCode::ProtocolMismatch
+                | ChildExitCode::RunLeaseEnded
+                | ChildExitCode::EnginePanicked
+                | ChildExitCode::SeatLost
                 | ChildExitCode::ChildHookFailed,
             )
             | ExitMeaning::Clean
@@ -156,6 +222,18 @@ pub enum ExitState {
     /// the process leads here: the spawner thread is the one owner of child
     /// reaping.
     ReapedElsewhere,
+}
+
+impl ExitState {
+    /// The exit of the child as it is known now: `ExitUnknown` for a process that
+    /// was not reaped yet. Pure.
+    pub fn exit_seen(self) -> ChildExit {
+        match self {
+            Self::Running => ChildExit::ExitUnknown,
+            Self::Reaped(reaped) => ChildExit::Reaped(reaped),
+            Self::ReapedElsewhere => ChildExit::ReapedElsewhere,
+        }
+    }
 }
 
 /// The names of the signals a child most often ends with.

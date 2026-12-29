@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Mixed traffic burst for Horsies showcase.
+# Mixed traffic burst for Perennial showcase.
 # Sends workflow starts plus task add/divide waits and optional fetch tasks.
 #
 # Usage (example):

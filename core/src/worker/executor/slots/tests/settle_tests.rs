@@ -1,609 +1,461 @@
-//! The write of each attempt end on the test database, and on a database
-//! that cannot be reached (Python `clients/python/tests/unit/test_worker_helpers.py`,
-//! `TestFinalizeAfterSlotOutcome`, `TestRequeueDbErrorContainment`,
-//! `TestHandleFinalizeError`, `TestRetryFinalizeFuture`).
+//! The write of each attempt end where the database cannot be reached, and
+//! the ends that send no statement:
 //!
-//! - A task that never reached a child goes back to the queue.
-//! - A reported success and a lost child each end the row.
-//! - A crash write on a row that this claim no longer holds writes nothing.
-//! - A write that cannot reach the database is sent again at most three
-//!   times (phase 2: five), then the end is left to recovery; it never reads
-//!   as written. An error that cannot clear is not sent again.
-//! - After the write for a lost child, a phase-2 error that can clear is
-//!   tried again until the node finishes.
+//! - an end that writes nothing (a lost claim, an end that is not known at
+//!   the stop of the worker) sends no statement and is never held;
+//! - an end write and a release that cannot reach the database are held and
+//!   sent again until they were held for the self-stop bound `T_self`; then
+//!   the worker is asked to stop by the liveness rule, and the log names the
+//!   task run and never the result;
+//! - an error that no send can clear is not sent again;
+//! - a held end or release whose database is cut by the TCP fault proxy is
+//!   sent again and written once when the database answers again.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::*;
-use crate::broker::PostgresBroker;
+use crate::broker::core_rows::StatementLog;
 use crate::core::config::payload::PayloadPolicy;
-use crate::test_support::sql::{self, TestPool, TestPoolOptions};
-use crate::worker::execution::{phase_retry_delay, run_phase2, Phase2Work, PhaseTwoForm};
-use crate::worker::executor::protocol::FailureDetail;
+use crate::events::{LostClaimEnd, SpanEndState};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::LogCapture;
+use crate::worker::end_write_span::END_RESEND_FIRST_WAIT;
+use crate::worker::executor::protocol::{FailureDetail, ProcessId};
+use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
+use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
+use crate::worker::reconnect_flush::LockRegains;
+use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
-/// The end of a run that reported the value 3. The writer does not read its
-/// start.
-fn reported_value() -> AttemptEnd {
-    AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
-        ),
-        start: crate::events::AttemptStart::Reported {
-            started_at: DateTime::<Utc>::UNIX_EPOCH,
-        },
-    }
+/// No server listens on port 1: each connect is refused at once, a failure
+/// that may clear.
+const NO_SERVER_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
+
+/// `T_self` of the writers of these tests.
+const SELF_STOP_AFTER: Duration = Duration::from_secs(2);
+
+/// The longest a settlement runs past `T_self`: the last statement, which
+/// fails at once on a refused connect, and the scheduling of the test.
+const PAST_THE_BOUND: Duration = Duration::from_secs(1);
+
+/// How long the fault proxy keeps the database cut off.
+const CUT_FOR: Duration = Duration::from_millis(1_200);
+
+/// The longest a settlement through the fault proxy may take.
+const PROXY_SETTLE_BOUND: Duration = Duration::from_secs(30);
+
+/// The text of the result of the success writes of these tests, to find it
+/// in any log line.
+const RESULT_TEXT: &str = "the-result-text-that-no-log-line-carries";
+
+fn liveness() -> LivenessState {
+    LivenessState::new(CancellationToken::new())
 }
 
-const WORKER: &str = "worker-1";
-const OTHER_WORKER: &str = "worker-2";
-
-fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
-    let successes = crate::worker::executor::slots::outcome::test_successes(&broker, WORKER);
+/// The outcome writer of worker 1 on `url`, holding its ends in `ends`.
+fn writer_on(url: &str, ends: HeldEnds) -> OutcomeWriter {
     OutcomeWriter::new(
-        broker,
-        crate::test_support::child_specs::no_child_specs(),
-        WORKER.to_owned(),
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(url, 1)),
+        StatementLog::Off,
+        1,
         PayloadPolicy::default(),
-        successes,
+        crate::broker::pools::open_pools_for_test_url(url),
+        ends,
     )
 }
 
-/// A broker on a port where no server listens: each statement fails before
-/// it is sent, with a failure that may clear.
-fn unreachable_broker() -> Arc<PostgresBroker> {
-    Arc::new(PostgresBroker::from_test_url(
-        "postgresql://horsies@127.0.0.1:1/horsies",
-        crate::ClientFamily::Rust,
-    ))
+/// A writer on a database that cannot be reached, with `T_self` of
+/// [`SELF_STOP_AFTER`] on the liveness gate of `state`.
+fn unreachable_writer(state: &LivenessState) -> (OutcomeWriter, HeldEnds) {
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), SELF_STOP_AFTER);
+    (writer_on(NO_SERVER_URL, ends.clone()), ends)
 }
 
-/// A claimed task with its own id and claim generation, no retry policy.
+/// A claimed task with its own id, no retry policy.
 fn claimed_now() -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::new_v4(),
-        claimed_at: Utc::now(),
-        ..task(ExecutionClass::Isolated, "{}")
+        ..task(ExecutionMode::Isolated, "{}")
     }
 }
 
-/// A CLAIMED row of `owner` at the claim generation `claimed_at`.
-async fn seed_claimed(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: DateTime<Utc>) {
-    sql::query(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, task_options, execution,
-            retention_class_key, sent_at, created_at, command_fingerprint_version,
-            command_fingerprint, idempotency_key_digest, status, enqueued_at,
-            claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
-            finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
-            worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
-            rerun_root_task_id
-        ) VALUES (
-            $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
-            'standard_30d', NOW(), NOW(), 1,
-            decode(repeat('00', 32), 'hex'), NULL, 'CLAIMED', NOW(),
-            $2, $3, NOW() + interval '1 minute', NULL,
-            NULL, NULL, NULL, NULL,
-            NULL, 0, 2, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
-            NULL
-        )",
-    )
-    .bind(task_id)
-    .bind(claimed_at)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-/// A RUNNING row of `owner` at the claim generation `claimed_at`.
-async fn seed_running(pool: &TestPool, task_id: Uuid, owner: &str, claimed_at: DateTime<Utc>) {
-    sql::query(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, task_options, execution,
-            retention_class_key, sent_at, created_at, command_fingerprint_version,
-            command_fingerprint, idempotency_key_digest, status, enqueued_at,
-            claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
-            finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
-            worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
-            rerun_root_task_id
-        ) VALUES (
-            $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
-            'standard_30d', NOW(), NOW(), 1,
-            decode(repeat('00', 32), 'hex'), NULL, 'RUNNING', NOW(),
-            $2, $3, NULL, NOW(),
-            NULL, NULL, 1, 'host',
-            'worker', 0, 2, NULL, NULL,
-            FALSE, NOW(), FALSE, NULL,
-            NULL
-        )",
-    )
-    .bind(task_id)
-    .bind(claimed_at)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-/// A RUNNING workflow task of `owner` at the claim generation `claimed_at`,
-/// the one node of a RUNNING workflow whose failure policy is `fail`. A
-/// workflow task has no command fingerprint. Returns the workflow id.
-async fn seed_running_workflow_task(
-    pool: &TestPool,
-    task_id: Uuid,
-    owner: &str,
-    claimed_at: DateTime<Utc>,
-) -> Uuid {
-    let workflow_id = Uuid::new_v4();
-    sql::query(
-        "INSERT INTO horsies_workflows (
-            id, name, status, on_error, output_task_index,
-            definition_key, depth, root_workflow_id,
-            sent_at, created_at, started_at, updated_at
-         ) VALUES ($1, 'settle_phase2', 'RUNNING', 'fail', NULL,
-                   'test.settle.phase2.v1', 0, $1,
-                   NOW(), NOW(), NOW(), NOW())",
-    )
-    .bind(workflow_id)
-    .execute(pool)
-    .await
-    .unwrap();
-    sql::query(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, task_options, execution,
-            retention_class_key, sent_at, created_at, command_fingerprint_version,
-            command_fingerprint, idempotency_key_digest, status, enqueued_at,
-            claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
-            finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
-            worker_process_name, retry_count, max_retries, next_retry_at, good_until,
-            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
-            rerun_root_task_id
-        ) VALUES (
-            $1, 'settle_test', 'default', 100, '{}', NULL, 'ISOLATED',
-            'standard_30d', NOW(), NOW(), NULL,
-            NULL, NULL, 'RUNNING', NOW(),
-            $2, $3, NULL, NOW(),
-            NULL, NULL, 1, 'host',
-            'worker', 0, 0, NULL, NULL,
-            TRUE, NOW(), FALSE, NULL,
-            NULL
-        )",
-    )
-    .bind(task_id)
-    .bind(claimed_at)
-    .bind(owner)
-    .execute(pool)
-    .await
-    .unwrap();
-    sql::query(
-        "INSERT INTO horsies_workflow_tasks (
-            downstream_subworkflow, id, workflow_id, task_index, node_id, task_name, input,
-            queue_name, priority, dependencies, allow_failed_deps, join_type, status,
-            is_subworkflow, task_id, created_at, max_retries, execution, retention_class_key
-        ) VALUES (
-            'NONE', $1, $2, 0, 'root', 'settle_test', 'null',
-            'default', 100, '{}', FALSE, 'all', 'RUNNING',
-            FALSE, $3, NOW(), 0, 'ISOLATED', 'standard_30d'
-        )",
-    )
-    .bind(Uuid::new_v4())
-    .bind(workflow_id)
-    .bind(task_id)
-    .execute(pool)
-    .await
-    .unwrap();
-    workflow_id
-}
-
-/// The objects of [`refuse_node_updates`], named for one test.
-struct NodeUpdateRefusal {
-    counter: String,
-    function: String,
-    trigger: String,
-}
-
-impl NodeUpdateRefusal {
-    /// The node updates of the task that reached the trigger: the refused
-    /// ones and the ones after them.
-    async fn updates_seen(&self, pool: &TestPool) -> i64 {
-        sql::query_scalar(&format!(
-            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM {}",
-            self.counter
-        ))
-        .fetch_one(pool)
-        .await
-        .unwrap()
-    }
-
-    async fn remove(self, pool: &TestPool) {
-        for statement in [
-            format!(
-                "DROP TRIGGER IF EXISTS {} ON horsies_workflow_tasks",
-                self.trigger
-            ),
-            format!("DROP FUNCTION IF EXISTS {}()", self.function),
-            format!("DROP SEQUENCE IF EXISTS {}", self.counter),
-        ] {
-            sql::query(&statement).execute(pool).await.unwrap();
-        }
+fn reported_value() -> AttemptEnd {
+    AttemptEnd::Result {
+        result: ReportedResult::of_envelope_text(format!(
+            r#"{{"__h_task_result__":true,"ok":"{RESULT_TEXT}","err":null}}"#
+        )),
+        start: crate::events::AttemptStart::Reported {
+            started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        },
     }
 }
 
-/// Refuse the first `refused` updates of the node of `task_id` with SQLSTATE
-/// 40001 (`serialization_failure`, class 40: may clear). Phase 1 of a
-/// workflow task does not update its node; phase 2 does. A sequence counts
-/// the updates: `nextval` is not rolled back with the refused statement.
-async fn refuse_node_updates(pool: &TestPool, task_id: Uuid, refused: i64) -> NodeUpdateRefusal {
-    let suffix = Uuid::new_v4().simple().to_string();
-    let refusal = NodeUpdateRefusal {
-        counter: format!("settle_node_updates_{suffix}"),
-        function: format!("settle_refuse_node_update_{suffix}"),
-        trigger: format!("settle_refuse_node_update_{suffix}"),
-    };
-    for statement in [
-        format!("CREATE SEQUENCE {}", refusal.counter),
-        format!(
-            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $body$
-             BEGIN
-                 IF nextval('{counter}') <= {refused} THEN
-                     RAISE EXCEPTION 'a serialization failure for the test'
-                         USING ERRCODE = 'serialization_failure';
-                 END IF;
-                 RETURN NEW;
-             END
-             $body$",
-            function = refusal.function,
-            counter = refusal.counter,
-        ),
-        format!(
-            "CREATE TRIGGER {trigger} BEFORE UPDATE ON horsies_workflow_tasks
-             FOR EACH ROW WHEN (OLD.task_id = '{task_id}'::uuid)
-             EXECUTE FUNCTION {function}()",
-            trigger = refusal.trigger,
-            function = refusal.function,
-        ),
-    ] {
-        sql::query(&statement).execute(pool).await.unwrap();
-    }
-    refusal
-}
-
-/// The status of the node of `task_id`, and of its workflow.
-async fn node_and_workflow(pool: &TestPool, task_id: Uuid) -> (String, String) {
-    sql::query_as(
-        "SELECT n.status, w.status
-         FROM horsies_workflow_tasks n
-         JOIN horsies_workflows w ON w.id = n.workflow_id
-         WHERE n.task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-/// The phase-2 records of `task_id` that are still owed.
-async fn phase_two_records(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-/// The status and owner of a live row.
-async fn live_row(pool: &TestPool, task_id: Uuid) -> (String, Option<String>) {
-    sql::query_as("SELECT status, claimed_by_worker_id FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-/// The status and error code of the history row of a task that ended.
-async fn history_row(pool: &TestPool, task_id: Uuid) -> (String, Option<String>) {
-    sql::query_as("SELECT status, error_code FROM horsies_task_history WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-async fn live_row_count(pool: &TestPool, task_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
-        .bind(task_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-fn crashed() -> AttemptEnd {
-    AttemptEnd::Crashed {
-        reason: FailureDetail::cut("child died: signal 9 (SIGKILL)"),
+/// The end of a body that saw the stop request of a worker drain and returned.
+fn returned_at_a_drain() -> AttemptEnd {
+    AttemptEnd::ReleasedAtDrain {
+        start: crate::events::AttemptStart::Reported {
+            started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        },
     }
 }
 
-/// Python `TestFinalizeAfterSlotOutcome::test_task_that_never_reached_a_child_is_requeued`
-/// and `TestRequeueDbErrorContainment::test_requeue_success_logs_no_critical`:
-/// the claim is released at its generation and the row is PENDING again.
-#[tokio::test]
-async fn a_task_that_never_reached_a_child_goes_back_to_the_queue() {
-    let pool = crate::test_support::migrated_pool().await;
-    let claimed = claimed_now();
-    seed_claimed(&pool, claimed.task_id, WORKER, claimed.claimed_at).await;
-
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(
-        &claimed,
-        AttemptEnd::NotDispatched(NotRunCause::PoolStopping),
-    )
-    .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    assert_eq!(
-        live_row(&pool, claimed.task_id).await,
-        ("PENDING".to_owned(), None)
-    );
-}
-
-/// Python `TestFinalizeAfterSlotOutcome::test_a_failed_requeue_is_retried`
-/// and `TestRequeueDbErrorContainment::test_requeue_db_error_logs_critical`:
-/// a release that cannot reach the database is tried again, never panics,
-/// and does not read as written: the row is still CLAIMED, and its lease
-/// returns it.
-#[tokio::test]
-async fn a_release_that_cannot_reach_the_database_is_not_written() {
-    let settled = writer(unreachable_broker())
-        .settle(
-            &claimed_now(),
-            AttemptEnd::NotDispatched(NotRunCause::QueueFull),
-        )
-        .await;
-    assert_eq!(settled, Settlement::RetriesExhausted);
-}
-
-/// An end of a run whose task an operator cancelled sends no statement:
-/// the cancel statement recorded the attempt and moved the row. On a
-/// database that cannot be reached, any statement would end as
-/// `RetriesExhausted`; each cancelled end settles as `RecordedByCancel`.
-#[tokio::test]
-async fn a_cancelled_end_sends_no_statement() {
-    let ends = [
-        crate::worker::executor::slots::CancelledEnd::ReportedByChild {
-            end: crate::events::OperatorCancelEnd::ReturnedAfterSignal,
+/// A failure end: the run ended at its deadline in its child
+/// (`TASK_TIMEOUT`), no retry.
+fn failed() -> AttemptEnd {
+    AttemptEnd::TimedOut {
+        timeout: crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000)
+            .expect("a timeout in its bounds"),
+        retry: RetryPlacement::SameClass,
+        cancel: TimeoutCancel::NoSignal,
+        seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
             start: crate::events::AttemptStart::Reported {
-                started_at: DateTime::<Utc>::UNIX_EPOCH,
+                started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
             },
         },
-        crate::worker::executor::slots::CancelledEnd::ChildKilled,
-        crate::worker::executor::slots::CancelledEnd::ChildLost,
-    ];
-    for end in ends {
-        let settled = writer(unreachable_broker())
-            .settle(&claimed_now(), AttemptEnd::Cancelled(end))
-            .await;
-        assert_eq!(settled, Settlement::RecordedByCancel, "{end:?}");
     }
 }
 
-/// Python `TestFinalizeAfterSlotOutcome::test_finished_task_goes_to_persist`:
-/// a reported value completes the task.
+/// An end of a run whose claim was lost sends no statement: the worker owes
+/// no write.
 #[tokio::test]
-async fn a_reported_value_completes_the_task() {
-    let pool = crate::test_support::migrated_pool().await;
-    let claimed = claimed_now();
-    seed_running(&pool, claimed.task_id, WORKER, claimed.claimed_at).await;
-
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(&claimed, reported_value())
-    .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    assert_eq!(live_row_count(&pool, claimed.task_id).await, 0);
-    assert_eq!(
-        history_row(&pool, claimed.task_id).await,
-        ("COMPLETED".to_owned(), None)
-    );
+async fn a_claim_lost_end_sends_no_statement() {
+    let state = liveness();
+    let (writer, ends) = unreachable_writer(&state);
+    let started = Instant::now();
+    for end in [
+        AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
+        AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
+    ] {
+        let label = format!("{end:?}");
+        assert_eq!(
+            writer.settle(&claimed_now(), end).await,
+            Settlement::NotHeld,
+            "{label}"
+        );
+        assert_eq!(ends.ends_in_flight(), 0, "{label}");
+    }
+    assert!(started.elapsed() < END_RESEND_FIRST_WAIT);
 }
 
-/// Python `TestFinalizeAfterSlotOutcome::test_lost_child_is_recovered_and_retried_only_on_a_db_error`,
-/// the write that applies: a lost child fails its RUNNING task with
-/// `WORKER_CRASHED`, with no retry when the task has no policy.
+/// An end that is not known (the worker stopped before the exit of the child
+/// was seen) writes nothing: a reaper decides the row.
 #[tokio::test]
-async fn a_lost_child_fails_its_running_task_as_crashed() {
-    let pool = crate::test_support::migrated_pool().await;
-    let claimed = claimed_now();
-    seed_running(&pool, claimed.task_id, WORKER, claimed.claimed_at).await;
-
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(&claimed, crashed())
-    .await;
-
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    assert_eq!(
-        history_row(&pool, claimed.task_id).await,
-        ("FAILED".to_owned(), Some("WORKER_CRASHED".to_owned()))
-    );
+async fn an_end_that_is_not_known_is_left_to_recovery() {
+    let state = liveness();
+    let (writer, ends) = unreachable_writer(&state);
+    let settled = writer
+        .settle(
+            &claimed_now(),
+            AttemptEnd::EndUnknown {
+                pid: ProcessId::new(11).expect("a pid above zero"),
+            },
+        )
+        .await;
+    assert_eq!(settled, Settlement::LeftToRecovery);
+    assert_eq!(ends.ends_in_flight(), 0);
 }
 
-/// Python `clients/python/tests/integration/test_lifecycle_regressions.py::test_future_failure_terminal_phase2_error_schedules_finalize_retry`:
-/// the write for a lost child commits phase 1 (the task is FAILED with
-/// `WORKER_CRASHED`), and a phase-2 error that can clear is not dropped:
-/// phase 2 is tried again, and the node and its workflow finish. The first
-/// two node updates are refused with SQLSTATE 40001; the third try passes
-/// after waits of 0.5 s and 1 s.
+/// A release that cannot reach the database is held and sent again, as an
+/// end, until it was held for `T_self`: the release does not read as written,
+/// the worker is asked to stop by the liveness rule, and the hold ends. The
+/// failure is logged once with the task.
 #[tokio::test]
-async fn a_phase_two_error_after_a_lost_child_write_is_tried_again() {
-    let pool = crate::test_support::migrated_pool().await;
-    let claimed = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
-        ..claimed_now()
-    };
-    seed_running_workflow_task(&pool, claimed.task_id, WORKER, claimed.claimed_at).await;
-    let refusal = refuse_node_updates(&pool, claimed.task_id, 2).await;
+async fn a_release_that_cannot_reach_the_database_is_held_until_t_self_and_stops_the_worker() {
+    let capture = LogCapture::new();
+    let _default = capture.set_default();
+    for end in [
+        AttemptEnd::NotDispatched(NotRunCause::QueueFull),
+        returned_at_a_drain(),
+    ] {
+        let label = format!("{end:?}");
+        let state = liveness();
+        let (writer, ends) = unreachable_writer(&state);
+        let claimed = claimed_now();
+        let started = Instant::now();
 
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(&claimed, crashed())
-    .await;
-    let updates_seen = refusal.updates_seen(&pool).await;
-    refusal.remove(&pool).await;
+        let settled = writer.settle(&claimed, end).await;
 
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
-    assert_eq!(
-        history_row(&pool, claimed.task_id).await,
-        ("FAILED".to_owned(), Some("WORKER_CRASHED".to_owned()))
-    );
-    assert!(
-        updates_seen > 2,
-        "phase 2 reached the node {updates_seen} time(s): two refused tries, then a try that passed"
-    );
-    assert_eq!(
-        node_and_workflow(&pool, claimed.task_id).await,
-        ("FAILED".to_owned(), "FAILED".to_owned())
-    );
-    assert_eq!(phase_two_records(&pool, claimed.task_id).await, 0);
-}
-
-/// Python `TestFinalizeAfterSlotOutcome::test_lost_child_is_recovered_and_retried_only_on_a_db_error`
-/// (`NOT_OWNER_OR_NOT_CLAIMED`) and `TestRetryFinalizeFuture::test_requeue_not_owner_clears_future_attempts`:
-/// a row that another worker holds is not this claim's; the write changes
-/// nothing and is not tried again.
-#[tokio::test]
-async fn a_crash_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
-    let pool = crate::test_support::migrated_pool().await;
-    let claimed = claimed_now();
-    seed_running(&pool, claimed.task_id, OTHER_WORKER, claimed.claimed_at).await;
-
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(&claimed, crashed())
-    .await;
-
-    assert_eq!(settled, Settlement::NotHeld);
-    assert_eq!(
-        live_row(&pool, claimed.task_id).await,
-        ("RUNNING".to_owned(), Some(OTHER_WORKER.to_owned()))
-    );
-}
-
-/// Python `TestFinalizeAfterSlotOutcome::test_lost_child_is_recovered_and_retried_only_on_a_db_error`
-/// (`DB_ERROR`), `TestHandleFinalizeError::test_retryable_under_max_increments_and_spawns`,
-/// `::test_retryable_at_max_attempts_logs_critical_no_spawn`,
-/// `::test_future_at_max_attempts_uses_future_limit`,
-/// `::test_phase1_retryable_spawns_phase1_retry`,
-/// `::test_future_retryable_spawns_future_retry` and
-/// `TestRetryFinalizeFuture::test_requeue_db_error_delegates_to_handle_finalize_error`:
-/// the write of a reported value and the write of a lost child, when they
-/// cannot reach the database, are each sent again three times, after waits
-/// of 0.5 s, 1 s and 2 s; then the end is left to recovery.
-#[tokio::test]
-async fn a_write_that_cannot_reach_the_database_is_sent_three_more_times() {
-    let ends = [crashed(), reported_value()];
-    let three_waits: f64 = (1..=3).map(phase_retry_delay).sum();
-    let four_waits = three_waits + phase_retry_delay(4);
-    for end in ends {
-        let started = std::time::Instant::now();
-        let settled = writer(unreachable_broker())
-            .settle(&claimed_now(), end.clone())
-            .await;
         let elapsed = started.elapsed();
-        assert_eq!(settled, Settlement::RetriesExhausted, "{end:?}");
+        assert_eq!(settled, Settlement::LeftToRecovery, "{label}");
         assert!(
-            elapsed >= Duration::from_secs_f64(three_waits),
-            "{end:?}: {elapsed:?}"
+            elapsed >= SELF_STOP_AFTER && elapsed < SELF_STOP_AFTER + PAST_THE_BOUND,
+            "{label}: {elapsed:?}"
+        );
+        let logged = capture.lines_starting(
+            tracing::Level::ERROR,
+            &format!("the release of the claim of task run {}", claimed.task_id),
+        );
+        assert_eq!(logged.len(), 1, "{label}: {logged:?}");
+        assert!(
+            matches!(
+                state.end_path_stop(),
+                EndPathStopSeen::Requested(EndPathStop::PastSelfStop {
+                    subject: crate::worker::held_ends::EndSubject::TaskRun(task_run_id),
+                    ..
+                }) if task_run_id == claimed.task_id
+            ),
+            "{label}: {:?}",
+            state.end_path_stop()
+        );
+        assert_eq!(ends.ends_in_flight(), 0, "{label}");
+    }
+}
+
+/// The release of a body that returned at a worker drain, whose database the
+/// fault proxy cuts off, is sent again while the cut lasts and applied once
+/// when the database answers again: the same attempt waits in the queue, and
+/// one row says that the worker released it. The worker is not asked to stop.
+#[tokio::test]
+async fn a_release_at_a_drain_is_sent_again_through_a_cut_database_and_applied_once() {
+    let fx = TaskSendFixture::new().await;
+    super::super::outcome_tests::seed_codes(&fx).await;
+    let claimed = super::super::outcome_tests::make_claimed_task(&fx, 3, 1, None).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let url = proxy.proxy_url_for(fx.pool.url());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), PROXY_SETTLE_BOUND);
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            &url, 1,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(&url),
+        ends.clone(),
+    );
+    proxy.cut_connections();
+
+    let (settled, ()) = tokio::join!(
+        tokio::time::timeout(
+            PROXY_SETTLE_BOUND,
+            writer.settle(&claimed, returned_at_a_drain())
+        ),
+        async {
+            tokio::time::sleep(CUT_FOR).await;
+            proxy.restore_connections();
+        },
+    );
+
+    let left: (i16, i16, i64) = sql::query_as(
+        "SELECT q.state, q.attempt, \
+                (SELECT count(*) FROM perennial.perennial_attempt_drain_releases d \
+                 WHERE d.task_run_id = q.task_run_id) \
+         FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the entry stays");
+    assert_eq!(left, (1, 1, 1), "attempt 1 waits again, released once");
+    assert_eq!(
+        settled.expect("the settle ends within its bound"),
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    assert!(
+        proxy.refused_connections() >= 2,
+        "{}",
+        proxy.refused_connections()
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.ends_in_flight(), 0);
+    drop(proxy);
+}
+
+/// An end write that cannot reach the database is held and sent again
+/// (after 0.5 s and 1 s) until it was held for `T_self`; then the worker is
+/// asked to stop by the liveness rule, the end settles as a span that ended
+/// with the row unchanged, and its hold ends. The log names the task run
+/// and never carries the result.
+#[tokio::test]
+async fn a_write_that_cannot_reach_the_database_is_held_until_t_self_and_stops_the_worker() {
+    let capture = LogCapture::new();
+    let _default = capture.set_default();
+    for end in [failed(), reported_value()] {
+        let label = format!("{end:?}");
+        let state = liveness();
+        let (writer, ends) = unreachable_writer(&state);
+        let claimed = claimed_now();
+        let started = Instant::now();
+
+        let settled = writer.settle(&claimed, end).await;
+
+        let elapsed = started.elapsed();
+        assert_eq!(
+            settled,
+            Settlement::EndWriteSpanEnded(SpanEndState::RowUnchanged),
+            "{label}"
+        );
+        assert!(elapsed >= SELF_STOP_AFTER, "{label}: {elapsed:?}");
+        assert!(
+            elapsed < SELF_STOP_AFTER + PAST_THE_BOUND,
+            "{label}: {elapsed:?}"
         );
         assert!(
-            elapsed < Duration::from_secs_f64(four_waits),
-            "{end:?}: {elapsed:?}"
+            matches!(
+                state.end_path_stop(),
+                EndPathStopSeen::Requested(EndPathStop::PastSelfStop {
+                    subject: crate::worker::held_ends::EndSubject::TaskRun(task_run_id),
+                    ..
+                }) if task_run_id == claimed.task_id
+            ),
+            "{label}: {:?}",
+            state.end_path_stop()
+        );
+        assert!(!state.is_claim_allowed(), "{label}");
+        assert_eq!(ends.ends_in_flight(), 0, "{label}");
+        let stopped = capture.lines_starting(
+            tracing::Level::ERROR,
+            &format!("the end of task run {} was not written", claimed.task_id),
+        );
+        assert_eq!(stopped.len(), 1, "{label}: {stopped:?}");
+    }
+    for event in capture.events() {
+        assert!(
+            !format!("{event:?}").contains(RESULT_TEXT),
+            "a log line carries the result: {event:?}"
         );
     }
 }
 
-/// Python `TestHandleFinalizeError::test_non_retryable_clears_attempts_no_spawn`:
-/// a write error that cannot clear (the database does not exist) is not
-/// sent again, and the end does not read as written.
+/// A write error that cannot clear (the database does not exist) is not
+/// sent again, and the end does not read as written; the worker is not
+/// asked to stop.
 #[tokio::test]
-#[serial_test::serial(timing)]
 async fn a_write_error_that_cannot_clear_is_not_sent_again() {
-    let url = crate::test_support::migrated_database_url().await;
     let missing = crate::test_support::with_database(
-        &url,
-        &format!("horsies_missing_{}", Uuid::new_v4().simple()),
+        &crate::test_support::server_url(),
+        &format!("perennial_p2_missing_{}", Uuid::new_v4().simple()),
     );
-    let pool = TestPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
-        .connect_lazy(&missing);
-    let started = std::time::Instant::now();
-    let settled = writer(Arc::new(PostgresBroker::from_test_url(
-        pool.url(),
-        crate::ClientFamily::Rust,
-    )))
-    .settle(&claimed_now(), crashed())
-    .await;
-    assert!(!matches!(settled, Settlement::Written(_)), "{:?}", settled);
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), SELF_STOP_AFTER);
+    let writer = writer_on(&missing, ends.clone());
+    let started = Instant::now();
+
+    let settled = writer.settle(&claimed_now(), failed()).await;
+
+    assert_eq!(settled, Settlement::WriteFailed);
     assert!(
-        started.elapsed() < Duration::from_secs_f64(phase_retry_delay(1)),
-        "a retry wait passed: {:?}",
+        started.elapsed() < END_RESEND_FIRST_WAIT,
+        "a resend wait passed: {:?}",
         started.elapsed()
     );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.ends_in_flight(), 0);
 }
 
-/// Python `TestHandleFinalizeError::test_phase2_at_max_attempts_uses_phase2_limit`
-/// and `::test_phase2_retryable_spawns_phase2_retry`: phase 2 of a workflow
-/// task that cannot reach the database is tried again five times, after
-/// waits of 0.5 s to 8 s.
+/// A held end whose database the fault proxy cuts off is sent again while
+/// the cut lasts, and written once when the database answers again: the
+/// task run has one end row, the worker is not asked to stop, and the hold
+/// ends.
 #[tokio::test]
-async fn a_phase_two_that_cannot_reach_the_database_is_tried_five_more_times() {
-    let broker = unreachable_broker();
-    let started = std::time::Instant::now();
-    run_phase2(
-        &broker,
-        &crate::test_support::child_specs::TestChildSpecs::empty(),
-        Phase2Work {
-            task_id: Uuid::new_v4(),
-            log: crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
-            queue_name: "default".to_owned(),
-            is_workflow_task: true,
-            capacity_notified: true,
-            phase_two: PhaseTwoForm::NotKnown,
-        },
-    )
-    .await;
-    let elapsed = started.elapsed();
-    let five_waits: f64 = (1..=5).map(phase_retry_delay).sum();
-    let six_waits = five_waits + phase_retry_delay(6);
-    assert!(
-        elapsed >= Duration::from_secs_f64(five_waits),
-        "{elapsed:?}"
+async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
+    let fx = TaskSendFixture::new().await;
+    super::super::outcome_tests::seed_codes(&fx).await;
+    let claimed = super::super::outcome_tests::make_claimed_task(&fx, 3, 1, None).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), PROXY_SETTLE_BOUND);
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            &proxy.proxy_url_for(fx.pool.url()),
+            1,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(&proxy.proxy_url_for(fx.pool.url())),
+        ends.clone(),
     );
-    assert!(elapsed < Duration::from_secs_f64(six_waits), "{elapsed:?}");
+    proxy.cut_connections();
+    let started = Instant::now();
+
+    let (settled, ()) = tokio::join!(
+        tokio::time::timeout(
+            PROXY_SETTLE_BOUND,
+            writer.settle(&claimed, reported_value())
+        ),
+        async {
+            tokio::time::sleep(CUT_FOR).await;
+            proxy.restore_connections();
+        },
+    );
+
+    let settled = settled.expect("the settle ends within its bound");
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    assert!(started.elapsed() >= CUT_FOR, "{:?}", started.elapsed());
+    assert!(
+        proxy.refused_connections() >= 2,
+        "{}",
+        proxy.refused_connections()
+    );
+    let end_rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the end rows");
+    assert_eq!(end_rows, 1);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.ends_in_flight(), 0);
+    drop(proxy);
 }
 
-/// Python `TestHandleFinalizeError::test_backoff_delay_doubles_per_attempt`:
-/// the wait before retry `n` is 0.5 s doubled per retry, at most 15 s.
-#[test]
-fn the_retry_wait_doubles_up_to_its_cap() {
-    let waits: Vec<f64> = (1..=7).map(phase_retry_delay).collect();
-    assert_eq!(waits, vec![0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 15.0]);
-    assert_eq!(phase_retry_delay(1_000), 15.0);
+/// A failure write on a row that this claim no longer holds writes
+/// nothing: the fence refuses it.
+#[tokio::test]
+async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    super::super::outcome_tests::seed_codes(&fx).await;
+    let mut stale = super::super::outcome_tests::make_claimed_task(&fx, 3, 1, None).await;
+    stale.claim_generation += 999;
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), SELF_STOP_AFTER);
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            1,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        ends,
+    );
+
+    let settled = writer.settle(&stale, failed()).await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    let (state_now, ends_count): (i16, i64) = sql::query_as(
+        "SELECT q.state, (SELECT count(*) FROM perennial.perennial_task_run_ends e WHERE e.task_run_id = $1) \
+         FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
+    )
+    .bind(stale.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the entry stays");
+    assert_eq!((state_now, ends_count), (3, 0));
+}
+
+/// An end of an attempt with no fence (a claim generation of 0, which no
+/// claim gives) is a defect of the caller: the writer fails loud with the
+/// task run and the cause, and never reads it as a failed write.
+#[tokio::test]
+#[should_panic(expected = "has no attempt fence")]
+async fn an_end_with_no_attempt_fence_fails_loud() {
+    let state = liveness();
+    let (writer, _ends) = unreachable_writer(&state);
+    let defective = ClaimedTask {
+        claim_generation: 0,
+        ..claimed_now()
+    };
+    let _settled = writer.settle(&defective, failed()).await;
 }

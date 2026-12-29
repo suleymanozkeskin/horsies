@@ -1,10 +1,14 @@
 //! The databases, the sessions and the case-file runner of the SQL tests.
 //!
 //! - [`BaselineDatabase::create`] creates an empty database for the test
-//!   and applies the text of every migration of the chain, then each setup
-//!   text, in one transaction that commits.
-//! - A [`Session`] is one connection to that database. It keeps the notices
-//!   and the notifications that the server sends to it, in arrival order.
+//!   and, in one transaction that commits, creates the schema `perennial`,
+//!   sets it as the search path of the transaction, and applies the text of
+//!   every migration of the chain, then each setup text: what the installer
+//!   does.
+//! - A [`Session`] is one connection to that database. Its search path is
+//!   `perennial, public` (this test connection only), so the case files name
+//!   the objects of the schema with no qualifier. It keeps the notices and
+//!   the notifications that the server sends to it, in arrival order.
 //! - [`Session::run_script`] sends a text as one simple-query message, so
 //!   every statement of the text runs, in order, as psql runs a file.
 
@@ -13,9 +17,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
+use crate::broker::migrations::install_search_path;
+use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
 use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
+    DEFAULT_SOCKET_SETTINGS, PERENNIAL_SCHEMA,
 };
 use crate::migration_sql_file_texts;
 use crate::test_support::TestDatabase;
@@ -29,12 +35,30 @@ pub(super) const CREATE_DBLINK_SQL: &str = "CREATE EXTENSION dblink";
 pub(super) const PASSED_PREFIX: &str = "ok: ";
 
 /// The setting that names the database for the peer sessions of a case file.
-const PEER_CONNECTION_SQL: &str = "SELECT set_config('horsies_test.peer_connstr', $1, false)";
+const PEER_CONNECTION_SQL: &str = "SELECT set_config('perennial_test.peer_connstr', $1, false)";
 
-/// The text of the migration chain: every file of every migration in run
-/// order (migration 1000, then each later migration), concatenated with no
-/// separator. A function that a later migration replaces has its last
-/// definition in force, as on a database that the install migrated.
+/// The search path of a test session: the schema of the Perennial objects,
+/// then `public` (the extensions and the objects of an app database).
+pub(super) fn session_search_path_sql() -> String {
+    format!("SET search_path = {PERENNIAL_SCHEMA}, public")
+}
+
+/// The first statements of the install transaction, as the installer runs
+/// them: `CREATE SCHEMA` and the schema as the search path of the
+/// transaction.
+pub(super) fn enter_new_schema_sql() -> String {
+    format!(
+        "CREATE SCHEMA {PERENNIAL_SCHEMA}; SET LOCAL search_path = {};",
+        install_search_path()
+    )
+}
+
+/// One drain of the owed notices: `$1` the most rows to take.
+const DRAIN_OWED_NOTICES_SQL: &str =
+    "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)";
+
+/// The text of the migration chain: every file in `core/baseline/` in
+/// apply order, concatenated with no separator.
 pub(super) fn chain_sql() -> String {
     migration_sql_file_texts()
         .into_iter()
@@ -94,6 +118,7 @@ impl BaselineDatabase {
     async fn install(database: TestDatabase, setup: &[&str]) -> BaselineDatabase {
         let client = database.client();
         run(client, "BEGIN", "BEGIN").await;
+        run(client, "the schema perennial", &enter_new_schema_sql()).await;
         run(client, "the migration chain", &chain_sql()).await;
         for text in setup {
             run(client, "a setup text", text).await;
@@ -107,7 +132,7 @@ impl BaselineDatabase {
         Session::open(self.database.url()).await
     }
 
-    /// A new session whose setting `horsies_test.peer_connstr` is the URL of
+    /// A new session whose setting `perennial_test.peer_connstr` is the URL of
     /// this database: the two-session case files open their peer sessions
     /// (dblink) with it.
     pub(super) async fn peer_session(&self) -> Session {
@@ -164,8 +189,13 @@ impl Session {
             ConnectionEnvironment::capture().expect("read the connection environment of the test");
         let settings = parse_connection_url(url, &environment)
             .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
-        let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+        let plan = ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
         let (client, mut connection) = open_connection(&plan)
             .await
             .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));
@@ -190,6 +220,12 @@ impl Session {
                 }
             }
         }));
+        run(
+            &client,
+            "the session search path",
+            &session_search_path_sql(),
+        )
+        .await;
         let backend_pid: i32 = client
             .query_one("SELECT pg_backend_pid()", &[])
             .await
@@ -231,6 +267,23 @@ impl Session {
         run(&self.client, "BEGIN", "BEGIN").await;
         run(&self.client, name, text).await;
         run(&self.client, "ROLLBACK", "ROLLBACK").await;
+    }
+
+    /// Runs one drain of the owed notices (`perennial_send_owed_notices`) on the
+    /// session, in autocommit: the committed owed notices go out at its commit,
+    /// so a write's notices reach a listener. Returns the outbox rows and the
+    /// overflow rows that it took.
+    ///
+    /// # Panics
+    ///
+    /// When the drain fails, with the server error.
+    pub(super) async fn drain_owed_notices(&self) -> (i32, i32) {
+        let row = self
+            .client
+            .query_one(DRAIN_OWED_NOTICES_SQL, &[&DRAIN_ROW_LIMIT])
+            .await
+            .unwrap_or_else(|error| panic!("drain the owed notices: {}", describe(&error)));
+        (row.get(0), row.get(1))
     }
 
     /// The notices received so far whose message starts with `prefix`, in

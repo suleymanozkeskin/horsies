@@ -5,7 +5,6 @@ import { RouterProvider } from '@tanstack/react-router';
 import { createRoot } from 'react-dom/client';
 
 import { ToastProvider } from '@/components/ui/toast';
-import { LiveProvider } from '@/events/live-provider';
 import { installChunkRecovery } from '@/lib/chunk-recovery';
 import { initTheme } from '@/lib/theme';
 import { router } from '@/routes/router';
@@ -32,9 +31,7 @@ createRoot(container).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <LiveProvider>
-          <RouterProvider router={router} />
-        </LiveProvider>
+        <RouterProvider router={router} />
       </ToastProvider>
     </QueryClientProvider>
   </StrictMode>

@@ -10,7 +10,8 @@
 //!
 //! Rules (Python 0.7.0):
 //! - The preload process starts with `exec` in its own session, with the
-//!   parent-death signal, as a child does. The spawner appends the
+//!   parent-death signal and the raised OOM score, as a child does. Each
+//!   child that it forks inherits that OOM score. The spawner appends the
 //!   descriptor of its socket, the worker pid and the mode (`library` or
 //!   `app`), then sends the init frame.
 //! - One fork request runs at a time. While it runs, spawn requests stay in
@@ -35,7 +36,7 @@
 //!   flag: `exec`, and the start answers why.
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -333,6 +334,7 @@ impl SpawnerLoop {
             self.worker_pid,
             &[plan.mode.argument()],
             &self.outputs,
+            &mut self.oom_scores,
         )
         .map_err(|error| format!("the preload process did not start: {error}"))?;
         let (child, _exit, _watch_error) = self.register(pid);
@@ -362,7 +364,12 @@ impl SpawnerLoop {
             PreloadState::Ready { process, restarts } => {
                 self.begin_fork(process, restarts, command, reply);
             }
-            other => {
+            other @ (PreloadState::ExecOnly
+            | PreloadState::Starting { .. }
+            | PreloadState::Forking { .. }
+            | PreloadState::Restarting { .. }
+            | PreloadState::Stopping { .. }
+            | PreloadState::StoppingKilled { .. }) => {
                 self.preload.state = other;
                 let result = self.spawn(&command);
                 self.answer_spawn(reply, result);
@@ -646,7 +653,10 @@ impl SpawnerLoop {
                     kill_preload: true,
                 });
             }
-            other => self.preload.state = other,
+            other @ (PreloadState::ExecOnly
+            | PreloadState::Restarting { .. }
+            | PreloadState::Stopping { .. }
+            | PreloadState::StoppingKilled { .. }) => self.preload.state = other,
         }
     }
 
@@ -745,7 +755,12 @@ impl SpawnerLoop {
                         )),
                         (false, false) => None,
                     },
-                    _ => None,
+                    PreloadState::ExecOnly
+                    | PreloadState::Starting { .. }
+                    | PreloadState::Ready { .. }
+                    | PreloadState::Restarting { .. }
+                    | PreloadState::Stopping { .. }
+                    | PreloadState::StoppingKilled { .. } => None,
                 };
                 self.preload.state = state;
                 if let Some(cause) = failure {
@@ -773,7 +788,9 @@ impl SpawnerLoop {
                     false => PreloadState::StoppingKilled { child },
                 };
             }
-            other => self.preload.state = other,
+            other @ (PreloadState::ExecOnly | PreloadState::Restarting { .. }) => {
+                self.preload.state = other;
+            }
         }
     }
 
@@ -882,8 +899,7 @@ fn send_init(socket: &mut UnixStream, init: &InitFrame) -> io::Result<()> {
     let frame = ParentFrame::Init(init.clone());
     let encoded = encode_parent_frame(&frame)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    socket.write_all(encoded.head())?;
-    socket.write_all(encoded.body())
+    encoded.write_to(socket)
 }
 
 /// Whether this host can run the preload path: Linux, a pidfd, and the
@@ -1007,6 +1023,10 @@ fn send_spawn_request(socket: RawFd, child_end: RawFd) -> io::Result<()> {
             1 => return Ok(()),
             -1 => {
                 let error = io::Error::last_os_error();
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other sendmsg error is returned"
+                )]
                 match error.kind() {
                     io::ErrorKind::Interrupted => continue,
                     _ => return Err(error),

@@ -1,10 +1,9 @@
 # clients/python/examples/acme/scenarios/__main__.py
-"""Scenario dispatch.
+"""Scenario dispatch. Run from `clients/python`:
 
     uv run python -m examples.acme.scenarios <name>
 
-Run from the repository root, the same directory the worker, scheduler, and
-web processes are started from.
+Each scenario except `seed` needs the database that a worker has set up.
 """
 
 from __future__ import annotations
@@ -13,27 +12,27 @@ import argparse
 from collections.abc import Callable
 from typing import Final
 
+from ..app import app
 from . import (
     bulk_import,
     chaos,
+    decide_returns,
     flash_sale,
     maintenance,
+    pause_disabled,
     problem_child,
     rush,
     seed,
     steady,
 )
 
-# Scenarios are watched live and are usually piped — into a terminal
-# multiplexer, a process manager, or a log file, where Python block-buffers
-# stdout and a running scenario looks like a hung one. Every scenario line goes
-# through `say()`, which flushes.
-
 SCENARIOS: Final[dict[str, Callable[[], int]]] = {
     'seed': seed.run,
+    'pause-disabled': pause_disabled.run,
     'steady': steady.run,
     'rush': rush.run,
     'problem-child': problem_child.run,
+    'decide-returns': decide_returns.run,
     'bulk-import': bulk_import.run,
     'flash-sale': flash_sale.run,
     'chaos': chaos.run,
@@ -53,7 +52,8 @@ def main() -> int:
         help='which scenario to run',
     )
     arguments = parser.parse_args()
-    return SCENARIOS[arguments.scenario]()
+    with app:
+        return SCENARIOS[arguments.scenario]()
 
 
 if __name__ == '__main__':

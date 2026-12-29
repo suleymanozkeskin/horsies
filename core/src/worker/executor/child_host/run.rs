@@ -1,439 +1,181 @@
-//! One run in a Rust child: the start write, the refusal or the body, the
-//! result envelope, the finalizing marker. The order is Python's (executor
-//! design, section 4.8): start, user code, encode, marker, frame.
+//! One begun task run in a Rust child: input validation, body execution, and
+//! result envelope encoding.
+//!
+//! Under Protocol v11, the worker parent commits claim and batch `begin`
+//! before dispatching the run frame, so plain task children hold zero
+//! database connections and perform neither `perennial_start_attempt` nor
+//! `perennial_mark_finalizing`.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
 
-use super::host::ChildApp;
+use super::body_scope::BodyScope;
+use super::end_path::BlockingLatch;
+use super::host::ChildHostFacts;
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
+use super::result_blocks::StoredValueBlocks;
 use super::role::as_blocking_body;
-use super::run_work::{in_blocking_run, RunCancelSignal};
-use crate::broker::child_writes::{WriteDeadline, PRE_START_CONFIRM_ATTEMPTS};
-use crate::broker::claims::{
-    release_claims_within, start_attempt as start_statement, ReleaseBatch, ReleaseClaims,
-    ReleaseOutcome, ReleasePlacement, RunWorkflow, StartAttempt, StartMiss, StartOutcome,
+use super::run_lease::HeldRuns;
+use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
+use crate::catalog::BuiltInCode;
+use crate::client::AttemptHandle;
+use crate::core::codec::user_value::{
+    check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
 };
-use crate::broker::workflow_stop_before_start::stop_before_start;
-use crate::broker::{BrokerError, OrphanSelfHeal, PostgresBroker, PrestartExpiry, StopBeforeStart};
-use crate::core::codec::JsonText;
-use crate::core::lifecycle::OwnedClaim;
+use crate::core::codec::{text_shape, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
-use crate::core::task::fencing::TaskAttempt;
+use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
+use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
+use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::worker::execution::{
-    build_task_input, mark_task_finalizing, phase_retry_delay, FinalizingMark,
-};
+use crate::host::returned_output::{code_of_fault, output_refused_message};
+use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
-    FailureDetail, ResultEnvelopeText, RunEnd, StopReason, StoredOptionsRefusal, TaskInputText,
-    MAX_BODY_BYTES,
+    ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
+    TaskInputText, MAX_BODY_BYTES,
 };
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
-/// What every run of one child shares.
-#[derive(Clone)]
-pub(super) struct HostContext {
-    pub(super) broker: Arc<PostgresBroker>,
-    pub(super) app: Arc<ChildApp>,
-    pub(super) pid: i32,
-    pub(super) writer: FrameWriter,
+/// Who holds the claims of the runs of a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimHolder {
+    /// A worker process, which started the child.
+    Worker,
+    /// A test runtime, in this process. A body reads that no worker runs its
+    /// attempt.
+    TestRuntime,
 }
 
-/// The facts of one run, from its run frame: the task, the claim that every
-/// write fences on (`worker_id`, `claimed_at`), and the queue and the
-/// attempt that the span of its body names.
+/// What every run of one child shares. Plain task children carry no database
+/// pool or broker connection.
+#[derive(Clone)]
+pub(super) struct HostContext {
+    /// The code of the app.
+    pub(super) code: Arc<AppCode>,
+    /// The facts of the host program.
+    pub(super) host: Arc<ChildHostFacts>,
+    /// What the child does around each task body, as its boot resolved it from
+    /// [`ChildHostFacts::body_scope`].
+    pub(super) body_scope: BodyScope,
+    pub(super) writer: FrameWriter,
+    /// The relay of the attempt calls of the bodies.
+    pub(super) relay: super::relay::ChildRelay,
+    /// The runs that the child holds now, which the run lease watch reads.
+    pub(super) held_runs: HeldRuns,
+    /// The database of the child's wake-ups, or none for a child that runs
+    /// task attempts only.
+    pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
+    /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
+    pub(super) body_hosting: crate::worker::executor::wake_up_host::BodyHosting,
+    /// Who holds the claims of the runs.
+    pub(super) claimed_by: ClaimHolder,
+}
+
+impl HostContext {
+    /// `attempt`, the attempt of a run frame whose task run is in the
+    /// retention class `retention_class_id`, as the body of the run reads it.
+    /// Pure.
+    pub(super) fn read_by_body(
+        &self,
+        attempt: TaskAttempt,
+        retention_class_id: i16,
+    ) -> TaskAttempt {
+        match self.claimed_by {
+            ClaimHolder::Worker => attempt,
+            ClaimHolder::TestRuntime => {
+                attempt.placed(AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun {
+                    retention_class_id,
+                }))
+            }
+        }
+    }
+}
+
+/// The facts of one already-begun run, from its Protocol v11 run frame.
 #[derive(Debug, Clone)]
 pub(super) struct RunFacts {
     pub(super) task_id: Uuid,
+    /// The first task run of the operation chain of the run.
+    pub(super) operation_chain_root: Uuid,
     pub(super) task_name: String,
     pub(super) queue_name: QueueName,
     pub(super) attempt: AttemptNumber,
     /// The retry budget of the task row.
     pub(super) max_retries: MaxRetries,
-    pub(super) worker_id: String,
-    pub(super) claimed_at: DateTime<Utc>,
-    /// Whether the stop before start cancels the task when no node links it
-    /// live; the run frame carries it.
-    pub(super) orphan_self_heal: OrphanSelfHeal,
+    pub(super) worker_id: i32,
+    /// The partition retention class of the task run.
+    pub(super) retention_class_id: i16,
+    /// The stored origin code of the task run.
+    pub(super) origin_code: i16,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub(super) lineage: AttemptLineage,
+    pub(super) begun_at: DateTime<Utc>,
+}
+
+/// The log fields of the attempt that a run of this child is: its task run,
+/// its attempt number and the step that it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RunLog {
+    pub(super) task_id: Uuid,
+    pub(super) attempt: AttemptNumber,
+    pub(super) step: LoggedStep,
 }
 
 impl RunFacts {
+    /// The log fields of the run, which is the workflow node `workflow`.
+    pub(super) fn log(&self, workflow: RunWorkflow) -> RunLog {
+        RunLog {
+            task_id: self.task_id,
+            attempt: self.attempt,
+            step: LoggedStep::from(workflow),
+        }
+    }
+
     /// The attempt facts of the run: the task id, the attempt number and the
     /// retry budget. Its fencing token is the task id and the attempt number.
     pub(super) fn task_attempt(&self) -> TaskAttempt {
-        TaskAttempt::new(self.task_id, self.attempt, self.max_retries)
+        TaskAttempt::new(
+            self.task_id,
+            self.operation_chain_root,
+            self.attempt,
+            self.max_retries,
+        )
+        .placed(AttemptPlace::Claimed(ClaimedPlace {
+            worker_id: self.worker_id,
+            retention_class_id: self.retention_class_id,
+            origin_code: self.origin_code,
+        }))
+        .with_lineage(self.lineage.clone())
     }
 }
 
-/// How the start write ended.
-pub(super) enum Started {
-    /// The row is RUNNING; `started_at` is the time that the start write
-    /// returned (the database clock), and `workflow` the node that links
-    /// the task, read with the node row that the start locked.
-    Running {
-        started_at: DateTime<Utc>,
-        workflow: RunWorkflow,
-    },
-    Stopped(StopReason),
-}
-
-/// Sends of the release of a claim after a database error of the start, the
-/// first included.
-const START_RELEASE_SENDS: u32 = 3;
-
-/// What the path of a missed start ended with.
-enum MissedStart {
-    /// The run ends before any task code, with this reason.
-    Stop(StopReason),
-    /// The workflow was resumed before the abandon: start the task again.
-    WorkflowResumed,
-}
-
-/// The start write (Python `_confirm_until_not_resumed`,
-/// `_confirm_ownership_and_set_running`): one `horsies_start_attempt`
-/// statement sets the row RUNNING under the claim fence with its first
-/// runner beat and, for a workflow task, its node. A miss runs the path of
-/// its reason (`after_missed_start`) and the run ends before any task code.
-/// A workflow resumed before the abandon starts the task again, at most
-/// [`PRE_START_CONFIRM_ATTEMPTS`] times; then the claim is left to its lease
-/// (`OWNERSHIP_UNCONFIRMED`).
-///
-/// Each attempt has its deadline ([`WriteDeadline::start_attempt`], Python
-/// `RUNNING_ATTEMPT_TIMEOUT_S`): the start, its miss path and the release
-/// below end by it, and a statement past it gets a cancel request, so the
-/// start does not commit after the bound. One attempt takes at most
-/// [`crate::broker::child_writes::START_ATTEMPT_END`].
-///
-/// A database error of the start or of its miss path, a cancel at the bound
-/// included, releases the claim with the fenced release in the time left of
-/// the attempt, and the run ends `OWNERSHIP_UNCONFIRMED`.
-pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> Started {
-    let command = StartAttempt::of_process(
-        facts.task_id,
-        OwnedClaim {
-            worker_id: facts.worker_id.clone(),
-            claimed_at: facts.claimed_at,
-        },
-        context.pid,
-        context.app.hostname.clone(),
-    );
-    for _ in 0..PRE_START_CONFIRM_ATTEMPTS {
-        let deadline = WriteDeadline::start_attempt();
-        let outcome = match context.broker.core_pools_for_write() {
-            Ok((open, _write)) => {
-                start_statement(
-                    open.main(),
-                    context.broker.statement_log(),
-                    &command,
-                    deadline,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        let missed = match outcome {
-            Ok(StartOutcome::Started {
-                started_at,
-                workflow,
-            }) => {
-                return Started::Running {
-                    started_at,
-                    workflow,
-                }
-            }
-            Ok(StartOutcome::Missed(miss)) => {
-                after_missed_start(context, facts, miss, deadline).await
-            }
-            Err(error) => Err(error),
-        };
-        match missed {
-            Ok(MissedStart::Stop(reason)) => return Started::Stopped(reason),
-            Ok(MissedStart::WorkflowResumed) => continue,
-            Err(error) => {
-                tracing::error!(
-                    task_id = %facts.task_id,
-                    "Failed to transition task {} to RUNNING: {error}",
-                    facts.task_id,
-                );
-                release_after_start_error(context, facts, deadline).await;
-                return Started::Stopped(StopReason::OwnershipUnconfirmed);
-            }
-        }
-    }
-    tracing::warn!(
-        task_id = %facts.task_id,
-        "Task {} workflow was resumed on each of {PRE_START_CONFIRM_ATTEMPTS} start attempts; \
-         leaving the claim to its lease",
-        facts.task_id,
-    );
-    Started::Stopped(StopReason::OwnershipUnconfirmed)
-}
-
-/// The path of a start that missed, by its reason (Python
-/// `_after_missed_start`):
-///
-/// | Reason | Path | Stop |
-/// |---|---|---|
-/// | `DeadlinePassed` | the expiry of the owned claim | `TaskExpired`, or `ClaimLost` when the expiry is refused |
-/// | `NotHeld`, `LeaseExpired` | none | `ClaimLost` |
-/// | `WorkflowPaused`, `WorkflowCancelled`, `NodeNotLinked` | `horsies_workflow_task_stop_before_start` with the orphan self-heal of the run, one statement that judges the task again: the abandon and node reset, the cancel and node skip, or the orphan cancel | `WorkflowStopped`; a new start after a resume; `TaskExpired`, `OrphanCancelled`, `NodeNotLinked` or `ClaimLost` by what it found |
-///
-/// Each write of the path ends by `deadline`, the deadline of the start
-/// attempt.
-///
-/// Errors: the [`BrokerError`] of a write of the path; a write whose
-/// deadline passed first sends nothing.
-async fn after_missed_start(
-    context: &HostContext,
-    facts: &RunFacts,
-    miss: StartMiss,
-    deadline: WriteDeadline,
-) -> Result<MissedStart, BrokerError> {
-    match miss {
-        StartMiss::DeadlinePassed => {
-            match context
-                .broker
-                .expire_claimed_task_before_start(facts.task_id, &facts.worker_id, deadline)
-                .await?
-            {
-                PrestartExpiry::Expired => {
-                    tracing::info!(
-                        task_id = %facts.task_id,
-                        "Task {} expired before actual execution start; marked EXPIRED.",
-                        facts.task_id,
-                    );
-                    Ok(MissedStart::Stop(StopReason::TaskExpired))
-                }
-                PrestartExpiry::NotExpired => Ok(claim_lost(facts)),
-            }
-        }
-        StartMiss::NotHeld | StartMiss::LeaseExpired => Ok(claim_lost(facts)),
-        StartMiss::WorkflowPaused | StartMiss::WorkflowCancelled | StartMiss::NodeNotLinked => {
-            stop_for_workflow(context, facts, miss, deadline).await
-        }
-    }
-}
-
-/// The stop of a start whose claim is gone. Logs a warning (Python
-/// `_claim_lost`).
-fn claim_lost(facts: &RunFacts) -> MissedStart {
-    tracing::warn!(
-        task_id = %facts.task_id,
-        "Task {} ownership lost - claim was reclaimed or status changed. Aborting execution to \
-         prevent double-execution.",
-        facts.task_id,
-    );
-    MissedStart::Stop(StopReason::ClaimLost)
-}
-
-/// Stop a workflow task whose start missed for a workflow reason (its
-/// workflow stopped, or no node links it): one
-/// `horsies_workflow_task_stop_before_start` statement on the main core
-/// pool, as the start, within `deadline`, which judges the task again under
-/// its own locks. With the orphan self-heal of the run on, a task that no
-/// node links live is cancelled in the same statement (`OrphanCancelled`);
-/// with it off the task ends `NodeNotLinked` and its row stays CLAIMED.
-async fn stop_for_workflow(
-    context: &HostContext,
-    facts: &RunFacts,
-    miss: StartMiss,
-    deadline: WriteDeadline,
-) -> Result<MissedStart, BrokerError> {
-    tracing::info!(
-        task_id = %facts.task_id,
-        miss = miss.as_str(),
-        "Blocking task {} execution before start - its workflow stopped",
-        facts.task_id,
-    );
-    let fence = OwnedClaim {
-        worker_id: facts.worker_id.clone(),
-        claimed_at: facts.claimed_at,
-    };
-    let (open, _write) = context.broker.core_pools_for_write()?;
-    let stop = stop_before_start(
-        open.main(),
-        context.broker.statement_log(),
-        facts.task_id,
-        &fence,
-        facts.orphan_self_heal,
-        deadline,
-    )
-    .await?;
-    match stop {
-        StopBeforeStart::Abandoned(_) | StopBeforeStart::Cancelled(_) => {
-            Ok(MissedStart::Stop(StopReason::WorkflowStopped))
-        }
-        StopBeforeStart::Resumed => Ok(MissedStart::WorkflowResumed),
-        StopBeforeStart::Expired(_) => {
-            tracing::info!(
-                task_id = %facts.task_id,
-                "Task {} expired before actual execution start; marked EXPIRED.",
-                facts.task_id,
-            );
-            Ok(MissedStart::Stop(StopReason::TaskExpired))
-        }
-        StopBeforeStart::OrphanCancelled(_) => Ok(MissedStart::Stop(StopReason::OrphanCancelled)),
-        StopBeforeStart::NodeNotLinked => Ok(node_not_linked(facts)),
-        StopBeforeStart::NotHeld(_) => Ok(claim_lost(facts)),
-    }
-}
-
-/// The stop of a workflow task start whose node is not linked to the task,
-/// with the orphan self-heal off: the stop wrote nothing, and the row stays
-/// CLAIMED for inspection. Logs an error (Python
-/// `clients/python/horsies/core/worker/child_runner.py`, the node check of
-/// `_confirm_ownership_and_set_running`).
-fn node_not_linked(facts: &RunFacts) -> MissedStart {
-    tracing::error!(
-        task_id = %facts.task_id,
-        "Failed to update workflow_tasks to RUNNING for task {}",
-        facts.task_id,
-    );
-    MissedStart::Stop(StopReason::NodeNotLinked)
-}
-
-/// Release the claim of a start that failed with a database error, at once,
-/// with the fenced release in its class (owner rule "Database error at the
-/// start"). A row the start set RUNNING before its reply was lost answers
-/// `NotHeld` and is left to stale recovery. An error that may clear sends the
-/// release again, at most [`START_RELEASE_SENDS`] sends in all.
-///
-/// Every send ends by `deadline`, the deadline of the start attempt, and
-/// no send or wait starts past it. A release that fails, or that has no
-/// time left, leaves the claim to the worker: its outcome writer releases
-/// the claim of an `OWNERSHIP_UNCONFIRMED` stop, and the claim lease
-/// returns the row otherwise.
-async fn release_after_start_error(
-    context: &HostContext,
-    facts: &RunFacts,
-    deadline: WriteDeadline,
-) {
-    let batch = match ReleaseBatch::new(&[(facts.task_id, facts.claimed_at)]) {
-        Ok(batch) => batch,
-        Err(refused) => unreachable!("one claim is a valid release batch: {refused}"),
-    };
-    let command = ReleaseClaims {
-        worker_id: facts.worker_id.clone(),
-        batch,
-        placement: ReleasePlacement::SameClass,
-    };
-    for send in 1..=START_RELEASE_SENDS {
-        let sent = match context.broker.core_pools_for_write() {
-            Ok((open, _write)) => {
-                release_claims_within(
-                    open.main(),
-                    context.broker.statement_log(),
-                    &command,
-                    deadline,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        match sent {
-            Ok(outcomes) => {
-                let released = matches!(outcomes.as_slice(), [(_, ReleaseOutcome::Released)]);
-                tracing::warn!(
-                    task_id = %facts.task_id,
-                    released,
-                    "the claim of a start that failed went back to the queue when held",
-                );
-                return;
-            }
-            Err(error) if error.is_retryable() && send < START_RELEASE_SENDS => {
-                let delay = std::time::Duration::from_secs_f64(phase_retry_delay(send));
-                match deadline.left() {
-                    Some(left) if left > delay => {
-                        tracing::warn!(
-                            task_id = %facts.task_id,
-                            send,
-                            error = %error,
-                            "the release after a failed start failed: {error}; sending it again",
-                        );
-                        tokio::time::sleep(delay).await;
-                    }
-                    Some(_) | None => {
-                        tracing::error!(
-                            task_id = %facts.task_id,
-                            send,
-                            error = %error,
-                            "the release after a failed start failed and the start attempt has \
-                             no time left: {error}; the worker releases the claim",
-                        );
-                        return;
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::error!(
-                    task_id = %facts.task_id,
-                    error = %error,
-                    "the release after a failed start failed: {error}; the worker releases the \
-                     claim",
-                );
-                return;
-            }
-        }
-    }
-}
-
-/// The finalizing marker of a run that set its row RUNNING, within
-/// [`crate::broker::child_writes::FINALIZING_MARKER_BOUND`] (Python
-/// `FINALIZING_MARKER_TIMEOUT_S`): past it the marker is cancelled and not
-/// written later, and the call ends within
-/// [`crate::broker::child_writes::FINALIZING_MARKER_END`]. A failed write is
-/// logged: the parent's write is fenced on its own.
-pub(super) async fn mark_finalizing(context: &HostContext, facts: &RunFacts) {
-    match mark_task_finalizing(
-        &context.broker,
-        facts.task_id,
-        &facts.worker_id,
-        facts.claimed_at,
-    )
-    .await
-    {
-        Ok(FinalizingMark::Marked) => {}
-        Ok(FinalizingMark::NotHeld) => {
-            tracing::debug!(task_id = %facts.task_id, "finalizing marker skipped: the claim changed");
-        }
-        Err(error) => {
-            tracing::warn!(
-                task_id = %facts.task_id,
-                error = %error,
-                "Failed to mark task {} finalizing: {error}",
-                facts.task_id,
-            );
-        }
-    }
+/// The text of the envelope of a task error.
+fn error_envelope_text(failed: &TaskResult<serde_json::Value>) -> String {
+    crate::core::codec::task_result_to_json_string(failed)
+        .expect("a task error holds only JSON values, so its envelope encodes")
 }
 
 /// The envelope of a task error.
-fn error_envelope(error: TaskError) -> RunEnd {
-    // The codec's encoder writes each float of `data` as Python's
-    // `json.dumps` does.
-    let text = crate::core::codec::task_result_to_json_string(
-        &TaskResult::<serde_json::Value>::Err(error),
-    )
-    .expect("a task error holds only JSON values, so its envelope encodes");
-    RunEnd::Result(ResultEnvelopeText::new(text))
+pub(super) fn error_envelope(error: TaskError) -> RunEnd {
+    let failed = TaskResult::Err(error);
+    let envelope = error_envelope_text(&failed);
+    RunEnd::Result(ReportedResult::Error(ReportedError::written(envelope)))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
 /// cannot use: no task code runs, and the task fails with
-/// `WORKER_SERIALIZATION_ERROR`. The message is the reason. `data` holds
-/// `task_name` and the stored `field` that the worker cannot use, and for
-/// `timeout_ms` and `cancel_grace_ms` the bounds `min_ms` and `max_ms`, in
-/// this order (Python `_stored_timeout_refusal_response`). Pure.
+/// `TASK_RUN_RECORD_UNREADABLE`.
 pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
     let (reason, data) = match refusal {
         StoredOptionsRefusal::OptionsUnreadable(reason) => (
@@ -444,22 +186,23 @@ pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> Ru
             reason,
             serde_json::json!({
                 "task_name": task_name,
-                "field": "timeout_ms",
-                "min_ms": MIN_TASK_TIMEOUT_MS,
-                "max_ms": MAX_TASK_TIMEOUT_MS,
+                "field": "timeout_micros",
+                "min_micros": MIN_TASK_TIMEOUT_MICROS,
+                "max_micros": MAX_TASK_TIMEOUT_MICROS,
             }),
         ),
         StoredOptionsRefusal::CancelGraceInvalid(reason) => (
             reason,
             serde_json::json!({
                 "task_name": task_name,
-                "field": "cancel_grace_ms",
-                "min_ms": MIN_CANCEL_GRACE_MS,
-                "max_ms": MAX_CANCEL_GRACE_MS,
+                "field": "cancel_grace_micros",
+                "min_micros": MIN_CANCEL_GRACE_MICROS,
+                "max_micros": MAX_CANCEL_GRACE_MICROS,
             }),
         ),
     };
-    let mut error = TaskError::built_in(OperationalCode::WorkerSerializationError, reason.as_str());
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::TaskRunRecordUnreadable, reason.as_str());
     error.data = Some(JsonText::of_engine_value(&data));
     error_envelope(error)
 }
@@ -473,24 +216,49 @@ pub(super) enum Prepared {
     Ended(RunEnd),
 }
 
-/// Resolve the task and read its input. An unknown task is
+/// Validate strict JSON and the rules of a stored input on the task input text
+/// before handing its UTF-8 bytes to the task body. A value of the input may be
+/// an object that the engine put around a user value (the outcome of a graph
+/// node), so it has [`MAX_STORED_INPUT_VALUE_DEPTH`] levels. The bound of a
+/// user value is checked where the value enters.
+///
+/// Errors: `STORED_INPUT_UNREADABLE` for a text that one of the rules refuses. A
+/// later attempt reads the same text, so no retry policy names the code.
+///
+/// The bytes of `input` go on: no copy. A text whose values all fit the rules is
+/// read once.
+pub(super) fn build_task_input(input: String) -> Result<Vec<u8>, TaskError> {
+    let shape = text_shape(&input).map_err(|error| unreadable_input(&error))?;
+    if !every_value_fits(&shape, MAX_STORED_INPUT_VALUE_DEPTH) {
+        let no_engine_members = HashSet::new();
+        check_input_text(&input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
+            .map_err(|refusal| unreadable_input(&refusal))?;
+    }
+    Ok(input.into_bytes())
+}
+
+/// The error of a stored input that a rule refuses with `cause`. Pure.
+fn unreadable_input(cause: &dyn std::fmt::Display) -> TaskError {
+    TaskError::from_built_in_code(
+        BuiltInCode::StoredInputUnreadable,
+        format!("stored input refused: {cause}"),
+    )
+}
+
+/// Resolve the task and validate its input. An unknown task is
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
-/// `WORKER_SERIALIZATION_ERROR`.
-pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) -> Prepared {
-    let task = match app.registry.get(task_name) {
-        Ok(task) => task.clone(),
-        Err(error) => {
+/// `STORED_INPUT_UNREADABLE`.
+pub(super) fn prepare(app: &AppCode, task_name: &str, input: TaskInputText) -> Prepared {
+    let task = match app.tasks().get(task_name) {
+        Some(task) => task.clone(),
+        None => {
             return Prepared::Ended(error_envelope(TaskError::built_in(
                 OperationalCode::WorkerResolutionError,
-                format!("task '{task_name}' is not registered in this binary: {error}"),
+                format!("task '{task_name}' is not registered in this binary"),
             )))
         }
     };
-    match build_task_input(
-        input.as_str(),
-        task.accepts_workflow_context(),
-        &app.registry,
-    ) {
+    match build_task_input(input.into_string()) {
         Ok(input) => Prepared::Body {
             task: Box::new(task),
             input,
@@ -499,46 +267,108 @@ pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) ->
     }
 }
 
-/// The end of a body's result: the envelope. An ok value that is not JSON
-/// is `WORKER_SERIALIZATION_ERROR` (the child checks its own result before
-/// it sends it); an envelope over the frame body bound is a worker failure.
-pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
-    let end = match result {
-        TaskResult::Ok(bytes) => match serde_json::from_slice::<&RawValue>(&bytes) {
-            Ok(raw) => match serde_json::to_string(&TaskResult::Ok(raw)) {
-                Ok(text) => RunEnd::Result(ResultEnvelopeText::new(text)),
-                Err(error) => error_envelope(TaskError::built_in(
-                    OperationalCode::WorkerSerializationError,
-                    format!("failed to encode the result envelope: {error}"),
-                )),
-            },
-            Err(error) => error_envelope(TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                format!("failed to parse task result JSON: {error}"),
-            )),
-        },
-        TaskResult::Err(error) => error_envelope(error),
-    };
-    let envelope_bytes = match &end {
-        RunEnd::Result(envelope) => Some(envelope.as_str().len()),
-        RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => None,
-    };
-    match envelope_bytes {
-        Some(bytes) if u64::try_from(bytes).unwrap_or(u64::MAX) > MAX_BODY_BYTES => {
-            RunEnd::WorkerFailure(FailureDetail::cut(&format!(
-                "the result envelope has {bytes} bytes; the frame bound is {MAX_BODY_BYTES}"
-            )))
+/// Whether `bytes` of text are above `bound_bytes`.
+fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
+    u64::try_from(bytes).unwrap_or(u64::MAX) > bound_bytes
+}
+
+/// The end of a run whose result is above the bound of a result:
+/// `RESULT_TOO_LARGE`.
+fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
+    error_envelope(result_over_bound_error(task_name, refused))
+}
+
+/// The end of a body's ok value: its stored form in blocks.
+fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
+    if output.is_above_the_result_bound() {
+        return result_over_bound_end(task_name, &RefusedOutcome::Value);
+    }
+    match output.check_output() {
+        Ok(()) => RunEnd::Result(ReportedResult::Value(ReportedValue::Held(Arc::new(
+            StoredValueBlocks::of(output),
+        )))),
+        Err(error) => error_end(
+            task_name,
+            TaskError::from_built_in_code(
+                code_of_fault(error.fault()),
+                output_refused_message(error.fault(), &error),
+            ),
+        ),
+    }
+}
+
+/// The end of a body's task error: its envelope, under the bound of a frame
+/// body ([`error_end_under`]).
+fn error_end(task_name: &str, error: TaskError) -> RunEnd {
+    error_end_under(task_name, error, MAX_BODY_BYTES)
+}
+
+/// The end of a body's task error: its envelope. An envelope above
+/// `bound_bytes` is the over-bound error for an error, which keeps the code of
+/// `error` in its data (`refused_error_code`).
+pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u64) -> RunEnd {
+    let code = error.error_code.to_string();
+    let end = error_envelope(error);
+    match &end {
+        RunEnd::Result(result) if exceeds_bound(result.byte_len(), bound_bytes) => {
+            result_over_bound_end(task_name, &RefusedOutcome::Error { code })
         }
-        Some(_) | None => end,
+        RunEnd::Result(_) | RunEnd::WorkerFailure(_) | RunEnd::StoppedAtDrain => end,
+    }
+}
+
+/// The end of a body's result of task `task_name`: the envelope, or for a
+/// body that returned at a worker drain ([`checked_stop_return`] has checked
+/// that the drain signal fired), the end that releases its attempt.
+pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
+    match result {
+        RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
+        RawTaskResult::OverBound(_over) => result_over_bound_end(task_name, &RefusedOutcome::Value),
+        RawTaskResult::Err(error) => error_end(task_name, error),
+        RawTaskResult::StopRequested => RunEnd::StoppedAtDrain,
+    }
+}
+
+/// `result` of the body of task `task_name`, read against the state of the
+/// cancel signal of its run when the body returned. A body that returns
+/// [`RawTaskResult::StopRequested`] saw a stop request, so the signal has
+/// fired. Pure.
+///
+/// - The signal fired with the cause of a worker drain: the return stands.
+///   The run releases its attempt.
+/// - The signal fired with another cause: the return stands. The run ends by
+///   that cause and drops what the body returned.
+/// - The signal has not fired: no stop request reached the body, so the
+///   return is a defect of the body. It becomes the task error
+///   `UNHANDLED_EXCEPTION` that names the task.
+///
+/// A result that is not a stop request is returned as it came.
+pub(super) fn checked_stop_return(
+    task_name: &str,
+    result: RawTaskResult,
+    signal: SignalState,
+) -> RawTaskResult {
+    match (result, signal) {
+        (RawTaskResult::StopRequested, SignalState::NotFired | SignalState::EndPath) => {
+            RawTaskResult::Err(TaskError::built_in(
+                OperationalCode::UnhandledException,
+                format!(
+                    "the body of task '{task_name}' returned StopRequested, and no stop request \
+                     reached its run"
+                ),
+            ))
+        }
+        (result, SignalState::Fired { .. } | SignalState::NotFired | SignalState::EndPath) => {
+            result
+        }
     }
 }
 
 /// The body of blocking task `task_name` (defined in `module`) on the
-/// calling thread, inside `span` (the span of the run's body scope), with
-/// `attempt` as the attempt facts and `cancel` as the cancel signal of the
-/// thread while the body runs ([`in_blocking_run`]): the body reads
-/// `run_cancel_state` and `run_cancel_signal` there. A panic is
-/// `UNHANDLED_EXCEPTION` with its record ([`panic_error`]).
+/// calling thread, inside `span`, with `attempt`, `cancel`, and `latch`.
+/// The body reads the calls of its attempt as `calls`
+/// ([`crate::host::current_attempt`]), and they run on `runtime`, the runtime
+/// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
     input: &[u8],
@@ -547,30 +377,42 @@ pub(super) fn run_blocking_body(
     span: &tracing::Span,
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
-) -> TaskResult<Vec<u8>> {
-    let body = || in_blocking_run(attempt, cancel, || as_blocking_body(|| task.execute(input)));
+    latch: BlockingLatch,
+    calls: AttemptHandle,
+    runtime: tokio::runtime::Handle,
+) -> RawTaskResult {
+    let body = || {
+        in_blocking_run(attempt, cancel, latch, || {
+            with_blocking_attempt(calls, runtime, || as_blocking_body(|| task.execute(input)))
+        })
+    };
     match span.in_scope(|| catch_body_panic(body)) {
         Ok(result) => result,
-        Err(record) => TaskResult::Err(panic_error(task_name, module, record)),
+        Err(record) => RawTaskResult::Err(panic_error(task_name, module, record)),
     }
 }
 
-/// The async body of `task` on `input`, polled inside `span` (the span of
-/// the run's body scope). A panic is caught in the poll that panicked
-/// ([`CatchPanic`]); the caller maps it.
+/// The async body of `task` on `input`, polled inside `span`. The body reads
+/// the calls of its attempt as `calls` ([`crate::host::current_attempt`]).
 pub(super) fn async_body_in(
     task: Arc<dyn crate::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
     span: tracing::Span,
+    calls: AttemptHandle,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
-    CatchPanic::new(async move { task.execute(&input).await }.instrument(span))
+    CatchPanic::new(
+        with_async_attempt(calls, async move { task.execute(&input).await }).instrument(span),
+    )
 }
 
-/// The end of a task whose kind does not fit the seat it reached: an async
-/// body on a thread seat, or a blocking body on an async seat. The claim
-/// returns such a row before dispatch; here it is a worker failure.
+/// The end of a task whose kind does not fit the seat it reached:
+/// `WORKER_RESOLUTION_ERROR`, as for a task that this binary does not register
+/// ([`prepare`]). It is a fact of the one attempt: the child and its other runs
+/// are sound. The worker compares the kind that it registers with the seat before
+/// it sends a run, so this run met a child that loaded other code than its worker.
 pub(super) fn kind_mismatch_end(task_name: &str, seat: &str) -> RunEnd {
-    RunEnd::WorkerFailure(FailureDetail::cut(&format!(
-        "task '{task_name}' does not fit a {seat} seat"
-    )))
+    error_envelope(TaskError::built_in(
+        OperationalCode::WorkerResolutionError,
+        format!("the body of task '{task_name}' in this binary does not fit a {seat} seat"),
+    ))
 }

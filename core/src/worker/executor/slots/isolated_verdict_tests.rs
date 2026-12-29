@@ -8,18 +8,18 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
-    shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_ms, until, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, task, ticket,
+    tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
     encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, ResultFrame, RssMb, RssReading,
     RunEnd,
@@ -34,7 +34,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 /// The reason of a task that took the crash path.
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -64,9 +64,9 @@ fn sigkill(pid: libc::pid_t) {
 /// siblings that each run 1 s and return. Every sibling must end with its
 /// result; the target's end is returned.
 async fn end_beside_siblings(action: &str) -> AttemptEnd {
-    let target = task(9, ExecutionClass::Isolated);
+    let target = task(9, ExecutionMode::Isolated);
     let siblings: Vec<ClaimedTask> = (1..=3)
-        .map(|number| task(number, ExecutionClass::Isolated))
+        .map(|number| task(number, ExecutionMode::Isolated))
         .collect();
     let mut actions: Vec<(&ClaimedTask, String)> = siblings
         .iter()
@@ -138,7 +138,7 @@ async fn a_child_ended_by_a_signal_takes_the_crash_path_with_the_signal() {
 /// `::test_half_a_frame_still_unread_is_reported_partial` (the slot half).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_in_the_middle_of_a_frame_is_reported_partial() {
-    let target = task(9, ExecutionClass::Isolated);
+    let target = task(9, ExecutionMode::Isolated);
     let bytes = encode_child_frame(&result_frame(&target, 1))
         .unwrap()
         .to_bytes();
@@ -160,7 +160,7 @@ async fn a_bad_frame_kills_only_its_child() {
     let garbage = printf_bytes(&[0xff; 12]);
     let mut not_json = vec![0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0];
     not_json.extend_from_slice(b"not json!!");
-    let other_task = task(77, ExecutionClass::Isolated);
+    let other_task = task(77, ExecutionMode::Isolated);
     let another_result = encode_child_frame(&result_frame(&other_task, 1))
         .unwrap()
         .to_bytes();
@@ -178,7 +178,7 @@ async fn a_bad_frame_kills_only_its_child() {
 /// Python `TestVerdicts::test_complete_result_wins_over_the_death_after_it`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_complete_result_wins_over_the_death_after_it() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}exit 0",
         boot(&isolated_init()),
@@ -196,11 +196,12 @@ async fn a_complete_result_wins_over_the_death_after_it() {
 
 /// Python `TestVerdicts::test_forked_helper_does_not_hide_a_death`: a
 /// helper process holds the socket open, so no end of file comes; the
-/// death of the child is still seen at once.
+/// death of the child is still reported, when the read of what the child
+/// wrote reaches its drain deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_helper_that_holds_the_socket_does_not_hide_a_death() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}sleep 20 & echo $$ > "{}"; exec sleep 60"#,
         boot(&isolated_init()),
@@ -211,12 +212,10 @@ async fn a_helper_that_holds_the_socket_does_not_hide_a_death() {
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let receiver = submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline);
     let child = pid_in(&dir, "child.pid").await;
-    let killed_at = Instant::now();
 
     sigkill(child);
     let reason = crash_reason(answer_of(receiver).await);
 
-    assert!(killed_at.elapsed() < Duration::from_secs(2));
     assert!(reason.contains("SIGKILL"), "{reason}");
     stop_pool(pool, spawner).await;
 }
@@ -224,7 +223,7 @@ async fn a_helper_that_holds_the_socket_does_not_hide_a_death() {
 /// Python `TestVerdicts::test_forked_helper_does_not_lose_a_finished_result`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_helper_that_holds_the_socket_does_not_lose_a_finished_result() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 10 & {}exit 0",
         boot(&isolated_init()),
@@ -246,8 +245,8 @@ async fn a_helper_that_holds_the_socket_does_not_lose_a_finished_result() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_for_a_child_that_exits_after_its_result_runs_or_takes_the_crash_path() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{}{}exit 0;; *) {}{};; esac",
@@ -266,7 +265,7 @@ async fn a_task_for_a_child_that_exits_after_its_result_runs_or_takes_the_crash_
 
     assert_eq!(answer_of(first_answer).await, reported(1));
     match answer_of(second_answer).await {
-        AttemptEnd::Crashed { .. } => {}
+        AttemptEnd::LostWithChild(_) => {}
         other => assert_eq!(other, reported(2)),
     }
     stop_pool(pool, spawner).await;
@@ -280,7 +279,7 @@ async fn a_task_for_a_child_that_exits_after_its_result_runs_or_takes_the_crash_
 /// kill ends a child that never yields.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_a_child_that_spins() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}while :; do :; done",
         boot(&isolated_init()),
@@ -289,17 +288,17 @@ async fn the_deadline_kills_a_child_that_spins() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
     assert_eq!(
         answer,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(1_000),
+            timeout: timeout_micros(1_000_000),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -313,8 +312,8 @@ async fn the_deadline_kills_a_child_that_spins() {
 /// deadline of a task that ended cannot reach the next task on the child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_ends_with_its_task() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -332,7 +331,11 @@ async fn a_deadline_ends_with_its_task() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let first_answer = submit_isolated(&pool, &first, IsolatedDeadline::After(timeout_ms(1_000)));
+    let first_answer = submit_isolated(
+        &pool,
+        &first,
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
+    );
     let second_answer = submit_isolated(&pool, &second, IsolatedDeadline::NoDeadline);
 
     assert_eq!(answer_of(first_answer).await, reported(1));
@@ -345,8 +348,8 @@ async fn a_deadline_ends_with_its_task() {
 /// deadline starts when the task is sent, not while it waits for its slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_starts_when_the_task_is_sent() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -365,7 +368,11 @@ async fn the_deadline_starts_when_the_task_is_sent() {
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
     let first_answer = submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline);
-    let second_answer = submit_isolated(&pool, &second, IsolatedDeadline::After(timeout_ms(1_000)));
+    let second_answer = submit_isolated(
+        &pool,
+        &second,
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
+    );
 
     assert_eq!(answer_of(first_answer).await, reported(1));
     assert_eq!(answer_of(second_answer).await, reported(2));
@@ -377,7 +384,7 @@ async fn the_deadline_starts_when_the_task_is_sent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_ends_the_subprocesses_of_the_child() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}sleep 60 & echo $! > "{}"; echo $$ > "{}"; exec sleep 60"#,
         boot(&isolated_init()),
@@ -406,10 +413,11 @@ async fn a_crash_ends_the_subprocesses_of_the_child() {
 }
 
 /// Python `TestKill::test_kill_works_on_a_stopped_child`: a child stopped
-/// with half a frame written is killed at the deadline.
+/// with half a frame written reads no stop of its timeout, and is killed at the
+/// end of the grace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_a_stopped_child() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let bytes = encode_child_frame(&result_frame(&first, 1))
         .unwrap()
         .to_bytes();
@@ -422,17 +430,17 @@ async fn the_deadline_kills_a_stopped_child() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
     assert_eq!(
         answer,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(1_000),
+            timeout: timeout_micros(1_000_000),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -446,7 +454,7 @@ async fn the_deadline_kills_a_stopped_child() {
 /// its task takes the crash path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_closes_its_socket_takes_the_crash_path() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}eval "exec $0>&-"; exec sleep 60"#,
         boot(&isolated_init()),
@@ -467,16 +475,16 @@ async fn a_child_that_closes_its_socket_takes_the_crash_path() {
 /// child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_end_comes_after_the_exit_of_the_killed_child() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!("{}{}exec sleep 60", boot(&isolated_init()), read_frame());
     let spawner = Spawner::start().unwrap();
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let pid = serving(&board, 0).await;
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
@@ -569,7 +577,7 @@ async fn child_of_each_task(
 
 fn tasks(count: u128) -> Vec<ClaimedTask> {
     (1..=count)
-        .map(|number| task(number, ExecutionClass::Isolated))
+        .map(|number| task(number, ExecutionMode::Isolated))
         .collect()
 }
 
@@ -613,7 +621,7 @@ async fn a_memory_limit_replaces_the_child() {
     let children = child_of_each_task(
         &tasks(2),
         TaskLimit::Off,
-        MemoryLimit::AtMb(NonZeroU64::MIN),
+        MemoryLimit::AtBytes(NonZeroU64::new(1_048_576).unwrap()),
         RssReading::Mb(RssMb::new(5.0).unwrap()),
     )
     .await;
@@ -644,8 +652,8 @@ async fn no_limit_keeps_the_child() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retire_spares_a_background_process_of_a_task() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}",
         ticket(&dir),
@@ -690,11 +698,57 @@ async fn a_retire_spares_a_background_process_of_a_task() {
     stop_pool(pool, spawner).await;
 }
 
+/// One of two idle children closes its socket and lives on: it can take no
+/// run. Its slot leaves the wait for work, and a run goes to the other child
+/// at once. It does not wait for the next child of the slot, which is never
+/// ready here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_goes_to_the_ready_child_when_another_idle_child_closed_its_socket() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionMode::Isolated);
+    let init = isolated_init();
+    let closes = format!(
+        r#"{}eval "exec $0>&-"; touch "{}"; exec sleep 60"#,
+        boot(&init),
+        dir.file("closed"),
+    );
+    let serves = format!(
+        r#"while [ ! -e "{}" ]; do sleep 0.05; done; {}echo $$ > "{}"; {}"#,
+        dir.file("closed"),
+        boot(&init),
+        dir.file("ready.pid"),
+        answer_runs(&[(&first, vec![result_frame(&first, 1)])], 1),
+    );
+    let script = format!(
+        "{}case $n in 1) {closes};; 2) {serves};; *) exec sleep 60;; esac",
+        ticket(&dir),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 2, isolated_config(shell(&script)));
+    let ready = pid_in(&dir, "ready.pid").await;
+    until(
+        "the second child serves",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            [0, 1]
+                .into_iter()
+                .any(|slot| serving_pid(&board, slot).is_some_and(|pid| pid.as_pid_t() == ready))
+        },
+    )
+    .await;
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+
+    assert_eq!(answer, reported(1));
+    stop_pool(pool, spawner).await;
+}
+
 /// Python `TestRecycle::test_lost_idle_child_is_replaced`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_idle_child_is_replaced() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {};; *) {}{};; esac",

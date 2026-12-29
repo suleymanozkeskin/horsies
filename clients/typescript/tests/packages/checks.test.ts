@@ -10,10 +10,11 @@ import { describe, test } from "node:test";
 import { lintProblems, platformProblems } from "./checks.ts";
 import { runCommand } from "./command.ts";
 import { LINT_PACKAGE_NAME, platformExpectationOf } from "./content.ts";
-import { readHorsiesManifest } from "./manifest.ts";
+import { readPerennialManifest } from "./manifest.ts";
 import { npmPack } from "./npm-pack.ts";
 import type { PackedTarball } from "./npm-pack.ts";
 import type { ReleasePlatform } from "./platforms.ts";
+import { PACK_TIMEOUT_MILLISECONDS } from "./pack-timeout.ts";
 import { stageLint } from "./stage.ts";
 
 const MACOS_ROW: ReleasePlatform = {
@@ -33,7 +34,7 @@ const EXPECTED = platformExpectationOf(MACOS_ROW, "0.8.1");
 const TARBALL: PackedTarball = {
   name: EXPECTED.packageName,
   version: "0.8.1",
-  filename: "horsies-native-darwin-arm64-0.8.1.tgz",
+  filename: "perennial-engine-darwin-arm64-0.8.1.tgz",
   integrity: "sha512-abc",
   shasum: "0123",
   files: ["package.json", "README.md", "LICENSE", EXPECTED.binary],
@@ -41,7 +42,7 @@ const TARBALL: PackedTarball = {
 
 /** Run `check` with an unpacked package folder that holds `binaryText` as the addon file. */
 function withPackage(binaryText: string, check: (packageDir: string) => void): void {
-  const packageDir = mkdtempSync(join(tmpdir(), "horsies-checks-test-"));
+  const packageDir = mkdtempSync(join(tmpdir(), "perennial-checks-test-"));
 
   try {
     writeFileSync(join(packageDir, EXPECTED.binary), binaryText);
@@ -75,7 +76,7 @@ describe("platformProblems", () => {
   test("a build with the test-only export fails", () => {
     withPackage("coreState probeCallback", (packageDir) => {
       assert.deepEqual(platformProblems(TARBALL, packageDir, EXPECTED), [
-        "@horsies/native-darwin-arm64: the addon holds the test-only export probeCallback; it was built with test-probes",
+        "perennial-engine-darwin-arm64: the addon holds the test-only export probeCallback; it was built with test-probes",
       ]);
     });
   });
@@ -83,10 +84,10 @@ describe("platformProblems", () => {
 
 /** Run `check` with the committed lint package built, packed and unpacked, in folders that are removed at the end. */
 function withPackedLint(check: (tarball: PackedTarball, packageDir: string, version: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), "horsies-lint-pack-test-"));
+  const root = mkdtempSync(join(tmpdir(), "perennial-lint-pack-test-"));
 
   try {
-    const manifest = readHorsiesManifest();
+    const manifest = readPerennialManifest();
     const staged = stageLint(join(root, "stage"));
 
     assert.ok(manifest.ok);
@@ -111,13 +112,13 @@ function withPackedLint(check: (tarball: PackedTarball, packageDir: string, vers
 }
 
 describe("lintProblems", () => {
-  test("the committed lint package, packed, passes at the version of horsies", () => {
+  test("the committed lint package, packed, passes at the version of perennial-engine", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir, version) => {
       assert.deepEqual(lintProblems(tarball, packageDir, version), []);
     });
   });
 
-  test("a packed file that the exports map names and the tarball lacks fails", () => {
+  test("a packed file that the exports map names and the tarball lacks fails", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir, version) => {
       const files = tarball.files.filter((file) => file !== "dist/index.js");
 
@@ -125,7 +126,7 @@ describe("lintProblems", () => {
     });
   });
 
-  test("a version that differs from the version of horsies fails", () => {
+  test("a version that differs from the version of perennial-engine fails", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withPackedLint((tarball, packageDir) => {
       assert.deepEqual(lintProblems(tarball, packageDir, "9.9.9"), [
         `${LINT_PACKAGE_NAME}: the packed version is "${JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).version}", not 9.9.9`,

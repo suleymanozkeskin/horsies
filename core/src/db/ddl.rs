@@ -1,19 +1,28 @@
-//! Partition DDL: the one statement text that the core builds at run time.
+//! Partition DDL: runtime-rendered statements for partition class setup, leaf
+//! creation, non-blocking attach, concurrent detach, drop, and leaf analysis.
 //!
-//! `ALTER TABLE <parent> DETACH PARTITION <leaf> CONCURRENTLY | FINALIZE`
-//! cannot run in a function, in a transaction block or in a multi-statement
-//! query, so the retention pass sends it itself, in autocommit, on the
-//! session that holds the leaf's session lock. Its text names two relations,
-//! so it cannot be a constant. The text is safe by construction:
-//! - only [`SqlIdentifier::parse`] builds an identifier, with the rule of
-//!   `is_safe_identifier` (an unquoted lowercase identifier of at most 63
-//!   bytes);
-//! - only the two detach forms of [`PartitionDdl`] exist. There is no free
-//!   text form.
+//! Every relation name is rendered in the schema `perennial`
+//! ([`crate::db::PERENNIAL_SCHEMA`]), so the statement creates and names the
+//! relation there whatever the search path of the session; a constraint
+//! name takes no schema (it belongs to its table).
 //!
-//! [`crate::db::PooledConnection::run_partition_ddl`] sends it.
+//! All statement texts are safe by construction:
+//! - every relation, column, and constraint name is a validated
+//!   [`SqlIdentifier`] (unquoted lowercase ASCII identifier, at most 63 bytes);
+//! - every leaf storage profile is drawn from the closed
+//!   [`LeafStorageProfile`] enum;
+//! - every bound value is a typed integer or [`Uuid`].
+//!
+//! [`crate::db::PooledConnection::run_partition_ddl`] executes any variant in
+//! autocommit. [`crate::db::Transaction::run_partition_ddl`] executes the
+//! variants that PostgreSQL permits inside a transaction block (class/leaf
+//! creation, constraint addition, partition attach, and table drop); concurrent
+//! detach, detach finalization, and `ANALYZE` remain autocommit-only on
+//! [`crate::db::PooledConnection`].
 
 use std::fmt;
+
+use uuid::Uuid;
 
 /// The longest identifier that PostgreSQL keeps without truncation
 /// (`NAMEDATALEN` - 1).
@@ -83,40 +92,224 @@ impl fmt::Display for SqlIdentifier {
     }
 }
 
-/// The partition DDL that the core sends: the two forms of a leaf detach.
+/// Closed set of PostgreSQL leaf storage parameter profiles for partitioned
+/// fact tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LeafStorageProfile {
+    /// Append-only fact tables: packed pages with insert-driven autovacuum
+    /// and eager freezing.
+    AppendOnly,
+    /// `perennial_workflow_runs`: HOT update room on state transitions.
+    WorkflowRuns,
+    /// `perennial_workflow_run_steps`: 63% fillfactor so pending rows grow in
+    /// place through completion as HOT updates.
+    WorkflowRunSteps,
+    /// `perennial_workflow_run_signals`: 90% fillfactor for single consumption
+    /// update.
+    WorkflowRunSignals,
+}
+
+impl LeafStorageProfile {
+    /// The storage parameter list placed inside `WITH (...)`.
+    pub const fn with_clause(self) -> &'static str {
+        match self {
+            LeafStorageProfile::AppendOnly => {
+                "fillfactor = 100, autovacuum_vacuum_insert_scale_factor = 0, \
+                 autovacuum_vacuum_insert_threshold = 100000, autovacuum_freeze_min_age = 0"
+            }
+            LeafStorageProfile::WorkflowRuns => {
+                "fillfactor = 70, autovacuum_vacuum_insert_scale_factor = 0"
+            }
+            LeafStorageProfile::WorkflowRunSteps => {
+                "fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0"
+            }
+            LeafStorageProfile::WorkflowRunSignals => {
+                "fillfactor = 90, autovacuum_vacuum_insert_scale_factor = 0"
+            }
+        }
+    }
+
+    /// Expected `fillfactor` value for this profile.
+    pub const fn fillfactor(self) -> u8 {
+        match self {
+            LeafStorageProfile::AppendOnly => 100,
+            LeafStorageProfile::WorkflowRuns => 70,
+            LeafStorageProfile::WorkflowRunSteps => 63,
+            LeafStorageProfile::WorkflowRunSignals => 90,
+        }
+    }
+}
+
+/// Safe-by-construction partition DDL statements issued by the partition
+/// manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PartitionDdl {
+    /// `CREATE TABLE IF NOT EXISTS <class_partition> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) PARTITION BY RANGE (<range_column>)`:
+    /// the class partition of a period class, not attached yet.
+    CreatePlainClassRange {
+        class_partition: SqlIdentifier,
+        parent: SqlIdentifier,
+        range_column: SqlIdentifier,
+    },
+    /// `CREATE TABLE IF NOT EXISTS <leaf> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) WITH (<storage>)`
+    CreatePlainLeafLike {
+        leaf: SqlIdentifier,
+        parent: SqlIdentifier,
+        storage: LeafStorageProfile,
+    },
+    /// `ALTER TABLE <leaf> ADD CONSTRAINT <constraint_name> CHECK (retention_class_id = <class_id> AND <id_column> >= '<lower_id>'::uuid AND <id_column> < '<upper_id>'::uuid)`
+    AddLeafRangeCheck {
+        leaf: SqlIdentifier,
+        constraint_name: SqlIdentifier,
+        class_id: i16,
+        id_column: SqlIdentifier,
+        lower_id: Uuid,
+        upper_id: Uuid,
+    },
+    /// `ALTER TABLE <parent> ATTACH PARTITION <class_partition> FOR VALUES IN (<class_id>)`
+    AttachPartitionList {
+        parent: SqlIdentifier,
+        class_partition: SqlIdentifier,
+        class_id: i16,
+    },
+    /// `ALTER TABLE <class_partition> ATTACH PARTITION <leaf> FOR VALUES FROM ('<lower_id>') TO ('<upper_id>')`
+    AttachPartitionRange {
+        class_partition: SqlIdentifier,
+        leaf: SqlIdentifier,
+        lower_id: Uuid,
+        upper_id: Uuid,
+    },
+    /// `ALTER TABLE <leaf> DROP CONSTRAINT <constraint_name>`: drops the range
+    /// CHECK of [`PartitionDdl::AddLeafRangeCheck`] after the attach. The
+    /// partition bound of the attached leaf holds the same range, and
+    /// PostgreSQL reads the stored text of every CHECK of a table again in
+    /// each statement that writes the table.
+    DropLeafRangeCheck {
+        leaf: SqlIdentifier,
+        constraint_name: SqlIdentifier,
+    },
     /// `ALTER TABLE <parent> DETACH PARTITION <leaf> CONCURRENTLY`: the
-    /// detach of an attached leaf.
+    /// non-blocking detach of an attached leaf (autocommit only).
     DetachConcurrently {
         parent: SqlIdentifier,
         leaf: SqlIdentifier,
     },
-    /// `ALTER TABLE <parent> DETACH PARTITION <leaf> FINALIZE`: the end of a
-    /// concurrent detach that a cancel or a crash left pending.
+    /// `ALTER TABLE <parent> DETACH PARTITION <leaf> FINALIZE`: completes a
+    /// concurrent detach that timed out or was interrupted (autocommit only).
     DetachFinalize {
         parent: SqlIdentifier,
         leaf: SqlIdentifier,
     },
+    /// `DROP TABLE IF EXISTS <table>`
+    DropTableIfExists { table: SqlIdentifier },
+    /// `ANALYZE <table>` (autocommit only).
+    AnalyzeTable { table: SqlIdentifier },
 }
 
 impl PartitionDdl {
-    /// The name of the statement in errors and logs.
-    pub fn name(&self) -> &'static str {
+    /// Whether this DDL statement may run inside an explicit transaction block.
+    ///
+    /// `DetachConcurrently` and `DetachFinalize` are forbidden inside a
+    /// transaction block by PostgreSQL, and `AnalyzeTable` is restricted to
+    /// autocommit so statistics refreshes do not hold open transactions.
+    pub const fn allowed_in_transaction(&self) -> bool {
         match self {
-            PartitionDdl::DetachConcurrently { .. } => "detach_partition_concurrently",
-            PartitionDdl::DetachFinalize { .. } => "detach_partition_finalize",
+            PartitionDdl::CreatePlainClassRange { .. }
+            | PartitionDdl::CreatePlainLeafLike { .. }
+            | PartitionDdl::AddLeafRangeCheck { .. }
+            | PartitionDdl::AttachPartitionList { .. }
+            | PartitionDdl::AttachPartitionRange { .. }
+            | PartitionDdl::DropLeafRangeCheck { .. }
+            | PartitionDdl::DropTableIfExists { .. } => true,
+            PartitionDdl::DetachConcurrently { .. }
+            | PartitionDdl::DetachFinalize { .. }
+            | PartitionDdl::AnalyzeTable { .. } => false,
         }
     }
 
-    /// The statement text.
+    /// The name of the statement in errors and logs.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            PartitionDdl::CreatePlainClassRange { .. } => "create_plain_class_range",
+            PartitionDdl::CreatePlainLeafLike { .. } => "create_plain_leaf_like",
+            PartitionDdl::AddLeafRangeCheck { .. } => "add_leaf_range_check",
+            PartitionDdl::AttachPartitionList { .. } => "attach_partition_list",
+            PartitionDdl::AttachPartitionRange { .. } => "attach_partition_range",
+            PartitionDdl::DropLeafRangeCheck { .. } => "drop_leaf_range_check",
+            PartitionDdl::DetachConcurrently { .. } => "detach_partition_concurrently",
+            PartitionDdl::DetachFinalize { .. } => "detach_partition_finalize",
+            PartitionDdl::DropTableIfExists { .. } => "drop_table_if_exists",
+            PartitionDdl::AnalyzeTable { .. } => "analyze_table",
+        }
+    }
+
+    /// Renders the SQL statement text.
     pub fn sql(&self) -> String {
         match self {
+            PartitionDdl::CreatePlainClassRange {
+                class_partition,
+                parent,
+                range_column,
+            } => format!(
+                "CREATE TABLE IF NOT EXISTS perennial.{class_partition} \
+                 (LIKE perennial.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+                 PARTITION BY RANGE ({range_column})"
+            ),
+            PartitionDdl::CreatePlainLeafLike {
+                leaf,
+                parent,
+                storage,
+            } => format!(
+                "CREATE TABLE IF NOT EXISTS perennial.{leaf} \
+                 (LIKE perennial.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+                 WITH ({})",
+                storage.with_clause()
+            ),
+            PartitionDdl::AddLeafRangeCheck {
+                leaf,
+                constraint_name,
+                class_id,
+                id_column,
+                lower_id,
+                upper_id,
+            } => format!(
+                "ALTER TABLE perennial.{leaf} ADD CONSTRAINT {constraint_name} \
+                 CHECK (retention_class_id = {class_id} \
+                 AND {id_column} >= '{lower_id}'::uuid \
+                 AND {id_column} < '{upper_id}'::uuid)"
+            ),
+            PartitionDdl::AttachPartitionList {
+                parent,
+                class_partition,
+                class_id,
+            } => format!(
+                "ALTER TABLE perennial.{parent} ATTACH PARTITION perennial.{class_partition} \
+                 FOR VALUES IN ({class_id})"
+            ),
+            PartitionDdl::AttachPartitionRange {
+                class_partition,
+                leaf,
+                lower_id,
+                upper_id,
+            } => format!(
+                "ALTER TABLE perennial.{class_partition} ATTACH PARTITION perennial.{leaf} \
+                 FOR VALUES FROM ('{lower_id}') TO ('{upper_id}')"
+            ),
+            PartitionDdl::DropLeafRangeCheck {
+                leaf,
+                constraint_name,
+            } => format!("ALTER TABLE perennial.{leaf} DROP CONSTRAINT {constraint_name}"),
             PartitionDdl::DetachConcurrently { parent, leaf } => {
-                format!("ALTER TABLE {parent} DETACH PARTITION {leaf} CONCURRENTLY")
+                format!("ALTER TABLE perennial.{parent} DETACH PARTITION perennial.{leaf} CONCURRENTLY")
             }
             PartitionDdl::DetachFinalize { parent, leaf } => {
-                format!("ALTER TABLE {parent} DETACH PARTITION {leaf} FINALIZE")
+                format!("ALTER TABLE perennial.{parent} DETACH PARTITION perennial.{leaf} FINALIZE")
+            }
+            PartitionDdl::DropTableIfExists { table } => {
+                format!("DROP TABLE IF EXISTS perennial.{table}")
+            }
+            PartitionDdl::AnalyzeTable { table } => {
+                format!("ANALYZE perennial.{table}")
             }
         }
     }
@@ -132,11 +325,8 @@ mod tests {
 
     #[test]
     fn a_lowercase_identifier_is_kept_as_it_is() {
-        let parsed = identifier("horsies_task_history_standard_30d_2026_08_06");
-        assert_eq!(
-            parsed.as_str(),
-            "horsies_task_history_standard_30d_2026_08_06"
-        );
+        let parsed = identifier("perennial_workflow_run_steps_c3_20261207");
+        assert_eq!(parsed.as_str(), "perennial_workflow_run_steps_c3_20261207");
         assert_eq!(parsed.to_string(), parsed.as_str());
         assert!(SqlIdentifier::parse(&"a".repeat(MAX_IDENTIFIER_BYTES)).is_ok());
     }
@@ -177,25 +367,153 @@ mod tests {
     }
 
     #[test]
-    fn each_detach_form_renders_its_statement() {
-        let parent = identifier("horsies_task_history_standard_30d");
-        let leaf = identifier("horsies_task_history_standard_30d_2026_08_06");
-        let concurrently = PartitionDdl::DetachConcurrently {
-            parent: parent.clone(),
-            leaf: leaf.clone(),
+    fn storage_profiles_render_exact_reloptions() {
+        assert_eq!(
+            LeafStorageProfile::AppendOnly.with_clause(),
+            "fillfactor = 100, autovacuum_vacuum_insert_scale_factor = 0, \
+             autovacuum_vacuum_insert_threshold = 100000, autovacuum_freeze_min_age = 0"
+        );
+        assert_eq!(
+            LeafStorageProfile::WorkflowRuns.with_clause(),
+            "fillfactor = 70, autovacuum_vacuum_insert_scale_factor = 0"
+        );
+        assert_eq!(
+            LeafStorageProfile::WorkflowRunSteps.with_clause(),
+            "fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0"
+        );
+        assert_eq!(
+            LeafStorageProfile::WorkflowRunSignals.with_clause(),
+            "fillfactor = 90, autovacuum_vacuum_insert_scale_factor = 0"
+        );
+        assert_eq!(LeafStorageProfile::AppendOnly.fillfactor(), 100);
+        assert_eq!(LeafStorageProfile::WorkflowRuns.fillfactor(), 70);
+        assert_eq!(LeafStorageProfile::WorkflowRunSteps.fillfactor(), 63);
+        assert_eq!(LeafStorageProfile::WorkflowRunSignals.fillfactor(), 90);
+    }
+
+    #[test]
+    fn every_partition_ddl_variant_renders_exact_sql_and_transaction_policy() {
+        let lower = Uuid::parse_str("019af9bb-2000-0000-0000-000000000000").unwrap();
+        let upper = Uuid::parse_str("019afeda-c000-0000-0000-000000000000").unwrap();
+
+        let class_range = PartitionDdl::CreatePlainClassRange {
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
+            parent: identifier("perennial_workflow_run_steps"),
+            range_column: identifier("workflow_run_id"),
         };
-        let finalize = PartitionDdl::DetachFinalize { parent, leaf };
+        assert!(class_range.allowed_in_transaction());
+        assert_eq!(class_range.name(), "create_plain_class_range");
         assert_eq!(
-            concurrently.sql(),
-            "ALTER TABLE horsies_task_history_standard_30d DETACH PARTITION \
-             horsies_task_history_standard_30d_2026_08_06 CONCURRENTLY"
+            class_range.sql(),
+            "CREATE TABLE IF NOT EXISTS perennial.perennial_workflow_run_steps_c3 \
+             (LIKE perennial.perennial_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+             PARTITION BY RANGE (workflow_run_id)"
         );
+
+        let class_attach = PartitionDdl::AttachPartitionList {
+            parent: identifier("perennial_workflow_run_steps"),
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
+            class_id: 3,
+        };
+        assert!(class_attach.allowed_in_transaction());
+        assert_eq!(class_attach.name(), "attach_partition_list");
         assert_eq!(
-            finalize.sql(),
-            "ALTER TABLE horsies_task_history_standard_30d DETACH PARTITION \
-             horsies_task_history_standard_30d_2026_08_06 FINALIZE"
+            class_attach.sql(),
+            "ALTER TABLE perennial.perennial_workflow_run_steps \
+             ATTACH PARTITION perennial.perennial_workflow_run_steps_c3 FOR VALUES IN (3)"
         );
-        assert_eq!(concurrently.name(), "detach_partition_concurrently");
-        assert_eq!(finalize.name(), "detach_partition_finalize");
+
+        let plain_leaf = PartitionDdl::CreatePlainLeafLike {
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+            parent: identifier("perennial_workflow_run_steps"),
+            storage: LeafStorageProfile::WorkflowRunSteps,
+        };
+        assert!(plain_leaf.allowed_in_transaction());
+        assert_eq!(plain_leaf.name(), "create_plain_leaf_like");
+        assert_eq!(
+            plain_leaf.sql(),
+            "CREATE TABLE IF NOT EXISTS perennial.perennial_workflow_run_steps_c3_20261207 \
+             (LIKE perennial.perennial_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+             WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
+        );
+
+        let range_check = PartitionDdl::AddLeafRangeCheck {
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+            constraint_name: identifier("perennial_workflow_run_steps_c3_20261207_range"),
+            class_id: 3,
+            id_column: identifier("workflow_run_id"),
+            lower_id: lower,
+            upper_id: upper,
+        };
+        assert!(range_check.allowed_in_transaction());
+        assert_eq!(range_check.name(), "add_leaf_range_check");
+        assert_eq!(
+            range_check.sql(),
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3_20261207 \
+             ADD CONSTRAINT perennial_workflow_run_steps_c3_20261207_range \
+             CHECK (retention_class_id = 3 \
+             AND workflow_run_id >= '019af9bb-2000-0000-0000-000000000000'::uuid \
+             AND workflow_run_id < '019afeda-c000-0000-0000-000000000000'::uuid)"
+        );
+
+        let attach = PartitionDdl::AttachPartitionRange {
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+            lower_id: lower,
+            upper_id: upper,
+        };
+        assert!(attach.allowed_in_transaction());
+        assert_eq!(attach.name(), "attach_partition_range");
+        assert_eq!(
+            attach.sql(),
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             ATTACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 \
+             FOR VALUES FROM ('019af9bb-2000-0000-0000-000000000000') \
+             TO ('019afeda-c000-0000-0000-000000000000')"
+        );
+
+        let detach_concurrently = PartitionDdl::DetachConcurrently {
+            parent: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+        };
+        assert!(!detach_concurrently.allowed_in_transaction());
+        assert_eq!(detach_concurrently.name(), "detach_partition_concurrently");
+        assert_eq!(
+            detach_concurrently.sql(),
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             DETACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 CONCURRENTLY"
+        );
+
+        let detach_finalize = PartitionDdl::DetachFinalize {
+            parent: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+        };
+        assert!(!detach_finalize.allowed_in_transaction());
+        assert_eq!(detach_finalize.name(), "detach_partition_finalize");
+        assert_eq!(
+            detach_finalize.sql(),
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             DETACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 FINALIZE"
+        );
+
+        let drop_table = PartitionDdl::DropTableIfExists {
+            table: identifier("perennial_workflow_run_steps_c3_20261207"),
+        };
+        assert!(drop_table.allowed_in_transaction());
+        assert_eq!(drop_table.name(), "drop_table_if_exists");
+        assert_eq!(
+            drop_table.sql(),
+            "DROP TABLE IF EXISTS perennial.perennial_workflow_run_steps_c3_20261207"
+        );
+
+        let analyze = PartitionDdl::AnalyzeTable {
+            table: identifier("perennial_workflow_run_steps_c3_20261207"),
+        };
+        assert!(!analyze.allowed_in_transaction());
+        assert_eq!(analyze.name(), "analyze_table");
+        assert_eq!(
+            analyze.sql(),
+            "ANALYZE perennial.perennial_workflow_run_steps_c3_20261207"
+        );
     }
 }

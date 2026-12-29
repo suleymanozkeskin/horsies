@@ -1,0 +1,197 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "isolated",
+    "program": {
+      "body": [
+        {
+          "at_parent_end": "CANCEL",
+          "child": {
+            "body": [
+              {
+                "at_parent_end": "CANCEL",
+                "child": {
+                  "body": [
+                    {
+                      "at_parent_end": "KEEP_RUNNING",
+                      "child": {
+                        "body": [
+                          {
+                            "t": "Record",
+                            "text": "r.s1.s0.s1.s0"
+                          },
+                          {
+                            "t": "Publish",
+                            "text": "r.s1.s0.s1.s1"
+                          },
+                          {
+                            "t": "Record",
+                            "text": "r.s1.s0.s1.s2"
+                          },
+                          {
+                            "kind": "queued",
+                            "on_fail": {
+                              "t": "OnFailContinue"
+                            },
+                            "t": "RunStep",
+                            "work": {
+                              "hook": false,
+                              "palette_task": "gen_task_slow",
+                              "path": "r.s1.s0.s1.s3",
+                              "script": [
+                                {
+                                  "code": "ERR_A",
+                                  "t": "ScriptDeclaredError"
+                                },
+                                {
+                                  "t": "ScriptOk"
+                                }
+                              ],
+                              "t": "Work"
+                            }
+                          },
+                          {
+                            "kind": "queued",
+                            "on_fail": {
+                              "t": "OnFailContinue"
+                            },
+                            "t": "RunStep",
+                            "work": {
+                              "hook": false,
+                              "palette_task": "gen_task_declared",
+                              "path": "r.s1.s0.s1.s4",
+                              "script": [
+                                {
+                                  "code": "ERR_A",
+                                  "t": "ScriptDeclaredError"
+                                },
+                                {
+                                  "code": "ERR_A",
+                                  "t": "ScriptDeclaredError"
+                                },
+                                {
+                                  "code": "ERR_B",
+                                  "t": "ScriptDeclaredError"
+                                }
+                              ],
+                              "t": "Work"
+                            }
+                          },
+                          {
+                            "kind": "now",
+                            "t": "Read"
+                          },
+                          {
+                            "t": "Publish",
+                            "text": "r.s1.s0.s1.s6"
+                          }
+                        ],
+                        "ending": {
+                          "t": "ReturnOk"
+                        },
+                        "path": "r.s1.s0.s1",
+                        "t": "Durable",
+                        "version": 2
+                      },
+                      "label": "L2",
+                      "t": "StartChild"
+                    },
+                    {
+                      "kind": "now",
+                      "t": "Read"
+                    },
+                    {
+                      "kind": "root_origin",
+                      "t": "Read"
+                    }
+                  ],
+                  "ending": {
+                    "t": "ReturnOk"
+                  },
+                  "path": "r.s1.s0",
+                  "t": "Durable",
+                  "version": 1
+                },
+                "label": "L1",
+                "t": "StartChild"
+              },
+              {
+                "kind": "segment_steps_left",
+                "t": "Read"
+              },
+              {
+                "t": "Publish",
+                "text": "r.s1.s2"
+              },
+              {
+                "t": "Publish",
+                "text": "r.s1.s3"
+              },
+              {
+                "kind": "segment_steps_left",
+                "t": "Read"
+              },
+              {
+                "t": "Publish",
+                "text": "r.s1.s5"
+              },
+              {
+                "t": "Publish",
+                "text": "r.s1.s6"
+              },
+              {
+                "kind": "origin",
+                "t": "Read"
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.s1",
+            "t": "Durable",
+            "version": 2
+          },
+          "label": "L1",
+          "t": "StartChild"
+        },
+        {
+          "kind": "now",
+          "t": "Read"
+        }
+      ],
+      "ending": {
+        "t": "ReturnOk"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 2
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93aaf6",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "kept_grandchild_step_after_nested_cancel_later_window",
+  "reason": "D16p, D18p: the cancel of r.s1 reaches r.s1.s0 one level deeper, which may not have started its KEEP_RUNNING child by then. That run then never existed and makes no step in a later window (seed 73997200118).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

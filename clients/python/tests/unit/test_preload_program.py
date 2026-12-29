@@ -1,243 +1,331 @@
-"""The preload program (`horsies.core.worker.preload_main`) on a real app
-module: what it refuses before it forks, and the children that it forks.
+"""The preload process of a Linux worker (`perennial.core.worker.preload_main`): its command line, the states from which it
+refuses to fork, and the children that it forks.
 
-The program runs as a real process. `TestAppGuard` is its worker; the
-other tests run `tests/fixtures/preload_worker.py`, which holds the
-subreaper flag, as the core's worker does, and boots each forked child
-through the real child program. Linux only: the program counts the threads
-of its process under `/proc`, and a forked child waits until the worker is
-its parent.
+The program runs as a real process and this test process is its worker: it holds the subreaper flag, so each child gets
+it as its parent. The children run a script that writes what it sees, so no database is needed.
 """
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import json
 import os
+import pathlib
+import signal
 import socket
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
-from typing import Any, Final, cast
+import time
+from collections.abc import Generator
+from dataclasses import dataclass
+from typing import IO, Final
 
 import pytest
 
-from horsies.core.worker_manifest import PRELOAD_MAIN_MODULE
-from tests.fixtures.core_frames import framed, init_meta
-from tests.fixtures.preload_worker import read_frame
+import perennial._core as _core
+from perennial.core.settings import APP_LOCATOR_VARIABLE
+from perennial.core.worker import preload_main
+from perennial.core.worker.arguments import BadArguments
+from perennial.core.worker.preload_main import LocatorEntry, PreloadArguments, PreloadMode, ProgramEntry
 
-pytestmark = [
-    pytest.mark.unit,
-    pytest.mark.skipif(sys.platform != 'linux', reason='preload is Linux only'),
-]
+linux_only = pytest.mark.skipif(sys.platform != 'linux', reason='the preload process reads /proc and needs a subreaper')
 
-PROGRAM_TIMEOUT_S: Final = 30.0
-WORKER_TIMEOUT_S: Final = 120.0
-REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
+WAIT_SECONDS: Final = 60.0
 CHILDREN: Final = 2
+PR_SET_CHILD_SUBREAPER: Final = 36
+_PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-APP_HEAD: Final = """
-from horsies.core.app import Horsies
-from horsies.core.models.app import AppConfig
-from horsies.core.models.broker import PostgresConfig
-from horsies.core.models.queues import QueueMode
+# The worker sends its init frame first. The core alone writes that frame, so the program takes it as read here.
+_PROGRAM: Final = """
+import sys
+from perennial.core.worker import preload_main
+preload_main._read_init_frame = lambda sock: preload_main.InitRead()
+preload_main.main(sys.argv[1:])
+"""
 
-app = Horsies(
-    AppConfig(
-        queue_mode=QueueMode.DEFAULT,
-        database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
-    ),
+# `time.sleep` as Python has it where libfaketime shifts the wall clock: the kernel refuses its end time.
+_PROGRAM_WHOSE_SLEEP_IS_REFUSED: Final = (
+    """
+import errno, os, time
+def refused(seconds):
+    raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+time.sleep = refused
+"""
+    + _PROGRAM
 )
+
+# A first step of the forked child that fails, before the child runs its program.
+_PROGRAM_WHOSE_CHILD_CANNOT_START: Final = """
+from perennial.core.worker import preload_main
+def fails(worker_pid):
+    raise OSError('the first step of the child failed')
+preload_main._bind_to_worker = fails
+""" + _PROGRAM
+
+_CHILD_SCRIPT: Final = """
+import ctypes, gc, json, os, pathlib, signal, sys
+
+death_signal = ctypes.c_int()
+ctypes.CDLL(None).prctl(2, ctypes.byref(death_signal))
+sockets = []
+for name in os.listdir('/proc/self/fd'):
+    try:
+        if os.readlink('/proc/self/fd/' + name).startswith('socket:'):
+            sockets.append(int(name))
+    except OSError:
+        pass
+facts = {{
+    'pid': os.getpid(), 'parent': os.getppid(), 'session': os.getsid(0), 'frozen': gc.get_freeze_count(),
+    'death_signal': death_signal.value, 'ignores_sigint': signal.getsignal(signal.SIGINT) == signal.SIG_IGN,
+    'sockets': [fd for fd in sockets if fd > 2], 'argv': sys.argv, 'locator': os.environ.get({variable!r}),
+    'threads': len(os.listdir('/proc/self/task')), 'core': sys.modules['perennial._core'].core_state(),
+}}
+folder = pathlib.Path(sys.argv[1])
+part = folder / (str(os.getpid()) + '.part')
+part.write_text(json.dumps(facts))
+part.rename(folder / (str(os.getpid()) + '.json'))
 """
 
 
-class TestAppGuard:
-    """`preload_main.run` in the `app` mode: an app whose import leaves a
-    state that a fork would copy wrong is refused with the cause, and so is
-    an app whose import raises (Python 0.7.0 `TestAppGuard`)."""
+@pytest.mark.parametrize(
+    ('words', 'expected'),
+    [
+        (['locator', 'm:app', '7', '12', 'library'], PreloadArguments(LocatorEntry('m:app'), 7, 12, PreloadMode.LIBRARY)),
+        (['locator', 'm:app', '7', '12', 'app'], PreloadArguments(LocatorEntry('m:app'), 7, 12, PreloadMode.APP)),
+        (
+            ['script', '/a.py', '--x', '1', '7', '12', 'library'],
+            PreloadArguments(ProgramEntry(('script', '/a.py', '--x', '1')), 7, 12, PreloadMode.LIBRARY),
+        ),
+        (['module', 'pkg.main', '7', '12', 'library'], PreloadArguments(ProgramEntry(('module', 'pkg.main')), 7, 12, PreloadMode.LIBRARY)),
+    ],
+    ids=['locator', 'app-mode', 'script-with-arguments', 'module'],
+)
+def test_the_command_line_names_the_entry_the_socket_the_worker_and_the_mode(words: list[str], expected: PreloadArguments) -> None:
+    assert preload_main.parse_preload_arguments(words) == expected
 
-    @staticmethod
-    def _answer(tmp_path: Path, body: str) -> tuple[dict[str, object], int]:
-        """The first frame of the preload program on an app with `body`,
-        and the exit code of the program after its socket closed."""
-        app = tmp_path / 'guarded_app.py'
-        app.write_text(APP_HEAD + textwrap.dedent(body), encoding='utf-8')
-        worker_end, preload_end = socket.socketpair()
-        with worker_end:
+
+def test_linux_keeps_the_whole_name_of_the_preload_process() -> None:
+    """`ps -o comm`, `pgrep` and `psutil` show at most 15 bytes. A longer name is found by nobody."""
+    assert len(preload_main.PRELOAD_PROCESS_NAME.encode()) <= 15
+
+
+@pytest.mark.parametrize(
+    'words',
+    [
+        ['locator', 'm:app', '7', '12'],
+        ['locator', '', '7', '12', 'library'],
+        ['locator', 'm:app', 'extra', '7', '12', 'library'],
+        ['other', 'm:app', '7', '12', 'library'],
+        ['script', '7', '12', 'library', 'library'],
+        ['locator', 'm:app', '-1', '12', 'library'],
+        ['locator', 'm:app', '7', '0', 'library'],
+        ['locator', 'm:app', '7', '12', 'none'],
+    ],
+)
+def test_a_command_line_that_the_core_does_not_write_is_refused(words: list[str]) -> None:
+    assert isinstance(preload_main.parse_preload_arguments(words), BadArguments)
+
+
+@contextlib.contextmanager
+def _preload_process(
+    words: list[str], mode: str, *, program: str = _PROGRAM, stderr: IO[bytes] | None = None
+) -> Generator[tuple[subprocess.Popen[bytes], socket.socket]]:
+    """The running `program` with `words` as its entry, and the worker's end of its socket. Its end is waited for."""
+    worker_end, preload_end = socket.socketpair()
+    with worker_end:
+        worker_end.settimeout(WAIT_SECONDS)
+        with preload_end:
             process = subprocess.Popen(
-                [
-                    sys.executable,
-                    '-m',
-                    PRELOAD_MAIN_MODULE,
-                    str(preload_end.fileno()),
-                    str(os.getpid()),
-                    'app',
-                ],
+                [sys.executable, '-c', program, *words, str(preload_end.fileno()), str(os.getpid()), mode],
                 pass_fds=(preload_end.fileno(),),
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
+                stderr=stderr,
+                env={**os.environ, APP_LOCATOR_VARIABLE: 'a.locator:of_the_environment'},
+                cwd=_PY_ROOT,
             )
-            preload_end.close()
-            worker_end.settimeout(PROGRAM_TIMEOUT_S)
-            worker_end.sendall(
-                framed(
-                    init_meta(app_locator=f'{app}:app', parent_sys_path=tuple(sys.path)),
-                ),
-            )
-            first = read_frame(worker_end)
-        return first, process.wait(timeout=PROGRAM_TIMEOUT_S)
-
-    def test_a_clean_app_is_accepted(self, tmp_path: Path) -> None:
-        first, exit_code = self._answer(tmp_path, '')
-        assert first['kind'] == 'preload_ready', first
-        assert exit_code == 0
-
-    def test_a_thread_is_refused(self, tmp_path: Path) -> None:
-        body = """
-            import threading, time
-            threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
-        """
-        first, exit_code = self._answer(tmp_path, body)
-        assert first['kind'] == 'preload_refused', first
-        assert 'threads' in cast('str', first['reason'])
-        assert exit_code == 1
-
-    def test_a_socket_is_refused(self, tmp_path: Path) -> None:
-        body = """
-            import socket
-            kept = socket.socket()
-        """
-        first, exit_code = self._answer(tmp_path, body)
-        assert first['kind'] == 'preload_refused', first
-        assert 'sockets' in cast('str', first['reason'])
-        assert exit_code == 1
-
-    def test_a_failed_import_names_its_cause(self, tmp_path: Path) -> None:
-        first, exit_code = self._answer(tmp_path, 'raise RuntimeError("bad app")')
-        assert first['kind'] == 'preload_refused', first
-        assert 'bad app' in cast('str', first['reason'])
-        assert exit_code == 1
+        try:
+            yield process, worker_end
+        finally:
+            worker_end.close()
+            try:
+                process.wait(timeout=WAIT_SECONDS)
+            finally:
+                process.kill()
 
 
-def _run_worker(directory: Path, mode: str) -> dict[str, Any]:
-    """Boot `CHILDREN` children from the preload program in `mode`, on an
-    app that counts its imports in `imports` and runs a start hook that
-    writes the freeze count of the child to `hooks`. Returns the report of
-    the worker, with the counts."""
-    imports = directory / 'imports'
-    hooks = directory / 'hooks'
-    app = directory / 'counted_app.py'
-    app.write_text(
-        APP_HEAD
-        + textwrap.dedent(f"""
-            import gc
+def _refusal(tmp_path: pathlib.Path, body: str) -> tuple[bytes, int]:
+    """The answer of the program in the mode `app` to an app module with `body`, and its exit code."""
+    module = f'guarded_{tmp_path.name.replace("-", "_")}'
+    (tmp_path / f'{module}.py').write_text(textwrap.dedent(body) + '\napp = None\n', encoding='utf-8')
+    environment_path = os.pathsep.join([str(tmp_path), str(_PY_ROOT)])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv('PYTHONPATH', environment_path)
+        with _preload_process(['locator', f'{module}:app'], 'app') as (process, worker_end):
+            answer = worker_end.recv(65536)
+            if answer == _core.encode_preload_ready(process.pid):
+                return answer, 0
+            return answer, process.wait(timeout=WAIT_SECONDS)
 
-            with open({str(imports)!r}, 'a') as out:
-                out.write('x')
 
-            @app.on_child_start
-            def count_child() -> None:
-                with open({str(hooks)!r}, 'a') as out:
-                    out.write(f'{{gc.get_freeze_count()}}\\n')
-        """),
-        encoding='utf-8',
-    )
-    report = directory / 'report.json'
-    done = subprocess.run(
-        [
-            sys.executable,
-            '-m',
-            'tests.fixtures.preload_worker',
-            mode,
-            f'{app}:app',
-            str(CHILDREN),
-            str(report),
-        ],
-        cwd=REPOSITORY_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=WORKER_TIMEOUT_S,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    result = cast('dict[str, Any]', json.loads(report.read_text(encoding='utf-8')))
-    result['imports'] = len(imports.read_text(encoding='utf-8'))
-    result['freeze_counts'] = [
-        int(line) for line in hooks.read_text(encoding='utf-8').splitlines()
-    ]
-    return result
+@linux_only
+def test_an_app_that_leaves_nothing_behind_can_be_shared(tmp_path: pathlib.Path) -> None:
+    _answer, exit_code = _refusal(tmp_path, '')
+    assert exit_code == 0
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ('body', 'reason'),
+    [
+        (
+            'import threading, time\nthreading.Thread(target=time.sleep, args=(60,), daemon=True, name="left").start()',
+            "threads started during the import: ['left']",
+        ),
+        ('raise RuntimeError("bad app")', 'app import failed: RuntimeError: bad app'),
+        ('raise SystemExit(3)', 'app import failed: SystemExit: 3'),
+    ],
+    ids=['thread', 'exception', 'exit'],
+)
+def test_an_app_that_a_fork_would_copy_wrong_is_refused_with_the_cause(tmp_path: pathlib.Path, body: str, reason: str) -> None:
+    assert _refusal(tmp_path, body) == (_core.encode_preload_refused(reason), _core.protocol_numbers().boot_failed_exit_code)
+
+
+@linux_only
+def test_an_app_that_opens_a_socket_is_refused(tmp_path: pathlib.Path) -> None:
+    answer, exit_code = _refusal(tmp_path, 'import socket\nkept = socket.socket()')
+    assert b'the import opened sockets' in answer and exit_code == _core.protocol_numbers().boot_failed_exit_code
+
+
+@linux_only
+def test_the_app_of_a_program_of_the_user_is_not_imported_before_a_fork(tmp_path: pathlib.Path) -> None:
+    with _preload_process(['script', str(tmp_path / 'never_run.py')], 'app') as (process, worker_end):
+        assert b'cannot be imported before a fork' in worker_end.recv(65536)
+        assert process.wait(timeout=WAIT_SECONDS) == _core.protocol_numbers().boot_failed_exit_code
+
+
+@dataclass(frozen=True)
+class ChildFacts:
+    """What the script of a child wrote about its process. The names are the keys of its JSON."""
+
+    pid: int
+    parent: int
+    session: int
+    frozen: int
+    death_signal: int
+    ignores_sigint: bool
+    sockets: list[int]
+    argv: list[str]
+    locator: str | None
+    threads: int
+    core: str
+
+
+@dataclass(frozen=True)
+class ForkedChildren:
+    """What `CHILDREN` children of one preload process saw, by their pid."""
+
+    facts: dict[int, ChildFacts]
+    argv: list[str]
+
+
+def _set_subreaper(enabled: bool) -> None:
+    assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, int(enabled), 0, 0, 0) == 0
+
+
+def _fork_one(worker_end: socket.socket) -> bytes:
+    """Asks for one child as the core does, and gives the answer."""
+    given, kept = socket.socketpair()
+    with given, kept:
+        socket.send_fds(worker_end, [bytes([_core.protocol_numbers().spawn_request_byte])], [given.fileno()])
+        return worker_end.recv(65536)
 
 
 @pytest.fixture(scope='module')
-def app_run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    return _run_worker(tmp_path_factory.mktemp('app_preload'), 'app')
+def forked(tmp_path_factory: pytest.TempPathFactory) -> ForkedChildren:
+    folder = tmp_path_factory.mktemp('forked')
+    script = folder / 'child.py'
+    script.write_text(_CHILD_SCRIPT.format(variable=APP_LOCATOR_VARIABLE), encoding='utf-8')
+    answers: list[bytes] = []
+    _set_subreaper(True)
+    try:
+        with _preload_process(['script', str(script), str(folder)], 'library') as (process, worker_end):
+            assert worker_end.recv(65536) == _core.encode_preload_ready(process.pid)
+            answers.extend(_fork_one(worker_end) for _ in range(CHILDREN))
+            deadline = time.monotonic() + WAIT_SECONDS
+            while len(list(folder.glob('*.json'))) < CHILDREN:
+                assert time.monotonic() < deadline, 'the children did not run'
+                time.sleep(0.02)
+        assert process.returncode == 0, 'the preload process ends in order when its worker closes the socket'
+    finally:
+        _set_subreaper(False)
+    facts = {int(file.stem): ChildFacts(**json.loads(file.read_text(encoding='utf-8'))) for file in folder.glob('*.json')}
+    for pid in facts:
+        # The program ends before `app.serve()`, which is a failed boot. The status is here: this process is the parent.
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == _core.protocol_numbers().boot_failed_exit_code
+    assert sorted(answers) == sorted(_core.encode_child_forked(pid) for pid in facts)
+    return ForkedChildren(facts, [str(script), str(folder)])
 
 
-@pytest.fixture(scope='module')
-def library_run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    return _run_worker(tmp_path_factory.mktemp('library_preload'), 'library')
+@linux_only
+def test_each_child_belongs_to_the_worker_leads_its_session_and_dies_with_the_worker(forked: ForkedChildren) -> None:
+    assert len(forked.facts) == CHILDREN
+    for pid, facts in forked.facts.items():
+        assert (facts.pid, facts.parent, facts.session) == (pid, os.getpid(), pid)
+        assert facts.death_signal == signal.SIGKILL and facts.ignores_sigint
 
 
-def _children_served(run: dict[str, Any]) -> list[dict[str, Any]]:
-    """The children of a run, after the check that each booted and ended
-    at its stop frame."""
-    assert run['preload']['kind'] == 'preload_ready', run['preload']
-    children = cast('list[dict[str, Any]]', run['children'])
-    assert len(children) == CHILDREN
-    for child in children:
-        assert child['first_frame']['kind'] == 'ready', child
-        assert child['exit_code'] == 0, child
-    return children
+@linux_only
+def test_each_child_shares_the_frozen_heap_and_starts_with_one_thread_and_no_core(forked: ForkedChildren) -> None:
+    for facts in forked.facts.values():
+        assert facts.frozen > 0
+        assert (facts.threads, facts.core) == (1, 'not_started')
 
 
-class TestRealChildren:
-    """The real child program, booted through the real preload program
-    (Python 0.7.0 `TestRealChildren`)."""
-
-    def test_app_preload_imports_once_and_runs_hooks_per_child(
-        self,
-        app_run: dict[str, Any],
-    ) -> None:
-        _ = _children_served(app_run)
-        assert (app_run['imports'], len(app_run['freeze_counts'])) == (1, CHILDREN)
-
-    def test_library_preload_imports_the_app_per_child(
-        self,
-        library_run: dict[str, Any],
-    ) -> None:
-        _ = _children_served(library_run)
-        assert (library_run['imports'], len(library_run['freeze_counts'])) == (
-            CHILDREN,
-            CHILDREN,
-        )
+@linux_only
+def test_each_child_holds_its_own_socket_alone_and_runs_the_program_with_its_own_arguments(forked: ForkedChildren) -> None:
+    for facts in forked.facts.values():
+        assert len(facts.sockets) == 1, facts.sockets
+        assert facts.argv == forked.argv
+        assert facts.locator is None
 
 
-class TestForkedChild:
-    """What a forked child holds (Python 0.7.0 `TestForkedChild`)."""
+def _exit_code_and_errors_of_a_child(folder: pathlib.Path, program: str) -> tuple[int, str]:
+    """Forks one child of `program` that runs the child script, and gives its exit code and the standard error."""
+    script = folder / 'child.py'
+    script.write_text(_CHILD_SCRIPT.format(variable=APP_LOCATOR_VARIABLE), encoding='utf-8')
+    errors = folder / 'errors.txt'
+    _set_subreaper(True)
+    try:
+        with (
+            errors.open('wb') as stderr,
+            _preload_process(['script', str(script), str(folder)], 'library', program=program, stderr=stderr) as (
+                process,
+                worker_end,
+            ),
+        ):
+            assert worker_end.recv(65536) == _core.encode_preload_ready(process.pid)
+            _fork_one(worker_end)
+        assert process.returncode == 0
+        # The preload process is reaped above, so the one child that is left is the forked one.
+        _, status = os.waitpid(-1, 0)
+    finally:
+        _set_subreaper(False)
+    return os.waitstatus_to_exitcode(status), errors.read_text(encoding='utf-8')
 
-    @pytest.mark.parametrize('run_name', ['library_run', 'app_run'])
-    def test_the_child_shares_the_frozen_heap(
-        self,
-        run_name: str,
-        request: pytest.FixtureRequest,
-    ) -> None:
-        """The preload program freezes its heap before it forks, so each
-        child starts with a permanent generation that it shares."""
-        run = cast('dict[str, Any]', request.getfixturevalue(run_name))
-        _ = _children_served(run)
-        freeze_counts = cast('list[int]', run['freeze_counts'])
-        assert len(freeze_counts) == CHILDREN
-        assert all(count > 0 for count in freeze_counts), freeze_counts
 
-    @pytest.mark.parametrize('run_name', ['library_run', 'app_run'])
-    def test_the_child_holds_only_its_own_socket(
-        self,
-        run_name: str,
-        request: pytest.FixtureRequest,
-    ) -> None:
-        """No socket of another child or of the preload program. The app has
-        no async task, so the child has no task loop and no socket pair of
-        one."""
-        run = cast('dict[str, Any]', request.getfixturevalue(run_name))
-        for child in _children_served(run):
-            assert child['sockets'] == [child['given_socket']], child
+@linux_only
+def test_a_child_reaches_its_program_where_time_sleep_is_refused(tmp_path: pathlib.Path) -> None:
+    exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_SLEEP_IS_REFUSED)
+    assert len(list(tmp_path.glob('*.json'))) == 1, errors
+    # The program ends before `app.serve()`, which is a failed boot.
+    assert exit_code == _core.protocol_numbers().boot_failed_exit_code, errors
+
+
+@linux_only
+def test_a_child_that_fails_before_its_program_ends_with_1_and_names_the_cause(tmp_path: pathlib.Path) -> None:
+    exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_CHILD_CANNOT_START)
+    assert exit_code == 1
+    assert 'OSError: the first step of the child failed' in errors
+    assert not list(tmp_path.glob('*.json'))

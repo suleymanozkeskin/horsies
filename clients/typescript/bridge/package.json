@@ -1,16 +1,15 @@
 {
-  "name": "horsies-native-bridge",
+  "name": "perennial-native-bridge",
   "private": true,
   "type": "module",
   "scripts": {
     "build:dev": "napi build --platform --esm --features test-probes",
-    "test:native": "cd .. && failed=0; for file in tests/runtime/native/*.test.ts; do bun test --path-ignore-patterns='node_modules/**' \"./$file\" || failed=1; done; exit $failed",
-    "test:native:node": "cd .. && node --test 'tests/runtime/native/**/*.test.ts'",
+    "test:native": "../ci/native_tests.sh",
     "check:declarations": "cd ../tests/native-declarations && bun check"
   },
   "napi": {
-    "binaryName": "horsies",
-    "packageName": "@horsies/native",
+    "binaryName": "perennial",
+    "packageName": "perennial-engine",
     "constEnum": false,
     "dtsHeaderFile": "dts-header.d.ts",
     "targets": [

@@ -5,11 +5,9 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::error::{
-    BuiltInTaskCode, OperationalCode, StoredErrorRefused, TaskError, TaskErrorCode,
-};
+use super::error::{StoredErrorRefused, TaskError, TaskErrorCode};
 use crate::core::codec::user_value::{check_user_value_text, MAX_VALUE_JSON_DEPTH};
-use crate::core::codec::{JsonText, StrictJsonError};
+use crate::core::codec::{object_members, JsonText, StrictJsonError};
 
 /// The stored result of a task: its value or its error.
 ///
@@ -86,7 +84,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for TaskResult<T> {
 /// [`TaskError`].
 #[derive(Debug)]
 pub enum TaskResultText<'a> {
-    Ok(&'a RawValue),
+    Ok(&'a str),
     Err(TaskError),
 }
 
@@ -101,10 +99,6 @@ pub enum TaskResultTextRefused {
     NotStrictJson(#[from] StrictJsonError),
     #[error("TaskResult envelope must be a JSON object")]
     NotAnObject,
-    /// Strict JSON that serde_json does not decode as an object of raw
-    /// values: the two readers disagree on the text.
-    #[error("TaskResult envelope does not decode: {0}")]
-    Undecodable(serde_json::Error),
     #[error("TaskResult envelope missing \"__h_task_result__\" marker (or marker is not true)")]
     MarkerMissing,
     #[error("unexpected key {key:?} in TaskResult envelope")]
@@ -126,8 +120,8 @@ pub fn read_task_result_text(text: &str) -> Result<TaskResultText<'_>, TaskResul
     if !text.trim_start().starts_with('{') {
         return Err(TaskResultTextRefused::NotAnObject);
     }
-    let mut slots = envelope_slots(text).map_err(TaskResultTextRefused::Undecodable)?;
-    match slots.remove(TASK_RESULT_ENVELOPE_KEY).map(RawValue::get) {
+    let mut slots = envelope_slots(text)?;
+    match slots.remove(TASK_RESULT_ENVELOPE_KEY) {
         Some("true") => {}
         Some(_) | None => return Err(TaskResultTextRefused::MarkerMissing),
     }
@@ -140,25 +134,31 @@ pub fn read_task_result_text(text: &str) -> Result<TaskResultText<'_>, TaskResul
     let (Some(ok_slot), Some(err_slot)) = (slots.remove(OK_SLOT), slots.remove(ERR_SLOT)) else {
         return Err(TaskResultTextRefused::MissingSlot);
     };
-    match (ok_slot.get(), err_slot.get()) {
+    match (ok_slot, err_slot) {
         (_, "null") => Ok(TaskResultText::Ok(ok_slot)),
         ("null", err_text) => Ok(TaskResultText::Err(TaskError::from_stored_text(err_text)?)),
         (_, _) => Err(TaskResultTextRefused::BothSlotsSet),
     }
 }
 
-/// The keys of an envelope object and the raw text of each value. The
-/// strict reader has bounded the depth, so serde_json's own recursion limit
-/// is off, as in `crate::core::codec::from_json_str`.
-fn envelope_slots(text: &str) -> Result<BTreeMap<String, &RawValue>, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    deserializer.disable_recursion_limit();
-    let slots = BTreeMap::<String, &RawValue>::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(slots)
+/// The keys of an envelope object and the text of each value, from the one
+/// strict reader.
+fn envelope_slots(text: &str) -> Result<BTreeMap<String, &str>, TaskResultTextRefused> {
+    let members =
+        object_members(text).map_err(|_not_an_object| TaskResultTextRefused::NotAnObject)?;
+    Ok(members.into_iter().collect())
 }
 
 impl<T> TaskResult<T> {
+    /// Corresponding 0.9.0 [`crate::catalog::RunEndKind`] (`Completed` for `Ok`,
+    /// `Failed` for `Err`).
+    pub const fn run_end_kind(&self) -> crate::catalog::RunEndKind {
+        match self {
+            Self::Ok(_) => crate::catalog::RunEndKind::Completed,
+            Self::Err(_) => crate::catalog::RunEndKind::Failed,
+        }
+    }
+
     /// Returns `true` if the result is `Ok`.
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok(_))
@@ -167,25 +167,6 @@ impl<T> TaskResult<T> {
     /// Returns `true` if the result is `Err`.
     pub fn is_err(&self) -> bool {
         matches!(self, Self::Err(_))
-    }
-
-    /// Returns `true` if this is a transient error that may resolve on retry.
-    ///
-    /// Transient errors are retrieval-class codes (`RetrievalCode`) and
-    /// `OperationalCode::DatabaseError`. All other errors are terminal.
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::Ok(_) => false,
-            Self::Err(err) => err.is_transient(),
-        }
-    }
-
-    /// Returns `true` if this is a terminal result (should be cached).
-    ///
-    /// `Ok` is always terminal. `Err` is terminal unless it's a transient
-    /// retrieval/broker error.
-    pub fn is_terminal(&self) -> bool {
-        !self.is_transient()
     }
 
     /// Unwraps the `Ok` value, panicking with a message if not `Ok`.
@@ -208,7 +189,7 @@ impl<T> TaskResult<T> {
     pub fn ok(self) -> Option<T> {
         match self {
             Self::Ok(value) => Some(value),
-            _ => None,
+            Self::Err(_) => None,
         }
     }
 
@@ -229,21 +210,6 @@ impl<T> TaskResult<T> {
     }
 }
 
-impl TaskError {
-    /// Returns `true` if this error is transient (may resolve on retry).
-    ///
-    /// Transient errors: `RetrievalCode::*` and `OperationalCode::DatabaseError`.
-    pub fn is_transient(&self) -> bool {
-        matches!(
-            &self.error_code,
-            TaskErrorCode::BuiltIn(BuiltInTaskCode::Retrieval(_))
-                | TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(
-                    OperationalCode::DatabaseError,
-                ))
-        )
-    }
-}
-
 impl<T: std::fmt::Display> std::fmt::Display for TaskResult<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -256,7 +222,7 @@ impl<T: std::fmt::Display> std::fmt::Display for TaskResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::error::{OperationalCode, RetrievalCode, TaskErrorCode};
+    use crate::core::task::error::{BuiltInTaskCode, OperationalCode, TaskErrorCode};
 
     #[test]
     fn ok_predicates() {
@@ -267,8 +233,10 @@ mod tests {
 
     #[test]
     fn err_predicates() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         assert!(!result.is_ok());
         assert!(result.is_err());
     }
@@ -282,19 +250,21 @@ mod tests {
     #[test]
     #[should_panic(expected = "called unwrap() on TaskResult::Err")]
     fn unwrap_err_panics() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         result.unwrap();
     }
 
     #[test]
     fn unwrap_err_ok() {
-        let err = TaskError::built_in(OperationalCode::TaskException, "boom");
+        let err = TaskError::built_in(OperationalCode::UnhandledException, "boom");
         let result: TaskResult<i32> = TaskResult::Err(err);
         let extracted = result.unwrap_err();
         assert_eq!(
             extracted.error_code,
-            TaskErrorCode::from(OperationalCode::TaskException),
+            TaskErrorCode::from(OperationalCode::UnhandledException),
         );
     }
 
@@ -306,8 +276,10 @@ mod tests {
 
     #[test]
     fn ok_returns_none_for_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         assert_eq!(result.ok(), None);
     }
 
@@ -320,8 +292,10 @@ mod tests {
 
     #[test]
     fn map_preserves_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let mapped = result.map(|v| v * 2);
         assert!(mapped.is_err());
     }
@@ -335,8 +309,10 @@ mod tests {
 
     #[test]
     fn and_then_short_circuits_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let chained = result.and_then(|v| TaskResult::Ok(v * 2));
         assert!(chained.is_err());
     }
@@ -351,14 +327,16 @@ mod tests {
 
     #[test]
     fn serde_round_trip_err() {
-        let result: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
+        let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            "boom",
+        ));
         let json = serde_json::to_string(&result).unwrap();
         let back: TaskResult<i32> = serde_json::from_str(&json).unwrap();
         let err = back.unwrap_err();
         assert_eq!(
             err.error_code,
-            TaskErrorCode::from(OperationalCode::TaskException),
+            TaskErrorCode::from(OperationalCode::UnhandledException),
         );
         assert_eq!(err.message.as_deref(), Some("boom"));
     }
@@ -422,7 +400,7 @@ mod tests {
         for text in [
             r#"{"__h_task_result__":true,"ok":{"__h_task_result__":true},"err":null}"#,
             r#"{"__h_task_result__":true,"ok":[{"__builtin_task_code__":"X"}],"err":null}"#,
-            r#"{"__h_task_result__":true,"ok":{"a":{"__horsies_x":1}},"err":null}"#,
+            r#"{"__h_task_result__":true,"ok":{"a":{"__perennial_x":1}},"err":null}"#,
         ] {
             assert!(
                 serde_json::from_str::<TaskResult<serde_json::Value>>(text).is_err(),
@@ -496,11 +474,11 @@ mod tests {
     fn the_text_reader_keeps_the_text_of_the_value() {
         match read_task_result_text(r#"{"__h_task_result__":true,"ok":{"b":1,"a":[2]},"err":null}"#)
         {
-            Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), r#"{"b":1,"a":[2]}"#),
+            Ok(TaskResultText::Ok(value)) => assert_eq!(value, r#"{"b":1,"a":[2]}"#),
             other => panic!("expected a value, got {other:?}"),
         }
         match read_task_result_text(r#"{"__h_task_result__":true,"ok":null,"err":null}"#) {
-            Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), "null"),
+            Ok(TaskResultText::Ok(value)) => assert_eq!(value, "null"),
             other => panic!("expected the null value, got {other:?}"),
         }
     }
@@ -524,8 +502,7 @@ mod tests {
         }
     }
 
-    /// One text per refusal of the text reader. `Undecodable` has no text:
-    /// strict JSON always decodes.
+    /// One text per refusal of the text reader.
     #[test]
     fn the_text_reader_refuses_what_the_value_reader_refuses() {
         let refusal = |text: &str| match read_task_result_text(text) {
@@ -571,9 +548,7 @@ mod tests {
 
     /// Python `test_task_error_stored_decode.py::TestRecoveryReaders::test_finalize_records_a_refused_result_as_undecodable`
     /// (its `_NOT_A_TASK_ERROR` cases): an envelope whose err slot is not a
-    /// task error is refused, and the text of the refusal, which the outcome
-    /// writer stores as the diagnosis of `WORKER_SERIALIZATION_ERROR`
-    /// (`worker/executor/slots/report_tests.rs`), names the cause.
+    /// task error is refused, and the text of the refusal names the cause.
     #[test]
     fn an_err_slot_that_is_not_a_task_error_is_refused_with_its_cause() {
         for (err_slot, cause) in [
@@ -607,6 +582,8 @@ mod tests {
             r#"{"__h_task_result__":false,"ok":1,"err":null}"#,
             r#"{"ok":1,"err":null}"#,
             r#"{"__h_task_result__":true,"ok":1}"#,
+            r#"{"__h_task_result__":true,"err":null}"#,
+            r#"{"__h_task_result__":true}"#,
             r#"{"__h_task_result__":true,"ok":1,"err":null,"extra":1}"#,
             r#"{"__h_task_result__":true,"ok":1,"err":{"error_code":"X","message":"m"}}"#,
         ] {
@@ -660,69 +637,14 @@ mod tests {
         );
     }
 
-    // -- Transient/terminal tests --
-
     #[test]
-    fn ok_is_terminal() {
-        let r: TaskResult<i32> = TaskResult::Ok(42);
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn task_exception_is_terminal() {
-        let r: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(OperationalCode::TaskException, "boom"));
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn wait_timeout_is_transient() {
-        let r: TaskResult<i32> =
-            TaskResult::Err(TaskError::built_in(RetrievalCode::WaitTimeout, "timed out"));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn broker_error_is_transient() {
-        let r: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            OperationalCode::DatabaseError,
-            "connection refused",
-        ));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn task_not_found_is_transient() {
-        let r: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            RetrievalCode::TaskNotFound,
-            "not found",
-        ));
-        assert!(r.is_transient());
-        assert!(!r.is_terminal());
-    }
-
-    #[test]
-    fn custom_code_is_terminal() {
-        let r: TaskResult<i32> = TaskResult::Err(
-            TaskError::custom("MY_ERROR".to_owned(), "custom fail".to_owned()).unwrap(),
-        );
-        assert!(r.is_terminal());
-        assert!(!r.is_transient());
-    }
-
-    #[test]
-    fn broker_error_serde_round_trip() {
+    fn built_in_error_serde_round_trip() {
         let result: TaskResult<i32> = TaskResult::Err(TaskError::built_in(
-            OperationalCode::DatabaseError,
-            "database connection pool exhausted",
+            OperationalCode::WorkerResolutionError,
+            "the task is not registered",
         ));
         let json = serde_json::to_string(&result).unwrap();
         let back: TaskResult<i32> = serde_json::from_str(&json).unwrap();
         assert!(back.is_err());
-        assert!(back.is_transient());
     }
 }

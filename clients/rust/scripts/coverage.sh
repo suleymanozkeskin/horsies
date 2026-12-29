@@ -9,16 +9,15 @@ MODE="${1:-summary}"
 shift || true
 
 REPORT_EXCLUDES=(
-  --exclude-from-report horsies-examples
-  --exclude-from-report horsies-test-support
-  --exclude-from-report horsies-test-worker
-  --exclude-from-report horsies-queue-mismatch-tests
+  --exclude-from-report perennial-examples
+  --exclude-from-report perennial-test-support
+  --exclude-from-report perennial-test-worker
 )
 
 CORE_TEST_ARGS=(
   --workspace
-  --exclude horsies-examples
-  --exclude horsies-test-worker
+  --exclude perennial-examples
+  --exclude perennial-test-worker
   "${REPORT_EXCLUDES[@]}"
 )
 
@@ -71,12 +70,11 @@ Modes:
   full-json  Generate target/llvm-cov/summary.json (summary-only) for the full workspace suite
 
 The report always excludes non-library workspace crates from reported coverage:
-  - horsies-examples
-  - horsies-test-support
-  - horsies-test-worker
-  - horsies-queue-mismatch-tests
+  - perennial-examples
+  - perennial-test-support
+  - perennial-test-worker
 
-The default "core" suite also skips `horsies-test-worker` test execution so you can
+The default "core" suite also skips `perennial-test-worker` test execution so you can
 get a stable local baseline without a fully provisioned e2e worker environment.
 EOF
     exit 1

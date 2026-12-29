@@ -4,7 +4,7 @@
 //! attempt that the worker ended; or the handler child could not hand a
 //! worker-ended span to JavaScript.
 //!
-//! - One form for every kind: one record at WARNING on `horsies.telemetry`
+//! - One form for every kind: one record at WARNING on `perennial.telemetry`
 //!   (the logger and the level of the Python client), through the core
 //!   subscriber of the process, so the thresholds, the text bound and the
 //!   sink of the core log apply. A field names the task or the workflow.
@@ -13,6 +13,7 @@
 //!   set per process. A seat isolate loads no addon: it sends its report to
 //!   the main thread of its child, which calls [`log_span_not_made`].
 
+#[cfg(test)]
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,6 +94,7 @@ pub fn log_span_not_made(span: NotMadeSpan, cause: String) -> Envelope<()> {
 /// The report of a span that this addon did not make (a worker-ended span
 /// that the handler child could not hand to JavaScript), with the flags of
 /// the process. A log bridge that cannot start gives one stderr line.
+#[cfg(test)]
 pub fn report_span_not_made(span: &NotMadeSpan, cause: &str) {
     match started_log() {
         Ok(log) => report_not_made(log, span, cause, &PROCESS_FLAGS),
@@ -121,7 +123,7 @@ fn write_not_made(log: &LogBridge, span: &NotMadeSpan, cause: &str) {
     let text = not_made_text(span, cause);
     tracing::dispatcher::with_default(log.dispatch(), || match span {
         NotMadeSpan::WorkflowStart { workflow_id } => tracing::warn!(
-            target: "horsies.telemetry",
+            target: "perennial.telemetry",
             workflow_id = %workflow_id,
             "{text}"
         ),
@@ -129,7 +131,7 @@ fn write_not_made(log: &LogBridge, span: &NotMadeSpan, cause: &str) {
         | NotMadeSpan::Attempt { task_id }
         | NotMadeSpan::SeatAttempt { task_id }
         | NotMadeSpan::WorkerEnded { task_id } => tracing::warn!(
-            target: "horsies.telemetry",
+            target: "perennial.telemetry",
             task_id = %task_id,
             "{text}"
         ),

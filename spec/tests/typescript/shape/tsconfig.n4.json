@@ -1,0 +1,4 @@
+{
+  "extends": "../../../typescript/tsconfig.base.json",
+  "files": ["n4-short-form-new-error.ts"]
+}

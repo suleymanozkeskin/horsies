@@ -1,10 +1,10 @@
-// The npm packages of one run: builds and packs `horsies` and one platform package per row of the platform list, then
+// The npm packages of one run: builds and packs `perennial-engine` and one platform package per row of the platform list, then
 // checks each tarball. Run from `clients/typescript/`, after `bun install --frozen-lockfile`:
 //
-//   bun tests/packages/pack.ts --addons <folder of the built horsies.<platform>.node files> --out <folder>
+//   bun tests/packages/pack.ts --addons <folder of the built perennial-engine.<platform>.node files> --out <folder>
 //
 // `--out` receives every tarball and `index.json` (the name, version, file, digests and manifest of each tarball; the
-// install check serves them from a local registry). The lint package (`@horsies/eslint-plugin`) is packed and checked
+// install check serves them from a local registry). The lint package (`eslint-plugin-perennial`) is packed and checked
 // when `eslint-plugin/package.json` exists. Needs `npm` (Node 26), `tar` and, for the glibc rows, `readelf`.
 // Exit status: 0 when every check passes; 1 when a check fails; 2 when a step fails or an input does not read.
 
@@ -13,17 +13,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import type { Result } from "../../horsies/src/wire/result.ts";
-import { horsiesFacts, horsiesProblems, lintProblems, platformFacts, platformProblems, unpackedManifest } from "./checks.ts";
+import type { Result } from "./json.ts";
+import { perennialFacts, perennialProblems, lintProblems, platformFacts, platformProblems, unpackedManifest } from "./checks.ts";
 import { commandFailedText, runCommand } from "./command.ts";
 import { platformExpectationOf } from "./content.ts";
-import { manifestRefusedText, optionalDependenciesOf, readHorsiesManifest } from "./manifest.ts";
-import type { HorsiesManifest, JsonObject } from "./manifest.ts";
+import { manifestRefusedText, optionalDependenciesOf, readPerennialManifest } from "./manifest.ts";
+import type { PerennialManifest, JsonObject } from "./manifest.ts";
 import { npmPack, packFailedText } from "./npm-pack.ts";
 import type { PackedTarball, PackFailed } from "./npm-pack.ts";
 import { platformListRefusedText, readPlatformList } from "./platforms.ts";
 import type { ReleasePlatform } from "./platforms.ts";
-import { sourceSkillFolder, stageFailedText, stageHorsies, stageLint, stagePlatforms } from "./stage.ts";
+import { sourceSkillFolder, stageFailedText, stagePerennial, stageLint, stagePlatforms } from "./stage.ts";
 import type { StageFailed } from "./stage.ts";
 
 /** One entry of `index.json`: a packed tarball and the manifest it carries. */
@@ -69,7 +69,7 @@ function packAndUnpack(folder: string, outDir: string, unpackDir: string): Resul
 }
 
 /** The inputs of a run. */
-type Inputs = { readonly addonsDir: string; readonly outDir: string; readonly manifest: HorsiesManifest; readonly rows: readonly ReleasePlatform[] };
+type Inputs = { readonly addonsDir: string; readonly outDir: string; readonly manifest: PerennialManifest; readonly rows: readonly ReleasePlatform[] };
 
 /** The inputs from the arguments, the platform list and the manifest, or the text of the refusal. */
 function inputsOf(args: readonly string[]): Inputs | { readonly refused: string } {
@@ -91,7 +91,7 @@ function inputsOf(args: readonly string[]): Inputs | { readonly refused: string 
     return { refused: platformListRefusedText(rows.error) };
   }
 
-  const manifest = readHorsiesManifest();
+  const manifest = readPerennialManifest();
 
   if (!manifest.ok) {
     return { refused: manifestRefusedText(manifest.error) };
@@ -105,17 +105,17 @@ type PackedLint = { readonly kind: "absent" } | { readonly kind: "packed"; reado
 
 /** Every package of a run, packed and unpacked. */
 type PackedPackages = {
-  readonly horsies: Unpacked;
+  readonly perennial: Unpacked;
   readonly platforms: readonly (readonly [ReleasePlatform, Unpacked])[];
   readonly lint: PackedLint;
 };
 
 /** Stage, pack and unpack every package. Effects: writes the stage folder and the tarballs. */
 function packEvery(inputs: Inputs, stageDir: string): Result<PackedPackages, StepFailed> {
-  const horsiesDir = stageHorsies(stageDir, inputs.manifest, inputs.rows);
+  const perennialDir = stagePerennial(stageDir, inputs.manifest, inputs.rows);
 
-  if (!horsiesDir.ok) {
-    return { ok: false, error: { kind: "StageFailed", failure: horsiesDir.error } };
+  if (!perennialDir.ok) {
+    return { ok: false, error: { kind: "StageFailed", failure: perennialDir.error } };
   }
 
   const platformDirs = stagePlatforms(stageDir, inputs.manifest, inputs.rows, inputs.addonsDir);
@@ -124,10 +124,10 @@ function packEvery(inputs: Inputs, stageDir: string): Result<PackedPackages, Ste
     return { ok: false, error: { kind: "StageFailed", failure: platformDirs.error } };
   }
 
-  const horsies = packAndUnpack(horsiesDir.value, inputs.outDir, join(stageDir, "unpacked", "horsies"));
+  const perennial = packAndUnpack(perennialDir.value, inputs.outDir, join(stageDir, "unpacked", "perennial"));
 
-  if (!horsies.ok) {
-    return horsies;
+  if (!perennial.ok) {
+    return perennial;
   }
 
   const platforms: (readonly [ReleasePlatform, Unpacked])[] = [];
@@ -144,7 +144,7 @@ function packEvery(inputs: Inputs, stageDir: string): Result<PackedPackages, Ste
 
   const lint = packLint(inputs, stageDir);
 
-  return lint.ok ? { ok: true, value: { horsies: horsies.value, platforms, lint: lint.value } } : lint;
+  return lint.ok ? { ok: true, value: { perennial: perennial.value, platforms, lint: lint.value } } : lint;
 }
 
 /** Stage, pack and unpack the lint package when the repository has it. Effects: writes the stage folder and the tarball. */
@@ -177,19 +177,19 @@ function lintUnpacked(lint: PackedLint): readonly Unpacked[] {
 }
 
 /** Check every tarball and write `index.json`; the problems. Effects: reads the unpacked files; writes the index. */
-function checkAndIndex(inputs: Inputs, packed: PackedPackages, stageDir: string): readonly string[] {
+function checkAndIndex(inputs: Inputs, packed: PackedPackages): readonly string[] {
   const { version } = inputs.manifest;
   const expected = { version, optionalDependencies: optionalDependenciesOf(inputs.rows, version), skills: sourceSkillFolder() };
 
   const problems = [
-    ...horsiesProblems(packed.horsies.tarball, packed.horsies.packageDir, expected, join(stageDir, "api-report")),
+    ...perennialProblems(packed.perennial.tarball, packed.perennial.packageDir, expected),
     ...packed.platforms.flatMap(([row, unpacked]) =>
       platformProblems(unpacked.tarball, unpacked.packageDir, platformExpectationOf(row, version)),
     ),
     ...lintUnpacked(packed.lint).flatMap((unpacked) => lintProblems(unpacked.tarball, unpacked.packageDir, version)),
   ];
 
-  const everyUnpacked = [packed.horsies, ...packed.platforms.map(([, unpacked]) => unpacked), ...lintUnpacked(packed.lint)];
+  const everyUnpacked = [packed.perennial, ...packed.platforms.map(([, unpacked]) => unpacked), ...lintUnpacked(packed.lint)];
 
   const entries: IndexEntry[] = everyUnpacked.map((unpacked) => ({
     ...unpacked.tarball,
@@ -198,7 +198,7 @@ function checkAndIndex(inputs: Inputs, packed: PackedPackages, stageDir: string)
 
   writeFileSync(join(inputs.outDir, "index.json"), `${JSON.stringify(entries, null, 2)}\n`);
 
-  console.log(horsiesFacts(packed.horsies.tarball));
+  console.log(perennialFacts(packed.perennial.tarball));
 
   for (const [row, unpacked] of packed.platforms) {
     console.log(platformFacts(unpacked.tarball, unpacked.packageDir, platformExpectationOf(row, version)));
@@ -226,7 +226,7 @@ function main(args: readonly string[]): number {
 
   mkdirSync(inputs.outDir, { recursive: true });
 
-  const stageDir = mkdtempSync(join(tmpdir(), "horsies-npm-packages-"));
+  const stageDir = mkdtempSync(join(tmpdir(), "perennial-npm-packages-"));
 
   try {
     const packed = packEvery(inputs, stageDir);
@@ -237,7 +237,7 @@ function main(args: readonly string[]): number {
       return 2;
     }
 
-    const problems = checkAndIndex(inputs, packed.value, stageDir);
+    const problems = checkAndIndex(inputs, packed.value);
 
     for (const problem of problems) {
       console.error(`FAIL: ${problem}`);

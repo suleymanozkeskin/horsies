@@ -1,11 +1,16 @@
 name: Group Verify
 
-# The full verification of one integration branch: the static checks, the
+# The verification of one integration branch: the static checks, the
 # suites of the three clients and the core, the cross-client runs, the docs
-# and the website build, and the revert checks of ci/revert-checks.toml in the
-# tested ref. Started by hand only (ci/README.md):
+# and the website build, the revert checks of ci/revert-checks.toml in the
+# tested ref, the fault-harness unit tests, and on request the fault rows of
+# faults/tier1 and faults/tier2. Started by hand only (ci/README.md):
 #
 #   gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+#
+# Scope `changed` (the default) runs the jobs that read a changed path and the
+# revert checks of a changed file or a changed entry; scope `full` runs every
+# job and every revert check. `resolve` selects the jobs (group_verify.py scope).
 #
 # Every job checks out the commit that `resolve` reads from `ref` at the start
 # of the run, so a push to the branch during the run changes nothing.
@@ -16,9 +21,36 @@ on:
         description: The branch, tag or commit to verify (for example integration/group-5)
         type: string
         required: true
+      fault_rows:
+        description: Fault rows of Tier 1 and Tier 2 to run ("all", "tier1", "tier2", or row ids, row numbers, test or file names joined by "," or " or ", for example "l1,l5", "l24 or l25", "L1-lock"); empty runs no fault row
+        type: string
+        default: ''
+      fault_profile:
+        description: Timing profile of the fault rows; "both" runs each selected file once per profile (the exit run)
+        type: choice
+        default: fast
+        options:
+          - fast
+          - default-bounds
+          - both
+      only_faults:
+        description: Run only resolve, the builds the fault rows need, fault-unit, the fault rows and summary (needs fault_rows)
+        type: boolean
+        default: false
+      scope:
+        description: "changed runs the jobs and the revert checks that the paths changed since `since` select; full runs every job and every revert check"
+        type: choice
+        default: changed
+        options:
+          - changed
+          - full
+      since:
+        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/program/durable-execution
+        type: string
+        default: ''
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -39,16 +71,59 @@ jobs:
   # The commit of `ref`, read once. Every other job checks out this commit.
   resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
+      uv_version: ${{ env.UV_VERSION }}
+      typescript_node_version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+      typescript_bun_version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+      scope_mode: ${{ steps.scope.outputs.scope_mode }}
+      scope_base: ${{ steps.scope.outputs.scope_base }}
+      changed_count: ${{ steps.scope.outputs.changed_count }}
+      scope_jobs: ${{ steps.scope.outputs.scope_jobs }}
+      run_static_checks: ${{ steps.scope.outputs.run_static_checks }}
+      run_rust_core: ${{ steps.scope.outputs.run_rust_core }}
+      run_rust_client: ${{ steps.scope.outputs.run_rust_client }}
+      run_rust_e2e: ${{ steps.scope.outputs.run_rust_e2e }}
+      run_python_wheel: ${{ steps.scope.outputs.run_python_wheel }}
+      run_python: ${{ steps.scope.outputs.run_python }}
+      run_typescript_unit: ${{ steps.scope.outputs.run_typescript_unit }}
+      run_typescript_addon: ${{ steps.scope.outputs.run_typescript_addon }}
+      run_typescript_native: ${{ steps.scope.outputs.run_typescript_native }}
+      run_crossclient: ${{ steps.scope.outputs.run_crossclient }}
+      run_docs_website: ${{ steps.scope.outputs.run_docs_website }}
+      run_fault_unit: ${{ steps.scope.outputs.run_fault_unit }}
     steps:
+      # The whole history: scope changed reads the merge base and the diff.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      # The scope script comes from the workflow's commit, as in fault-plan.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Validate fault dispatch inputs
+        env:
+          ONLY_FAULTS: ${{ inputs.only_faults && '1' || '0' }}
+          FAULT_ROWS: ${{ inputs.fault_rows || '' }}
+        run: |
+          if [ "${ONLY_FAULTS}" = "1" ] && [ -z "${FAULT_ROWS}" ]; then
+            echo "::error::only_faults=true requires a non-empty fault_rows input"
+            exit 1
+          fi
 
       - name: Read the commit of the ref
         id: sha
@@ -59,19 +134,76 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$TESTED_REF is $sha"
 
+      # The jobs that read a changed path (ci/README.md, "Scope"). The step
+      # fails when `since` does not resolve.
+      - name: Select the jobs of the run
+        id: scope
+        env:
+          SCOPE: ${{ inputs.scope }}
+          SINCE: ${{ inputs.since }}
+          TESTED_SHA: ${{ steps.sha.outputs.sha }}
+          ONLY_FAULTS: ${{ inputs.only_faults && 'true' || 'false' }}
+          FAULT_ROWS: ${{ inputs.fault_rows }}
+        run: |
+          python workflow-scripts/.github/scripts/group_verify.py scope \
+            --scope "$SCOPE" --since "$SINCE" --sha "$TESTED_SHA" \
+            --only-faults "$ONLY_FAULTS" --fault-rows "$FAULT_ROWS"
+
+  # Resolves `fault_rows` across faults/tier1/tests and faults/tier2/tests into
+  # one `fault` matrix job per selected file and profile, with the rows each
+  # job must report (group_verify.py fault-plan). Skipped when fault_rows is
+  # empty.
+  fault-plan:
+    needs: resolve
+    if: ${{ inputs.fault_rows != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      needs_rust_worker: ${{ steps.plan.outputs.needs_rust_worker }}
+      needs_ts_addon: ${{ steps.plan.outputs.needs_ts_addon }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: tested
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Plan the fault jobs
+        id: plan
+        env:
+          FAULT_ROWS: ${{ inputs.fault_rows }}
+          FAULT_PROFILE: ${{ inputs.fault_profile }}
+        run: python workflow-scripts/.github/scripts/group_verify.py fault-plan --repository tested --rows "$FAULT_ROWS" --profile "$FAULT_PROFILE"
+
   # rustfmt, the workspace check, clippy with -D warnings, the Rust code
   # blocks of the docs, the feature checks of the client (tests.yml `rust`),
   # both codegen drift checks and the contract check with the tests of its
   # tool. The runner is Linux, so the Linux-only code of the core is built.
   static-checks:
     needs: resolve
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_static_checks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -84,7 +216,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      # The contract check compares with the merge base on main.
+      # The contract check compares with the newest program checkpoint tag or
+      # the merge base on main (see the contract step); both need the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
@@ -101,8 +234,6 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
-      # needs a Python 3.13 interpreter.
       - name: Install Python 3.13 for PyO3
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -131,66 +262,78 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh fmt cargo fmt --all --check
 
-      - name: Check the workspace with its tests
+      - name: Check the generated files of the Rust client
+        id: rust-client-generated
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          group-verify-step.sh rust-client-generated bash -euo pipefail -c '
+            cd clients/rust
+            python3 -I scripts/gen_code_sets.py --check
+            python3 -I scripts/gen_mirror.py --check
+            python3 -I scripts/gen_blocking.py --check
+          '
+
+      - name: Check the workspace with its targets
         id: workspace-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh workspace-check cargo check --workspace --tests
+        run: group-verify-step.sh workspace-check cargo check --workspace --all-targets
 
       - name: Lint the workspace with clippy
         id: clippy
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: |
+          group-verify-step.sh clippy bash -euo pipefail -c '
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo clippy --workspace --all-targets --features perennial-core/web -- -D warnings
+            cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
+            cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
+          '
 
-      # Every `rust` block of website/src/content/docs/rust/ and of the Rust
-      # skill files, as a module of the crate.
       - name: Build the Rust code blocks of the docs and the skill files
         id: rust-docs-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh rust-docs-check cargo check -p horsies-docs-check --all-targets
+        run: group-verify-step.sh rust-docs-check cargo check --manifest-path clients/rust/tests/docs-check/Cargo.toml --all-targets
 
       - name: Check the core without the web feature
         id: core-no-web
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-no-web cargo check -p horsies-core --all-targets
+        run: group-verify-step.sh core-no-web cargo check -p perennial-core --all-targets
 
       - name: Check the client with each feature
         id: client-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           group-verify-step.sh client-features bash -euo pipefail -c '
-            cargo check -p horsies --all-targets
-            cargo check -p horsies --all-targets --features web
-            cargo check -p horsies --all-targets --features tokio-postgres
-            cargo check -p horsies --all-targets --features sqlx
-            cargo check -p horsies --all-targets --no-default-features --features otel
-            cargo check -p horsies --all-targets --no-default-features
+            cargo check -p perennial-engine --all-targets
+            cargo check -p perennial-engine --all-targets --features tokio-postgres
+            cargo check -p perennial-engine --all-targets --features sqlx
+            cargo check -p perennial-engine --all-targets --features tokio-postgres,sqlx
+            cargo check -p perennial-engine --all-targets --no-default-features
           '
 
       - name: Check the generated Python files
         id: python-codegen
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-codegen cargo run -p horsies-codegen -- check clients/python/horsies
+        run: group-verify-step.sh python-codegen cargo run -p perennial-codegen -- check clients/python/perennial
 
       - name: Check the generated TypeScript files
         id: typescript-codegen
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
+        run: group-verify-step.sh typescript-codegen cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial
 
-      # The base of a manual run is the merge base with origin/main, as in the
-      # contract-check job of tests.yml.
       - name: Check the contract
         id: contract-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
-        run: |
-          base="$(git merge-base origin/main HEAD)"
-          group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
+          PERENNIAL_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: group-verify-step.sh contract-check .github/scripts/contract-check.sh
 
       - name: Test the contract tool
         id: contract-tool
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh contract-tool cargo test --locked -p horsies-contract-check
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: group-verify-step.sh contract-tool cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
       - name: Disk use
         if: always()
@@ -209,17 +352,23 @@ jobs:
   # both generators, on PostgreSQL 16.
   rust-core:
     needs: resolve
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_core == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # Debug information as line tables only: the compile of the core with its
+      # tests then needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -241,8 +390,6 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # `cargo test -p horsies-python` links libpython; this Python ships the
-      # shared library, and the action puts its folder on LD_LIBRARY_PATH.
       - name: Install Python 3.13 for PyO3
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -260,29 +407,18 @@ jobs:
           shared-key: rust
           save-if: false
 
-      # One core test holds 66 sessions at once
-      # (core/src/sql_tests/baseline_key_reservation_claim.rs); the image's
-      # max_connections of 100 refuses some of them (SQLSTATE 53300).
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for _ in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Create the core test database
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies-core
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres perennial-core
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
       - name: Setup complete
         id: ready
@@ -291,29 +427,34 @@ jobs:
       - name: Test the core derives
         id: core-derive
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-derive cargo test -p horsies-core-derive
+        run: group-verify-step.sh core-derive cargo test -p perennial-core-derive
 
       - name: Test the core
         id: core
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: group-verify-step.sh core cargo test -p horsies-core --features web
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: group-verify-step.sh core cargo test -p perennial-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
 
       - name: Test the extension module crate
         id: python-bridge
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-bridge cargo test -p horsies-python
+        run: group-verify-step.sh python-bridge cargo test -p perennial-python
 
       - name: Test the Python generator
         id: python-generator
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-generator cargo test -p horsies-codegen
+        run: group-verify-step.sh python-generator cargo test -p perennial-codegen
 
       - name: Test the TypeScript generator
         id: typescript-generator
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-generator cargo test -p horsies-typescript-codegen
+        run: group-verify-step.sh typescript-generator cargo test -p perennial-typescript-codegen
+
+      - name: Test the TypeScript bridge crate
+        id: typescript-bridge
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --lib
 
       - name: Disk use
         if: always()
@@ -328,21 +469,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The Rust client: the examples, the macros with their compile tests
-  # (trybuild), and the client with default and with every feature.
+  # The Rust client: its derive crate, the client with default features and
+  # with both database drivers, and the test crates of the client that sit
+  # outside the workspace (each run by its own manifest).
   rust-client:
     needs: resolve
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_client == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -370,36 +517,45 @@ jobs:
           shared-key: rust
           save-if: false
 
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
       - name: Setup complete
         id: ready
         run: echo "setup complete"
 
-      - name: Build the examples
-        id: examples
+      - name: Test the derive crate
+        id: derive
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh examples cargo build -p horsies-examples --examples
+        run: group-verify-step.sh derive cargo test -p perennial-derive
 
-      # The compile-pass and compile-fail cases build a second dependency
-      # tree inside target/; the disk-use step below prints what is left.
-      - name: Test the macros and their compile tests
-        id: macros
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh macros cargo test -p horsies-macros
-
-      - name: Test the client with default features
+      # The client has no code for "driver off", so its tests run one time, with
+      # both drivers. This step proves that it compiles with none.
+      - name: Check the client with no driver
         id: client-default
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-default cargo test -p horsies
+        run: group-verify-step.sh client-default cargo check -p perennial-engine --lib --tests
 
-      - name: Test the client with every feature
+      - name: Test the client with both database drivers
         id: client-all-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-all-features cargo test -p horsies --features web,tokio-postgres,sqlx,otel
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: group-verify-step.sh client-all-features cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
 
+      - name: Test the standard programs and acme-billing
+        id: client-programs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: |
+          group-verify-step.sh client-programs bash -euo pipefail -c '
+            cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
+            cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+            cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
+          '
       - name: Disk use
         if: always()
         run: df -h /
@@ -413,21 +569,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
-  # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker
+  # and support), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -459,12 +616,41 @@ jobs:
         id: ready
         run: echo "setup complete"
 
-      - name: Test the end-to-end crates
-        id: rust-e2e
+      # The commands of the job rust-e2e of tests.yml. A red crate does not hold
+      # back the steps below it.
+      - name: Test the worker crate
+        id: rust-e2e-worker
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh rust-e2e cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: group-verify-step.sh rust-e2e-worker cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- --skip transaction_pooler
+
+      - name: Test the support crate
+        id: rust-e2e-support
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: group-verify-step.sh rust-e2e-support cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
+
+      # The tests that the first step skips need the PgBouncer fixture, with the
+      # URLs of the job rust-pgbouncer of tests-full.yml. The fixture has a
+      # PostgreSQL of its own on port 15432.
+      - name: Start PgBouncer fixture stack
+        id: pooler-ready
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
+
+      - name: Test the worker behind the transaction pool
+        id: rust-e2e-pooler
+        if: ${{ !cancelled() && steps.pooler-ready.outcome == 'success' }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
+        run: group-verify-step.sh rust-e2e-pooler cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- transaction_pooler
+
+      - name: Stop PgBouncer fixture stack
+        if: always()
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
 
       - name: Upload the logs
         if: always()
@@ -475,11 +661,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One dev wheel of horsies with horsies._core for Linux x86_64. The python
-  # and crossclient jobs install it (tests.yml python-wheel).
+  # One dev wheel of Perennial with perennial._core for Linux x86_64. The python,
+  # crossclient, fault-unit and fault jobs install it. ubuntu-24.04: glibc
+  # 2.39, the glibc of the fault harness image (faults/tier1/Dockerfile).
   python-wheel:
     needs: resolve
-    runs-on: ubuntu-latest
+    if: ${{ needs.resolve.outputs.run_python_wheel == 'true' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -519,8 +707,8 @@ jobs:
       - name: Upload the dev wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-dev-wheel
-          path: dist/horsies-*.whl
+          name: perennial-dev-wheel
+          path: dist/perennial_engine-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -540,19 +728,28 @@ jobs:
   # and an integration branch carries changes not yet signed.
   python:
     needs: [resolve, python-wheel]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_python == 'true'
+        && needs.resolve.result == 'success'
+        && needs.python-wheel.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -575,7 +772,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       # The project itself comes from the wheel; every later `uv run` has
@@ -583,30 +780,24 @@ jobs:
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Setup complete
         id: ready
         run: echo "setup complete"
 
-      - name: Typecheck the clean paths
+      - name: Typecheck the package, the tools and the tests
         id: pyright-clean
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh pyright-clean uv run --no-sync pyright -p clients/python/pyrightconfig.clean.json
-
-      # The extractor writes one file per page; blocks marked "check: skip"
-      # are left out (clients/python/tests/docs_examples/extract.py).
-      - name: Typecheck the python blocks of the docs and the skill files
-        id: python-docs-check
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: |
-          group-verify-step.sh python-docs-check bash -euo pipefail -c '
-            uv run --no-sync python clients/python/tests/docs_examples/extract.py clients/python/build/doc_examples
-            uv run --no-sync pyright -p clients/python/pyrightconfig.docs.json
-          '
+        working-directory: clients/python
+        run: >-
+          group-verify-step.sh pyright-clean
+          uv run --no-sync pyright -p pyproject.toml perennial tools
+          tests/*.py tests/docs_examples tests/e2e
+          tests/extension tests/integration tests/typing tests/unit
 
       - name: Run the unit tests
         id: python-unit
@@ -617,14 +808,14 @@ jobs:
         id: python-integration
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: group-verify-step.sh python-integration uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
 
       - name: Run the extension module tests
         id: python-extension
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: group-verify-step.sh python-extension uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
       - name: Upload the logs
@@ -642,11 +833,21 @@ jobs:
   # type tests and the docs check of the TypeScript code blocks in every
   # compiler lane.
   typescript-unit:
-    needs: resolve
+    needs: [resolve, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_typescript_unit == 'true'
+        && needs.resolve.result == 'success'
+        && needs.typescript-addon.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -666,6 +867,12 @@ jobs:
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
+      - name: Download the dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge
+
       - name: Run the checks of the TypeScript client
         id: typescript-unit
         run: group-verify-step.sh typescript-unit clients/typescript/ci/unit.sh
@@ -680,10 +887,24 @@ jobs:
           retention-days: 14
 
   # The dev addon of the TypeScript client for linux-x64-gnu and the check of
-  # its generated declarations. typescript-native and crossclient download it.
+  # its generated declarations. typescript-unit, typescript-native, crossclient,
+  # and TypeScript fault jobs download it (pinned ubuntu-24.04 for glibc 2.39 compatibility).
   typescript-addon:
-    needs: resolve
-    runs-on: ubuntu-latest
+    needs: [resolve, fault-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.resolve.result == 'success'
+        && (
+          (
+            !inputs.only_faults
+            && needs.resolve.outputs.run_typescript_addon == 'true'
+            && needs.fault-plan.result != 'failure'
+          )
+          || (needs.fault-plan.result == 'success' && needs.fault-plan.outputs.needs_ts_addon == 'true')
+        )
+      }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -729,7 +950,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-dev-addon
-          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          path: clients/typescript/bridge/perennial.linux-x64-gnu.node
           if-no-files-found: error
           retention-days: 7
 
@@ -751,21 +972,32 @@ jobs:
   # The native tests of the TypeScript client on Bun and on Node against
   # PostgreSQL 18, each runtime on its own new database (tests.yml
   # typescript-addon).
+  # typescript-addon has an `if`, so the implicit success() of this job would
+  # also read fault-plan, which a run without fault rows skips: the status
+  # check is written out.
   typescript-native:
     needs: [resolve, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_typescript_native == 'true'
+        && needs.resolve.result == 'success'
+        && needs.typescript-addon.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
-        image: postgres:18
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -805,8 +1037,7 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_bun'
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_node'
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE perennial_native_bun'
 
       - name: Setup complete
         id: ready
@@ -816,15 +1047,8 @@ jobs:
         id: native-bun
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_bun
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial_native_bun
         run: group-verify-step.sh native-bun bun run --cwd clients/typescript/bridge test:native
-
-      - name: Run the native tests on Node
-        id: native-node
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_node
-        run: group-verify-step.sh native-node bun run --cwd clients/typescript/bridge test:native:node
 
       - name: Upload the logs
         if: always()
@@ -835,27 +1059,33 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # crossclient/: the unit tests of the harnesses, the dual-run snapshot
-  # tests (unit and PostgreSQL), and the parity runs of all three clients
-  # (Python from the dev wheel, Rust from horsies-parity-tests, TypeScript on
-  # Node and Bun with the dev addon), on PostgreSQL 16.
+  # crossclient/: the unit tests of the perf harness and of the package root.
+  # The status check is written out, as in typescript-native.
   crossclient:
     needs: [resolve, python-wheel, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_crossclient == 'true'
+        && needs.resolve.result == 'success'
+        && needs.python-wheel.result == 'success'
+        && needs.typescript-addon.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
     env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
-      HORSIES_PARITY_RUST_BIN: ${{ github.workspace }}/target/debug/horsies-parity
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -906,7 +1136,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install the workspace from bun.lock
@@ -916,11 +1146,8 @@ jobs:
       - name: Install the Python dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
-
-      - name: Build the Rust side of the parity runs
-        run: cargo build -p horsies-parity-tests
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Setup complete
         id: ready
@@ -929,18 +1156,7 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         id: crossclient-unit
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh crossclient-unit uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
-
-      - name: Run the dual-run snapshot tests
-        id: dualrun
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh dualrun uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -v --tb=short
-
-      # Every side: Python, Rust, TypeScript on Node and on Bun.
-      - name: Run the parity runs of all clients
-        id: parity
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh parity uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity --ignore=crossclient/parity/snapshot -v --tb=short
+        run: group-verify-step.sh crossclient-unit .github/scripts/crossclient-unit.sh
 
       - name: Upload the logs
         if: always()
@@ -955,6 +1171,7 @@ jobs:
   # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
   docs-website:
     needs: resolve
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_docs_website == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1008,10 +1225,15 @@ jobs:
           retention-days: 14
 
   # Reads ci/revert-checks.toml of the tested commit and checks every entry
-  # (.github/scripts/group_verify.py plan). An invalid file fails this job
-  # and skips the revert checks; the suites do not wait for it.
+  # (.github/scripts/group_verify.py plan). Scope changed keeps the checks
+  # whose file is a changed path and the checks whose entry is new or differs
+  # from the entry at the base of the scope. The script comes from the
+  # workflow's commit, as in fault-plan, so a tested commit without the scope
+  # code still plans. An invalid file fails this job and skips the revert
+  # checks; the suites do not wait for it.
   revert-plan:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1019,10 +1241,28 @@ jobs:
     outputs:
       ids: ${{ steps.plan.outputs.ids }}
       count: ${{ steps.plan.outputs.count }}
+      ids_1: ${{ steps.plan.outputs.ids_1 }}
+      count_1: ${{ steps.plan.outputs.count_1 }}
+      ids_2: ${{ steps.plan.outputs.ids_2 }}
+      count_2: ${{ steps.plan.outputs.count_2 }}
+      ids_3: ${{ steps.plan.outputs.ids_3 }}
+      count_3: ${{ steps.plan.outputs.count_3 }}
+      ids_4: ${{ steps.plan.outputs.ids_4 }}
+      count_4: ${{ steps.plan.outputs.count_4 }}
     steps:
+      # The whole history: scope changed reads the file at the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          path: tested
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1031,45 +1271,118 @@ jobs:
 
       - name: Plan the revert checks
         id: plan
-        run: python .github/scripts/group_verify.py plan --file ci/revert-checks.toml
+        env:
+          SCOPE: ${{ needs.resolve.outputs.scope_mode }}
+          SCOPE_BASE: ${{ needs.resolve.outputs.scope_base }}
+          TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          python workflow-scripts/.github/scripts/group_verify.py plan \
+            --file tested/ci/revert-checks.toml --repository tested \
+            --scope "$SCOPE" --base "$SCOPE_BASE" --sha "$TESTED_SHA"
 
-  # One job per entry of ci/revert-checks.toml: the command on the unchanged
-  # tree must pass, the command on the mutated tree must fail
-  # (.github/scripts/group_verify.py run). The job has every toolchain of the
-  # suites and a PostgreSQL 16 server; the command builds what it needs.
-  # max-parallel 8 leaves room under the 20 concurrent jobs of the free plan
-  # for the suite jobs of the same run. An entry runs its command twice, each
-  # run bounded by its timeout_minutes (at most 60), inside the job timeout.
-  revert:
-    name: revert (${{ matrix.id }})
+  # The revert checks of ci/revert-checks.toml run as four jobs, revert-1 ..
+  # revert-4, one per part of the plan (ids_N, at most 256 ids each, in file
+  # order). One matrix holds at most 256 jobs, so four parts hold the 1024
+  # checks that group_verify.py plan accepts. Each job calls
+  # group-verify-revert.yml, which runs one matrix entry per id: the command on
+  # the unchanged tree must pass, the command on the mutated tree must fail.
+  # The parts run one after another (revert-N needs revert-(N-1)), each with
+  # max-parallel 16, so at most 16 revert jobs run at a time and the suite jobs
+  # of the run still get runners. `!cancelled()` starts a part when the
+  # previous part failed. A part without ids is skipped (an empty matrix is an
+  # error in Actions); the parts fill in order, so every part after it is empty.
+  revert-1:
     needs: [resolve, revert-plan]
-    if: ${{ needs.revert-plan.outputs.count != '0' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_1 != '0'
+      }}
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        id: ${{ fromJSON(needs.revert-plan.outputs.ids) }}
-    env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      MATURIN_PEP517_ARGS: --profile dev
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_1 }}
+      sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
+
+  revert-2:
+    needs: [resolve, revert-plan, revert-1]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_2 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_2 }}
+      sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
+
+  revert-3:
+    needs: [resolve, revert-plan, revert-2]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_3 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_3 }}
+      sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
+
+  revert-4:
+    needs: [resolve, revert-plan, revert-3]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.revert-plan.result == 'success'
+        && needs.revert-plan.outputs.count_4 != '0'
+      }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/group-verify-revert.yml
+    with:
+      ids: ${{ needs.revert-plan.outputs.ids_4 }}
+      sha: ${{ needs.resolve.outputs.sha }}
+      uv_version: ${{ needs.resolve.outputs.uv_version }}
+      typescript_node_version: ${{ needs.resolve.outputs.typescript_node_version }}
+      typescript_bun_version: ${{ needs.resolve.outputs.typescript_bun_version }}
+
+
+  # Rust fault worker binary (debug, matching python-wheel --profile dev).
+  # Built only when fault-plan selects at least one Rust fault row.
+  rust-fault-worker:
+    needs: [resolve, fault-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.fault-plan.result == 'success'
+        && needs.fault-plan.outputs.needs_rust_worker == 'true'
+      }}
+    # Pinned to ubuntu-24.04 so the binary links against glibc 2.39 matching ubuntu:24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1081,72 +1394,413 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      - name: Install Python 3.13 for PyO3
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - name: Point PyO3 at Python 3.13
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
-
       - name: Restore Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: rust
+          workspaces: faults/tier1/clients/rust
           save-if: false
 
+      - name: Build the Rust fault worker binary (debug)
+        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin perennial-fault-rust
+
+      - name: Upload the Rust fault worker binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perennial-fault-rust-worker
+          path: faults/tier1/clients/rust/target/debug/perennial-fault-rust
+          if-no-files-found: error
+          retention-days: 7
+
+  # The fault-harness and runner unit tests, a pytest collection of every fault
+  # row module (imports each module and conftest; needs no Docker and no
+  # database), and `faults/run --resolve-only`, against the dev wheel. Runs on
+  # every run of scope full, so a removed client name or manifest drift fails
+  # before a merge; scope changed runs it when a path of faults/, the Python
+  # client, the core or the CI changed.
+  # A tested commit with no faults/ folder records its steps as skipped; a
+  # commit with faults/ and without one of the folders or files the steps use
+  # fails. `--resolve-only` finds the Rust tests of the manifest in the source
+  # text, so the job compiles nothing.
+  fault-unit:
+    needs: [resolve, fault-plan, python-wheel]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.resolve.outputs.run_fault_unit == 'true'
+        && needs.resolve.result == 'success'
+        && needs.fault-plan.result != 'failure'
+        && needs.python-wheel.result == 'success'
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Check the fault folders of the tested commit
+        id: fault-folders
+        run: |
+          set -euo pipefail
+          if [ ! -d faults ]; then
+            echo "has_faults=false" >> "$GITHUB_OUTPUT"
+            echo "has_tier2=false" >> "$GITHUB_OUTPUT"
+            group-verify-step.sh fault-folders --skipped "the tested commit has no faults/ folder"
+            exit 0
+          fi
+          echo "has_faults=true" >> "$GITHUB_OUTPUT"
+          paths=(
+            faults/manifest.toml faults/run faults/tests_unit
+            faults/tier1/tests faults/tier1/tests_unit faults/tier1/pytest.ini
+            .github/scripts/test_group_verify.py
+          )
+          if [ -d faults/tier2 ]; then
+            echo "has_tier2=true" >> "$GITHUB_OUTPUT"
+            paths+=(faults/tier2/tests faults/tier2/tests_unit faults/tier2/pytest.ini)
+          else
+            echo "has_tier2=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The inner bash expands $@ and $path, so the script is single-quoted.
+          # shellcheck disable=SC2016
+          group-verify-step.sh fault-folders bash -euo pipefail -c '
+            missing=0
+            for path in "$@"; do
+              if [ ! -e "$path" ]; then
+                echo "::error::fault-unit: the tested commit has faults/ and no $path"
+                missing=1
+              fi
+            done
+            exit "$missing"
+          ' fault-folders "${paths[@]}"
+
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Download the dev wheel
+        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
+          name: perennial-dev-wheel
+          path: dist
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Raise max_connections of the test server to 300
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      # The install of the `python` job, so pytest and `faults/run
+      # --resolve-only` import the Python API of the tested commit.
+      - name: Install dependencies and the dev wheel
+        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for _ in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
-      - name: Run the revert check
+      - name: Setup complete
+        id: ready
+        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
+        run: echo "setup complete"
+
+      - name: Run the fault-harness and runner unit tests
+        id: fault-unit-tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.fault-folders.outcome == 'success' }}
         env:
-          CHECK_ID: ${{ matrix.id }}
-        run: python .github/scripts/group_verify.py run --file ci/revert-checks.toml --id "$CHECK_ID" --out "$RUNNER_TEMP/revert-check"
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/.github/scripts
+          HAS_TIER2: ${{ steps.fault-folders.outputs.has_tier2 }}
+        run: |
+          set -euo pipefail
+          paths=(faults/tests_unit faults/tier1/tests_unit .github/scripts/test_group_verify.py)
+          if [ "$HAS_TIER2" = "true" ]; then
+            paths+=(faults/tier2/tests_unit)
+          fi
+          group-verify-step.sh fault-unit-tests uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short "${paths[@]}"
 
-      - name: Upload the result and the logs
+      - name: Collect every Tier 1 fault row module
+        id: fault-collect-tier1
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.fault-folders.outcome == 'success' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: group-verify-step.sh fault-collect-tier1 uv run --no-sync pytest --collect-only -q -c faults/tier1/pytest.ini faults/tier1/tests
+
+      - name: Collect every Tier 2 fault row module
+        id: fault-collect-tier2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.fault-folders.outcome == 'success' && steps.fault-folders.outputs.has_tier2 == 'true' }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: group-verify-step.sh fault-collect-tier2 uv run --no-sync pytest --collect-only -q -c faults/tier2/pytest.ini faults/tier2/tests
+
+      - name: Resolve every proof manifest entry
+        id: fault-resolve
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.fault-folders.outcome == 'success' }}
+        run: group-verify-step.sh fault-resolve uv run --no-sync python faults/run --resolve-only
+
+      - name: Disk use
+        if: always()
+        run: df -h /
+
+      - name: Upload the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: group-verify-revert-${{ matrix.id }}
-          path: ${{ runner.temp }}/revert-check
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
           if-no-files-found: ignore
           retention-days: 14
 
-  # One table of every job and every revert check, in the run summary and
-  # in the artifact group-verify-summary.
+  # One job per selected test file and profile (fault-plan). The job runs the
+  # selected tests with pytest in the Compose stack of their tier, then judges
+  # report.json (group_verify.py fault-judge): the rows of the selected tests
+  # must all be there, from this profile and commit; RED, SETUP_FAILED,
+  # NOT_EXERCISED, AMBER and INCONCLUSIVE fail, except AMBER on a row whose
+  # manifest entry allows it and that cites its doc_limit_ref, and INCONCLUSIVE
+  # on `fast` for a row whose manifest entry requires profile=default-bounds
+  # and declares the recorded verdict reason in fast_inconclusive_reasons. The
+  # judge is the gate; pytest fails only on a shared-invariant failure or a
+  # harness defect.
+  # timeout-minutes 60: the GHA host bound of the fault matrix. L1 on
+  # default-bounds with three sub-cases that wait out a worker crash: 1585 s
+  # of rows plus about 2 min of image build.
+  fault:
+    name: fault (${{ matrix.profile }}, ${{ matrix.id }})
+    needs: [resolve, fault-plan, python-wheel, rust-fault-worker, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.fault-plan.result == 'success'
+        && needs.fault-plan.outputs.count != '0'
+        && needs.python-wheel.result == 'success'
+        && (needs.fault-plan.outputs.needs_rust_worker != 'true' || needs.rust-fault-worker.result == 'success')
+        && (needs.fault-plan.outputs.needs_ts_addon != 'true' || needs.typescript-addon.result == 'success')
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.fault-plan.outputs.matrix) }}
+    steps:
+      # The start of the window of the kernel log kept after the rows ran.
+      - name: Record the job start
+        run: echo "FAULT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      # The judge comes from the workflow's commit, as in fault-plan.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: perennial-dev-wheel
+          path: faults/tier1/dist
+
+      - name: Download the Rust fault worker binary
+        if: ${{ matrix.needs_rust }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: perennial-fault-rust-worker
+          path: faults/tier1/dist/rust
+
+      - name: Download the TypeScript native dev addon
+        if: ${{ matrix.needs_ts }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: faults/tier1/dist/ts
+
+      - name: Refuse host port bindings in the Compose file
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          if grep -Eq '^\s*ports\s*:' "faults/${FAULT_TIER}/compose.yaml"; then
+            echo "::error::faults/${FAULT_TIER}/compose.yaml must not declare host port bindings"
+            exit 1
+          fi
+
+      # FAULT_PROFILE is read when the containers are created.
+      - name: Build the images and start the Compose stack
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+          FAULT_PROFILE: ${{ matrix.profile }}
+          NEEDS_RUST: ${{ matrix.needs_rust && 'true' || 'false' }}
+          NEEDS_TS: ${{ matrix.needs_ts && 'true' || 'false' }}
+          NEEDS_FAKETIME: ${{ matrix.needs_faketime && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          mkdir -p "faults/${FAULT_TIER}/out/logs"
+          chmod -R 0777 "faults/${FAULT_TIER}/out"
+
+          if [ "${FAULT_TIER}" = "tier2" ]; then
+            docker build -f faults/tier1/Dockerfile -t perennial-fault-tier1:local faults
+            mapfile -t tier2_services < <(docker compose -f "${compose_file}" config --services)
+            tier2_build_services=(worker)
+            if [[ " ${tier2_services[*]} " == *" pg-standby "* ]]; then
+              tier2_build_services+=(pg-standby)
+            fi
+            create_services=()
+            for service in "${tier2_services[@]}"; do
+              case "${service}" in
+                pg-primary|toxiproxy|pg-standby|runner) continue ;;
+                pg-faketime)
+                  if [ "${NEEDS_FAKETIME}" = "true" ]; then
+                    tier2_build_services+=(pg-faketime)
+                    create_services+=(pg-faketime)
+                  fi
+                  continue
+                  ;;
+              esac
+              create_services+=("${service}")
+            done
+            docker compose -f "${compose_file}" build "${tier2_build_services[@]}"
+            docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
+            if [ "${#create_services[@]}" -gt 0 ]; then
+              docker compose -f "${compose_file}" create "${create_services[@]}"
+            fi
+          else
+            build_services=(worker)
+            if [ "${NEEDS_RUST}" = "true" ]; then
+              chmod +x faults/tier1/dist/rust/perennial-fault-rust
+              build_services+=(worker-rust)
+            fi
+            if [ "${NEEDS_TS}" = "true" ]; then
+              build_services+=(worker-ts)
+            fi
+            docker compose -f "${compose_file}" build "${build_services[@]}"
+            docker compose -f "${compose_file}" up -d postgres toxiproxy
+
+            create_services=()
+            while IFS= read -r service; do
+              case "${service}" in
+                postgres|toxiproxy|runner) continue ;;
+                *-rust) [ "${NEEDS_RUST}" = "true" ] || continue ;;
+                *-ts) [ "${NEEDS_TS}" = "true" ] || continue ;;
+              esac
+              create_services+=("${service}")
+            done < <(docker compose -f "${compose_file}" config --services)
+            if [ "${#create_services[@]}" -gt 0 ]; then
+              docker compose -f "${compose_file}" create "${create_services[@]}"
+            fi
+          fi
+
+      - name: Run the fault rows
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+          FAULT_TARGETS: ${{ matrix.targets }}
+          FAULT_PROFILE: ${{ matrix.profile }}
+          FAULT_CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAULT_GIT_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          read -ra targets <<< "${FAULT_TARGETS}"
+          command=(python -m pytest -c "/workspace/faults/${FAULT_TIER}/pytest.ini" -v --tb=short)
+          for target in "${targets[@]}"; do
+            command+=("/workspace/${target}")
+          done
+          docker compose -f "${compose_file}" run --rm runner "${command[@]}"
+
+      # A memory-cgroup OOM kill leaves its victims only in the kernel log of
+      # the runner. The step is bounded and never fails the job.
+      - name: Keep the runner kernel log of the job
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          mkdir -p "faults/${FAULT_TIER}/out"
+          kernel_log="faults/${FAULT_TIER}/out/kernel.log"
+          timeout 60 sudo journalctl --dmesg --since "${FAULT_JOB_START}" --no-pager > "${kernel_log}" 2>&1 \
+            || timeout 60 sudo dmesg -T > "${kernel_log}" 2>&1 \
+            || echo "kernel log unavailable" > "${kernel_log}"
+          echo "kernel log lines: $(wc -l < "${kernel_log}"); Killed process lines: $(grep -c 'Killed process' "${kernel_log}" || true)"
+
+      - name: Judge the fault rows
+        if: ${{ always() }}
+        env:
+          FAULT_REPORT: faults/${{ matrix.tier }}/out/report.json
+          FAULT_KEY: ${{ matrix.key }}
+          FAULT_PROFILE: ${{ matrix.profile }}
+          FAULT_ROWS: ${{ matrix.rows }}
+          FAULT_FAST_INCONCLUSIVE_REASONS: ${{ matrix.fast_inconclusive_reasons }}
+          FAULT_AMBER_LIMITS: ${{ matrix.amber_limits }}
+          TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: >-
+          python workflow-scripts/.github/scripts/group_verify.py fault-judge
+          --report "$FAULT_REPORT" --key "$FAULT_KEY" --profile "$FAULT_PROFILE"
+          --sha "$TESTED_SHA" --rows "$FAULT_ROWS"
+          --fast-inconclusive-reasons "$FAULT_FAST_INCONCLUSIVE_REASONS"
+          --amber-limits "$FAULT_AMBER_LIMITS"
+
+      - name: Add report.md to the job summary
+        if: always()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          if [ -f "faults/${FAULT_TIER}/out/report.md" ]; then
+            cat "faults/${FAULT_TIER}/out/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the container logs of a failed job
+        if: failure()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          mkdir -p "faults/${FAULT_TIER}/out/logs"
+          while IFS= read -r service; do
+            [ "${service}" = "runner" ] && continue
+            docker compose -f "${compose_file}" logs --tail=200 "${service}" > "faults/${FAULT_TIER}/out/logs/${service}_final.log" 2>&1 || true
+            if [ -s "faults/${FAULT_TIER}/out/logs/${service}_final.log" ]; then
+              echo "=== ${service} logs (last 100 lines) ==="
+              tail -n 100 "faults/${FAULT_TIER}/out/logs/${service}_final.log" || true
+            fi
+          done < <(docker compose -f "${compose_file}" config --services)
+
+      - name: Upload the fault report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-fault-${{ matrix.key }}
+          path: faults/${{ matrix.tier }}/out/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down the Compose stack
+        if: always()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: docker compose -f "faults/${FAULT_TIER}/compose.yaml" down -v --remove-orphans
+
+  # One table of every job, every revert check and every fault row, in the run
+  # summary and in the artifact group-verify-summary. The job fails when the
+  # run fails a gate (group_verify.py summary): a failed or cancelled job, a
+  # skipped job that this run requires, a revert check that is not CAUGHT, or a
+  # fault job that the judge fails (judged again here from its artifact).
   summary:
     needs:
       - resolve
+      - fault-plan
       - static-checks
       - rust-core
       - rust-client
@@ -1159,7 +1813,13 @@ jobs:
       - crossclient
       - docs-website
       - revert-plan
-      - revert
+      - revert-1
+      - revert-2
+      - revert-3
+      - revert-4
+      - rust-fault-worker
+      - fault-unit
+      - fault
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1168,14 +1828,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.sha || inputs.ref }}
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
-      - name: Download the logs and the revert results
+      - name: Download the logs, revert results and fault reports
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: group-verify-*
@@ -1185,13 +1846,24 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           PLANNED_IDS: ${{ needs.revert-plan.outputs.ids }}
+          ONLY_FAULTS: ${{ inputs.only_faults }}
+          FAULT_ROWS: ${{ inputs.fault_rows }}
+          PLANNED_FAULT_MATRIX: ${{ needs.fault-plan.outputs.matrix }}
           TESTED_REF: ${{ inputs.ref }}
           TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+          SCOPE_MODE: ${{ needs.resolve.outputs.scope_mode }}
+          SCOPE_BASE: ${{ needs.resolve.outputs.scope_base }}
+          SCOPE_CHANGED_COUNT: ${{ needs.resolve.outputs.changed_count }}
+          SCOPE_JOBS: ${{ needs.resolve.outputs.scope_jobs }}
         run: |
           mkdir -p "$RUNNER_TEMP/summary"
-          python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"
+          # Limit required jobs to the active Rust core jobs while unported suites are deferred.
+          ACTIVE_SCOPE_JOBS="$(python -c 'import json, os; active = {"static-checks", "rust-core"}; print(json.dumps([j for j in json.loads(os.environ.get("SCOPE_JOBS") or "[]") if j in active]))')"
+          SCOPE_JOBS="$ACTIVE_SCOPE_JOBS" ONLY_FAULTS="true" FAULT_ROWS="" \
+            python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"
 
       - name: Upload the summary
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: group-verify-summary

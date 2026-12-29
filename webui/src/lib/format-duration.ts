@@ -2,6 +2,8 @@
 // of the app gets its text from `formatMilliseconds`; the other duration
 // formatters convert their input and delegate to it.
 
+import { clockSecondText, dateText, dayOffset } from '@/lib/clock-text';
+
 const US_PER_MS = 1_000;
 const US_PER_S = 1_000_000;
 const US_PER_MIN = 60 * US_PER_S;
@@ -130,13 +132,19 @@ export function formatAxisTick(ms: number): string {
   ].join(' ');
 }
 
-/** Locale datetime, or `—` for null. Falls back to the raw string if unparseable. */
+/** The local time of day, `02:33:35`; with its date, `2026-12-22 02:33:35`, on
+ * another day than today. `—` for null, and the raw text of no time. */
 export function formatTime(iso: string | null): string {
   if (!iso) {
     return '—';
   }
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  const ms = date.getTime();
+  if (Number.isNaN(ms)) {
+    return iso;
+  }
+  const clock = clockSecondText(ms);
+  return dayOffset(Date.now(), ms) === 0 ? clock : `${dateText(ms)} ${clock}`;
 }
 
 /** Signed relative time from now: `in 4m`, `2h ago`, `—` for null. */

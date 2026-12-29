@@ -164,6 +164,22 @@ fn an_unknown_field_is_refused_with_its_path() {
     assert_refused_in_first_activation(&manifest(&json!([schedule])));
 }
 
+/// The retired section `resilience` is an unknown field: a manifest that
+/// sets it is refused. The scheduler start retries by the library's own
+/// rule.
+#[test]
+fn a_manifest_that_sets_the_retired_resilience_section_is_refused() {
+    let mut document = manifest(&json!([]));
+    let _ = parsed(&document);
+    document["resilience"] = json!({
+        "database_retry_initial_ms": 500,
+        "database_retry_max_ms": 30_000,
+        "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+        "notify_poll_interval_ms": 5_000
+    });
+    assert!(parse_scheduler_manifest(&document.to_string()).is_err());
+}
+
 #[test]
 fn a_check_interval_outside_one_to_sixty_seconds_is_refused() {
     for seconds in [0, 61] {
@@ -174,12 +190,15 @@ fn a_check_interval_outside_one_to_sixty_seconds_is_refused() {
 }
 
 #[test]
-fn a_catch_up_bound_outside_one_to_ten_thousand_is_refused() {
-    for runs in [0, 10_001] {
+fn a_catch_up_bound_of_zero_or_above_integer_max_is_refused() {
+    for runs in [0_u32, i32::MAX as u32 + 1] {
         let mut schedule = enabled_schedule("nightly");
         schedule["activation"]["max_catch_up_runs"] = json!(runs);
         assert_refused_in_first_activation(&manifest(&json!([schedule])));
     }
+    let mut large = enabled_schedule("nightly");
+    large["activation"]["max_catch_up_runs"] = json!(50_000);
+    assert!(parse_scheduler_manifest(&manifest(&json!([large])).to_string()).is_ok());
 }
 
 #[test]
@@ -193,7 +212,7 @@ fn a_priority_outside_one_to_one_hundred_is_refused() {
 
 /// Pattern texts that the parser refuses: not JSON, not a pattern kind, a
 /// field the pattern does not have, a pattern that breaks its rules (an
-/// interval of zero, above 365 days, in years or with a fraction), and the
+/// interval of zero, in years or with a fraction), and the
 /// 0.8 forms: the tag `type`, the four interval parts, `days` of a weekly
 /// pattern and `day` of a monthly pattern.
 #[test]
@@ -203,7 +222,6 @@ fn a_pattern_text_that_is_not_a_valid_pattern_is_refused() {
         "{\"kind\":\"yearly\",\"day_of_month\":1}",
         "{\"kind\":\"hourly\",\"minute\":5,\"second\":0,\"offset\":1}",
         "{\"kind\":\"interval\",\"every\":\"PT0S\"}",
-        "{\"kind\":\"interval\",\"every\":\"P366D\"}",
         "{\"kind\":\"interval\",\"every\":\"P1Y\"}",
         "{\"kind\":\"interval\",\"every\":\"PT1.5S\"}",
         "{\"kind\":\"interval\"}",

@@ -1,12 +1,109 @@
+use std::fmt;
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
+
+/// Validation error constructing a [`Cap`] concurrency limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CapError {
+    /// A finite concurrency cap must be at least 1 (`NonZeroU32`).
+    #[error("concurrency cap must be at least 1, got 0")]
+    Zero,
+}
+
+/// Concurrency cap for a queue or cluster permit pool.
+///
+/// Uses an explicit named variant ([`Cap::Unlimited`]) rather than `None` to
+/// express "no concurrency cap", paired with [`Cap::AtMost`] for a positive
+/// permit limit (`>= 1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cap {
+    /// No concurrency cap (`perennial_queues.permit_cap_kind = 1` /
+    /// `perennial_cluster_settings.cluster_cap IS NULL`).
+    #[default]
+    Unlimited,
+    /// At most `n` (`>= 1`) attempts claimed or running at once.
+    AtMost(NonZeroU32),
+}
+
+impl Cap {
+    /// Construct a finite concurrency cap of at most `limit` (`>= 1`).
+    ///
+    /// Returns [`CapError::Zero`] when `limit == 0`.
+    pub const fn at_most(limit: u32) -> Result<Self, CapError> {
+        match NonZeroU32::new(limit) {
+            Some(n) => Ok(Self::AtMost(n)),
+            None => Err(CapError::Zero),
+        }
+    }
+
+    /// Returns `true` when this cap is [`Cap::Unlimited`].
+    pub const fn is_unlimited(self) -> bool {
+        matches!(self, Self::Unlimited)
+    }
+
+    /// Returns the finite permit limit (`Some(n)`), or `None` for [`Cap::Unlimited`].
+    pub const fn limit(self) -> Option<u32> {
+        match self {
+            Self::Unlimited => None,
+            Self::AtMost(n) => Some(n.get()),
+        }
+    }
+}
+
+impl fmt::Display for Cap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unlimited => f.write_str("unlimited"),
+            Self::AtMost(n) => write!(f, "{n}"),
+        }
+    }
+}
+
+impl From<Cap> for Option<u32> {
+    fn from(cap: Cap) -> Self {
+        cap.limit()
+    }
+}
+
+impl TryFrom<Option<u32>> for Cap {
+    type Error = CapError;
+
+    fn try_from(value: Option<u32>) -> Result<Self, Self::Error> {
+        match value {
+            None => Ok(Self::Unlimited),
+            Some(n) => Self::at_most(n),
+        }
+    }
+}
+
+impl From<Option<NonZeroU32>> for Cap {
+    fn from(value: Option<NonZeroU32>) -> Self {
+        match value {
+            None => Self::Unlimited,
+            Some(n) => Self::AtMost(n),
+        }
+    }
+}
+
+impl From<Cap> for Option<NonZeroU32> {
+    fn from(cap: Cap) -> Self {
+        match cap {
+            Cap::Unlimited => None,
+            Cap::AtMost(n) => Some(n),
+        }
+    }
+}
 
 /// The name of the one queue of [`QueueMode::Default`].
 pub const DEFAULT_QUEUE_NAME: &str = "default";
 
-/// The priority of the queue of [`QueueMode::Default`], and of a task that
-/// resolves no queue priority: 100, the last priority. It is not the
-/// default of [`CustomQueueConfig::priority`].
-pub const DEFAULT_QUEUE_PRIORITY: u32 = 100;
+/// The priority of the queue of [`QueueMode::Default`]: 50, the middle of
+/// 1 (first) to 100 (last), as the API model fixes it. It is not the default
+/// of [`CustomQueueConfig::priority`]. Every stored queue has a priority, so
+/// no path substitutes one.
+pub const DEFAULT_QUEUE_PRIORITY: u32 = 50;
 
 /// Queue routing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,12 +138,11 @@ pub struct CustomQueueConfig {
     pub max_concurrency: Option<u32>,
 }
 
-/// Longest allowed queue name in bytes. The insert trigger fires
-/// `pg_notify('task_queue_' || NEW.queue_name, ..)`; Postgres rejects channel
-/// names over 63 bytes, and `"task_queue_"` is 11, leaving 52 for the name. A
-/// longer name makes every INSERT for that queue fail with an opaque trigger
-/// error (C18).
-pub(crate) const MAX_QUEUE_NAME_BYTES: usize = 52;
+/// Longest allowed queue name in bytes: the stored bound of
+/// `perennial_queues.name` (check `perennial_queues_name_length`, 1 to 255 bytes),
+/// the bound of every other registered name. A longer name is refused here, before the registry insert would fail that
+/// check.
+pub(crate) const MAX_QUEUE_NAME_BYTES: usize = crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Validation error for CustomQueueConfig.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -56,8 +152,8 @@ pub enum CustomQueueConfigError {
     #[error("invalid queue name {name:?}: the name has whitespace at the start or the end")]
     EdgeWhitespace { name: String },
     #[error(
-        "queue '{name}' name is {len} bytes; the NOTIFY channel 'task_queue_' + name \
-         must fit Postgres's 63-byte limit, so the name must be at most {max} bytes"
+        "queue '{name}' name is {len} bytes; the stored queue name is at most {max} bytes \
+         (`perennial_queues_name_length`)"
     )]
     NameTooLong {
         name: String,
@@ -75,7 +171,7 @@ impl CustomQueueConfig {
     /// - `name` is not empty
     /// - `name` has no whitespace at the start or the end (Python
     ///   `check_queue_name`: `name != name.strip()`)
-    /// - `name` is at most 52 bytes (the NOTIFY channel-name limit)
+    /// - `name` is at most 255 bytes (the stored bound of the queue name)
     /// - `priority` is between 1 and 100 (matching Python `Field(ge=1, le=100)`)
     pub fn validate(&self) -> Vec<CustomQueueConfigError> {
         let mut errors = Vec::new();
@@ -136,9 +232,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_route_is_the_default_queue_at_the_last_priority() {
+    fn no_dispatch_path_holds_its_own_default_priority() {
+        for (path, source) in [
+            (
+                "workflow_engine/steps.rs",
+                include_str!("../../workflow_engine/steps.rs"),
+            ),
+            (
+                "workflow_engine/durable/frontier.rs",
+                include_str!("../../workflow_engine/durable/frontier.rs"),
+            ),
+        ] {
+            assert!(
+                !source.contains("unwrap_or(50)") && !source.contains("queue_priority_or_default"),
+                "{path} holds a literal default queue priority"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_route_is_the_default_queue_at_the_middle_priority() {
         assert_eq!(DEFAULT_QUEUE_NAME, "default");
-        assert_eq!(DEFAULT_QUEUE_PRIORITY, 100);
+        assert_eq!(DEFAULT_QUEUE_PRIORITY, 50);
     }
 
     #[test]
@@ -195,26 +310,25 @@ mod tests {
     }
 
     #[test]
-    fn custom_queue_name_at_52_bytes_ok() {
-        // 52 bytes → channel 'task_queue_' + name = 63 bytes, exactly the limit.
+    fn custom_queue_name_at_255_bytes_ok() {
+        // 255 bytes is the stored bound of the queue name.
         let config = CustomQueueConfig {
-            name: "a".repeat(52),
+            name: "a".repeat(255),
             priority: 1,
             max_concurrency: Some(5),
         };
         assert!(
             config.validate().is_empty(),
-            "52-byte name must be accepted"
+            "255-byte name must be accepted"
         );
     }
 
     #[test]
-    fn custom_queue_name_over_52_bytes_rejected() {
-        // C18: a 53-byte name overflows the 63-byte NOTIFY channel limit and
-        // would make every INSERT for the queue fail in the trigger. Reject it
-        // at config time instead.
+    fn custom_queue_name_over_255_bytes_rejected() {
+        // A 256-byte name is over the stored bound of the queue name and would
+        // fail the registry insert. Reject it at config time instead.
         let config = CustomQueueConfig {
-            name: "a".repeat(53),
+            name: "a".repeat(256),
             priority: 1,
             max_concurrency: Some(5),
         };
@@ -223,8 +337,8 @@ mod tests {
         assert!(matches!(
             errors[0],
             CustomQueueConfigError::NameTooLong {
-                len: 53,
-                max: 52,
+                len: 256,
+                max: 255,
                 ..
             }
         ));
@@ -314,5 +428,45 @@ mod tests {
         let error = serde_json::from_str::<CustomQueueConfig>(r#"{"name": "a", "prio": 2}"#)
             .expect_err("an unknown key must be refused");
         assert!(error.to_string().contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn cap_constructors_conversions_and_serde_round_trip() {
+        assert_eq!(Cap::default(), Cap::Unlimited);
+        assert!(Cap::Unlimited.is_unlimited());
+        assert_eq!(Cap::Unlimited.limit(), None);
+        assert_eq!(Cap::Unlimited.to_string(), "unlimited");
+
+        let ten = Cap::at_most(10).unwrap();
+        assert!(!ten.is_unlimited());
+        assert_eq!(ten.limit(), Some(10));
+        assert_eq!(ten.to_string(), "10");
+        assert_eq!(Cap::at_most(0), Err(CapError::Zero));
+
+        // Option<u32> <-> Cap conversions.
+        assert_eq!(Option::<u32>::from(Cap::Unlimited), None);
+        assert_eq!(Option::<u32>::from(ten), Some(10));
+        assert_eq!(Cap::try_from(None::<u32>), Ok(Cap::Unlimited));
+        assert_eq!(Cap::try_from(Some(10_u32)), Ok(ten));
+        assert_eq!(Cap::try_from(Some(0_u32)), Err(CapError::Zero));
+
+        // Option<NonZeroU32> <-> Cap conversions.
+        let nz = NonZeroU32::new(7).unwrap();
+        assert_eq!(Cap::from(None::<NonZeroU32>), Cap::Unlimited);
+        assert_eq!(Cap::from(Some(nz)), Cap::AtMost(nz));
+        assert_eq!(Option::<NonZeroU32>::from(Cap::Unlimited), None);
+        assert_eq!(Option::<NonZeroU32>::from(Cap::AtMost(nz)), Some(nz));
+
+        // JSON round-trip and zero refusal.
+        let unlimited_json = serde_json::to_string(&Cap::Unlimited).unwrap();
+        assert_eq!(unlimited_json, "\"unlimited\"");
+        assert_eq!(
+            serde_json::from_str::<Cap>(&unlimited_json).unwrap(),
+            Cap::Unlimited
+        );
+        let finite_json = serde_json::to_string(&ten).unwrap();
+        assert_eq!(finite_json, r#"{"at_most":10}"#);
+        assert_eq!(serde_json::from_str::<Cap>(&finite_json).unwrap(), ten);
+        assert!(serde_json::from_str::<Cap>(r#"{"at_most":0}"#).is_err());
     }
 }

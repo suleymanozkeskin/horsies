@@ -1,13 +1,16 @@
-//! The forwarder thread: the one thread that hands core records to Python
-//! `logging`.
+//! The forwarder thread: the one thread that hands core records to the
+//! output of the process ([`RecordOutput`]): Python `logging`, or JSON lines
+//! on stderr.
 //!
-//! It takes the GIL once per batch, never while it holds a core lock. It
-//! ends when the channel closes or when the interpreter can no longer be
-//! attached (shutdown); records it then holds go to stderr. A panic in the
-//! forwarder is a panic in a core background task: the process panic rule
-//! applies (the core stops in this process, or a worker process aborts).
-//! The forwarder counts every record it handles, so that an abort can wait
-//! for the channel to empty.
+//! For Python `logging` it takes the GIL once per batch, never while it
+//! holds a core lock. It ends when the channel closes or when the
+//! interpreter can no longer be attached (shutdown); records it then holds
+//! go to stderr. JSON lines need no GIL: the forwarder takes it only to read
+//! Python's levels, and a gone interpreter keeps the levels read last. A
+//! panic in the forwarder is a panic in a core background task: the process
+//! panic rule applies (the core stops in this process, or a worker process
+//! aborts). The forwarder counts every record it handles, so that an abort
+//! can wait for the channel to empty.
 //!
 //! Each field of a record goes on its `LogRecord` as an attribute, as
 //! `Logger.makeRecord` sets the keys of `extra`: a bool, an integer or a
@@ -26,8 +29,10 @@ use pyo3::types::PyTuple;
 use pyo3::IntoPyObjectExt;
 
 use super::names::LoggerName;
+use super::output::stderr_line;
 use super::{
-    CoreLogRecord, DropCounts, FieldValue, LogSink, RecordField, RecordLevel, RecordSource,
+    json_line, record_output, CoreLogRecord, DropCounts, FieldValue, LogSink, RecordField,
+    RecordLevel, RecordOutput, RecordSource,
 };
 use crate::process_core::{background_task_panicked, take_panic_cause, PanicReport};
 
@@ -38,7 +43,7 @@ pub const LEVEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 pub const FORWARD_BATCH: usize = 256;
 
 /// Name of the forwarder thread.
-pub const FORWARDER_THREAD_NAME: &str = "horsies-log-forwarder";
+pub const FORWARDER_THREAD_NAME: &str = "perennial-log-forwarder";
 
 /// The prefix of a field whose name the `LogRecord` already uses: the field
 /// `name` goes on the record as `field_name`.
@@ -54,21 +59,31 @@ pub fn start_forwarder(
     records: Receiver<CoreLogRecord>,
     sink: &Arc<LogSink>,
 ) -> std::io::Result<()> {
-    sink.mark_forwarder_running();
     let thread_sink = Arc::clone(sink);
     let spawned = std::thread::Builder::new()
         .name(FORWARDER_THREAD_NAME.to_owned())
         .spawn(move || {
+            thread_sink.mark_forwarder_running();
             run(&records, &thread_sink);
-            thread_sink.mark_forwarder_stopped();
         });
     match spawned {
         Ok(_detached) => Ok(()),
         Err(error) => {
+            sink.close_channel();
             sink.mark_forwarder_stopped();
             Err(error)
         }
     }
+}
+
+/// Close the channel so no later push can enter it, spill `batch` and every
+/// record left in `records` to stderr, uncount them, and mark the forwarder
+/// stopped. After this returns, `records` is empty and any later push spills
+/// directly to stderr without changing `in_channel`.
+fn spill_and_stop(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>, sink: &LogSink) {
+    sink.close_channel();
+    sink.records_handled(spill_all(batch, records));
+    sink.mark_forwarder_stopped();
 }
 
 /// What one wait on the channel gave.
@@ -76,6 +91,15 @@ enum Received {
     Records(Vec<CoreLogRecord>),
     RefreshDue,
     Closed,
+}
+
+/// How the hand-over of one batch ended.
+enum Handed {
+    /// Every record of the batch reached the output of the process.
+    All,
+    /// The interpreter can no longer be attached: no record of the batch
+    /// reached Python `logging`.
+    InterpreterGone,
 }
 
 /// The service loop. It ends only when the channel closes, the interpreter
@@ -88,30 +112,32 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
         let batch = match receive(records, wait) {
             Received::Records(batch) => batch,
             Received::RefreshDue => Vec::new(),
-            Received::Closed => return,
+            Received::Closed => {
+                spill_and_stop(&[], records, sink);
+                return;
+            }
         };
         let refresh_due = Instant::now() >= refresh_at;
-        let attached = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            Python::try_attach(|py| forward_batch(py, &mut loggers, sink, &batch, refresh_due))
+        let handed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            hand_batch(&mut loggers, sink, &batch, refresh_due)
         }));
-        match attached {
-            Ok(Some(())) => {
+        match handed {
+            Ok(Handed::All) => {
                 sink.records_handled(batch.len());
                 if refresh_due {
                     refresh_at = Instant::now() + LEVEL_REFRESH_INTERVAL;
                 }
             }
-            Ok(None) => {
-                sink.records_handled(spill_all(&batch, records));
+            Ok(Handed::InterpreterGone) => {
+                spill_and_stop(&batch, records, sink);
                 return;
             }
             Err(payload) => {
                 let cause = take_panic_cause(payload.as_ref());
-                // Spill first and mark the forwarder stopped: under the abort
-                // rule the panic call below does not return, and its drain
-                // wait must not wait for this thread.
-                sink.records_handled(spill_all(&batch, records));
-                sink.mark_forwarder_stopped();
+                // Close, spill and mark the forwarder stopped first: under
+                // the abort rule the panic call below does not return, and
+                // its drain wait must not wait for this thread.
+                spill_and_stop(&batch, records, sink);
                 background_task_panicked(PanicReport {
                     subject: format!("thread {FORWARDER_THREAD_NAME}"),
                     cause,
@@ -140,6 +166,38 @@ fn receive(records: &Receiver<CoreLogRecord>, wait: Duration) -> Received {
     Received::Records(batch)
 }
 
+/// Hand one batch to the output of the process ([`record_output`]), with
+/// the report of the drop counts, and read Python's levels again when
+/// `refresh_due`.
+fn hand_batch(
+    loggers: &mut LoggerCache,
+    sink: &LogSink,
+    batch: &[CoreLogRecord],
+    refresh_due: bool,
+) -> Handed {
+    match record_output() {
+        RecordOutput::PythonLogging => {
+            match Python::try_attach(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
+                Some(()) => Handed::All,
+                None => Handed::InterpreterGone,
+            }
+        }
+        RecordOutput::JsonLines => {
+            write_json_lines(sink, batch);
+            if refresh_due {
+                // A gone interpreter keeps the levels read last; the lines
+                // still go to stderr.
+                let _attached = Python::try_attach(|py| {
+                    if let Err(error) = refresh_levels(py, loggers, sink) {
+                        error.write_unraisable(py, None);
+                    }
+                });
+            }
+            Handed::All
+        }
+    }
+}
+
 /// Hand one batch to Python, then report the drop counts. A failure of one
 /// record goes to `sys.unraisablehook` and the batch goes on.
 fn forward_batch(
@@ -159,22 +217,43 @@ fn forward_batch(
             error.write_unraisable(py, None);
         }
     }
+    if let Some(report) = drop_report(sink) {
+        if let Err(error) = forward_record(py, loggers, &report) {
+            error.write_unraisable(py, None);
+        }
+    }
+}
+
+/// Write each record of `batch` as one JSON line to stderr, then the line of
+/// the drop counts when records were lost. A line that stderr refuses is
+/// lost: stderr is the last output of the process.
+fn write_json_lines(sink: &LogSink, batch: &[CoreLogRecord]) {
+    let process = std::process::id();
+    let mut stderr = std::io::stderr().lock();
+    for record in batch {
+        let _write_failure_ignored = writeln!(stderr, "{}", json_line(record, process));
+    }
+    if let Some(report) = drop_report(sink) {
+        let _write_failure_ignored = writeln!(stderr, "{}", json_line(&report, process));
+    }
+}
+
+/// The WARNING record of the records lost to a full channel since the last
+/// report, which it takes; `None` when none was lost.
+fn drop_report(sink: &LogSink) -> Option<CoreLogRecord> {
     let DropCounts {
         dropped_low,
         spilled_high,
     } = sink.take_drop_counts();
-    if dropped_low == 0 && spilled_high == 0 {
-        return;
-    }
-    let report = CoreLogRecord::bridge(
-        RecordLevel::Warning,
-        format!(
-            "the core log channel was full: {dropped_low} DEBUG/INFO records were \
-             dropped and {spilled_high} WARNING/ERROR records were written to stderr"
-        ),
-    );
-    if let Err(error) = forward_record(py, loggers, &report) {
-        error.write_unraisable(py, None);
+    match (dropped_low, spilled_high) {
+        (0, 0) => None,
+        _lost => Some(CoreLogRecord::bridge(
+            RecordLevel::Warning,
+            format!(
+                "the core log channel was full: {dropped_low} DEBUG/INFO records were \
+                 dropped and {spilled_high} WARNING/ERROR records were written to stderr"
+            ),
+        )),
     }
 }
 
@@ -218,7 +297,7 @@ fn log_record_of<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let (path, line) = match record.source {
         RecordSource::Known { file, line } => (file, line),
-        RecordSource::Unknown => ("", 0),
+        RecordSource::Unknown => ("(unknown file)", 0),
     };
     // makeRecord(name, level, fn, lno, msg, args, exc_info): with empty
     // `args`, Python returns `msg` as it is, so `%` in a message is safe.
@@ -234,12 +313,13 @@ fn log_record_of<'py>(
             py.None(),
         ),
     )?;
-    let created = record
-        .created
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    log_record.setattr("created", created.as_secs_f64())?;
-    log_record.setattr("msecs", f64::from(created.subsec_millis()))?;
+    let created = match record.created.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    };
+    let msecs = (created - created.trunc()) * 1000.0;
+    log_record.setattr("created", created)?;
+    log_record.setattr("msecs", msecs)?;
     log_record.setattr("threadName", record.thread_name.as_str())?;
     set_field_attributes(py, &log_record, &record.fields)?;
     Ok(log_record)
@@ -304,21 +384,19 @@ fn field_object<'py>(py: Python<'py>, value: &FieldValue) -> PyResult<Bound<'py,
     }
 }
 
-/// Write the batch and everything left in the channel to stderr, and return
-/// how many records were written. Bounded by the channel capacity.
+/// Write the batch and everything left in the channel to stderr, in the
+/// form of the output of the process, and return how many records were
+/// written. Bounded by the channel capacity.
 fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usize {
-    let mut stderr = std::io::stderr();
-    let left = std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY);
+    let output = record_output();
+    let mut stderr = std::io::stderr().lock();
     let mut written = 0;
-    for record in batch.iter().cloned().chain(left) {
-        let _write_failure_ignored = writeln!(
-            stderr,
-            "{} {:?} {}{}",
-            record.logger.python_name(),
-            record.level,
-            record.message,
-            record.fields_text()
-        );
+    for record in batch {
+        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, record));
+        written += 1;
+    }
+    for record in std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY) {
+        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
         written += 1;
     }
     written
@@ -361,7 +439,7 @@ mod tests {
         move |name| Ok(names.contains(&name))
     }
 
-    /// The `LogRecord` of a WARNING record of `horsies.monitoring` with
+    /// The `LogRecord` of a WARNING record of `perennial.monitoring` with
     /// `fields`.
     fn log_record_with(py: Python<'_>, fields: Vec<RecordField>) -> PyResult<Bound<'_, PyAny>> {
         let mut record = CoreLogRecord::bridge(RecordLevel::Warning, "the list is cut".to_owned());
@@ -453,7 +531,7 @@ mod tests {
 
             assert_eq!(
                 log_record.getattr("name")?.extract::<String>()?,
-                "horsies.monitoring"
+                "perennial.monitoring"
             );
             assert_eq!(
                 log_record.getattr("field_name")?.extract::<String>()?,
@@ -491,12 +569,58 @@ mod tests {
             );
             assert_eq!(
                 log_record.getattr("name")?.extract::<String>()?,
-                "horsies.monitoring"
+                "perennial.monitoring"
             );
             let values = log_record.getattr("__dict__")?.call_method0("values")?;
             assert!(!values.contains("second")?);
             Ok(())
         })
         .expect("the log record is built");
+    }
+
+    /// A push that arrives after the forwarder stops handling records and
+    /// before the receiver drops must spill to stderr rather than stay
+    /// stranded in the dropped channel. Runs in its own process so no Python
+    /// interpreter is initialized and `Python::try_attach` returns `None`.
+    #[test]
+    fn a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel() {
+        const ENV: &str = "PERENNIAL_TEST_FORWARDER_SHUTDOWN_PUSH";
+        const TEST_NAME: &str =
+            "logging::forwarder::tests::a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel";
+        if std::env::var_os(ENV).is_some() {
+            super::super::set_record_output(RecordOutput::PythonLogging);
+            let (bridge, records) = super::super::LogBridge::new();
+            let sink = bridge.sink();
+            sink.mark_forwarder_running();
+            run(&records, &sink);
+            sink.push(CoreLogRecord::bridge(
+                RecordLevel::Error,
+                "record pushed during shutdown".to_owned(),
+            ));
+            sink.mark_forwarder_stopped();
+            drop(records);
+            assert_eq!(
+                sink.wait_for_drain(Duration::from_secs(5)),
+                super::super::DrainOutcome::Drained
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .env(ENV, "1")
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .output()
+            .expect("the test binary runs again");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the shutdown push failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("record pushed during shutdown"),
+            "the record pushed during shutdown did not reach stderr: {stderr}"
+        );
     }
 }

@@ -6,18 +6,18 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::no_member_after_the_tag;
-use crate::core::codec::{JsonText, JsonTextRefused};
+use crate::core::codec::{JsonText, JsonTextRefused, TextRule};
 use crate::manifest_schema::IntBound;
 
 // The bounds of the pattern fields. The rules of each pattern (`validate`)
 // and the schema of the pattern text (`manifest_schema::SCHEDULE_PATTERN`)
 // read them.
 
-/// The length of an interval, in whole seconds: 1 second to 365 days.
+/// The length of an interval, in whole seconds (`>= 1` second, no upper cap).
 pub const INTERVAL_EVERY_SECONDS: IntBound = IntBound {
     name: "INTERVAL_EVERY_SECONDS",
     min: 1,
-    max: 365 * SECONDS_PER_DAY,
+    max: u64::MAX,
 };
 
 /// The seconds of one day.
@@ -80,10 +80,10 @@ pub const CRON_MONTH_FIRST: i64 = 1;
 /// The last ordinal of the month field of a cron pattern (December).
 pub const CRON_MONTH_LAST: i64 = 12;
 
-/// The first ordinal of the day-of-week field of a cron pattern (Monday).
+/// The first ordinal of the day-of-week field of a cron pattern (Sunday).
 pub const CRON_WEEKDAY_FIRST: i64 = 0;
 
-/// The last ordinal of the day-of-week field of a cron pattern (Sunday).
+/// The last ordinal of the day-of-week field of a cron pattern (Saturday).
 pub const CRON_WEEKDAY_LAST: i64 = 6;
 
 /// The ordinal span of the month field of a cron pattern.
@@ -183,7 +183,7 @@ fn check_bound(pattern: &str, field: &str, bound: IntBound, value: u32) -> Resul
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
+    perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Weekday {
@@ -196,8 +196,8 @@ pub enum Weekday {
     Sunday,
 }
 
-/// Run a task every `every`: a length of time in whole seconds, 1 second to
-/// 365 days ([`INTERVAL_EVERY_SECONDS`]).
+/// Run a task every `every`: a length of time in whole seconds (`>= 1` second,
+/// [`INTERVAL_EVERY_SECONDS`]).
 ///
 /// The text form (a config file, the scheduler manifest) is
 /// `{"every": "<ISO 8601 duration>"}` with days, hours, minutes and seconds
@@ -205,29 +205,28 @@ pub enum Weekday {
 /// unit first and writes no zero part. The reader refuses years, months,
 /// weeks, a fraction, a sign, a text without a part and an unknown member,
 /// with a refusal that names the field `every` and the text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::ManifestSchema)]
 pub struct IntervalSchedule {
-    /// The length of the interval, in whole seconds (1 second to 365 days).
+    /// The length of the interval, in whole seconds (`>= 1` second).
     #[manifest_schema(int_bound = INTERVAL_EVERY_SECONDS)]
     pub every: Duration,
 }
 
 impl IntervalSchedule {
-    /// Check that `every` is a whole number of seconds inside
-    /// [`INTERVAL_EVERY_SECONDS`]. Pure.
+    /// Check that `every` is a whole number of seconds `>= 1`
+    /// ([`INTERVAL_EVERY_SECONDS`]). Pure.
     ///
     /// Errors: the field, the cause and the value, as text.
     pub fn validate(&self) -> Result<(), String> {
         let seconds = self.every.as_secs();
         match (
             self.every.subsec_nanos(),
-            (INTERVAL_EVERY_SECONDS.min..=INTERVAL_EVERY_SECONDS.max).contains(&seconds),
+            seconds >= INTERVAL_EVERY_SECONDS.min,
         ) {
             (0, true) => Ok(()),
             (0, false) => Err(format!(
-                "IntervalSchedule every must be between {} and {} seconds (1 second to 365 \
-                 days), got {seconds} seconds",
-                INTERVAL_EVERY_SECONDS.min, INTERVAL_EVERY_SECONDS.max,
+                "IntervalSchedule every must be at least {} second, got {seconds} seconds",
+                INTERVAL_EVERY_SECONDS.min,
             )),
             (_, _) => Err(format!(
                 "IntervalSchedule every must be a whole number of seconds, got {}: schedules \
@@ -401,7 +400,7 @@ fn section_seconds(
 /// The length that an interval text gives: `P[nD][T[nH][nM][nS]]` with
 /// whole numbers. Pure.
 ///
-/// It checks the form only: a length of zero or above 365 days parses, and
+/// It checks the form only: a length of zero parses, and
 /// [`IntervalSchedule::validate`] refuses it.
 ///
 /// Errors: [`IntervalTextRefused`], with the text.
@@ -490,7 +489,9 @@ const fn default_hourly_second() -> u32 {
 }
 
 /// Run task every hour at a specific minute and second.
-#[derive(Debug, Clone, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct HourlySchedule {
     /// Minute of the hour (0–59).
@@ -530,7 +531,9 @@ fn validate_whole_second(pattern: &str, time: NaiveTime) -> Result<(), String> {
 }
 
 /// Run task every day at a specific time.
-#[derive(Debug, Clone, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct DailySchedule {
     /// Time of day to run (HH:MM:SS), in whole seconds, in the schedule's
@@ -546,7 +549,9 @@ impl DailySchedule {
 }
 
 /// Run task on specific days of the week at a specific time.
-#[derive(Debug, Clone, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct WeeklySchedule {
     /// Days of the week to run (at least one, each one time).
@@ -574,7 +579,9 @@ impl WeeklySchedule {
 }
 
 /// Run task on a specific day of the month at a specific time.
-#[derive(Debug, Clone, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct MonthlySchedule {
     /// Day of the month (1–31). A month without this day has no slot.
@@ -613,7 +620,7 @@ impl MonthlySchedule {
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
+    perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Month {
@@ -631,14 +638,23 @@ pub enum Month {
     December,
 }
 
-/// Canonical ordinal for enum-domain cron fields.
+/// Canonical ordinal for enum-domain cron fields: the number of the value in
+/// a crontab text.
 ///
-/// Month is January=1..December=12; Weekday is Monday=0..Sunday=6 (matching
-/// `chrono::Weekday::num_days_from_monday`). A single source of truth shared by
+/// Month is January=1..December=12; Weekday is Sunday=0..Saturday=6 (matching
+/// `chrono::Weekday::num_days_from_sunday`). A single source of truth shared by
 /// validation and the scheduler matcher.
 pub trait CronOrdinal: Copy {
     /// Ordinal value used for range/step semantics.
     fn cron_ordinal(self) -> i64;
+
+    /// The ordinal of this value as the last value of a range that starts at
+    /// `start`: a week that starts after Sunday ends with the Sunday 7.
+    fn ordinal_as_range_end(self, start: Self) -> i64;
+
+    /// The ordinal in the domain of the field of the ordinal `reached` in a
+    /// range: the Sunday 7 is the Sunday 0.
+    fn domain_ordinal(reached: i64) -> i64;
 }
 
 impl CronOrdinal for Month {
@@ -658,19 +674,43 @@ impl CronOrdinal for Month {
             Month::December => 12,
         }
     }
+
+    fn ordinal_as_range_end(self, _start: Self) -> i64 {
+        self.cron_ordinal()
+    }
+
+    fn domain_ordinal(reached: i64) -> i64 {
+        reached
+    }
 }
+
+/// The days of a week: the ordinal of the Sunday that ends a week.
+const CRON_WEEKDAYS: i64 = CRON_WEEKDAY_LAST + 1;
 
 impl CronOrdinal for Weekday {
     fn cron_ordinal(self) -> i64 {
         match self {
-            Weekday::Monday => 0,
-            Weekday::Tuesday => 1,
-            Weekday::Wednesday => 2,
-            Weekday::Thursday => 3,
-            Weekday::Friday => 4,
-            Weekday::Saturday => 5,
-            Weekday::Sunday => 6,
+            Weekday::Sunday => 0,
+            Weekday::Monday => 1,
+            Weekday::Tuesday => 2,
+            Weekday::Wednesday => 3,
+            Weekday::Thursday => 4,
+            Weekday::Friday => 5,
+            Weekday::Saturday => 6,
         }
+    }
+
+    fn ordinal_as_range_end(self, start: Self) -> i64 {
+        let ends_a_week_after_its_start =
+            self.cron_ordinal() == CRON_WEEKDAY_FIRST && start.cron_ordinal() != CRON_WEEKDAY_FIRST;
+        match ends_a_week_after_its_start {
+            true => CRON_WEEKDAYS,
+            false => self.cron_ordinal(),
+        }
+    }
+
+    fn domain_ordinal(reached: i64) -> i64 {
+        reached % CRON_WEEKDAYS
     }
 }
 
@@ -696,7 +736,7 @@ const fn default_cron_step() -> u32 {
 /// names the offending field — the variants are domain-agnostic. Wire tags
 /// match the Python implementation (`every`/`step`/`values`/`range`).
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CronNumericTerm {
@@ -732,7 +772,7 @@ pub enum CronNumericTerm {
 /// Wire tags match the Python implementation
 /// (`every`/`enum_values`/`enum_range`/`enum_step`).
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[manifest_schema(uses(Weekday, Month))]
@@ -762,7 +802,7 @@ pub enum CronEnumTerm<T> {
 /// A single sum type forces an explicit choice when both day-of-month and
 /// day-of-week are restricted, eliminating cron's silent OR ambiguity.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DaySelector {
@@ -794,7 +834,7 @@ pub enum DaySelector {
 /// second :00 (minute granularity). The `day` field collapses day-of-month and
 /// day-of-week into an explicit [`DaySelector`].
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct CronSchedule {
@@ -918,7 +958,7 @@ fn validate_enum_terms<T: CronOrdinal + std::fmt::Debug>(
                 if *step == 0 {
                     return Err(invalid_cron_field(field, "range step must be >= 1"));
                 }
-                if start.cron_ordinal() > end.cron_ordinal() {
+                if start.cron_ordinal() > end.ordinal_as_range_end(*start) {
                     return Err(invalid_cron_field(
                         field,
                         &format!(
@@ -1090,9 +1130,9 @@ pub fn expand_enum_field<T: CronOrdinal>(
             CronEnumTerm::EnumRange { start, end, step } => {
                 let step = (*step as i64).max(1);
                 let mut value = start.cron_ordinal();
-                let end = end.cron_ordinal();
+                let end = end.ordinal_as_range_end(*start);
                 while value <= end {
-                    result.insert(value);
+                    result.insert(T::domain_ordinal(value));
                     value += step;
                 }
             }
@@ -1128,7 +1168,9 @@ impl CronSchedule {
 
 /// Union of all schedule pattern types. The text form names the pattern in
 /// the member `kind` (`{"kind": "interval", "every": "PT30S"}`).
-#[derive(Debug, Clone, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SchedulePattern {
     Interval(IntervalSchedule),
@@ -1232,7 +1274,7 @@ impl TaskSchedule {
     /// more than [`crate::core::codec::MAX_INT_DIGITS`] digits, a repeated
     /// key). The schedule is dropped with the error.
     pub fn input<T: Serialize>(mut self, input: &T) -> Result<Self, JsonTextRefused> {
-        self.input = Some(JsonText::of(input)?);
+        self.input = Some(JsonText::of(input, TextRule::UserValue)?);
         Ok(self)
     }
 
@@ -1353,7 +1395,7 @@ impl ScheduleConfig {
     /// - Individual schedule patterns are valid (interval length, hourly/monthly ranges,
     ///   weekly weekday uniqueness)
     /// - Each timezone is an IANA name
-    /// - Each `max_catch_up_runs` is between 1 and 10,000 (Python `Field(ge=1, le=10000)`)
+    /// - Each `max_catch_up_runs` is at least 1 (up to PostgreSQL `integer` storage ceiling)
     pub fn errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
 
@@ -1407,11 +1449,11 @@ impl ScheduleConfig {
     }
 }
 
-/// Smallest `TaskSchedule::max_catch_up_runs` (Python `Field(ge=1)`).
+/// Smallest `TaskSchedule::max_catch_up_runs` (`>= 1`).
 pub const MAX_CATCH_UP_RUNS_MIN: u32 = 1;
 
-/// Largest `TaskSchedule::max_catch_up_runs` (Python `Field(le=10000)`).
-pub const MAX_CATCH_UP_RUNS_MAX: u32 = 10_000;
+/// Largest `TaskSchedule::max_catch_up_runs` (PostgreSQL `integer` storage ceiling).
+pub const MAX_CATCH_UP_RUNS_MAX: u32 = i32::MAX as u32;
 
 fn default_check_interval() -> u32 {
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS
@@ -1436,25 +1478,21 @@ mod tests {
             INTERVAL_EVERY_SECONDS.min,
             90,
             SECONDS_PER_DAY,
-            INTERVAL_EVERY_SECONDS.max,
+            365 * SECONDS_PER_DAY,
+            730 * SECONDS_PER_DAY,
         ] {
             assert_eq!(every_seconds(seconds).validate(), Ok(()), "{seconds}");
         }
-        assert_eq!(INTERVAL_EVERY_SECONDS.max, 31_536_000);
+        assert_eq!(INTERVAL_EVERY_SECONDS.max, u64::MAX);
     }
 
     #[test]
-    fn an_interval_of_zero_or_above_365_days_is_refused() {
-        for seconds in [0, INTERVAL_EVERY_SECONDS.max + 1] {
-            let error = every_seconds(seconds).validate().unwrap_err();
-            assert_eq!(
-                error,
-                format!(
-                    "IntervalSchedule every must be between 1 and 31536000 seconds (1 second to \
-                     365 days), got {seconds} seconds"
-                ),
-            );
-        }
+    fn an_interval_of_zero_is_refused() {
+        let error = every_seconds(0).validate().unwrap_err();
+        assert_eq!(
+            error,
+            "IntervalSchedule every must be at least 1 second, got 0 seconds"
+        );
     }
 
     #[test]
@@ -1479,7 +1517,8 @@ mod tests {
             (SECONDS_PER_DAY, "P1D"),
             (SECONDS_PER_DAY + 7_200, "P1DT2H"),
             (SECONDS_PER_DAY + 1, "P1DT1S"),
-            (INTERVAL_EVERY_SECONDS.max, "P365D"),
+            (365 * SECONDS_PER_DAY, "P365D"),
+            (730 * SECONDS_PER_DAY, "P730D"),
             (0, "PT0S"),
         ];
         for (seconds, text) in texts {
@@ -1491,7 +1530,16 @@ mod tests {
 
     #[test]
     fn the_interval_text_reads_back_to_its_length() {
-        for seconds in [1, 59, 61, 3_599, 3_661, 90_061, INTERVAL_EVERY_SECONDS.max] {
+        for seconds in [
+            1,
+            59,
+            61,
+            3_599,
+            3_661,
+            90_061,
+            365 * SECONDS_PER_DAY,
+            730 * SECONDS_PER_DAY,
+        ] {
             let every = Duration::from_secs(seconds);
             assert_eq!(parse_interval_text(&interval_text(every)), Ok(every));
         }
@@ -2318,12 +2366,15 @@ mod tests {
             ratio: f64,
             dry_run: bool,
         }
-        let built = JsonText::of(&ReportInput {
-            region: "eu",
-            limit: i64::MIN,
-            ratio: 1e-5,
-            dry_run: false,
-        })
+        let built = JsonText::of(
+            &ReportInput {
+                region: "eu",
+                limit: i64::MIN,
+                ratio: 1e-5,
+                dry_run: false,
+            },
+            TextRule::UserValue,
+        )
         .expect("the same value writes as JSON");
         assert_eq!(built.get(), expected);
     }
@@ -2921,11 +2972,14 @@ mod tests {
         )
     }
 
-    /// Python `test_schedule_models.py::test_max_catch_up_runs_validation`:
-    /// `max_catch_up_runs` is between 1 and 10,000.
     #[test]
     fn max_catch_up_runs_validation() {
-        for accepted in [MAX_CATCH_UP_RUNS_MIN, MAX_CATCH_UP_RUNS_MAX] {
+        for accepted in [
+            MAX_CATCH_UP_RUNS_MIN,
+            50_000,
+            1_000_000,
+            MAX_CATCH_UP_RUNS_MAX,
+        ] {
             let config = ScheduleConfig::new(vec![
                 interval_schedule("bounded").max_catch_up_runs(accepted)
             ]);
@@ -3031,7 +3085,7 @@ mod tests {
     /// member that it does not declare, and the error names the member. The
     /// unit variants `every` and `every_day` refuse it too, as Python's
     /// `CronEvery` and `EveryDay` do. The config is read from TOML, as
-    /// `horsies web <CONFIG>` reads it, and it loads without the member.
+    /// `perennial web <CONFIG>` reads it, and it loads without the member.
     /// [`CronEnumTerm`] is generic over the month and the weekday; the rows
     /// use the month.
     #[test]

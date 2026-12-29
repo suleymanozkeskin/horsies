@@ -2,20 +2,25 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::app_databases::AppDatabases;
 use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
 use super::payload::PayloadPolicy;
-use super::queue::{CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
+use super::queue::{Cap, CapError, CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
 use super::recovery::RecoveryConfig;
-use super::resilience::WorkerResilienceConfig;
 use super::retention::RetentionConfig;
 use super::schedule::ScheduleConfig;
 use super::worker_profile::input::WorkerProfile;
 use super::worker_profile::{
-    describe_config_profile, worker_profiles_claim_errors, worker_profiles_shape_errors,
+    describe_config_profile, worker_profiles_claim_errors, worker_profiles_database_step_errors,
+    worker_profiles_shape_errors,
 };
-use crate::core::defaults::{DEFAULT_CLAIM_LEASE_MS, MAX_CLAIM_RENEW_AGE_MS};
-use crate::core::error::HorsiesError;
+use crate::core::defaults::{
+    BATCHES_AT_ONCE_MAXIMUM, DEFAULT_BATCHES_AT_ONCE, DEFAULT_CLAIM_LEASE_MICROS,
+    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MICROS,
+};
+use crate::core::error::PerennialError;
+use crate::core::history::identity::key_horizon::KeyHorizon;
 
 /// Application configuration.
 ///
@@ -37,6 +42,14 @@ pub struct AppConfig {
     /// PostgreSQL database configuration.
     pub database: PostgresConfig,
 
+    /// How long an idempotency key holds its task after the end of that task,
+    /// for every keyed send of the app. A task declaration or a key can
+    /// replace it. Required, with no default: the right value is how late a
+    /// repeat of the workload can arrive. The JSON and TOML key is
+    /// `idempotency_key_horizon_micros`, a number of microseconds.
+    #[serde(rename = "idempotency_key_horizon_micros")]
+    pub idempotency_key_horizon: KeyHorizon,
+
     /// Cluster-wide cap on concurrently RUNNING tasks. Default:
     /// [`ClusterCapSetting::NoClusterCap`].
     #[serde(default)]
@@ -50,13 +63,13 @@ pub struct AppConfig {
     /// When set in hard cap mode (prefetch_buffer=0), overrides the default 60s
     /// lease used for crash-recovery safety.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_lease_ms: Option<u32>,
+    pub claim_lease_micros: Option<u64>,
 
     /// Maximum age (ms) of a CLAIMED task that heartbeat will renew.
     /// Older claims are left to expire, preventing indefinite renewal of
     /// orphaned CLAIMED tasks after dispatch failure + requeue DB error.
-    #[serde(default = "default_max_claim_renew_age_ms")]
-    pub max_claim_renew_age_ms: u32,
+    #[serde(default = "default_max_claim_renew_age_micros")]
+    pub max_claim_renew_age_micros: u64,
 
     /// Payload-size guardrail applied at the encode boundaries.
     #[serde(default)]
@@ -69,10 +82,6 @@ pub struct AppConfig {
     /// Data-lifecycle and task-history retention policy.
     #[serde(default)]
     pub retention: RetentionConfig,
-
-    /// Worker resilience configuration (database retry backoff, poll interval).
-    #[serde(default)]
-    pub resilience: WorkerResilienceConfig,
 
     /// Named worker settings: a worker runs the profile of its name. An app
     /// that runs no worker defines none. Every profile is checked with the
@@ -100,6 +109,25 @@ pub struct AppConfig {
     /// `PayloadMismatch`) are returned immediately.
     #[serde(default)]
     pub resend_on_transient_error: bool,
+
+    /// Concurrent batch calls budgeted against PostgreSQL's shared lock table
+    /// (`0..=BATCHES_AT_ONCE_MAXIMUM`, default `4`).
+    #[serde(default = "default_batches_at_once")]
+    pub batches_at_once: u32,
+
+    /// Shared lock table entries reserved for non-perennial applications sharing
+    /// the PostgreSQL server (default `1_000`).
+    #[serde(default = "default_lock_entries_for_other_apps")]
+    pub lock_entries_for_other_apps: u32,
+
+    /// The app databases of the app, by name: the databases whose
+    /// transactions a send in the caller's transaction joins. The producer
+    /// manifest of the app's handle carries them, so the handle of a worker
+    /// child (a copy of that manifest) resolves the same names. Default:
+    /// none, and every send in a caller's transaction is refused. The JSON
+    /// form is the manifest map, `{"core": {"kind": "SAME_AS_ENGINE_DATABASE"}}`.
+    #[serde(default)]
+    pub app_databases: AppDatabases,
 }
 
 /// The cluster-wide cap of RUNNING tasks (Python `ClusterCap`,
@@ -120,7 +148,7 @@ pub enum ClusterCapSetting {
 
 impl ClusterCapSetting {
     /// The cap as the nullable parameter of the claim statement and of the
-    /// `horsies_worker_states.cluster_wide_cap` column: `None` for
+    /// `perennial_worker_states.cluster_wide_cap` column: `None` for
     /// [`Self::NoClusterCap`]. Pure.
     pub const fn claim_parameter(self) -> Option<u32> {
         match self {
@@ -130,12 +158,40 @@ impl ClusterCapSetting {
     }
 }
 
+impl From<Cap> for ClusterCapSetting {
+    fn from(cap: Cap) -> Self {
+        match cap {
+            Cap::Unlimited => Self::NoClusterCap,
+            Cap::AtMost(tasks) => Self::ClusterCap { tasks: tasks.get() },
+        }
+    }
+}
+
+impl TryFrom<ClusterCapSetting> for Cap {
+    type Error = CapError;
+
+    fn try_from(setting: ClusterCapSetting) -> Result<Self, Self::Error> {
+        match setting {
+            ClusterCapSetting::NoClusterCap => Ok(Self::Unlimited),
+            ClusterCapSetting::ClusterCap { tasks } => Self::at_most(tasks),
+        }
+    }
+}
+
 fn default_queue_mode() -> QueueMode {
     QueueMode::Default
 }
 
-fn default_max_claim_renew_age_ms() -> u32 {
-    MAX_CLAIM_RENEW_AGE_MS
+fn default_max_claim_renew_age_micros() -> u64 {
+    MAX_CLAIM_RENEW_AGE_MICROS
+}
+
+fn default_batches_at_once() -> u32 {
+    DEFAULT_BATCHES_AT_ONCE
+}
+
+fn default_lock_entries_for_other_apps() -> u32 {
+    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
 }
 
 /// Validation error for AppConfig.
@@ -158,15 +214,13 @@ pub enum AppConfigError {
     #[error("{0}")]
     InvalidRetention(String),
     #[error("{0}")]
-    InvalidResilience(String),
-    #[error("{0}")]
     InvalidSchedule(String),
     #[error("{0}")]
     InvalidPayload(String),
     /// A worker profile refusal. The message names the field path; the
     /// error also carries Python's notes and help.
     #[error("{}", .0.message)]
-    InvalidWorkerProfile(HorsiesError),
+    InvalidWorkerProfile(PerennialError),
 }
 
 impl AppConfigError {
@@ -175,28 +229,27 @@ impl AppConfigError {
     /// Every refusal has a code. `InvalidPayload` has `CONFIG_INVALID_PAYLOAD`;
     /// Python refuses the same thresholds through a field bound
     /// (`Field(ge=1)`).
-    pub fn error_code(&self) -> Option<crate::core::error::HorsiesErrorCode> {
-        use crate::core::error::HorsiesErrorCode;
+    pub fn error_code(&self) -> Option<crate::core::error::EngineErrorCode> {
+        use crate::core::error::EngineErrorCode;
         match self {
-            Self::InvalidQueueMode(_) => Some(HorsiesErrorCode::ConfigInvalidQueueMode),
-            Self::InvalidClusterCap(_) => Some(HorsiesErrorCode::ConfigInvalidClusterCap),
-            Self::InvalidPrefetch(_) => Some(HorsiesErrorCode::ConfigInvalidPrefetch),
-            Self::DatabaseInvalidUrl(_) => Some(HorsiesErrorCode::DatabaseInvalidUrl),
-            Self::InvalidKeepalive(_) => Some(HorsiesErrorCode::ConfigInvalidKeepalive),
-            Self::InvalidRecovery(_) => Some(HorsiesErrorCode::ConfigInvalidRecovery),
-            Self::InvalidRetention(_) => Some(HorsiesErrorCode::ConfigInvalidRetention),
-            Self::InvalidResilience(_) => Some(HorsiesErrorCode::ConfigInvalidResilience),
-            Self::InvalidSchedule(_) => Some(HorsiesErrorCode::ConfigInvalidSchedule),
-            Self::InvalidPayload(_) => Some(HorsiesErrorCode::ConfigInvalidPayload),
-            Self::InvalidWorkerProfile(_) => Some(HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Self::InvalidQueueMode(_) => Some(EngineErrorCode::ConfigInvalidQueueMode),
+            Self::InvalidClusterCap(_) => Some(EngineErrorCode::ConfigInvalidClusterCap),
+            Self::InvalidPrefetch(_) => Some(EngineErrorCode::ConfigInvalidPrefetch),
+            Self::DatabaseInvalidUrl(_) => Some(EngineErrorCode::DatabaseInvalidUrl),
+            Self::InvalidKeepalive(_) => Some(EngineErrorCode::ConfigInvalidKeepalive),
+            Self::InvalidRecovery(_) => Some(EngineErrorCode::ConfigInvalidRecovery),
+            Self::InvalidRetention(_) => Some(EngineErrorCode::ConfigInvalidRetention),
+            Self::InvalidSchedule(_) => Some(EngineErrorCode::ConfigInvalidSchedule),
+            Self::InvalidPayload(_) => Some(EngineErrorCode::ConfigInvalidPayload),
+            Self::InvalidWorkerProfile(_) => Some(EngineErrorCode::ConfigInvalidWorkerProfile),
         }
     }
 
-    /// The refusal as a [`crate::core::error::HorsiesError`] that carries
+    /// The refusal as a [`crate::core::error::PerennialError`] that carries
     /// its catalog code.
     ///
     /// A worker profile refusal keeps its notes and help.
-    pub fn to_horsies_error(&self) -> HorsiesError {
+    pub fn to_perennial_error(&self) -> PerennialError {
         match self {
             Self::InvalidWorkerProfile(refusal) => refusal.clone(),
             Self::InvalidQueueMode(_)
@@ -206,10 +259,9 @@ impl AppConfigError {
             | Self::InvalidKeepalive(_)
             | Self::InvalidRecovery(_)
             | Self::InvalidRetention(_)
-            | Self::InvalidResilience(_)
             | Self::InvalidSchedule(_)
             | Self::InvalidPayload(_) => {
-                let converted = HorsiesError::new(self.to_string());
+                let converted = PerennialError::new(self.to_string());
                 match self.error_code() {
                     Some(code) => converted.with_code(code),
                     None => converted,
@@ -224,10 +276,11 @@ impl AppConfig {
     /// for all other settings.
     ///
     /// This is the intended lightweight constructor for examples and simple
-    /// apps. Override specific fields with struct update syntax when needed.
+    /// apps. The key horizon has no default: the caller declares it.
+    /// Override specific fields with struct update syntax when needed.
     ///
     /// ```rust
-    /// use horsies_core::{AppConfig, QueueMode, CustomQueueConfig};
+    /// use perennial_core::{AppConfig, CustomQueueConfig, KeyHorizon, QueueMode};
     ///
     /// let config = AppConfig {
     ///     queue_mode: QueueMode::Custom,
@@ -236,25 +289,31 @@ impl AppConfig {
     ///         priority: 1,
     ///         max_concurrency: Some(10),
     ///     }]),
-    ///     ..AppConfig::from_database_url("postgresql://localhost/mydb")
+    ///     ..AppConfig::from_database_url(
+    ///         "postgresql://localhost/mydb",
+    ///         KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    ///     )
     /// };
     /// ```
-    pub fn from_database_url(url: impl Into<String>) -> Self {
+    pub fn from_database_url(url: impl Into<String>, idempotency_key_horizon: KeyHorizon) -> Self {
         Self {
             queue_mode: default_queue_mode(),
             custom_queues: None,
             database: PostgresConfig::from_database_url(url),
+            idempotency_key_horizon,
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: default_max_claim_renew_age_ms(),
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: default_max_claim_renew_age_micros(),
             payload: PayloadPolicy::default(),
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: default_batches_at_once(),
+            lock_entries_for_other_apps: default_lock_entries_for_other_apps(),
+            app_databases: AppDatabases::none(),
         }
     }
 
@@ -290,9 +349,14 @@ impl AppConfig {
             lines.push(format!("  cluster_wide_cap: {}", tasks));
         }
         lines.push(format!("  prefetch_buffer: {}", self.prefetch_buffer));
-        if let Some(lease) = self.claim_lease_ms {
-            lines.push(format!("  claim_lease_ms: {}ms", lease));
+        if let Some(lease) = self.claim_lease_micros {
+            lines.push(format!("  claim_lease_micros: {lease} microseconds"));
         }
+        lines.push(format!("  batches_at_once: {}", self.batches_at_once));
+        lines.push(format!(
+            "  lock_entries_for_other_apps: {}",
+            self.lock_entries_for_other_apps,
+        ));
 
         // Broker config with masked password
         let masked_url = mask_database_url(&self.database.database_url);
@@ -303,54 +367,74 @@ impl AppConfig {
         }
         lines.push(format!(
             "    pgbouncer_transaction_mode: {}",
-            self.database.pgbouncer_transaction_mode,
+            self.database.pgbouncer_transaction_mode(),
         ));
         lines.push(format!("    pool_size: {}", self.database.pool_size));
         lines.push(format!("    max_overflow: {}", self.database.max_overflow));
 
+        lines.push(format!(
+            "  idempotency_key_horizon: {}",
+            self.idempotency_key_horizon,
+        ));
+
         // Recovery config
         lines.push("  recovery:".to_owned());
         lines.push(format!(
-            "    requeue_stale_claimed: {}",
-            self.recovery.requeue_stale_claimed,
+            "    beat_interval: {} microseconds",
+            self.recovery.beat_interval_micros,
         ));
         lines.push(format!(
-            "    claimed_stale_threshold: {}ms",
-            self.recovery.claimed_stale_threshold_ms,
+            "    self_stop_after: {} microseconds",
+            self.recovery.self_stop_after_micros,
         ));
         lines.push(format!(
-            "    fail_stale_running: {}",
-            self.recovery.fail_stale_running,
+            "    liveness_margin: {} microseconds",
+            self.recovery.liveness_margin_micros,
         ));
         lines.push(format!(
-            "    running_stale_threshold: {}ms",
-            self.recovery.running_stale_threshold_ms,
+            "    claim_lease: {} microseconds",
+            self.recovery.claim_lease_micros,
         ));
         lines.push(format!(
-            "    check_interval: {}ms",
-            self.recovery.check_interval_ms,
+            "    shutdown_wait_limit: {} microseconds",
+            self.recovery.shutdown_wait_limit_micros,
+        ));
+        if let Some(limit) = self.recovery.wake_up_crash_limit {
+            lines.push(format!("    wake_up_crash_limit: {}", limit));
+        }
+        lines.push(format!(
+            "    wake_up_time_limit: {} microseconds",
+            self.recovery.wake_up_time_limit_micros,
         ));
         lines.push(format!(
-            "    orphan_task_audit_interval: {}ms",
-            self.recovery.orphan_task_audit_interval_ms,
+            "    wake_up_time_slice: {} microseconds",
+            self.recovery.wake_up_time_slice_micros,
         ));
         lines.push(format!(
-            "    heartbeat_intervals: runner={}ms, claimer={}ms",
-            self.recovery.runner_heartbeat_interval_ms, self.recovery.claimer_heartbeat_interval_ms,
+            "    wake_up_linger: {} microseconds",
+            self.recovery.wake_up_linger_micros,
         ));
         lines.push(format!(
-            "    worker_state_snapshot_interval: {}ms",
-            self.recovery.worker_state_snapshot_interval_ms,
+            "    check_interval: {} microseconds",
+            self.recovery.check_interval_micros,
+        ));
+        lines.push(format!(
+            "    worker_state_snapshot_interval: {} microseconds",
+            self.recovery.worker_state_snapshot_interval_micros,
         ));
 
         lines.push("  retention:".to_owned());
         lines.push(format!(
-            "    history_leaf_horizon_days: {}",
-            self.retention.history_leaf_horizon_days,
+            "    worker_snapshot_days: {}",
+            self.retention.worker_snapshot_days,
         ));
         lines.push(format!(
-            "    heartbeat_leaf_horizon_hours: {}",
-            self.retention.heartbeat_leaf_horizon_hours,
+            "    incident_record_days: {}",
+            self.retention.incident_record_days,
+        ));
+        lines.push(format!(
+            "    request_record_days: {}",
+            self.retention.request_record_days,
         ));
         lines.push(format!(
             "    retention_periods: {}",
@@ -359,25 +443,6 @@ impl AppConfig {
         lines.push(format!(
             "    queue_retention: {}",
             self.retention.queue_retention.len(),
-        ));
-
-        // Resilience config
-        lines.push("  resilience:".to_owned());
-        lines.push(format!(
-            "    database_retry_initial: {}ms",
-            self.resilience.database_retry_initial_ms,
-        ));
-        lines.push(format!(
-            "    database_retry_max: {}ms",
-            self.resilience.database_retry_max_ms,
-        ));
-        lines.push(format!(
-            "    database_retry_max_attempts: {} (0=infinite)",
-            self.resilience.database_retry_max_attempts,
-        ));
-        lines.push(format!(
-            "    notify_poll_interval: {}ms",
-            self.resilience.notify_poll_interval_ms,
         ));
 
         // Worker profiles, in name order
@@ -475,60 +540,52 @@ impl AppConfig {
             errors.push(AppConfigError::InvalidRetention(error.to_string()));
         }
 
-        // Cluster-wide cap
+        // Cluster-wide cap and batch concurrency
         if self.cluster_wide_cap == (ClusterCapSetting::ClusterCap { tasks: 0 }) {
             errors.push(AppConfigError::InvalidClusterCap(
                 "cluster_wide_cap.tasks must be positive".to_owned(),
             ));
         }
-
-        // Prefetch + claim lease validation
-        if self.prefetch_buffer > 0 && self.claim_lease_ms.is_none() {
-            errors.push(AppConfigError::InvalidPrefetch(
-                "claim_lease_ms required when prefetch_buffer > 0".to_owned(),
-            ));
-        }
-        if let Some(lease) = self.claim_lease_ms {
-            if lease == 0 {
-                errors.push(AppConfigError::InvalidPrefetch(
-                    "claim_lease_ms must be positive".to_owned(),
-                ));
-            }
-        }
-        // Note: claim_lease_ms IS allowed in hard cap mode (prefetch_buffer=0).
-        // When set, it overrides the default 60s lease used for crash-recovery safety.
-
-        // Claim lease vs claimer heartbeat: lease must be >= 2x heartbeat
-        // to survive a full heartbeat cycle without premature expiry.
-        let effective_lease_ms = self.claim_lease_ms.unwrap_or(DEFAULT_CLAIM_LEASE_MS);
-        let lease_value_valid =
-            self.claim_lease_ms.is_none() || self.claim_lease_ms.unwrap_or(0) > 0;
-        let min_lease = self.recovery.claimer_heartbeat_interval_ms as u32 * 2;
-        if lease_value_valid && effective_lease_ms < min_lease {
-            let source = match self.claim_lease_ms {
-                Some(v) => format!("claim_lease_ms={}", v),
-                None => format!("default lease={}ms", DEFAULT_CLAIM_LEASE_MS),
-            };
-            errors.push(AppConfigError::InvalidPrefetch(format!(
-                "claim lease too short relative to claimer heartbeat: \
-                 effective lease: {}ms ({}), \
-                 claimer_heartbeat_interval_ms: {}ms, \
-                 minimum lease: {}ms (2x heartbeat)",
-                effective_lease_ms, source, self.recovery.claimer_heartbeat_interval_ms, min_lease,
+        if self.batches_at_once > BATCHES_AT_ONCE_MAXIMUM {
+            errors.push(AppConfigError::InvalidClusterCap(format!(
+                "batches_at_once ({}) must be at most {BATCHES_AT_ONCE_MAXIMUM}",
+                self.batches_at_once,
             )));
         }
 
-        // max_claim_renew_age_ms must be positive (0 would renew no claim)
-        // and >= effective lease.
-        if self.max_claim_renew_age_ms == 0 {
+        // Prefetch + claim lease validation
+        if self.prefetch_buffer > 0 && self.claim_lease_micros.is_none() {
             errors.push(AppConfigError::InvalidPrefetch(
-                "max_claim_renew_age_ms must be positive".to_owned(),
+                "claim_lease_micros required when prefetch_buffer > 0".to_owned(),
             ));
-        } else if lease_value_valid && self.max_claim_renew_age_ms < effective_lease_ms {
+        }
+        if let Some(lease) = self.claim_lease_micros {
+            if lease == 0 {
+                errors.push(AppConfigError::InvalidPrefetch(
+                    "claim_lease_micros must be positive".to_owned(),
+                ));
+            }
+        }
+        // Note: claim_lease_micros IS allowed in hard cap mode (prefetch_buffer=0).
+        // When set, it overrides the default 60s lease used for crash-recovery safety.
+
+        let effective_lease_micros = self
+            .claim_lease_micros
+            .unwrap_or(DEFAULT_CLAIM_LEASE_MICROS);
+        let lease_value_valid =
+            self.claim_lease_micros.is_none() || self.claim_lease_micros.unwrap_or(0) > 0;
+
+        // max_claim_renew_age_micros must be positive (0 would renew no claim)
+        // and >= effective lease.
+        if self.max_claim_renew_age_micros == 0 {
+            errors.push(AppConfigError::InvalidPrefetch(
+                "max_claim_renew_age_micros must be positive".to_owned(),
+            ));
+        } else if lease_value_valid && self.max_claim_renew_age_micros < effective_lease_micros {
             errors.push(AppConfigError::InvalidPrefetch(format!(
-                "max_claim_renew_age_ms must be >= effective claim lease: \
-                 max_claim_renew_age_ms={}ms, effective lease={}ms",
-                self.max_claim_renew_age_ms, effective_lease_ms,
+                "max_claim_renew_age_micros must be >= effective claim lease: \
+                 max_claim_renew_age_micros={} microseconds, effective lease={} microseconds",
+                self.max_claim_renew_age_micros, effective_lease_micros,
             )));
         }
 
@@ -537,7 +594,8 @@ impl AppConfig {
             && self.prefetch_buffer > 0
         {
             errors.push(AppConfigError::InvalidClusterCap(
-                "cluster_wide_cap incompatible with prefetch mode".to_owned(),
+                "CLUSTER_CAP_WITH_PREFETCH: cluster_wide_cap is incompatible with prefetch mode"
+                    .to_owned(),
             ));
         }
 
@@ -550,7 +608,6 @@ impl AppConfig {
             Err(
                 error @ (PostgresConfigError::InvalidUrlScheme(_)
                 | PostgresConfigError::InvalidSessionUrlScheme(_)
-                | PostgresConfigError::MissingSessionDatabase
                 | PostgresConfigError::SessionUrlIsTransactionPoolUrl),
             ) => errors.push(AppConfigError::DatabaseInvalidUrl(error.to_string())),
         }
@@ -558,11 +615,6 @@ impl AppConfig {
         // Recovery validation
         for e in self.recovery.validate() {
             errors.push(AppConfigError::InvalidRecovery(e.to_string()));
-        }
-
-        // Resilience validation
-        for e in self.resilience.validate() {
-            errors.push(AppConfigError::InvalidResilience(e.to_string()));
         }
 
         // Payload guardrail validation
@@ -585,6 +637,11 @@ impl AppConfig {
             errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
         for refusal in worker_profiles_claim_errors(&self.worker_profiles, self.prefetch_buffer) {
+            errors.push(AppConfigError::InvalidWorkerProfile(refusal));
+        }
+        for refusal in
+            worker_profiles_database_step_errors(&self.worker_profiles, self.database.pool_size)
+        {
             errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
 
@@ -629,19 +686,17 @@ pub fn mask_database_url(url: &str) -> String {
 mod tests {
     use super::*;
     use crate::core::config::broker::PostgresConfig;
-    use crate::core::config::resilience::WorkerResilienceConfig;
 
     fn valid_database() -> PostgresConfig {
         PostgresConfig {
             database_url: "postgresql://localhost/test".to_owned(),
             session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -652,27 +707,30 @@ mod tests {
     #[test]
     fn valid_default_mode() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
     }
 
     /// Retention overrides must name declared queues ("default" in DEFAULT
     /// mode, custom_queues names in CUSTOM); a typo'd key would otherwise be
-    /// a silent no-op. Parity with horsies PR #207.
+    /// a silent no-op. Parity with Perennial PR #207.
     #[test]
     fn queue_retention_override_must_name_declared_queue() {
         let overrides = |queue: &str| RetentionConfig {
@@ -685,20 +743,23 @@ mod tests {
 
         // DEFAULT mode: only "default" is declared.
         let mut config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: overrides("default"),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
         config.recovery = RecoveryConfig::default();
@@ -725,6 +786,7 @@ mod tests {
     #[test]
     fn custom_queues_in_default_mode() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -735,14 +797,16 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -751,20 +815,23 @@ mod tests {
     #[test]
     fn missing_custom_queues_in_custom_mode() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -773,20 +840,23 @@ mod tests {
     #[test]
     fn prefetch_without_lease() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 5,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -795,21 +865,23 @@ mod tests {
     #[test]
     fn cluster_cap_with_prefetch_conflict() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::ClusterCap { tasks: 100 },
             prefetch_buffer: 5,
-            // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
-            claim_lease_ms: Some(60_000),
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: Some(60_000_000),
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -818,19 +890,19 @@ mod tests {
     #[test]
     fn multiple_errors_collected() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
             database: PostgresConfig {
                 database_url: "mysql://localhost/db".to_owned(),
                 session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-                pgbouncer_transaction_mode: false,
                 pool_pre_ping: true,
                 worker_pool_pre_ping: false,
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout_seconds: 30,
+                pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -838,14 +910,16 @@ mod tests {
             },
             cluster_wide_cap: ClusterCapSetting::ClusterCap { tasks: 0 },
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         // custom_queues missing + invalid database url + cluster_wide_cap=0
@@ -855,6 +929,7 @@ mod tests {
     #[test]
     fn queue_priority_out_of_range_rejected() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -865,14 +940,16 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert!(
@@ -885,6 +962,7 @@ mod tests {
     #[test]
     fn queue_priority_101_rejected() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -895,14 +973,16 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert!(
@@ -927,12 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn mask_url_without_at() {
-        let masked = mask_database_url("postgresql://localhost/db");
-        assert_eq!(masked, "postgresql://localhost/db");
-    }
-
-    #[test]
     fn mask_url_with_complex_password() {
         let masked = mask_database_url("postgresql://admin:p@ss:w0rd@db.host.com:5432/mydb");
         // Uses last @ as separator, masks everything between first : and last @.
@@ -950,19 +1024,19 @@ mod tests {
     #[test]
     fn format_for_logging_masks_password() {
         let config = AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: PostgresConfig {
                 database_url: "postgresql://user:secret@localhost/db".to_owned(),
                 session_database: crate::core::config::SessionDatabase::SameAsDatabaseUrl,
-                pgbouncer_transaction_mode: false,
                 pool_pre_ping: true,
                 worker_pool_pre_ping: false,
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout_seconds: 30,
+                pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -970,14 +1044,16 @@ mod tests {
             },
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let output = config.format_for_logging();
         assert!(!output.contains("secret"), "password should be masked");
@@ -992,20 +1068,23 @@ mod tests {
 
     fn default_config() -> AppConfig {
         AppConfig {
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: MAX_CLAIM_RENEW_AGE_MS,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: MAX_CLAIM_RENEW_AGE_MICROS,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
-            resilience: WorkerResilienceConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            batches_at_once: DEFAULT_BATCHES_AT_ONCE,
+            lock_entries_for_other_apps: DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         }
     }
 
@@ -1020,73 +1099,46 @@ mod tests {
     #[test]
     fn claim_lease_ms_with_no_prefetch_accepted() {
         let mut config = default_config();
-        // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
-        config.claim_lease_ms = Some(60_000);
+        config.claim_lease_micros = Some(60_000_000);
         assert!(config.validate().is_empty());
     }
 
     #[test]
     fn claim_lease_ms_zero_raises() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(0);
+        config.claim_lease_micros = Some(0);
         let errors = config.validate();
         assert!(!errors.is_empty());
         assert!(errors
             .iter()
-            .any(|e| e.to_string().contains("claim_lease_ms")));
-    }
-
-    #[test]
-    fn claim_lease_ms_positive_is_valid() {
-        let mut config = default_config();
-        // Must be >= 2x claimer_heartbeat_interval_ms (default 30_000ms).
-        config.claim_lease_ms = Some(60_000);
-        assert!(config.validate().is_empty());
+            .any(|e| e.to_string().contains("claim_lease_micros")));
     }
 
     // --- Default behavior (ported from Python test_app_config.py) ---
 
     #[test]
-    fn defaults_queue_mode_is_default() {
-        let config = default_config();
-        assert!(matches!(config.queue_mode, QueueMode::Default));
-    }
-
-    #[test]
-    fn defaults_cluster_wide_cap_is_none() {
-        let config = default_config();
-        assert_eq!(config.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
-    }
-
-    #[test]
-    fn defaults_custom_queues_is_none() {
-        let config = default_config();
-        assert!(config.custom_queues.is_none());
-    }
-
-    #[test]
     fn for_database_url_uses_expected_defaults() {
-        let config = AppConfig::from_database_url("postgresql://localhost/test");
+        let config = AppConfig::from_database_url(
+            "postgresql://localhost/test",
+            crate::test_support::TEST_KEY_HORIZON,
+        );
         assert!(matches!(config.queue_mode, QueueMode::Default));
+        assert_eq!(config.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
         assert!(config.custom_queues.is_none());
         assert_eq!(config.database.database_url, "postgresql://localhost/test");
         assert_eq!(config.prefetch_buffer, 0);
-        assert!(config.claim_lease_ms.is_none());
-        assert_eq!(config.max_claim_renew_age_ms, MAX_CLAIM_RENEW_AGE_MS);
+        assert!(config.claim_lease_micros.is_none());
+        assert_eq!(
+            config.max_claim_renew_age_micros,
+            MAX_CLAIM_RENEW_AGE_MICROS
+        );
         assert!(config.schedule.is_none());
         assert!(!config.resend_on_transient_error);
-    }
-
-    #[test]
-    fn defaults_prefetch_buffer_is_zero() {
-        let config = default_config();
-        assert_eq!(config.prefetch_buffer, 0);
-    }
-
-    #[test]
-    fn defaults_max_claim_renew_age_ms() {
-        let config = default_config();
-        assert_eq!(config.max_claim_renew_age_ms, MAX_CLAIM_RENEW_AGE_MS);
+        assert_eq!(config.batches_at_once, DEFAULT_BATCHES_AT_ONCE);
+        assert_eq!(
+            config.lock_entries_for_other_apps,
+            DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
+        );
     }
 
     // --- Multi-error collection (ported from Python test_app_config.py) ---
@@ -1096,7 +1148,7 @@ mod tests {
         let mut config = default_config();
         config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 10 };
         config.prefetch_buffer = 5;
-        // No claim_lease_ms => prefetch error + cluster_cap+prefetch conflict
+        // No claim_lease_micros => prefetch error + cluster_cap+prefetch conflict
         let errors = config.validate();
         assert!(errors.len() >= 2);
     }
@@ -1104,7 +1156,7 @@ mod tests {
     #[test]
     fn single_error_returns_one_error() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(0);
+        config.claim_lease_micros = Some(0);
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
     }
@@ -1210,7 +1262,7 @@ mod tests {
     #[test]
     fn the_cluster_cap_json_form_is_tagged() {
         let capped: AppConfig = serde_json::from_str(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "cluster_cap", "tasks": 20}}"#,
         )
         .expect("a tagged cap parses");
@@ -1219,13 +1271,13 @@ mod tests {
             ClusterCapSetting::ClusterCap { tasks: 20 }
         );
         let uncapped: AppConfig = serde_json::from_str(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "no_cluster_cap"}}"#,
         )
         .expect("no cap parses");
         assert_eq!(uncapped.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
         assert!(serde_json::from_str::<AppConfig>(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": 20}"#,
         )
         .is_err());
@@ -1245,7 +1297,7 @@ mod tests {
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidKeepalive)
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidKeepalive)
         );
         assert!(errors[0]
             .to_string()
@@ -1255,16 +1307,16 @@ mod tests {
     #[test]
     fn format_for_logging_claim_lease_displayed() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(5000);
+        config.claim_lease_micros = Some(5_000_000);
         let output = config.format_for_logging();
-        assert!(output.contains("claim_lease_ms: 5000ms"));
+        assert!(output.contains("claim_lease_micros: 5000000 microseconds"));
     }
 
     #[test]
     fn format_for_logging_claim_lease_omitted_when_none() {
         let config = default_config();
         let output = config.format_for_logging();
-        assert!(!output.contains("claim_lease_ms"));
+        assert!(!output.contains("claim_lease_micros"));
     }
 
     #[test]
@@ -1359,19 +1411,8 @@ mod tests {
     }
 
     #[test]
-    fn transaction_pooling_without_a_session_database_is_an_invalid_database_url() {
-        let mut config = default_config();
-        config.database.pgbouncer_transaction_mode = true;
-        assert!(matches!(
-            database_refusal_of(&config),
-            AppConfigError::DatabaseInvalidUrl(_)
-        ));
-    }
-
-    #[test]
     fn a_session_url_equal_to_the_pool_url_is_an_invalid_database_url() {
         let mut config = default_config();
-        config.database.pgbouncer_transaction_mode = true;
         config.database.session_database = crate::core::config::SessionDatabase::Separate {
             url: config.database.database_url.clone(),
         };
@@ -1385,7 +1426,7 @@ mod tests {
     fn a_socket_value_out_of_bounds_is_an_invalid_keepalive() {
         let mut config = default_config();
         config.database.tcp_user_timeout =
-            super::super::TcpUserTimeoutConfig::After { milliseconds: 0 };
+            super::super::TcpUserTimeoutConfig::After { microseconds: 0 };
         assert!(matches!(
             database_refusal_of(&config),
             AppConfigError::InvalidKeepalive(_)
@@ -1394,85 +1435,81 @@ mod tests {
 
     // --- Refusals ported from Python test_app_config.py ---
 
-    /// Python `test_app_config.py` (match `max_claim_renew_age_ms must be
+    /// Python `test_app_config.py` (match `max_claim_renew_age_micros must be
     /// positive`): 0 would renew no claim, so it is refused.
     #[test]
     fn max_claim_renew_age_ms_zero_is_refused() {
         let mut config = default_config();
-        config.max_claim_renew_age_ms = 0;
+        config.max_claim_renew_age_micros = 0;
         let errors = config.validate();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(matches!(errors[0], AppConfigError::InvalidPrefetch(_)));
         assert!(errors[0]
             .to_string()
-            .contains("max_claim_renew_age_ms must be positive"));
+            .contains("max_claim_renew_age_micros must be positive"));
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidPrefetch),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidPrefetch),
         );
     }
 
     /// Every config refusal carries Python's catalog code.
     #[test]
     fn every_refusal_carries_its_catalog_code() {
-        use crate::core::error::HorsiesErrorCode;
+        use crate::core::error::EngineErrorCode;
         let cases = [
             (
                 AppConfigError::InvalidQueueMode(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidQueueMode),
+                Some(EngineErrorCode::ConfigInvalidQueueMode),
             ),
             (
                 AppConfigError::InvalidClusterCap(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidClusterCap),
+                Some(EngineErrorCode::ConfigInvalidClusterCap),
             ),
             (
                 AppConfigError::InvalidPrefetch(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidPrefetch),
+                Some(EngineErrorCode::ConfigInvalidPrefetch),
             ),
             (
                 AppConfigError::DatabaseInvalidUrl(String::new()),
-                Some(HorsiesErrorCode::DatabaseInvalidUrl),
+                Some(EngineErrorCode::DatabaseInvalidUrl),
             ),
             (
                 AppConfigError::InvalidRecovery(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidRecovery),
+                Some(EngineErrorCode::ConfigInvalidRecovery),
             ),
             (
                 AppConfigError::InvalidRetention(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidRetention),
-            ),
-            (
-                AppConfigError::InvalidResilience(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidResilience),
+                Some(EngineErrorCode::ConfigInvalidRetention),
             ),
             (
                 AppConfigError::InvalidSchedule(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidSchedule),
+                Some(EngineErrorCode::ConfigInvalidSchedule),
             ),
             (
                 AppConfigError::InvalidPayload(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidPayload),
+                Some(EngineErrorCode::ConfigInvalidPayload),
             ),
         ];
         for (error, code) in cases {
             assert_eq!(error.error_code(), code, "{error:?}");
-            assert_eq!(error.to_horsies_error().code, code, "{error:?}");
+            assert_eq!(error.to_perennial_error().code, code, "{error:?}");
         }
 
         let mut config = default_config();
         config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 0 };
-        config.resilience.database_retry_initial_ms = 1;
+        config.recovery.check_interval_micros = 0;
         let codes: Vec<_> = config
             .validate()
             .iter()
             .map(AppConfigError::error_code)
             .collect();
         assert!(
-            codes.contains(&Some(HorsiesErrorCode::ConfigInvalidClusterCap)),
+            codes.contains(&Some(EngineErrorCode::ConfigInvalidClusterCap)),
             "{codes:?}"
         );
         assert!(
-            codes.contains(&Some(HorsiesErrorCode::ConfigInvalidResilience)),
+            codes.contains(&Some(EngineErrorCode::ConfigInvalidRecovery)),
             "{codes:?}"
         );
     }
@@ -1513,22 +1550,22 @@ mod tests {
     /// config or in a nested config is refused, not dropped.
     #[test]
     fn unknown_keys_are_refused_at_every_level() {
-        let accepted = r#"{"database": {"database_url": "postgresql://localhost/db"}}"#;
+        let accepted = r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#;
         let config: AppConfig = serde_json::from_str(accepted).expect("known keys only");
         assert!(config.validate().is_empty());
 
         let refused = [
-            r#"{"database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "queue_mode": "custom", "custom_queues": [{"name": "a", "prio": 1}]}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "payload": {"reject": 10}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "resilience": {"db_retry_initial": 500}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "recovery": {"check_interval": 500}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "schedule": {"schedules": [], "interval": 1}}"#,
         ];
         for json in refused {
@@ -1547,34 +1584,38 @@ mod tests {
     /// `pool_recycle` of `database` are Rust forms of Python's flat
     /// `PostgresConfig` fields, with a row per variant. A new nested config
     /// type needs a row.
-    const CONFIG_LEVELS: [(&str, &str); 37] = [
+    const CONFIG_LEVELS: [(&str, &str); 36] = [
         (
             "extra_app_config",
             "EXTRA
+idempotency_key_horizon_micros = 86400000000
 [database]
 database_url = \"postgresql://localhost/db\"
 ",
         ),
         (
             "extra_postgres_config",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 EXTRA
 ",
         ),
         (
             "extra_pool_recycle",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
-kind = \"AFTER_SECONDS\"
-seconds = 1800
+kind = \"AFTER_MICROSECONDS\"
+microseconds = 1800000000
 EXTRA
 ",
         ),
         (
             "extra_tcp_keepalives",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_keepalives]
 kind = \"ON\"
@@ -1586,17 +1627,19 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_user_timeout]
 kind = \"AFTER\"
-milliseconds = 30000
+microseconds = 30000000
 EXTRA
 ",
         ),
         (
             "extra_pool_recycle_never",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
 kind = \"NEVER\"
@@ -1605,7 +1648,8 @@ EXTRA
         ),
         (
             "extra_tcp_keepalives_off",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_keepalives]
 kind = \"OFF\"
@@ -1614,7 +1658,8 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout_system_default",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_user_timeout]
 kind = \"SYSTEM_DEFAULT\"
@@ -1624,6 +1669,7 @@ EXTRA
         (
             "extra_custom_queue_config",
             "queue_mode = \"custom\"
+idempotency_key_horizon_micros = 86400000000
 [database]
 database_url = \"postgresql://localhost/db\"
 [[custom_queues]]
@@ -1633,7 +1679,8 @@ EXTRA
         ),
         (
             "extra_payload_policy",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [payload]
 EXTRA
@@ -1641,7 +1688,8 @@ EXTRA
         ),
         (
             "extra_recovery_config",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [recovery]
 EXTRA
@@ -1649,23 +1697,17 @@ EXTRA
         ),
         (
             "extra_retention_config",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [retention]
 EXTRA
 ",
         ),
         (
-            "extra_worker_resilience_config",
-            "[database]
-database_url = \"postgresql://localhost/db\"
-[resilience]
-EXTRA
-",
-        ),
-        (
             "extra_worker_profile",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default]
 EXTRA
@@ -1673,7 +1715,8 @@ EXTRA
         ),
         (
             "extra_isolated_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1683,7 +1726,8 @@ EXTRA
         ),
         (
             "extra_no_isolated_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"no_isolated_children\"
@@ -1692,7 +1736,8 @@ EXTRA
         ),
         (
             "extra_isolated_recycle",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1703,7 +1748,8 @@ EXTRA
         ),
         (
             "extra_task_limit",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1716,7 +1762,8 @@ EXTRA
         ),
         (
             "extra_no_task_limit",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1728,20 +1775,22 @@ EXTRA
         ),
         (
             "extra_memory_limit",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
 count = 1
 [worker_profiles.default.isolated.recycle.above]
 kind = \"memory_limit\"
-mb = 512
+bytes = 536870912
 EXTRA
 ",
         ),
         (
             "extra_no_memory_limit",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1753,7 +1802,8 @@ EXTRA
         ),
         (
             "extra_isolated_pool",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1764,12 +1814,13 @@ EXTRA
         ),
         (
             "extra_pool_size",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
 count = 1
-[worker_profiles.default.isolated.task_send_pool]
+[worker_profiles.default.isolated.pool.max_size]
 kind = \"pool_size\"
 connections = 2
 EXTRA
@@ -1777,7 +1828,8 @@ EXTRA
         ),
         (
             "extra_shared_async_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1788,7 +1840,8 @@ EXTRA
         ),
         (
             "extra_no_shared_async_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"no_shared_async_children\"
@@ -1797,7 +1850,8 @@ EXTRA
         ),
         (
             "extra_shared_recycle",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1809,7 +1863,8 @@ EXTRA
         ),
         (
             "extra_shared_pool",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1821,7 +1876,8 @@ EXTRA
         ),
         (
             "extra_pool_size_setting",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1835,7 +1891,8 @@ EXTRA
         ),
         (
             "extra_pool_size_from_seats",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1848,7 +1905,8 @@ EXTRA
         ),
         (
             "extra_executor_threads",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1862,7 +1920,8 @@ EXTRA
         ),
         (
             "extra_executor_threads_from_seats",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1875,7 +1934,8 @@ EXTRA
         ),
         (
             "extra_shared_thread_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_thread]
 kind = \"shared_thread_children\"
@@ -1886,7 +1946,8 @@ EXTRA
         ),
         (
             "extra_no_shared_thread_children",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_thread]
 kind = \"no_shared_thread_children\"
@@ -1895,7 +1956,8 @@ EXTRA
         ),
         (
             "extra_parent_pool",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.pool]
 EXTRA
@@ -1903,7 +1965,8 @@ EXTRA
         ),
         (
             "extra_claim_limits",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.claim]
 EXTRA
@@ -1911,7 +1974,8 @@ EXTRA
         ),
         (
             "extra_schedule_config",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [schedule]
 EXTRA
@@ -1919,7 +1983,8 @@ EXTRA
         ),
         (
             "extra_task_schedule",
-            "[database]
+            "idempotency_key_horizon_micros = 86400000000
+[database]
 database_url = \"postgresql://localhost/db\"
 [[schedule.schedules]]
 name = \"a\"
@@ -1931,7 +1996,7 @@ EXTRA
     ];
 
     /// Python `test_config_models_forbid_extra.py::test_every_reachable_config_model_forbids_extra`,
-    /// read from TOML as `horsies web <CONFIG>` reads the config: each config
+    /// read from TOML as `perennial web <CONFIG>` reads the config: each config
     /// level that `AppConfig` reaches ([`CONFIG_LEVELS`]) refuses one unknown
     /// key, and the error names the key. The document without the key loads.
     /// The variants of the tagged schedule enums are in
@@ -1953,7 +2018,7 @@ EXTRA
 
     fn with_profiles(document: &str) -> AppConfig {
         serde_json::from_str(&format!(
-            r#"{{"database": {{"database_url": "postgresql://localhost/db"}},
+            r#"{{"idempotency_key_horizon_micros": 86400000000, "database": {{"database_url": "postgresql://localhost/db"}},
                 "worker_profiles": {document}}}"#
         ))
         .expect("the worker profiles parse")
@@ -1965,16 +2030,19 @@ EXTRA
     #[test]
     fn worker_profiles_default_to_none_and_are_kept_by_name() {
         let config: AppConfig =
-            serde_json::from_str(r#"{"database": {"database_url": "postgresql://localhost/db"}}"#)
+            serde_json::from_str(r#"{"idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#)
                 .expect("known keys only");
         assert!(config.worker_profiles.is_empty());
-        assert!(AppConfig::from_database_url("postgresql://localhost/db")
-            .worker_profiles
-            .is_empty());
+        assert!(AppConfig::from_database_url(
+            "postgresql://localhost/db",
+            crate::test_support::TEST_KEY_HORIZON,
+        )
+        .worker_profiles
+        .is_empty());
 
         let config = with_profiles(
             r#"{"default": {"isolated": {"kind": "isolated_children", "count": 4}},
-                "io": {"shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4}}}"#,
+                "io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 4}}}"#,
         );
         assert!(config.validate().is_empty());
         let names: Vec<&str> = config.worker_profiles.keys().map(String::as_str).collect();
@@ -1997,12 +2065,12 @@ EXTRA
         );
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile),
         );
-        let refusal = errors[0].to_horsies_error();
+        let refusal = errors[0].to_perennial_error();
         assert_eq!(
             refusal.code,
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile),
         );
         assert_eq!(
             refusal.notes,
@@ -2013,8 +2081,8 @@ EXTRA
             .as_deref()
             .is_some_and(|help| help.contains("isolated=IsolatedChildren(count=4)")));
         assert_eq!(
-            crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile.to_string(),
-            "HRS-218"
+            crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile.to_string(),
+            "CONFIG_INVALID_WORKER_PROFILE"
         );
     }
 
@@ -2029,7 +2097,7 @@ EXTRA
                     "claim": {{"claimed_per_worker": {{"kind": "task_limit", "tasks": {tasks}}}}}}}}}"#
             ));
             config.prefetch_buffer = 3;
-            config.claim_lease_ms = Some(60_000);
+            config.claim_lease_micros = Some(60_000_000);
             config
         };
 
@@ -2050,7 +2118,7 @@ EXTRA
     fn a_profile_value_outside_its_bound_in_the_json_text_is_refused_with_its_path() {
         let config = with_profiles(
             r#"{"web": {"isolated": {"kind": "isolated_children", "count": 0},
-                "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 1001}}}"#,
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 1001}}}"#,
         );
 
         let errors = config.validate();
@@ -2064,7 +2132,7 @@ EXTRA
             ],
         );
         assert!(errors.iter().all(|error| error.error_code()
-            == Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile)));
+            == Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile)));
     }
 
     /// Python `test_worker_profile.py::TestAppConfigProfileChecks::test_log_config_lists_each_profile`.
@@ -2087,38 +2155,159 @@ EXTRA
             )),
             "{formatted}",
         );
-        let without =
-            AppConfig::from_database_url("postgresql://localhost/db").format_for_logging();
+        let without = AppConfig::from_database_url(
+            "postgresql://localhost/db",
+            crate::test_support::TEST_KEY_HORIZON,
+        )
+        .format_for_logging();
         assert!(!without.contains("worker_profiles"), "{without}");
     }
 
     /// The refusal of `config` as a client folds `AppConfig::validate` into
-    /// one error: each refusal through `to_horsies_error`, collected by a
+    /// one error: each refusal through `to_perennial_error`, collected by a
     /// `ValidationReport`.
-    fn config_refusal(config: &AppConfig) -> HorsiesError {
+    fn config_refusal(config: &AppConfig) -> PerennialError {
         let mut report = crate::core::error::ValidationReport::new("config");
         for refusal in config.validate() {
-            report.add(refusal.to_horsies_error());
+            report.add(refusal.to_perennial_error());
         }
         report.into_result().expect_err("the config is refused")
     }
 
-    /// One retention refusal keeps `HRS-216`; two are collected into one
-    /// error that keeps `HRS-216`, with a note each.
+    /// One retention refusal keeps `CONFIG_INVALID_RETENTION`; two are collected into one
+    /// error that keeps `CONFIG_INVALID_RETENTION`, with a note each.
     #[test]
     fn retention_refusals_keep_hrs_216_for_single_and_collected_errors() {
-        use crate::core::error::HorsiesErrorCode;
+        use crate::core::error::EngineErrorCode;
 
         let mut single = default_config();
-        single.retention.history_leaf_horizon_days = 1;
+        single.retention.worker_snapshot_days = 0;
         let error = config_refusal(&single);
-        assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
+        assert_eq!(error.code, Some(EngineErrorCode::ConfigInvalidRetention));
 
         let mut collected = default_config();
-        collected.retention.history_leaf_horizon_days = 1;
-        collected.retention.heartbeat_leaf_horizon_hours = 1;
+        collected.retention.worker_snapshot_days = 0;
+        collected.retention.incident_record_days = 0;
         let error = config_refusal(&collected);
-        assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
+        assert_eq!(error.code, Some(EngineErrorCode::ConfigInvalidRetention));
         assert_eq!(error.notes.len(), 2);
+    }
+
+    /// The JSON config requires the key horizon, refuses one outside its
+    /// bound, and reads the microseconds through the constructor.
+    #[test]
+    fn the_json_config_requires_a_bounded_key_horizon() {
+        let missing = serde_json::from_str::<AppConfig>(
+            r#"{"database": {"database_url": "postgresql://localhost/db"}}"#,
+        )
+        .expect_err("the key horizon has no default");
+        assert!(
+            missing
+                .to_string()
+                .contains("idempotency_key_horizon_micros"),
+            "{missing}"
+        );
+        let above_max = (crate::KEY_HORIZON_MAX_MICROS + 1).to_string();
+        for refused in ["0", above_max.as_str()] {
+            let text = format!(
+                r#"{{"idempotency_key_horizon_micros": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#
+            );
+            let error = serde_json::from_str::<AppConfig>(&text)
+                .expect_err("a horizon outside its bound is refused");
+            assert!(
+                error.to_string().contains("KEY_HORIZON_INVALID"),
+                "{refused}: {error}"
+            );
+        }
+        let accepted: AppConfig = serde_json::from_str(
+            r#"{"idempotency_key_horizon_micros": 2000000, "database": {"database_url": "postgresql://localhost/db"}}"#,
+        )
+        .expect("two seconds is a key horizon");
+        assert_eq!(
+            accepted.idempotency_key_horizon,
+            KeyHorizon::from_seconds(2).expect("two seconds is a key horizon")
+        );
+        assert!(accepted
+            .format_for_logging()
+            .contains("idempotency_key_horizon: 2 s"));
+    }
+
+    /// The JSON config reads the app databases as the manifest map, and an
+    /// app that names none declares none.
+    #[test]
+    fn the_json_config_reads_the_app_databases_and_defaults_to_none() {
+        let base = r#""idempotency_key_horizon_micros": 1000000, "database": {"database_url": "postgresql://localhost/db"}"#;
+        let without = serde_json::from_str::<AppConfig>(&format!("{{{base}}}"))
+            .expect("the app databases have a default");
+        assert_eq!(without.app_databases, AppDatabases::none());
+        let declared = serde_json::from_str::<AppConfig>(&format!(
+            r#"{{{base}, "app_databases": {{"core": {{"kind": "SAME_AS_ENGINE_DATABASE"}}}}}}"#
+        ))
+        .expect("a declared set reads");
+        assert_eq!(
+            declared
+                .app_databases
+                .declared("core")
+                .expect("core is declared")
+                .name()
+                .as_str(),
+            "core"
+        );
+        let refused = serde_json::from_str::<AppConfig>(&format!(
+            r#"{{{base}, "app_databases": {{"Core": {{"kind": "SAME_AS_ENGINE_DATABASE"}}}}}}"#
+        ));
+        assert!(refused.is_err(), "a name outside the rule is refused");
+    }
+
+    #[test]
+    fn batches_at_once_bounds_and_defaults() {
+        let mut config = default_config();
+        assert_eq!(config.batches_at_once, DEFAULT_BATCHES_AT_ONCE);
+        assert_eq!(
+            config.lock_entries_for_other_apps,
+            DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS
+        );
+
+        config.batches_at_once = 0;
+        assert!(config.validate().is_empty());
+        config.batches_at_once = BATCHES_AT_ONCE_MAXIMUM;
+        assert!(config.validate().is_empty());
+
+        config.batches_at_once = BATCHES_AT_ONCE_MAXIMUM + 1;
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].to_string().contains("batches_at_once"));
+    }
+
+    #[test]
+    fn cluster_cap_with_prefetch_emits_named_refusal() {
+        let mut config = default_config();
+        config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 10 };
+        config.prefetch_buffer = 2;
+        config.claim_lease_micros = Some(60_000_000);
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].to_string().contains("CLUSTER_CAP_WITH_PREFETCH"));
+        assert_eq!(
+            errors[0].error_code(),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidClusterCap)
+        );
+    }
+
+    #[test]
+    fn shared_database_step_connections_validated_against_database_pool_size() {
+        let mut config = with_profiles(
+            r#"{"io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 4,
+                "database_step_connections": 5}}}"#,
+        );
+        config.database.pool_size = 5;
+        assert!(config.validate().is_empty(), "{:?}", config.validate());
+
+        config.database.pool_size = 4;
+        let errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0]
+            .to_string()
+            .contains("shared_async.database_step_connections"));
     }
 }

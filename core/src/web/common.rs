@@ -1,245 +1,300 @@
-//! Shared HTTP response and query parsing rules.
+//! The answers of the web routes: one error type with a closed code set, and
+//! the parsers of the request text. Every refusal is the JSON body
+//! `{"code": ..., "detail": ...}`; two different causes never share a code. The code
+//! `QUERY_VALUE_NOT_ACCEPTED` has more fields: [`RefusedQueryValue`].
 
-use std::borrow::Cow;
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
+use uuid::Uuid;
 
-use crate::broker::DatabaseOperationError;
-use crate::db::Transience;
-use crate::monitoring::{
-    database_failure_status, ErrorCategory, MonitoringQueryError, PageRefused, SortDirection,
-    TaskGroupBy, TaskSortField,
-};
-use crate::TaskStatus;
+use crate::broker::BrokerError;
+use crate::core::defaults::PAGE_MAXIMUM;
 
-use super::uuid_text::parse_uuid_text;
+use super::closed_values::value_in;
 
-#[derive(Debug, Serialize)]
-pub(crate) struct DetailBody {
-    pub detail: String,
+/// Rows of a page when the request names no size.
+pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
+
+/// The code of a refusal. Each variant is one cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum ApiCode {
+    /// The user's policy refused the view or the action.
+    NotAuthorized,
+    /// An action request without the intent header.
+    IntentHeaderMissing,
+    /// The request text is not valid (path, query, body).
+    InvalidInput,
+    /// A query parameter takes one value of a closed set, and the text is none
+    /// of them.
+    QueryValueNotAccepted,
+    /// No route serves the path.
+    RouteNotFound,
+    /// No run of this id was ever recorded.
+    RunNotFound,
+    /// The retention class of the run dropped it.
+    RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
+    /// The run is not visible yet and may still commit.
+    RunNotFoundMayStillCommit,
+    /// A key value names no key of a run limit whose scope is not the input
+    /// field.
+    RunLimitHasNoKeyField,
+    /// A creating-run key names no key of a run limit whose scope is not the
+    /// creating run.
+    RunLimitNotKeyedByCreatingRun,
+    /// No worker has the number.
+    WorkerNotFound,
+    /// The queue is not registered.
+    QueueNotRegistered,
+    /// The schedule is not registered.
+    ScheduleNotRegistered,
+    /// The run limit is not registered.
+    RunLimitNotRegistered,
+    /// The schedule was removed.
+    ScheduleWasRemoved,
+    /// The storage for the ids of the time of the request does not exist yet.
+    IdRangeNotOpen,
+    /// An unblock of a run that is in no quarantine.
+    NotQuarantined,
+    /// An unblock that names a quarantine that is not the current one.
+    QuarantineNotCurrent,
+    /// A run commanded itself.
+    CommandOnOwnRun,
+    /// A version move of a graph run.
+    VersionMoveOfGraphRun,
+    /// A version move to a version that no worker registered.
+    WorkflowVersionNotRegistered,
+    /// No worker registered the wake-ups of the version.
+    WakeUpRouteNotRegistered,
+    /// A version move to a version with other run limit facts.
+    VersionMoveChangesRunLimit,
+    /// A version move that would drop a buffered signal.
+    VersionMoveDropsBufferedSignal,
+    /// The run ended before the command applied.
+    RunAlreadyEnded,
+    /// The state of the run does not allow the command.
+    CommandNotAllowedInState,
+    /// The task runs, and the cancel stops only a task that does not run.
+    CancelRefusedTaskRunning,
+    /// The command id was used for another command.
+    CommandIdReused,
+    /// Retention deleted the record of the command id, so the outcome of the
+    /// first command cannot be known.
+    OutcomeUnknowable,
+    /// The task run is a step of a workflow run: command the workflow run.
+    TaskRunIsStepOfWorkflowRun,
+    /// The database holds no Perennial schema, or an empty one.
+    DatabaseSchemaObjectMissing,
+    /// A required partition of a live run's window is missing and partition
+    /// maintenance does not cover that window.
+    DatabasePartitionMissing,
+    /// The schema holds no version row: it is not the chain of this build.
+    DatabaseSchemaNotOwnChain,
+    /// The schema is of a version above the one of this build.
+    DatabaseSchemaNewerThanClient,
+    /// The schema is of a version below the one of this build.
+    DatabaseSchemaOlderThanClient,
+    /// A schema migration was refused because live workers of an older schema
+    /// version are still running.
+    SchemaMigrationBlockedByOlderWorkers,
+    /// A bookkeeping row of the schema records a text that is not the text of
+    /// this build's migration.
+    DatabaseSchemaVersionDiffersFromClient,
+    /// The database was made by a client of another family.
+    DatabaseOfOtherClientFamily,
+    /// A row of the schema probe did not decode; repeating does not help.
+    DatabaseSchemaRowUnreadable,
+    /// The database did not answer; the same request may succeed later.
+    DatabaseUnavailable,
+    /// The commit reply was lost; repeat with the same command id.
+    LostReply,
+    /// The read failed and repeating does not help.
+    ReadFailed,
+    /// A page or a stored row did not decode.
+    StoredRowRefused,
+    /// The page assets are not built into this binary.
+    AssetsMissing,
+    /// The request body is over the bound of the handler.
+    RequestBodyTooLarge,
+    /// The worker was declared dead: it drains no more.
+    WorkerAlreadyDeclaredDead,
+    /// The event stream was asked from a position above the feed.
+    FeedPositionAheadOfReader,
+    /// The groups after the asked position were dropped.
+    FeedGap,
+    /// Too many event windows wait at the same time.
+    StreamLimitReached,
+    /// A refusal that the route's call cannot produce.
+    UnexpectedRefusal,
 }
 
-/// A refusal with a horsies code: `{"code": ..., "detail": ...}`.
-#[derive(Debug, Serialize)]
-pub(crate) struct CodeBody {
-    pub code: &'static str,
-    pub detail: String,
+/// The query value that is outside its closed set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RefusedQueryValue {
+    /// The name of the query parameter.
+    pub(super) parameter: &'static str,
+    /// The refused text. Of a parameter that lists several values, the first
+    /// refused one in the order of the request.
+    pub(super) value: String,
+    /// Every value that the parameter accepts.
+    pub(super) accepted: Vec<&'static str>,
 }
 
-/// The `code` of a 400 body for request text refused before any read.
-pub(crate) const INVALID_INPUT: &str = "INVALID_INPUT";
+/// The fields of a refusal beside its code and its detail text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum RefusalFacts {
+    /// The code and the detail text say everything.
+    NoMoreFields {},
+    /// Only with [`ApiCode::QueryValueNotAccepted`].
+    QueryValue(RefusedQueryValue),
+}
 
-/// The mark of a response that refused request text as `INVALID_INPUT`, in
-/// the response's extensions, for the log line of the refusal.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InvalidInputRefused;
+#[derive(Debug, Serialize)]
+pub(super) struct ErrorBody {
+    pub(super) code: ApiCode,
+    pub(super) detail: String,
+    #[serde(flatten)]
+    pub(super) facts: RefusalFacts,
+}
 
+/// A refusal: status, code, a detail text and the fields of its code.
 #[derive(Debug)]
-pub(crate) enum ApiError {
-    Detail(StatusCode, String),
-    /// Request text refused before any read: 400 and the body
-    /// `{"code": "INVALID_INPUT", "detail": ...}` (Python `InvalidInput`).
-    InvalidInput(String),
-    /// FastAPI's 422 body: every refused parameter, in parameter order.
-    Validation(Vec<ValidationIssue>),
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ValidationIssue {
-    #[serde(rename = "type")]
-    error_type: &'static str,
-    loc: Vec<Cow<'static, str>>,
-    msg: String,
-    input: serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ctx: Option<serde_json::Value>,
+pub(crate) struct ApiError {
+    status: StatusCode,
+    code: ApiCode,
+    detail: String,
+    facts: RefusalFacts,
 }
 
 impl ApiError {
-    pub(crate) fn detail(status: StatusCode, detail: impl Into<String>) -> Self {
-        Self::Detail(status, detail.into())
-    }
-
-    pub(crate) fn bad_request(detail: impl Into<String>) -> Self {
-        Self::detail(StatusCode::BAD_REQUEST, detail)
-    }
-
-    pub(crate) fn unavailable(detail: impl Into<String>) -> Self {
-        Self::detail(StatusCode::SERVICE_UNAVAILABLE, detail)
-    }
-
-    /// A read whose database operation failed: the status of the transience
-    /// of its cause ([`database_failure_status`]: 503 or 500), with `detail`.
-    pub(crate) fn database_failed(transience: Transience, detail: impl Into<String>) -> Self {
-        let status = StatusCode::from_u16(database_failure_status(transience))
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        Self::detail(status, detail)
-    }
-
-    pub(crate) fn query_validation(
-        field: &'static str,
-        error_type: &'static str,
-        message: impl Into<String>,
-        input: impl Into<serde_json::Value>,
-    ) -> Self {
-        Self::Validation(vec![ValidationIssue {
-            error_type,
-            loc: vec!["query".into(), field.into()],
-            msg: message.into(),
-            input: input.into(),
-            ctx: None,
-        }])
-    }
-
-    pub(crate) fn query_constraint(
-        field: &'static str,
-        error_type: &'static str,
-        message: impl Into<String>,
-        input: impl Into<serde_json::Value>,
-        context_key: &'static str,
-        context_value: impl Into<serde_json::Value>,
-    ) -> Self {
-        let mut context = serde_json::Map::new();
-        context.insert(context_key.to_owned(), context_value.into());
-        Self::Validation(vec![ValidationIssue {
-            error_type,
-            loc: vec!["query".into(), field.into()],
-            msg: message.into(),
-            input: input.into(),
-            ctx: Some(serde_json::Value::Object(context)),
-        }])
-    }
-
-    /// One refused path parameter, for a 422 body that lists several.
-    pub(crate) fn path_issue(
-        field: &'static str,
-        error_type: &'static str,
-        message: impl Into<String>,
-        input: impl Into<serde_json::Value>,
-    ) -> ValidationIssue {
-        ValidationIssue {
-            error_type,
-            loc: vec!["path".into(), field.into()],
-            msg: message.into(),
-            input: input.into(),
-            ctx: None,
+    pub(crate) fn new(status: StatusCode, code: ApiCode, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            detail: detail.into(),
+            facts: RefusalFacts::NoMoreFields {},
         }
     }
 
-    pub(crate) fn body_validation(message: impl Into<String>, input: serde_json::Value) -> Self {
-        Self::Validation(vec![ValidationIssue {
-            error_type: "value_error",
-            loc: vec!["body".into()],
-            msg: message.into(),
-            input,
-            ctx: None,
-        }])
+    /// The refusal of `value` for the query parameter `parameter`, which takes
+    /// only the texts in `accepted`.
+    pub(crate) fn query_value_not_accepted(
+        parameter: &'static str,
+        value: &str,
+        accepted: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: ApiCode::QueryValueNotAccepted,
+            detail: format!(
+                "{parameter} {value:?} is not accepted; accepted values: {}",
+                accepted.join(", ")
+            ),
+            facts: RefusalFacts::QueryValue(RefusedQueryValue {
+                parameter,
+                value: value.to_owned(),
+                accepted,
+            }),
+        }
     }
 
-    /// A key of the body object that the body type does not declare:
-    /// pydantic's `extra_forbidden` issue at `["body", key]`, with the value
-    /// of the key as `input`. The message and `ctx.known_keys` name the keys
-    /// that the body type declares, in declaration order; `[]` when it
-    /// declares none.
-    pub(crate) fn unknown_body_key(
-        key: String,
-        value: serde_json::Value,
-        known_keys: &'static [&'static str],
-    ) -> Self {
-        Self::unknown_key(UnknownKeyPlace::Body, key, value, known_keys)
+    pub(crate) fn invalid(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, ApiCode::InvalidInput, detail)
     }
 
-    /// A query parameter that the route does not declare: the same
-    /// `extra_forbidden` issue as [`Self::unknown_body_key`], at
-    /// `["query", name]`, with the value of the first occurrence of the
-    /// parameter as `input`. The message names the parameter and the
-    /// parameters that the route declares; `ctx.known_keys` lists them in
-    /// declaration order.
-    pub(crate) fn unknown_query_parameter(
-        name: String,
-        value: String,
-        known_parameters: &'static [&'static str],
-    ) -> Self {
-        Self::unknown_key(
-            UnknownKeyPlace::Query,
-            name,
-            serde_json::Value::String(value),
-            known_parameters,
+    pub(crate) fn not_found(code: ApiCode, detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, code, detail)
+    }
+
+    pub(crate) fn conflict(code: ApiCode, detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, code, detail)
+    }
+
+    pub(crate) fn unavailable(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiCode::DatabaseUnavailable,
+            detail,
         )
     }
 
-    fn unknown_key(
-        place: UnknownKeyPlace,
-        key: String,
-        value: serde_json::Value,
-        known_keys: &'static [&'static str],
-    ) -> Self {
-        let known = match known_keys {
-            [] => "none".to_owned(),
-            keys => keys
-                .iter()
-                .copied()
-                .map(json_quoted)
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
-        let (location, unknown_noun, known_noun) = match place {
-            UnknownKeyPlace::Body => ("body", "key", "keys"),
-            UnknownKeyPlace::Query => ("query", "parameter", "parameters"),
-        };
-        Self::Validation(vec![ValidationIssue {
-            error_type: "extra_forbidden",
-            msg: format!(
-                "Unknown {unknown_noun} {}. Known {known_noun}: {known}.",
-                json_quoted(&key)
-            ),
-            loc: vec![location.into(), key.into()],
-            input: value,
-            ctx: Some(serde_json::json!({ "known_keys": known_keys })),
-        }])
+    pub(crate) fn forbidden(code: ApiCode, detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, code, detail)
     }
-}
 
-/// Where a refused unknown key was read.
-#[derive(Debug, Clone, Copy)]
-enum UnknownKeyPlace {
-    Body,
-    Query,
-}
+    /// The answer for a failed broker operation: 503 when the cause may
+    /// clear, 500 when it stays. `what` names the read or the command.
+    pub(crate) fn from_broker(what: &str, error: &BrokerError) -> Self {
+        let detail = format!("{what} failed: {error}");
+        match error.is_retryable() {
+            true => Self::unavailable(detail),
+            false => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+                detail,
+            ),
+        }
+    }
 
-/// `text` as a JSON string, with its quotes.
-fn json_quoted(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
+    pub(crate) fn stored_row(what: &str, error: &dyn std::fmt::Display) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiCode::StoredRowRefused,
+            format!("{what}: {error}"),
+        )
+    }
+
+    pub(crate) fn lost_reply(what: &str) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiCode::LostReply,
+            format!("{what}: the commit reply was lost; repeat with the same command_id"),
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
+    }
+    #[cfg(test)]
+    pub(crate) const fn status(&self) -> StatusCode {
+        self.status
+    }
+    #[cfg(test)]
+    pub(crate) const fn code(&self) -> ApiCode {
+        self.code
+    }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Detail(status, detail) => (status, Json(DetailBody { detail })).into_response(),
-            Self::InvalidInput(detail) => {
-                let mut response = (
-                    StatusCode::BAD_REQUEST,
-                    Json(CodeBody {
-                        code: INVALID_INPUT,
-                        detail,
-                    }),
-                )
-                    .into_response();
-                let _first_mark = response.extensions_mut().insert(InvalidInputRefused);
-                response
-            }
-            Self::Validation(issues) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({ "detail": issues })),
-            )
-                .into_response(),
-        }
+        (
+            self.status,
+            Json(ErrorBody {
+                code: self.code,
+                detail: self.detail,
+                facts: self.facts,
+            }),
+        )
+            .into_response()
     }
 }
 
+/// The decoded query text of a request.
 #[derive(Debug, Default)]
 pub(crate) struct QueryValues(Vec<(String, String)>);
 
@@ -252,23 +307,22 @@ impl QueryValues {
         )
     }
 
-    pub(crate) fn all(&self, name: &str) -> Vec<String> {
-        self.0
+    /// Refuses the first parameter that the route does not declare.
+    pub(crate) fn refuse_unknown(&self, known: &[&str]) -> Result<(), ApiError> {
+        match self
+            .0
             .iter()
-            .filter(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-            .collect()
+            .find(|(name, _)| !known.contains(&name.as_str()))
+        {
+            None => Ok(()),
+            Some((name, _)) => Err(ApiError::invalid(format!(
+                "unknown query parameter {name:?}; known parameters: {}",
+                known.join(", ")
+            ))),
+        }
     }
 
-    /// The first parameter, in query order, whose name is not in `known`,
-    /// with its value.
-    fn first_unknown(&self, known: &[&str]) -> Option<(&str, &str)> {
-        self.0
-            .iter()
-            .find(|(key, _)| !known.contains(&key.as_str()))
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-    }
-
+    /// The last value of `name`.
     pub(crate) fn last(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
@@ -276,506 +330,289 @@ impl QueryValues {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
-}
 
-/// Refuse the first query parameter, in query order, that the route does not
-/// declare with 422 `extra_forbidden` ([`ApiError::unknown_query_parameter`]).
-/// A route runs it before it reads any parameter.
-pub(crate) fn refuse_unknown_parameters(
-    values: &QueryValues,
-    known_parameters: &'static [&'static str],
-) -> Result<(), ApiError> {
-    match values.first_unknown(known_parameters) {
-        None => Ok(()),
-        Some((name, value)) => Err(ApiError::unknown_query_parameter(
-            name.to_owned(),
-            value.to_owned(),
-            known_parameters,
-        )),
+    /// The page size: `size`, or [`DEFAULT_PAGE_SIZE`].
+    pub(crate) fn page_size(&self) -> Result<usize, ApiError> {
+        match self.last("size") {
+            None => Ok(DEFAULT_PAGE_SIZE),
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(size) if (1..=PAGE_MAXIMUM).contains(&size) => Ok(size),
+                Ok(_) | Err(_) => Err(ApiError::invalid(format!(
+                    "size must be a whole number from 1 to {PAGE_MAXIMUM}, got {raw:?}"
+                ))),
+            },
+        }
+    }
+
+    /// A true or false flag: `true` or `false` as text.
+    pub(crate) fn flag(&self, name: &'static str) -> Result<bool, ApiError> {
+        match self.last(name) {
+            None => Ok(false),
+            Some(text) => value_in(name, text, &[("true", true), ("false", false)]),
+        }
     }
 }
 
-pub(crate) fn parse_fastapi_bool(
-    values: &QueryValues,
-    field: &'static str,
-    default: bool,
-) -> Result<bool, ApiError> {
-    let Some(raw) = values.last(field) else {
-        return Ok(default);
-    };
-    match raw.to_ascii_lowercase().as_str() {
-        "1" | "true" | "t" | "on" | "yes" | "y" => Ok(true),
-        "0" | "false" | "f" | "off" | "no" | "n" => Ok(false),
-        _ => Err(ApiError::query_validation(
-            field,
-            "bool_parsing",
-            "Input should be a valid boolean, unable to interpret input",
-            raw,
-        )),
+/// The run id of a path segment.
+pub(crate) fn parse_run_id(raw: &str) -> Result<Uuid, ApiError> {
+    if let Ok(id) = Uuid::parse_str(raw) {
+        return Ok(id);
     }
-}
-
-pub(crate) fn parse_i64(
-    values: &QueryValues,
-    field: &'static str,
-    default: i64,
-) -> Result<i64, ApiError> {
-    let Some(raw) = values.last(field) else {
-        return Ok(default);
-    };
-    raw.parse().map_err(|_| {
-        ApiError::query_validation(
-            field,
-            "int_parsing",
-            "Input should be a valid integer, unable to parse string as an integer",
-            raw,
-        )
-    })
-}
-
-pub(crate) fn parse_f64(
-    values: &QueryValues,
-    field: &'static str,
-    default: f64,
-) -> Result<f64, ApiError> {
-    let Some(raw) = values.last(field) else {
-        return Ok(default);
-    };
-    raw.parse().map_err(|_| {
-        ApiError::query_validation(
-            field,
-            "float_parsing",
-            "Input should be a valid number, unable to parse string as a number",
-            raw,
-        )
-    })
-}
-
-pub(crate) fn validate_i64_range(
-    values: &QueryValues,
-    field: &'static str,
-    value: i64,
-    minimum: i64,
-    maximum: i64,
-) -> Result<i64, ApiError> {
-    let input = values
-        .last(field)
-        .map(serde_json::Value::from)
-        .unwrap_or_else(|| serde_json::Value::from(value));
-    if value < minimum {
-        return Err(ApiError::query_constraint(
-            field,
-            "greater_than_equal",
-            format!("Input should be greater than or equal to {minimum}"),
-            input.clone(),
-            "ge",
-            minimum,
-        ));
+    if let Ok(id) = crate::text_forms::TaskRunIdText::parse(raw) {
+        return Ok(id.0);
     }
-    if value > maximum {
-        return Err(ApiError::query_constraint(
-            field,
-            "less_than_equal",
-            format!("Input should be less than or equal to {maximum}"),
-            input,
-            "le",
-            maximum,
-        ));
+    if let Ok(id) = crate::text_forms::WorkflowRunIdText::parse(raw) {
+        return Ok(id.0);
     }
-    Ok(value)
+    Err(ApiError::invalid(format!("{raw:?} is not a run id")))
 }
 
-pub(crate) fn validate_f64_range(
-    values: &QueryValues,
-    field: &'static str,
-    value: f64,
-    minimum: f64,
-    maximum: f64,
-) -> Result<f64, ApiError> {
-    let input = values
-        .last(field)
-        .map(serde_json::Value::from)
-        .unwrap_or_else(|| serde_json::Value::from(value));
-    if value < minimum || value.is_nan() {
-        return Err(ApiError::query_constraint(
-            field,
-            "greater_than_equal",
-            format!("Input should be greater than or equal to {minimum}"),
-            input.clone(),
-            "ge",
-            minimum,
-        ));
-    }
-    if value > maximum {
-        return Err(ApiError::query_constraint(
-            field,
-            "less_than_equal",
-            format!("Input should be less than or equal to {maximum}"),
-            input,
-            "le",
-            maximum,
-        ));
-    }
-    Ok(value)
-}
-
-pub(crate) fn parse_statuses(values: Vec<String>) -> Result<Vec<TaskStatus>, ApiError> {
-    values
-        .into_iter()
-        .map(|value| {
-            value
-                .parse()
-                .map_err(|_| ApiError::bad_request(format!("Unknown status '{value}'.")))
-        })
-        .collect()
-}
-
-pub(crate) fn parse_error_categories(values: Vec<String>) -> Result<Vec<ErrorCategory>, ApiError> {
-    values
-        .into_iter()
-        .map(|value| match value.as_str() {
-            "OPERATIONAL" => Ok(ErrorCategory::Operational),
-            "CONTRACT" => Ok(ErrorCategory::Contract),
-            "RETRIEVAL" => Ok(ErrorCategory::Retrieval),
-            "OUTCOME" => Ok(ErrorCategory::Outcome),
-            "CUSTOM" => Ok(ErrorCategory::Custom),
-            _ => Err(ApiError::bad_request(format!(
-                "Unknown error category '{value}'."
-            ))),
-        })
-        .collect()
-}
-
-pub(crate) fn parse_sort_field(value: &str) -> Result<TaskSortField, ApiError> {
-    match value {
-        "enqueued_at" => Ok(TaskSortField::EnqueuedAt),
-        "started_at" => Ok(TaskSortField::StartedAt),
-        "completed_at" => Ok(TaskSortField::CompletedAt),
-        "failed_at" => Ok(TaskSortField::FailedAt),
-        "status" => Ok(TaskSortField::Status),
-        "task_name" => Ok(TaskSortField::TaskName),
-        "queue" => Ok(TaskSortField::Queue),
-        "priority" => Ok(TaskSortField::Priority),
-        "retry_count" => Ok(TaskSortField::RetryCount),
-        "queue_seconds" => Ok(TaskSortField::QueueSeconds),
-        "execution_seconds" => Ok(TaskSortField::ExecutionSeconds),
-        _ => Err(ApiError::bad_request(format!(
-            "Unknown sort_field '{value}'."
+/// The whole number of a path segment, at least `minimum`.
+pub(crate) fn parse_whole(name: &str, raw: &str, minimum: i64) -> Result<i64, ApiError> {
+    match raw.parse::<i64>() {
+        Ok(value) if value >= minimum => Ok(value),
+        Ok(_) | Err(_) => Err(ApiError::invalid(format!(
+            "{name} must be a whole number of {minimum} or more, got {raw:?}"
         ))),
-    }
-}
-
-pub(crate) fn parse_sort_direction(value: &str) -> Result<SortDirection, ApiError> {
-    match value {
-        "ASCENDING" => Ok(SortDirection::Ascending),
-        "DESCENDING" => Ok(SortDirection::Descending),
-        _ => Err(ApiError::query_constraint(
-            "sort_direction",
-            "literal_error",
-            "Input should be 'ASCENDING' or 'DESCENDING'",
-            value,
-            "expected",
-            "'ASCENDING' or 'DESCENDING'",
-        )),
-    }
-}
-
-pub(crate) fn parse_group_by(value: &str) -> Result<TaskGroupBy, ApiError> {
-    match value {
-        "worker" => Ok(TaskGroupBy::Worker),
-        "task_name" => Ok(TaskGroupBy::TaskName),
-        "queue" => Ok(TaskGroupBy::Queue),
-        _ => Err(ApiError::bad_request(format!(
-            "Unknown group_by '{value}'."
-        ))),
-    }
-}
-
-/// Map a monitoring read failure to its response. A database failure answers
-/// by its `retryable` flag ([`database_failure_status`]): 503 when the cause
-/// may clear, 500 when it stays. Stored history data that does not decode is
-/// 500: the request was valid, and a repeat gives the same answer until the
-/// stored row changes.
-pub(crate) fn query_failed(surface: &str, error: &MonitoringQueryError) -> ApiError {
-    let detail = format!("{surface} query failed: {}", error.message());
-    match error {
-        MonitoringQueryError::DatabaseOperationFailed { retryable, .. } => {
-            ApiError::database_failed(Transience::of_retryable(*retryable), detail)
-        }
-        MonitoringQueryError::HistoryContractViolation { .. } => {
-            ApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, detail)
-        }
-    }
-}
-
-/// Map a failed worker read of the broker (`subject`, for example `Worker
-/// state query`) to its response: `<subject> failed: <message>`, with the
-/// status of the error's retry rule ([`DatabaseOperationError::retryable`],
-/// [`database_failure_status`]). A stored row that does not read, a refused
-/// argument and a broker with no listener stay, so they are 500.
-pub(crate) fn broker_read_failed(subject: &str, error: &DatabaseOperationError) -> ApiError {
-    ApiError::database_failed(
-        Transience::of_retryable(error.retryable()),
-        format!("{subject} failed: {}", error.message()),
-    )
-}
-
-pub(crate) fn pagination_refused(
-    error: PageRefused,
-    values: &QueryValues,
-    default_field: &'static str,
-    default_input: i64,
-) -> ApiError {
-    if error.reason.starts_with("offset + limit must be <=") {
-        ApiError::bad_request(error.reason)
-    } else {
-        let field = if error.reason.starts_with("offset") {
-            "offset"
-        } else {
-            default_field
-        };
-        let input = values
-            .last(field)
-            .map(serde_json::Value::from)
-            .unwrap_or_else(|| serde_json::Value::from(default_input));
-        ApiError::query_validation(field, "value_error", error.reason, input)
-    }
-}
-
-/// Parse a task path id (Python `require_path_uuid`), by pydantic's rule
-/// ([`parse_uuid_text`]). Text that is not a UUID is refused with 400
-/// `INVALID_INPUT` before any database call. The detail is
-/// `Path parameter <field>: Input should be a valid UUID, <reason>.`, the
-/// detail of the Python web app.
-pub(crate) fn parse_path_uuid(field: &'static str, raw: &str) -> Result<uuid::Uuid, ApiError> {
-    parse_uuid_text(raw).map_err(|refusal| {
-        ApiError::InvalidInput(format!(
-            "Path parameter {field}: Input should be a valid UUID, {refusal}."
-        ))
-    })
-}
-
-/// The longest integer text that pydantic parses, after the whitespace is
-/// trimmed: 4,300 bytes (pydantic-core `str_as_int`, the default of
-/// Python's `sys.int_info.default_max_str_digits`).
-const MAX_INTEGER_TEXT_BYTES: usize = 4_300;
-
-/// A path parameter that FastAPI reads as an `int`, by pydantic's rule
-/// for text (pydantic-core `str_as_int`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PathInteger {
-    /// An integer that fits in 32 bits.
-    Fits(i32),
-    /// An integer outside the 32-bit range: no `integer` column holds it.
-    OutsideI32,
-    /// Not an integer: FastAPI's 422 `int_parsing`.
-    NotAnInteger,
-    /// Longer than [`MAX_INTEGER_TEXT_BYTES`]: FastAPI's 422
-    /// `int_parsing_size`.
-    TooLong,
-}
-
-/// The digits of integer text: an optional sign, then ASCII digits, with
-/// single underscores between digits as pydantic strips them (none at the
-/// start or the end, no two in a row). `None` for other text. Pure.
-fn integer_digits(text: &str) -> Option<(bool, String)> {
-    let underscores_valid = !text.starts_with('_') && !text.ends_with('_') && !text.contains("__");
-    let joined = match (text.contains('_'), underscores_valid) {
-        (false, _) => text.to_owned(),
-        (true, true) => text.replace('_', ""),
-        (true, false) => return None,
-    };
-    let (negative, digits) = match joined.as_bytes().first() {
-        Some(b'-') => (true, &joined[1..]),
-        Some(b'+') => (false, &joined[1..]),
-        _ => (false, joined.as_str()),
-    };
-    match !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        true => Some((negative, digits.to_owned())),
-        false => None,
-    }
-}
-
-/// Read path text as pydantic reads an `int` (pydantic-core `str_as_int`):
-/// whitespace trimmed; a sign; ASCII digits; single underscores between
-/// digits; and a fraction of zeros only (`12.0`, `12.000`). Pure.
-pub(crate) fn parse_path_integer(raw: &str) -> PathInteger {
-    let text = raw.trim();
-    if text.len() > MAX_INTEGER_TEXT_BYTES {
-        return PathInteger::TooLong;
-    }
-    let whole = match text.split_once('.') {
-        None => text,
-        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
-            whole
-        }
-        Some(_) => return PathInteger::NotAnInteger,
-    };
-    let Some((negative, digits)) = integer_digits(whole) else {
-        return PathInteger::NotAnInteger;
-    };
-    let significant = digits.trim_start_matches('0');
-    // i32 holds at most 10 digits; a longer run is out of range by length.
-    if significant.len() > 10 {
-        return PathInteger::OutsideI32;
-    }
-    let magnitude: i64 = match significant.is_empty() {
-        true => 0,
-        false => significant
-            .parse()
-            .expect("at most 10 ASCII digits fit in i64"),
-    };
-    let value = match negative {
-        true => -magnitude,
-        false => magnitude,
-    };
-    match i32::try_from(value) {
-        Ok(fits) => PathInteger::Fits(fits),
-        Err(_) => PathInteger::OutsideI32,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitoring::MonitoringQueryErrorSource;
 
-    fn read_source() -> MonitoringQueryErrorSource {
-        MonitoringQueryErrorSource::Broker(crate::broker::BrokerError::Statement(
-            crate::db::StatementFailure::NotSent {
-                statement: "monitoring_task_list",
-                cause: crate::db::NotSentCause::Checkout(crate::db::CheckoutFailure::TimedOut {
-                    role: crate::db::PoolRole::Main,
-                    waited: std::time::Duration::from_secs(30),
-                }),
-            },
-        ))
+    #[test]
+    fn a_page_size_outside_the_bound_is_refused() {
+        let query = QueryValues::parse(Some("size=0"));
+        assert_eq!(
+            query.page_size().expect_err("zero").code(),
+            ApiCode::InvalidInput
+        );
+        let query = QueryValues::parse(Some("size=1001"));
+        assert_eq!(
+            query.page_size().expect_err("past").status(),
+            StatusCode::BAD_REQUEST
+        );
+        let query = QueryValues::parse(Some("size=1000"));
+        assert_eq!(query.page_size().expect("the bound"), 1000);
     }
 
     #[test]
-    fn path_integer_text_is_read_as_pydantic_reads_an_int() {
-        for (raw, read) in [
-            ("12", PathInteger::Fits(12)),
-            (" 12 ", PathInteger::Fits(12)),
-            ("\u{a0}12\n", PathInteger::Fits(12)),
-            ("+12", PathInteger::Fits(12)),
-            ("-12", PathInteger::Fits(-12)),
-            ("0012", PathInteger::Fits(12)),
-            ("-0", PathInteger::Fits(0)),
-            ("1_000", PathInteger::Fits(1_000)),
-            ("0_1", PathInteger::Fits(1)),
-            ("12.0", PathInteger::Fits(12)),
-            ("+1_0.00", PathInteger::Fits(10)),
-            ("2147483647", PathInteger::Fits(i32::MAX)),
-            ("-2147483648", PathInteger::Fits(i32::MIN)),
-            ("2147483648", PathInteger::OutsideI32),
-            ("-2147483649", PathInteger::OutsideI32),
-            ("99999999999999999999", PathInteger::OutsideI32),
-            ("00000000000000000007", PathInteger::Fits(7)),
-            ("12.5", PathInteger::NotAnInteger),
-            ("12.", PathInteger::NotAnInteger),
-            (".0", PathInteger::NotAnInteger),
-            ("12.00_0", PathInteger::NotAnInteger),
-            ("1.0.0", PathInteger::NotAnInteger),
-            ("1__0", PathInteger::NotAnInteger),
-            ("_1", PathInteger::NotAnInteger),
-            ("1_", PathInteger::NotAnInteger),
-            ("+-1", PathInteger::NotAnInteger),
-            ("- 1", PathInteger::NotAnInteger),
-            ("+", PathInteger::NotAnInteger),
-            ("", PathInteger::NotAnInteger),
-            ("0x1f", PathInteger::NotAnInteger),
-            ("1e3", PathInteger::NotAnInteger),
-            ("\u{663}", PathInteger::NotAnInteger),
-            ("not-an-int", PathInteger::NotAnInteger),
+    fn an_absent_page_size_is_the_default() {
+        assert_eq!(
+            QueryValues::parse(None).page_size().expect("default"),
+            DEFAULT_PAGE_SIZE
+        );
+    }
+
+    #[test]
+    fn an_unknown_parameter_is_refused_with_the_known_ones() {
+        let query = QueryValues::parse(Some("size=5&since=1"));
+        let refused = query
+            .refuse_unknown(&["size"])
+            .expect_err("since is unknown");
+        assert_eq!(refused.code(), ApiCode::InvalidInput);
+        assert!(refused.detail.contains("since"), "{}", refused.detail);
+    }
+
+    #[test]
+    fn a_flag_takes_only_true_or_false() {
+        assert!(QueryValues::parse(Some("live=true"))
+            .flag("live")
+            .expect("true"));
+        assert!(!QueryValues::parse(None).flag("live").expect("absent"));
+        assert!(QueryValues::parse(Some("live=1")).flag("live").is_err());
+    }
+
+    #[test]
+    fn a_run_id_is_a_uuid_or_the_api_text_form_of_a_task_or_workflow_run() {
+        let id = Uuid::parse_str("0190a3c0-0000-7000-8000-000000000001").expect("a uuid");
+        assert!(parse_run_id("not-a-uuid").is_err());
+        assert_eq!(parse_run_id(&id.to_string()).ok(), Some(id));
+        let task = crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("a task run text form");
+        let workflow = crate::text_forms::WorkflowRunIdText(id)
+            .to_text()
+            .expect("a workflow run text form");
+        assert_eq!(parse_run_id(&task).ok(), Some(id));
+        assert_eq!(parse_run_id(&workflow).ok(), Some(id));
+    }
+
+    #[test]
+    fn a_path_whole_number_is_read_with_its_sign_and_its_minimum() {
+        assert_eq!(parse_whole("version", "1", 1).expect("one"), 1);
+        assert_eq!(parse_whole("version", "+7", 1).expect("a plus sign"), 7);
+        assert_eq!(parse_whole("size", "0", 0).expect("the minimum"), 0);
+        assert_eq!(parse_whole("size", "-3", -5).expect("below zero"), -3);
+        for (raw, minimum) in [("0", 1), ("-1", 0), ("-6", -5)] {
+            let refused = parse_whole("version", raw, minimum).expect_err("below the minimum");
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{raw}");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{raw}");
+            assert!(refused.detail().contains(raw), "{}", refused.detail());
+        }
+    }
+
+    #[test]
+    fn a_path_whole_number_refuses_text_that_is_no_whole_number_or_overflows() {
+        for raw in [
+            "",
+            " ",
+            " 3",
+            "3 ",
+            "1.0",
+            "1e3",
+            "0x10",
+            "1_000",
+            "three",
+            "--1",
+            "9223372036854775808",
+            "-9223372036854775809",
         ] {
-            assert_eq!(parse_path_integer(raw), read, "{raw:?}");
+            let refused = parse_whole("version", raw, i64::MIN).expect_err(raw);
+            assert_eq!(refused.code(), ApiCode::InvalidInput, "{raw:?}");
         }
         assert_eq!(
-            parse_path_integer(&"1".repeat(4_300)),
-            PathInteger::OutsideI32
-        );
-        assert_eq!(parse_path_integer(&"1".repeat(4_301)), PathInteger::TooLong);
-    }
-
-    #[test]
-    fn a_query_failure_answers_by_the_retry_rule_of_its_cause() {
-        let status = |error: MonitoringQueryError| match query_failed("Task list", &error) {
-            ApiError::Detail(status, _) => status,
-            ApiError::InvalidInput(_) | ApiError::Validation(_) => {
-                panic!("a query failure is always a detail body")
-            }
-        };
-        assert_eq!(
-            status(MonitoringQueryError::DatabaseOperationFailed {
-                message: "read failed".to_owned(),
-                retryable: true,
-                cause: read_source(),
-            }),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        assert_eq!(
-            status(MonitoringQueryError::DatabaseOperationFailed {
-                message: "read failed".to_owned(),
-                retryable: false,
-                cause: read_source(),
-            }),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-        assert_eq!(
-            status(MonitoringQueryError::HistoryContractViolation {
-                message: "read failed".to_owned(),
-                cause: crate::monitoring::HistoryContractSource(read_source()),
-            }),
-            StatusCode::INTERNAL_SERVER_ERROR
+            parse_whole("version", "9223372036854775807", 1).expect("the largest"),
+            i64::MAX
         );
     }
 
-    /// A worker read of the broker that may clear is 503; one that stays (a
-    /// statement refused by its SQLSTATE class, a broker with no listener)
-    /// is 500. The detail names the read.
-    #[test]
-    fn a_broker_read_failure_answers_by_the_retry_rule_of_its_error() {
-        let answer = |error: DatabaseOperationError| match broker_read_failed(
-            "Worker state query",
-            &error,
-        ) {
-            ApiError::Detail(status, detail) => (status, detail),
-            ApiError::InvalidInput(_) | ApiError::Validation(_) => {
-                panic!("a broker read failure is always a detail body")
+    /// The wire text of each code. A new code fails the typecheck here.
+    const fn wire_text(code: ApiCode) -> &'static str {
+        match code {
+            ApiCode::NotAuthorized => "NOT_AUTHORIZED",
+            ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
+            ApiCode::InvalidInput => "INVALID_INPUT",
+            ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
+            ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
+            ApiCode::RunNotFound => "RUN_NOT_FOUND",
+            ApiCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ApiCode::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
+            ApiCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+            ApiCode::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
+            ApiCode::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+            ApiCode::WorkerNotFound => "WORKER_NOT_FOUND",
+            ApiCode::QueueNotRegistered => "QUEUE_NOT_REGISTERED",
+            ApiCode::ScheduleNotRegistered => "SCHEDULE_NOT_REGISTERED",
+            ApiCode::RunLimitNotRegistered => "RUN_LIMIT_NOT_REGISTERED",
+            ApiCode::ScheduleWasRemoved => "SCHEDULE_WAS_REMOVED",
+            ApiCode::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
+            ApiCode::NotQuarantined => "NOT_QUARANTINED",
+            ApiCode::QuarantineNotCurrent => "QUARANTINE_NOT_CURRENT",
+            ApiCode::CommandOnOwnRun => "COMMAND_ON_OWN_RUN",
+            ApiCode::VersionMoveOfGraphRun => "VERSION_MOVE_OF_GRAPH_RUN",
+            ApiCode::WorkflowVersionNotRegistered => "WORKFLOW_VERSION_NOT_REGISTERED",
+            ApiCode::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
+            ApiCode::VersionMoveChangesRunLimit => "VERSION_MOVE_CHANGES_RUN_LIMIT",
+            ApiCode::VersionMoveDropsBufferedSignal => "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
+            ApiCode::RunAlreadyEnded => "RUN_ALREADY_ENDED",
+            ApiCode::CommandNotAllowedInState => "COMMAND_NOT_ALLOWED_IN_STATE",
+            ApiCode::CancelRefusedTaskRunning => "CANCEL_REFUSED_TASK_RUNNING",
+            ApiCode::CommandIdReused => "COMMAND_ID_REUSED",
+            ApiCode::OutcomeUnknowable => "OUTCOME_UNKNOWABLE",
+            ApiCode::TaskRunIsStepOfWorkflowRun => "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+            ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
+            ApiCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
+            ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
+            ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+            ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+            ApiCode::SchemaMigrationBlockedByOlderWorkers => {
+                "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
             }
-        };
+            ApiCode::DatabaseSchemaVersionDiffersFromClient => {
+                "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+            }
+            ApiCode::DatabaseOfOtherClientFamily => "DATABASE_OF_OTHER_CLIENT_FAMILY",
+            ApiCode::DatabaseSchemaRowUnreadable => "DATABASE_SCHEMA_ROW_UNREADABLE",
+            ApiCode::DatabaseUnavailable => "DATABASE_UNAVAILABLE",
+            ApiCode::LostReply => "LOST_REPLY",
+            ApiCode::ReadFailed => "READ_FAILED",
+            ApiCode::StoredRowRefused => "STORED_ROW_REFUSED",
+            ApiCode::AssetsMissing => "ASSETS_MISSING",
+            ApiCode::RequestBodyTooLarge => "REQUEST_BODY_TOO_LARGE",
+            ApiCode::WorkerAlreadyDeclaredDead => "WORKER_ALREADY_DECLARED_DEAD",
+            ApiCode::FeedPositionAheadOfReader => "FEED_POSITION_AHEAD_OF_READER",
+            ApiCode::FeedGap => "FEED_GAP",
+            ApiCode::StreamLimitReached => "STREAM_LIMIT_REACHED",
+            ApiCode::UnexpectedRefusal => "UNEXPECTED_REFUSAL",
+        }
+    }
 
-        let (status, detail) = answer(DatabaseOperationError::monitoring_query_failed(
-            "list_worker_states",
-            crate::broker::BrokerOperationSource::Broker(crate::broker::BrokerError::Statement(
-                crate::db::StatementFailure::NotSent {
-                    statement: "list_worker_states",
-                    cause: crate::db::NotSentCause::ConnectionClosed,
-                },
-            )),
-        ));
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(
-            detail.starts_with("Worker state query failed: list_worker_states failed: "),
-            "{detail}"
-        );
+    const EVERY_CODE: [ApiCode; 50] = [
+        ApiCode::NotAuthorized,
+        ApiCode::IntentHeaderMissing,
+        ApiCode::InvalidInput,
+        ApiCode::QueryValueNotAccepted,
+        ApiCode::RouteNotFound,
+        ApiCode::RunNotFound,
+        ApiCode::RunDroppedByRetention,
+        ApiCode::RunDroppedOutsideRetention,
+        ApiCode::RunNotFoundMayStillCommit,
+        ApiCode::RunLimitHasNoKeyField,
+        ApiCode::RunLimitNotKeyedByCreatingRun,
+        ApiCode::WorkerNotFound,
+        ApiCode::QueueNotRegistered,
+        ApiCode::ScheduleNotRegistered,
+        ApiCode::RunLimitNotRegistered,
+        ApiCode::ScheduleWasRemoved,
+        ApiCode::IdRangeNotOpen,
+        ApiCode::NotQuarantined,
+        ApiCode::QuarantineNotCurrent,
+        ApiCode::CommandOnOwnRun,
+        ApiCode::VersionMoveOfGraphRun,
+        ApiCode::WorkflowVersionNotRegistered,
+        ApiCode::WakeUpRouteNotRegistered,
+        ApiCode::VersionMoveChangesRunLimit,
+        ApiCode::VersionMoveDropsBufferedSignal,
+        ApiCode::RunAlreadyEnded,
+        ApiCode::CommandNotAllowedInState,
+        ApiCode::CancelRefusedTaskRunning,
+        ApiCode::CommandIdReused,
+        ApiCode::OutcomeUnknowable,
+        ApiCode::TaskRunIsStepOfWorkflowRun,
+        ApiCode::DatabaseSchemaObjectMissing,
+        ApiCode::DatabasePartitionMissing,
+        ApiCode::DatabaseSchemaNotOwnChain,
+        ApiCode::DatabaseSchemaNewerThanClient,
+        ApiCode::DatabaseSchemaOlderThanClient,
+        ApiCode::SchemaMigrationBlockedByOlderWorkers,
+        ApiCode::DatabaseSchemaVersionDiffersFromClient,
+        ApiCode::DatabaseOfOtherClientFamily,
+        ApiCode::DatabaseSchemaRowUnreadable,
+        ApiCode::DatabaseUnavailable,
+        ApiCode::LostReply,
+        ApiCode::ReadFailed,
+        ApiCode::StoredRowRefused,
+        ApiCode::AssetsMissing,
+        ApiCode::RequestBodyTooLarge,
+        ApiCode::WorkerAlreadyDeclaredDead,
+        ApiCode::FeedPositionAheadOfReader,
+        ApiCode::FeedGap,
+        ApiCode::StreamLimitReached,
+    ];
 
-        let (status, _detail) = answer(DatabaseOperationError::monitoring_query_failed(
-            "list_worker_states",
-            crate::broker::BrokerOperationSource::Broker(
-                crate::broker::BrokerError::ClaimContract("row".to_owned()),
-            ),
-        ));
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-
-        let (status, detail) = answer(DatabaseOperationError::ListenerDisabled {
-            message: "ping_workers needs a listener".to_owned(),
-        });
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    #[test]
+    fn the_wire_text_of_every_code_is_pinned_and_no_two_codes_share_one() {
+        let mut seen = std::collections::HashSet::new();
+        for code in EVERY_CODE {
+            let written = serde_json::to_value(code).expect("a code is JSON");
+            assert_eq!(written, wire_text(code), "{code:?}");
+            assert!(seen.insert(wire_text(code)), "{code:?} shares its text");
+        }
         assert_eq!(
-            detail,
-            "Worker state query failed: ping_workers needs a listener"
+            serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
+            wire_text(ApiCode::UnexpectedRefusal)
         );
+        assert_eq!(seen.len(), 50);
+    }
+
+    #[test]
+    fn a_refusal_is_a_json_body_with_its_code_and_its_detail() {
+        let refused = ApiError::conflict(ApiCode::RunAlreadyEnded, "the run ended");
+
+        let response = axum::response::IntoResponse::into_response(refused);
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 }

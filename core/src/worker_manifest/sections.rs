@@ -1,96 +1,106 @@
-//! The sections of the worker manifest that set the worker's own loops:
-//! recovery (`RecoveryConfig`), retention (`RetentionConfig`),
-//! resilience (`WorkerResilienceConfig`) and the payload size guard
-//! (`PayloadPolicy`).
+//! The sections of the worker manifest that configure the worker's own loops:
+//! recovery (`RecoveryConfig`), retention (`RetentionConfig`) and payload
+//! guardrails (`PayloadPolicy`).
 //!
-//! Each field is given: a Pydantic default reaches the manifest as the value
-//! it holds. A Python `None` that turns a rule off is a variant of its own.
-//! The bounds are the Pydantic bounds; a field that Pydantic does not bound
-//! above has the bound that the core's type can hold. The rules between two
-//! fields (a stale threshold against its beat interval, the backoff ceiling
-//! against its start) stay with the config types, whose `validate` the
-//! worker runs on the converted config.
+//! Each field is given explicitly without defaults. An optional setting is a
+//! tagged choice enum with its own variant for unset. Cross-field ordering
+//! rules (such as `self_stop_after_micros > beat_interval_micros` or
+//! `wake_up_time_limit_micros > wake_up_time_slice_micros + wake_up_linger_micros`) remain
+//! on the config types and run during config validation.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::recovery::WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS;
-use crate::core::config::{
-    PausedWorkflowAge, PayloadPolicy, RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
+use crate::core::config::no_member_after_the_tag;
+use crate::core::config::recovery::{
+    BEAT_INTERVAL_MAX_MICROS, BEAT_INTERVAL_MIN_MICROS, CHECK_INTERVAL_MAX_MICROS,
+    CHECK_INTERVAL_MIN_MICROS, CLAIM_LEASE_MAX_MICROS, CLAIM_LEASE_MIN_MICROS,
+    LIVENESS_MARGIN_MAX_MICROS, LIVENESS_MARGIN_MIN_MICROS, SELF_STOP_AFTER_MAX_MICROS,
+    SELF_STOP_AFTER_MIN_MICROS, SHUTDOWN_WAIT_LIMIT_MAX_MICROS, SHUTDOWN_WAIT_LIMIT_MIN_MICROS,
+    SNAPSHOT_INTERVAL_MIN_MICROS, WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN,
+    WAKE_UP_LINGER_MAX_MICROS, WAKE_UP_LINGER_MIN_MICROS, WAKE_UP_TIME_LIMIT_MAX_MICROS,
+    WAKE_UP_TIME_LIMIT_MIN_MICROS, WAKE_UP_TIME_SLICE_MAX_MICROS, WAKE_UP_TIME_SLICE_MIN_MICROS,
+    WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MICROS,
 };
+use crate::core::config::retention::CLUSTER_WINDOW_MIN_DAYS;
+use crate::core::config::{PayloadPolicy, RecoveryConfig, RetentionConfig};
+use crate::core::defaults::CLUSTER_WINDOW_MAX_DAYS;
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
-
-/// The largest `worker_state_snapshot_interval_ms` as the bound of its
-/// manifest field. Half the live window fits a `u32`.
-const SNAPSHOT_INTERVAL_MAX_MS: u32 = {
-    assert!(WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS <= u32::MAX as u64);
-    WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS as u32
-};
-
-/// The longest age of a paused workflow, in microseconds: the bound of the
-/// retention config's age, [`PausedWorkflowAge::MAX_MICROS`].
-pub const MAX_PAUSED_AGE_MICROS: u64 = {
-    assert!(PausedWorkflowAge::MAX_MICROS > 0);
-    PausedWorkflowAge::MAX_MICROS as u64
-};
 
 /// The largest payload threshold, in bytes.
 pub const MAX_PAYLOAD_BYTES: u64 = u64::MAX;
 
 bounded_count!(
-    /// Milliseconds without a claimer heartbeat before a CLAIMED task is
-    /// stale.
-    ClaimedStaleThresholdMs(BoundedU32<1_000, 3_600_000>) as "CLAIMED_STALE_THRESHOLD_MS"
+    /// Microseconds between worker liveness beats.
+    BeatIntervalMicros(BoundedU64<BEAT_INTERVAL_MIN_MICROS, BEAT_INTERVAL_MAX_MICROS>)
+        as "BEAT_INTERVAL_MICROS"
 );
 bounded_count!(
-    /// Milliseconds without a runner heartbeat, or in the finalizing state,
-    /// before a task is stale.
-    StaleThresholdMs(BoundedU32<1_000, 7_200_000>) as "STALE_THRESHOLD_MS"
+    /// Silence duration in microseconds after which a worker stops itself.
+    SelfStopAfterMicros(
+        BoundedU64<SELF_STOP_AFTER_MIN_MICROS, SELF_STOP_AFTER_MAX_MICROS>
+    ) as "SELF_STOP_AFTER_MICROS"
 );
 bounded_count!(
-    /// Milliseconds the reaper waits before it recovers a workflow task
-    /// whose workflow progression was not applied; 0 waits not at all.
-    RecoveryGraceMs(BoundedU32<0, 3_600_000>) as "RECOVERY_GRACE_MS"
+    /// Extra margin in microseconds added to the worker death span.
+    LivenessMarginMicros(
+        BoundedU64<LIVENESS_MARGIN_MIN_MICROS, LIVENESS_MARGIN_MAX_MICROS>
+    ) as "LIVENESS_MARGIN_MICROS"
 );
 bounded_count!(
-    /// Reaper passes that a recovery may fail before it stops retrying.
-    RecoveryPassLimit(BoundedU32<3, 1_000>) as "RECOVERY_PASS_LIMIT"
+    /// Claim lease duration in microseconds.
+    ClaimLeaseMicros(BoundedU64<CLAIM_LEASE_MIN_MICROS, CLAIM_LEASE_MAX_MICROS>)
+        as "CLAIM_LEASE_MICROS"
 );
 bounded_count!(
-    /// Milliseconds between two reaper passes.
-    CheckIntervalMs(BoundedU32<1_000, 600_000>) as "CHECK_INTERVAL_MS"
+    /// Maximum microseconds a stopping worker waits for active work to drain.
+    ShutdownWaitLimitMicros(
+        BoundedU64<SHUTDOWN_WAIT_LIMIT_MIN_MICROS, SHUTDOWN_WAIT_LIMIT_MAX_MICROS>
+    ) as "SHUTDOWN_WAIT_LIMIT_MICROS"
 );
 bounded_count!(
-    /// Milliseconds between two pages of the orphan task audit.
-    AuditIntervalMs(BoundedU32<1_000, 86_400_000>) as "AUDIT_INTERVAL_MS"
+    /// The crash count at which a workflow run is quarantined: blamed wake-ups,
+    /// refused statements and unreadable records since the last wake-up that ran well.
+    WakeUpCrashLimit(BoundedU32<WAKE_UP_CRASH_LIMIT_MIN, WAKE_UP_CRASH_LIMIT_MAX>)
+        as "WAKE_UP_CRASH_LIMIT"
 );
 bounded_count!(
-    /// Milliseconds between two heartbeats.
-    HeartbeatIntervalMs(BoundedU32<1_000, 120_000>) as "HEARTBEAT_INTERVAL_MS"
+    /// Total time limit in microseconds for one workflow wake-up.
+    WakeUpTimeLimitMicros(
+        BoundedU64<WAKE_UP_TIME_LIMIT_MIN_MICROS, WAKE_UP_TIME_LIMIT_MAX_MICROS>
+    ) as "WAKE_UP_TIME_LIMIT_MICROS"
 );
 bounded_count!(
-    /// Milliseconds between two worker state snapshots: at most half the
-    /// live window.
-    SnapshotIntervalMs(BoundedU32<1_000, SNAPSHOT_INTERVAL_MAX_MS>) as "SNAPSHOT_INTERVAL_MS"
+    /// Per-turn time slice budget in microseconds for one workflow wake-up.
+    WakeUpTimeSliceMicros(
+        BoundedU64<WAKE_UP_TIME_SLICE_MIN_MICROS, WAKE_UP_TIME_SLICE_MAX_MICROS>
+    ) as "WAKE_UP_TIME_SLICE_MICROS"
 );
 bounded_count!(
-    /// Hours that a worker state snapshot is kept.
-    WorkerStateRetentionHours(BoundedU32<1, 8_760>) as "WORKER_STATE_RETENTION_HOURS"
+    /// Linger duration in microseconds after a wake-up slice completes.
+    WakeUpLingerMicros(
+        BoundedU64<WAKE_UP_LINGER_MIN_MICROS, WAKE_UP_LINGER_MAX_MICROS>
+    ) as "WAKE_UP_LINGER_MICROS"
 );
 bounded_count!(
-    /// Hours that a terminal workflow record is kept.
-    TerminalRecordRetentionHours(BoundedU32<1, 43_800>) as "TERMINAL_RECORD_RETENTION_HOURS"
+    /// Microseconds between background recovery and maintenance checks.
+    CheckIntervalMicros(
+        BoundedU64<CHECK_INTERVAL_MIN_MICROS, CHECK_INTERVAL_MAX_MICROS>
+    ) as "CHECK_INTERVAL_MICROS"
 );
 bounded_count!(
-    /// Daily history leaves kept ahead of the writes.
-    HistoryLeafHorizonDays(BoundedU32<2, 14>) as "HISTORY_LEAF_HORIZON_DAYS"
+    /// Microseconds between two worker state snapshots: at most half the live window.
+    SnapshotIntervalMicros(BoundedU64<SNAPSHOT_INTERVAL_MIN_MICROS, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MICROS>)
+        as "SNAPSHOT_INTERVAL_MICROS"
 );
 bounded_count!(
-    /// Hourly heartbeat leaves kept ahead of the writes.
-    HeartbeatLeafHorizonHours(BoundedU32<2, 48>) as "HEARTBEAT_LEAF_HORIZON_HOURS"
+    /// Operational retention window in whole days (1 to 1,825 days).
+    ClusterWindowDays(
+        BoundedU32<{ CLUSTER_WINDOW_MIN_DAYS as u32 }, { CLUSTER_WINDOW_MAX_DAYS as u32 }>
+    ) as "CLUSTER_WINDOW_DAYS"
 );
 bounded_count!(
     /// A retention period in whole days.
@@ -110,88 +120,6 @@ bounded_count!(
     /// Rows of one retention delete.
     DeleteBatchSize(BoundedU32<50, 10_000>) as "DELETE_BATCH_SIZE"
 );
-bounded_count!(
-    /// The first wait of the backoff after a database error, in
-    /// milliseconds.
-    RetryInitialMs(BoundedU32<100, 60_000>) as "RETRY_INITIAL_MS"
-);
-bounded_count!(
-    /// The longest wait of the backoff after a database error, in
-    /// milliseconds.
-    RetryMaxMs(BoundedU32<500, 300_000>) as "RETRY_MAX_MS"
-);
-bounded_count!(
-    /// Attempts of the backoff after a database error.
-    RetryAttemptCount(BoundedU32<1, 10_000>) as "RETRY_ATTEMPTS"
-);
-bounded_count!(
-    /// Milliseconds between two claim passes when no notification comes.
-    PollIntervalMs(BoundedU32<1_000, 300_000>) as "POLL_INTERVAL_MS"
-);
-
-/// The age of a paused workflow in microseconds: 1 to
-/// [`MAX_PAUSED_AGE_MICROS`]. Only the parser constructs it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u64", into = "u64")]
-pub struct PausedAgeMicros(u64);
-
-impl PausedAgeMicros {
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The age as the duration type of the retention config, exact to the
-    /// microsecond.
-    pub fn as_duration(self) -> chrono::Duration {
-        match i64::try_from(self.0) {
-            Ok(micros) => chrono::Duration::microseconds(micros),
-            Err(refused) => unreachable!(
-                "a parsed paused age of {} microseconds fits an i64: {refused}",
-                self.0
-            ),
-        }
-    }
-
-    /// The age as the paused age of the retention config. Total: 1 to
-    /// [`MAX_PAUSED_AGE_MICROS`] whole microseconds is the range that
-    /// [`PausedWorkflowAge::parse`] admits.
-    pub fn as_paused_age(self) -> PausedWorkflowAge {
-        match PausedWorkflowAge::parse(self.as_duration()) {
-            Ok(age) => age,
-            Err(refused) => unreachable!(
-                "a parsed paused age of {} microseconds is a paused workflow age: {refused}",
-                self.0
-            ),
-        }
-    }
-}
-
-impl TryFrom<u64> for PausedAgeMicros {
-    type Error = String;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match value {
-            1..=MAX_PAUSED_AGE_MICROS => Ok(Self(value)),
-            _ => Err(format!(
-                "a paused workflow age must be from 1 to {MAX_PAUSED_AGE_MICROS} microseconds"
-            )),
-        }
-    }
-}
-
-impl From<PausedAgeMicros> for u64 {
-    fn from(age: PausedAgeMicros) -> Self {
-        age.0
-    }
-}
-
-impl ManifestValue for PausedAgeMicros {
-    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "PAUSED_AGE_MICROS",
-        min: 1,
-        max: MAX_PAUSED_AGE_MICROS,
-    });
-}
 
 /// A payload threshold in bytes of UTF-8 text: 1 to [`MAX_PAYLOAD_BYTES`].
 /// Only the parser constructs it.
@@ -230,87 +158,60 @@ impl ManifestValue for PayloadBytes {
     });
 }
 
-/// Stale task detection and crash recovery.
+/// The crash count at which a workflow run is quarantined.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum WakeUpCrashLimitChoice {
+    /// Quarantine when the crash count of the run reaches `limit`.
+    Limit { limit: WakeUpCrashLimit },
+    /// Not set (valid when no workflows are declared).
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NotSet,
+}
+
+/// Worker liveness, claim lease, wake-up budgets, and periodic check intervals.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryManifest {
-    pub requeue_stale_claimed: bool,
-    pub claimed_stale_threshold_ms: ClaimedStaleThresholdMs,
-    pub terminate_orphaned_workflow_tasks: bool,
-    pub fail_stale_running: bool,
-    pub running_stale_threshold_ms: StaleThresholdMs,
-    pub finalizing_stale_threshold_ms: StaleThresholdMs,
-    pub crashed_worker_recovery_grace_ms: RecoveryGraceMs,
-    pub finalization_quarantine_after_attempts: RecoveryPassLimit,
-    pub workflow_recovery_failure_limit: RecoveryPassLimit,
-    pub check_interval_ms: CheckIntervalMs,
-    pub orphan_task_audit_interval_ms: AuditIntervalMs,
-    pub runner_heartbeat_interval_ms: HeartbeatIntervalMs,
-    pub claimer_heartbeat_interval_ms: HeartbeatIntervalMs,
-    pub worker_state_snapshot_interval_ms: SnapshotIntervalMs,
-}
-
-/// How long worker state snapshots are kept.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum WorkerStateRetention {
-    /// Prune a snapshot after `hours` hours.
-    Hours { hours: WorkerStateRetentionHours },
-    /// Never prune a snapshot.
-    NoPruning,
-}
-
-/// How long terminal workflow records are kept.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum TerminalRecordRetention {
-    /// Prune a terminal workflow record after `hours` hours.
-    Hours { hours: TerminalRecordRetentionHours },
-    /// Never prune a terminal workflow record.
-    NoPruning,
-}
-
-/// When a paused workflow expires.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum PausedWorkflowExpiry {
-    /// A workflow paused for longer than `micros` microseconds expires.
-    After { micros: PausedAgeMicros },
-    /// A paused workflow never expires.
-    NoExpiry,
+    pub beat_interval_micros: BeatIntervalMicros,
+    pub self_stop_after_micros: SelfStopAfterMicros,
+    pub liveness_margin_micros: LivenessMarginMicros,
+    pub claim_lease_micros: ClaimLeaseMicros,
+    pub shutdown_wait_limit_micros: ShutdownWaitLimitMicros,
+    pub wake_up_crash_limit: WakeUpCrashLimitChoice,
+    pub wake_up_time_limit_micros: WakeUpTimeLimitMicros,
+    pub wake_up_time_slice_micros: WakeUpTimeSliceMicros,
+    pub wake_up_linger_micros: WakeUpLingerMicros,
+    pub check_interval_micros: CheckIntervalMicros,
+    pub worker_state_snapshot_interval_micros: SnapshotIntervalMicros,
 }
 
 /// How long a task sent on a queue keeps its history record.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum QueueRetention {
     /// `days` whole days.
     Days { days: RetentionPeriodDays },
     /// For ever.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Forever,
 }
 
-/// How long records live and how their storage is kept ahead.
+/// How long records live and how their storage is maintained.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct RetentionManifest {
-    pub worker_state_retention: WorkerStateRetention,
-    pub terminal_record_retention: TerminalRecordRetention,
-    pub paused_workflow_cancel_after: PausedWorkflowExpiry,
-    pub history_leaf_horizon_days: HistoryLeafHorizonDays,
-    pub heartbeat_leaf_horizon_hours: HeartbeatLeafHorizonHours,
+    pub worker_snapshot_days: ClusterWindowDays,
+    pub incident_record_days: ClusterWindowDays,
+    pub request_record_days: ClusterWindowDays,
     /// Finite periods a send may choose besides the default and the mapped
     /// periods.
     pub retention_periods: Vec<RetentionPeriodDays>,
@@ -321,45 +222,22 @@ pub struct RetentionManifest {
     pub retention_delete_batch_size: DeleteBatchSize,
 }
 
-/// How often the backoff after a database error tries again.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum RetryAttemptLimit {
-    /// At most `attempts` attempts.
-    Attempts { attempts: RetryAttemptCount },
-    /// No limit on the attempts.
-    NoLimit,
-}
-
-/// Retry and backoff after database errors, and the poll interval.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct ResilienceManifest {
-    pub database_retry_initial_ms: RetryInitialMs,
-    pub database_retry_max_ms: RetryMaxMs,
-    pub database_retry_max_attempts: RetryAttemptLimit,
-    pub notify_poll_interval_ms: PollIntervalMs,
-}
-
 /// A payload size threshold.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PayloadLimit {
     /// A threshold of `bytes` bytes of UTF-8 text.
     Bytes { bytes: PayloadBytes },
     /// No threshold.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
 /// The size guard of serialized payloads.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct PayloadManifest {
@@ -374,27 +252,23 @@ impl RecoveryManifest {
     /// Pure.
     pub fn to_config(&self) -> RecoveryConfig {
         RecoveryConfig {
-            requeue_stale_claimed: self.requeue_stale_claimed,
-            claimed_stale_threshold_ms: u64::from(self.claimed_stale_threshold_ms.0.get()),
-            fail_stale_running: self.fail_stale_running,
-            terminate_orphaned_workflow_tasks: self.terminate_orphaned_workflow_tasks,
-            orphan_task_audit_interval_ms: u64::from(self.orphan_task_audit_interval_ms.0.get()),
-            running_stale_threshold_ms: u64::from(self.running_stale_threshold_ms.0.get()),
-            finalizing_stale_threshold_ms: u64::from(self.finalizing_stale_threshold_ms.0.get()),
-            crashed_worker_recovery_grace_ms: u64::from(
-                self.crashed_worker_recovery_grace_ms.0.get(),
-            ),
-            finalization_quarantine_after_attempts: self
-                .finalization_quarantine_after_attempts
+            beat_interval_micros: self.beat_interval_micros.0.get(),
+            self_stop_after_micros: self.self_stop_after_micros.0.get(),
+            liveness_margin_micros: self.liveness_margin_micros.0.get(),
+            claim_lease_micros: self.claim_lease_micros.0.get(),
+            shutdown_wait_limit_micros: self.shutdown_wait_limit_micros.0.get(),
+            wake_up_crash_limit: match self.wake_up_crash_limit {
+                WakeUpCrashLimitChoice::Limit { limit } => Some(limit.0.get()),
+                WakeUpCrashLimitChoice::NotSet => None,
+            },
+            wake_up_time_limit_micros: self.wake_up_time_limit_micros.0.get(),
+            wake_up_time_slice_micros: self.wake_up_time_slice_micros.0.get(),
+            wake_up_linger_micros: self.wake_up_linger_micros.0.get(),
+            check_interval_micros: self.check_interval_micros.0.get(),
+            worker_state_snapshot_interval_micros: self
+                .worker_state_snapshot_interval_micros
                 .0
                 .get(),
-            workflow_recovery_failure_limit: self.workflow_recovery_failure_limit.0.get(),
-            check_interval_ms: u64::from(self.check_interval_ms.0.get()),
-            runner_heartbeat_interval_ms: u64::from(self.runner_heartbeat_interval_ms.0.get()),
-            claimer_heartbeat_interval_ms: u64::from(self.claimer_heartbeat_interval_ms.0.get()),
-            worker_state_snapshot_interval_ms: u64::from(
-                self.worker_state_snapshot_interval_ms.0.get(),
-            ),
         }
     }
 }
@@ -406,25 +280,26 @@ impl RetentionPeriodDays {
     }
 }
 
+impl ClusterWindowDays {
+    fn as_u16(self) -> u16 {
+        match u16::try_from(self.0.get()) {
+            Ok(days) => days,
+            Err(refused) => unreachable!(
+                "a cluster window of {} days fits a u16: {refused}",
+                self.0.get()
+            ),
+        }
+    }
+}
+
 impl RetentionManifest {
     /// The section as the config type. Total: every value is in its bounds.
     /// Pure.
     pub fn to_config(&self) -> RetentionConfig {
         RetentionConfig {
-            worker_state_retention_hours: match self.worker_state_retention {
-                WorkerStateRetention::Hours { hours } => Some(hours.0.get()),
-                WorkerStateRetention::NoPruning => None,
-            },
-            terminal_record_retention_hours: match self.terminal_record_retention {
-                TerminalRecordRetention::Hours { hours } => Some(hours.0.get()),
-                TerminalRecordRetention::NoPruning => None,
-            },
-            paused_workflow_cancel_after: match self.paused_workflow_cancel_after {
-                PausedWorkflowExpiry::After { micros } => Some(micros.as_paused_age()),
-                PausedWorkflowExpiry::NoExpiry => None,
-            },
-            history_leaf_horizon_days: self.history_leaf_horizon_days.0.get(),
-            heartbeat_leaf_horizon_hours: self.heartbeat_leaf_horizon_hours.0.get(),
+            worker_snapshot_days: self.worker_snapshot_days.as_u16(),
+            incident_record_days: self.incident_record_days.as_u16(),
+            request_record_days: self.request_record_days.as_u16(),
             retention_periods: self
                 .retention_periods
                 .iter()
@@ -448,22 +323,6 @@ impl RetentionManifest {
                 self.retention_sweep_interval_seconds.0.get(),
             ),
             retention_delete_batch_size: self.retention_delete_batch_size.0.get(),
-        }
-    }
-}
-
-impl ResilienceManifest {
-    /// The section as the config type, whose 0 attempts means no limit.
-    /// Total. Pure.
-    pub fn to_config(&self) -> WorkerResilienceConfig {
-        WorkerResilienceConfig {
-            database_retry_initial_ms: u64::from(self.database_retry_initial_ms.0.get()),
-            database_retry_max_ms: u64::from(self.database_retry_max_ms.0.get()),
-            database_retry_max_attempts: match self.database_retry_max_attempts {
-                RetryAttemptLimit::Attempts { attempts } => u64::from(attempts.0.get()),
-                RetryAttemptLimit::NoLimit => 0,
-            },
-            notify_poll_interval_ms: u64::from(self.notify_poll_interval_ms.0.get()),
         }
     }
 }

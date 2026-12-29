@@ -12,57 +12,82 @@ permissions: {}
 # repository root uses its pyproject.toml, uv.lock and .venv.
 env:
   UV_PROJECT: ${{ github.workspace }}/clients/python
-  # The runtimes of the TypeScript jobs, from the minimum runtime lines of the
-  # client: Node 26 and Bun 1.4. Bun 1.4.4 wrote clients/typescript/bun.lock.
+  # The runtimes of the TypeScript jobs, as in tests.yml.
   TYPESCRIPT_NODE_VERSION: "26.13.1"
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
-  unit:
+  # One wheel of Perennial in the release profile, for the integration and the
+  # end-to-end tests. The release does not publish it: its own jobs build the
+  # wheels that it publishes.
+  #
+  # It is the first job of the file, and no job that can do without it needs it:
+  # the build takes about 9 minutes, and more with a stronger optimization. The
+  # jobs that need it start late, so each of them is split into parts of about
+  # 13 minutes at most: the last job to start sets the end of the run.
+  wheel:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Build the wheel
+        run: uv build clients/python --wheel --python 3.13 --out-dir dist
 
-      - name: Run unit tests
-        run: uv run pytest clients/python/tests/unit/ -v --tb=short
+      - name: Upload the wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-suite-wheel
+          path: dist/perennial_engine-*.whl
+          if-no-files-found: error
+          retention-days: 7
 
-      # The unit tests of the cross-client harnesses in crossclient/:
-      # the perf harness, the stored-form vectors and the package root. They
-      # run from the repository root with the pytest settings of the Python
-      # project.
-      - name: Run the unit tests of the cross-client harnesses
-        run: uv run pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
+  # Every job of tests.yml, with the core tests on each supported PostgreSQL
+  # major. The jobs below add what tests.yml does not run.
+  tests:
+    permissions:
+      contents: read
+      # tests.yml asks for it. With report_every_job no job uses it.
+      actions: write
+    uses: ./.github/workflows/tests.yml
+    with:
+      report_every_job: true
+      postgres_majors: '["16", "17", "18"]'
 
   integration:
+    needs: wheel
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Both supported majors. The floor is documented and otherwise untested,
-    # and the schema already carries one construct that exists only from 14 —
-    # a dialect break there is invisible until an adopter finds it.
+    # Every supported major: PostgreSQL 16, 17 and 18.
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['14', '16']
+        postgres: ['16', '17', '18']
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -77,27 +102,45 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      # As in the job `unit` of tests.yml: Perennial comes from the wheel, and
+      # pytest loads the source folder with the compiled module of the wheel.
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run integration tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: uv run pytest clients/python/tests/integration/ -v --tb=short
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: .github/scripts/python-integration.sh
 
   e2e:
+    name: e2e (${{ matrix.part }} of 2)
+    needs: wheel
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
+        # As in `integration`: not the default port.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -112,23 +155,63 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       # The file list is derived, not enumerated: a hand-maintained list
       # silently stops covering whatever is added next. The runner gives each
       # file its own pytest process and cleans up workers after every file,
-      # including failures. test_pgbouncer_smoke.py is excluded there — it
-      # needs the PgBouncer topology and runs in the pgbouncer job below.
+      # including failures. UV_NO_SYNC: its `uv run` keeps the wheel.
       - name: E2E suite (one pytest process per file)
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: scripts/run_e2e_suite.sh -v --tb=short
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+          UV_NO_SYNC: "1"
+          PART: ${{ matrix.part }}
+        run: scripts/run_e2e_suite.sh --part "$PART/2" -v --tb=short
 
-  pgbouncer:
+      # The suite above takes only the files directly in tests/e2e.
+      - name: Tests of the history checker
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: uv run --no-sync pytest clients/python/tests/e2e/history/ -v --tb=short
+
+  # The exact counts of the transactions that each call makes on a live worker,
+  # and the other checks of that folder: the performance tests of a release.
+  count-tests:
+    needs: wheel
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
+    # Every supported major: PostgreSQL 16, 17 and 18.
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '17', '18']
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -137,64 +220,53 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
 
-      - name: Start PgBouncer fixture stack
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
-
-      - name: PgBouncer integration contracts
-        env:
-          HORSIES_PGBOUNCER_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-          HORSIES_TEST_DATABASE_URL_PREPARED: postgresql://postgres:testpassword@localhost:16435/horsies
-          HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
-          HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
+      # As in the job `unit` of tests.yml: Perennial comes from the wheel, and
+      # pytest loads the source folder with the compiled module of the wheel.
+      - name: Install dependencies and the wheel
         run: |
-          uv run pytest \
-            clients/python/tests/integration/test_pgbouncer_contract.py \
-            clients/python/tests/integration/test_pgbouncer_prepared_statements.py \
-            -v --tb=short
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
-      - name: PgBouncer e2e smoke
+      - name: Run the count tests
         env:
-          HORSIES_PGBOUNCER_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-        run: uv run pytest clients/python/tests/e2e/test_pgbouncer_smoke.py -v --tb=short
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: uv run --no-sync pytest clients/python/tests/e2e/statement_costs/ -v --tb=short
 
-      - name: Stop PgBouncer fixture stack
-        if: always()
-        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
-
-  # The files of deploy/ in the containers of
-  # clients/python/tests/fixtures/observability/compose.yaml, which use the
-  # host network: the Collector config exports the series of a worker
-  # endpoint and of `horsies metrics` (both started by the test on the
-  # runner) as OTLP JSON; promtool checks and tests the alert rules;
-  # Prometheus evaluates them and runs each dashboard query; Grafana loads
-  # the dashboard.
-  observability-stack:
+  # The live scenarios of the Python client: worker processes, faults and a ledger
+  # of what the bodies did. No core file: a killed child ends at once.
+  python-scenarios:
+    name: python-scenarios (${{ matrix.part }} of 5)
+    needs: wheel
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,62 +277,762 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
 
-      # The Collector image runs as user 10001; its file exporter writes here.
-      - name: Create the folder of the OTLP file
+      - name: Install dependencies and the wheel
         run: |
-          mkdir --mode=a+rwx "$RUNNER_TEMP/otlp"
-          echo "HORSIES_OTLP_OUTPUT_DIR=$RUNNER_TEMP/otlp" >> "$GITHUB_ENV"
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          scripts/run_scenarios.py python --part "$PART/5"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
+
+  # The generated programs of the three clients: the same cases run in each client
+  # and must end alike. Each client has a job of its own. The Python one also runs
+  # the tests of the generator.
+  python-generated:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the tests of the generator and the Python cases
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: |
+          ulimit -c 0
+          .github/scripts/python-generated.sh
+
+  # The Python environment has the checker, which judges the cases of each client.
+  typescript-generated:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the TypeScript cases
+        working-directory: clients/typescript
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+          PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+          PERENNIAL_GEN_SET: landing
+          PERENNIAL_GEN_OUT: ${{ runner.temp }}/generated-typescript
+        run: |
+          ulimit -c 0
+          bun test ./tests/e2e/generated --timeout 120000
+
+  rust-generated:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the Rust cases
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+          PERENNIAL_GEN_DRIVER: ${{ github.workspace }}/clients/rust/tests/e2e/target/debug/generated-driver
+          PERENNIAL_GEN_OUT: ${{ runner.temp }}/generated-rust
+        run: |
+          ulimit -c 0
+          cargo build --manifest-path clients/rust/tests/e2e/Cargo.toml --bins
+          clients/python/.venv/bin/python clients/rust/tests/e2e/generated/test_generated.py --set landing --jobs 2
+
+  # The addon of the TypeScript client for the live jobs below.
+  typescript-addon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Build the addon
+        run: bun run --cwd clients/typescript/bridge build:dev
+
+      - name: Upload the addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge/perennial.linux-x64-gnu.node
+          if-no-files-found: error
+          retention-days: 7
+
+  # The live files of the TypeScript client in tests/e2e. The pooler file runs in
+  # `pooler-live`; the programs of the specification need their preload module.
+  typescript-live:
+    name: typescript-live (${{ matrix.part }} of 2)
+    needs: typescript-addon
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the live files of this part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          scripts/run_scenarios.py typescript-live --part "$PART/2"
+
+      - name: Run the programs of the specification
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        working-directory: clients/typescript
+        run: |
+          ulimit -c 0
+          bun test --preload ./tests/support/spec_programs_preload.ts ./tests/e2e/spec_programs_live.test.ts --timeout 120000
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-live-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
+
+  # The live scenarios of the TypeScript client.
+  typescript-scenarios:
+    name: typescript-scenarios (${{ matrix.part }} of 3)
+    needs: typescript-addon
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          scripts/run_scenarios.py typescript --part "$PART/3"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
+
+  # The tests of the Rust crates that no other job runs: the span tests, the docs
+  # reader and the showcase.
+  rust-other-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Test the ended spans
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/ended-spans/Cargo.toml -- --test-threads 1
+
+      # The page on tests has a block that is a test on a database of its own.
+      - name: Create the database of the docs blocks
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres perennial_test_docs_blocks
+
+      - name: Test the reader of the docs blocks, and the blocks that are tests
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial_test_docs_blocks
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/docs-check/Cargo.toml
+
+      - name: Create the database of the showcase
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres acme_demo
+
+      - name: Test the showcase
+        if: ${{ !cancelled() }}
+        env:
+          ACME_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/acme_demo
+        run: |
+          ulimit -c 0
+          cargo test --locked --no-fail-fast --manifest-path clients/rust/examples/showcase/Cargo.toml --all-targets -- --test-threads 1
+
+  # A reader of one client on a database that a worker of another client installed:
+  # the named refusal, in every pair of the three clients.
+  cross-language:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: perennial
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Build the Rust program
+        run: cargo build --locked --manifest-path crossclient/cross_language/rust/Cargo.toml --target-dir target
+
+      - name: Run the cross-language tests
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_xlang_
+        run: |
+          ulimit -c 0
+          uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/cross_language -v --tb=short
+
+  # The live tests of the Python and the TypeScript client that need a transaction
+  # pooler. Without its URL they skip or fail, so they run only here. The Rust ones
+  # run in `rust-pgbouncer`.
+  pooler-live:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Start PgBouncer fixture stack
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
+
+      - name: Run the Python tests
+        working-directory: clients/python
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+        run: uv run --no-sync pytest tests/e2e/test_second_set_live.py -k transaction_pooler -v --tb=short
+
+      - name: Run the TypeScript file
+        if: ${{ !cancelled() }}
+        working-directory: clients/typescript
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/perennial
+          PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
+        run: bun test ./tests/e2e/pooler_smoke_live.test.ts --timeout 180000
+
+      - name: Stop PgBouncer fixture stack
+        if: always()
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
+
+  # The shipped files of deploy/, checked by the tools of their own images: the
+  # Collector validates its config, promtool checks and tests the alert rules.
+  # The images are pinned by digest. Nothing is started and no database is used.
+  deploy-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # OpenTelemetry Collector contrib 0.165.0 and Prometheus v3.16.0, amd64 manifests.
+      COLLECTOR_IMAGE: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.165.0@sha256:bda8c1d727effc2f937d2a3470ea3f9ee189b8dd96d2385a2475b0b6f16ec3f8
+      PROMETHEUS_IMAGE: quay.io/prometheus/prometheus:v3.16.0@sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The shipped config reads OTLP_ENDPOINT, which the exporter needs at load.
       - name: Validate the shipped Collector config
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps collector validate --config=/etc/otelcol/collector.yaml
+        run: |
+          docker run --rm --platform linux/amd64 \
+            --env OTLP_ENDPOINT=127.0.0.1:4317 \
+            --volume "$GITHUB_WORKSPACE/deploy/otel-collector/collector.yaml:/etc/otelcol/collector.yaml:ro" \
+            "$COLLECTOR_IMAGE" validate --config=/etc/otelcol/collector.yaml
 
       - name: Check the alert rules
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps --entrypoint promtool prometheus check rules /etc/prometheus/rules/horsies-alerts.yaml
+        run: |
+          docker run --rm --platform linux/amd64 --entrypoint promtool \
+            --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
+            "$PROMETHEUS_IMAGE" check rules /etc/prometheus/rules/perennial-alerts.yaml
 
       - name: Unit tests of the alert rules
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml run --rm --no-deps --entrypoint promtool prometheus test rules /etc/prometheus/rules/horsies-alerts.test.yaml
+        run: |
+          docker run --rm --platform linux/amd64 --entrypoint promtool \
+            --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
+            "$PROMETHEUS_IMAGE" test rules /etc/prometheus/rules/perennial-alerts.test.yaml
 
-      - name: Start the observability stack
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml up -d --wait
-
-      - name: Observability stack test
-        env:
-          HORSIES_OBSERVABILITY_STACK_TEST: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: uv run pytest clients/python/tests/e2e/test_observability_stack.py -v --tb=short
-
-      - name: Logs of the observability stack
-        if: failure()
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml logs --no-color
-
-      - name: Stop the observability stack
-        if: always()
-        run: docker compose -f clients/python/tests/fixtures/observability/compose.yaml down -v
-
-  # The core, the extension module crate, the generator, the Rust client, its
-  # macros and the examples on each supported Postgres major. The end-to-end
-  # crates and the parity runs: rust-e2e. The PgBouncer lane: rust-pgbouncer.
-  # serde_json's arbitrary_precision: rust-arbitrary-precision.
+  # The Rust tests that need a server, on the PostgreSQL majors after 16: the core
+  # from outside its library, the Rust client and the test crates of the client.
+  # The job `rust` of tests.yml, which `tests` calls, runs the same tests on
+  # PostgreSQL 16, and tests that need no server. rust-serverless-tests has the
+  # others without a server. The unit tests of the core: core-tests of tests.yml.
+  # The end-to-end crates: rust-e2e of tests.yml. The PgBouncer lane:
+  # rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
     name: rust-tests (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['14', '16', '18']
+        postgres: ['17', '18']
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -281,9 +1053,91 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # One cache shared by the Postgres majors. Only runs on main write it.
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
+      # The core's tests create one database per test, copied from a
+      # template that each test process installs, on the server of
+      # PERENNIAL_TEST_DATABASE_URL (core/src/test_support/database.rs).
+      - name: Create the core test database
+        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
+
+      # Some tests of the Rust client make their database with psql.
+      - name: Make sure that psql is on the path
+        run: command -v psql || (sudo apt-get update && sudo apt-get install --yes postgresql-client)
+
+      # A red step does not hold back the steps below it, so one run shows
+      # every failure.
+      #
+      # The `web` feature adds the monitoring handler and its tests, and turns
+      # on the metrics endpoint; no core test needs the features off.
+      - name: Test the core from outside its library
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: cargo test -p perennial-core --features web,metrics-endpoint --test '*' --no-fail-fast -- --test-threads 4
+
+      - name: Test the outside client of the core
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: cargo test -p perennial-outside-client --test life
+
+      - name: Test the client with both database drivers
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
+
+      # The test crates of the client outside the workspace: each has its own
+      # Cargo.toml and Cargo.lock.
+      - name: Test the standard programs
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
+
+      - name: Test acme-billing
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+
+  # The Rust tests that need no server and that tests.yml does not run: the
+  # client with no default features, its derive crate, the extension module crate
+  # and the generators. No PostgreSQL major can change them, so they run once.
+  rust-serverless-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rustup is preinstalled on the runner. With no argument it installs the
+      # toolchain and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # perennial-python enables PyO3's `abi3-py313` feature, so its build script
       # needs a Python 3.13 interpreter; the runner's python3 is older.
-      # `cargo test -p horsies-python` links libpython (the `extension-module`
+      # `cargo test -p perennial-python` links libpython (the `extension-module`
       # feature is on only in the wheel build). This Python ships the shared
       # library, and the action puts its folder on LD_LIBRARY_PATH.
       - name: Install Python 3.13 for PyO3
@@ -297,187 +1151,28 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
 
-      # One cache shared by the Postgres majors. Only runs on main write it.
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the client with no default features
-        run: cargo check -p horsies --all-targets --no-default-features
+        run: cargo check -p perennial-engine --all-targets --no-default-features
 
-      - name: Build the examples
-        run: cargo build -p horsies-examples --examples
-
-      # The compile-pass and compile-fail cases (trybuild).
-      - name: Test the macros
-        run: cargo test -p horsies-macros
-
-      - name: Test the core derives
-        run: cargo test -p horsies-core-derive
-
-      # The core tests run in parallel, and one of them holds 66 sessions at
-      # once (core/src/sql_tests/baseline_key_reservation_claim.rs). The
-      # image's max_connections of 100 refuses some of them (SQLSTATE 53300).
-      # ALTER SYSTEM takes effect at the restart.
-      - name: Raise max_connections of the test server to 300
-        env:
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
-
-      # The core's tests create one database per test, copied from a
-      # template that each test process installs, on the server of
-      # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
-      - name: Create the core test database
-        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
-
-      # The `web` feature adds the monitoring handler and its tests; no core
-      # test needs the feature off.
-      - name: Test the core
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web
+      - name: Test the derive crate of the client
+        run: cargo test -p perennial-derive
 
       - name: Test the extension module crate
-        run: cargo test -p horsies-python
+        if: ${{ !cancelled() }}
+        run: cargo test -p perennial-python
 
-      - name: Test the generator
-        run: cargo test -p horsies-codegen
+      - name: Test the Python generator
+        if: ${{ !cancelled() }}
+        run: cargo test -p perennial-codegen
 
-      - name: Test the client with default features
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies
-
-      - name: Test the client with every feature
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features web,tokio-postgres,sqlx,otel
-
-  # The showcase with its database tests: ACME_DATABASE_URL turns them on, and
-  # they start the acme binary as the worker.
-  rust-showcase:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test the showcase with default features
-        env:
-          ACME_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/acme_demo
-        run: cargo test -p acme-showcase --all-targets
-
-      - name: Test the showcase with the web feature
-        env:
-          ACME_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/acme_demo
-        run: cargo test -p acme-showcase --features web --all-targets
-
-  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
-  # support and queue_mismatch) and the parity runs with the Python client
-  # (crossclient/parity with the binary of clients/rust/tests/parity), on
-  # PostgreSQL 16. The test worker binary is the worker, its children and the
-  # scheduler; each test has a database of its own on the server of
-  # HORSIES_TEST_DATABASE_URL, and so has each side of a parity run.
-  rust-e2e:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: 0.11.14
-          enable-cache: true
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test the end-to-end crates
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
-
-      # The Python side of the parity runs: the client with horsies._core.
-      - name: Install the Python client
-        run: uv sync --dev
-
-      - name: Build the Rust side of the parity runs
-        run: cargo build -p horsies-parity-tests
-
-      # crossclient/parity/snapshot holds the unit and integration tests of the
-      # snapshot tool; tests.yml runs them. This job builds no TypeScript
-      # side, so it deselects the TypeScript parity tests.
-      - name: Parity runs
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-          HORSIES_PARITY_RUST_BIN: ${{ github.workspace }}/target/debug/horsies-parity
-        run: uv run pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity --ignore=crossclient/parity/snapshot -k "not typescript" -v --tb=short
+      - name: Test the TypeScript generator
+        if: ${{ !cancelled() }}
+        run: cargo test -p perennial-typescript-codegen
 
   # The Rust lane through the PgBouncer fixture of the Python client
   # (clients/python/tests/fixtures/pgbouncer/: PostgreSQL 18 on 15432, pools
@@ -485,13 +1180,18 @@ jobs:
   # The core's PgBouncer tests are ignored unless the feature
   # pgbouncer-fixture-tests is on; this job turns it on. The end-to-end crates
   # run with every app on the transaction pool and the direct URL as its
-  # session database (HORSIES_TEST_DATABASE_URL_TRANSACTION,
+  # session database (PERENNIAL_TEST_DATABASE_URL_TRANSACTION,
   # clients/rust/tests/support/src/database.rs).
   rust-pgbouncer:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+    env:
+      # As in the job `core-tests` of tests.yml: this job compiles the core with
+      # its unit tests too.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -507,29 +1207,46 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
       - name: Start PgBouncer fixture stack
         run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
       # src/broker/pgbouncer_contract_tests.rs: each test creates its own
-      # database through HORSIES_TEST_DATABASE_URL. tests/db_statement_layer.rs:
-      # its two PgBouncer tests use HORSIES_TEST_DATABASE_URL_STATEMENT and
-      # HORSIES_TEST_DATABASE_URL_TRANSACTION; its other tests create their
-      # databases on the server of HORSIES_TEST_DATABASE_URL.
+      # database through PERENNIAL_TEST_DATABASE_URL. src/worker/relay/wake_tests.rs:
+      # its PgBouncer test creates its database through PERENNIAL_TEST_DATABASE_URL
+      # and reaches it through PERENNIAL_TEST_DATABASE_URL_TRANSACTION.
+      # tests/db_statement_layer.rs: its two PgBouncer tests use
+      # PERENNIAL_TEST_DATABASE_URL_STATEMENT and
+      # PERENNIAL_TEST_DATABASE_URL_TRANSACTION; its other tests create their
+      # databases on the server of PERENNIAL_TEST_DATABASE_URL. Each lib test that
+      # the feature pgbouncer-fixture-tests turns on is named by its own filter.
       - name: Test the core on the PgBouncer pools
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-          HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
-          HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
+          PERENNIAL_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/perennial
+          PERENNIAL_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/perennial
         run: |
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --lib pgbouncer_contract_tests
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
+          .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --lib -- \
+            broker::pgbouncer_contract_tests:: \
+            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
+          .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --test core_integration -- db_statement_layer::
 
-      - name: Test the end-to-end crates through the transaction pool
+      - name: Test the worker crate through the transaction pool
+        if: ${{ !cancelled() }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-        run: cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml
+
+      - name: Test the support crate through the transaction pool
+        if: ${{ !cancelled() }}
+        env:
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
+        run: cargo test --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
 
       - name: Stop PgBouncer fixture stack
         if: always()
@@ -538,12 +1255,17 @@ jobs:
   # The core and the client built with serde_json's arbitrary_precision on,
   # as a dependency of a user's app can turn it on for the whole graph: the
   # crate clients/rust/tests/arbitrary-precision turns it on, and its test
-  # proves that the flag is on. The client's tests run in the same graph.
+  # proves that the flag is on. The crate builds the client and the core in
+  # its own graph; the tests of the client do not run under the flag.
   rust-arbitrary-precision:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      # As in the job `core-tests` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -559,31 +1281,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Test the client with the flag on
-        run: cargo test -p horsies -p horsies-arbitrary-precision-tests
+      - name: Build the core and the client with the flag on, and test the flag
+        run: cargo test --manifest-path clients/rust/tests/arbitrary-precision/Cargo.toml
 
-  # The checks of the TypeScript client on Node 26 and Bun 1.4: the steps of
-  # the `typescript` job of tests.yml, from the same script. The release
-  # calls this workflow, not tests.yml.
-  ts-unit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
-      # No npm step runs, so the action caches no npm folder.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Run the checks of the TypeScript client
-        run: clients/typescript/ci/unit.sh
+      - name: Test the strict codec of the core with the flag on
+        run: .github/scripts/cargo-test.sh -p perennial-core --lib --features arbitrary-precision -- core::codec

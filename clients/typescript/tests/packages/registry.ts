@@ -1,20 +1,21 @@
-// A local npm registry of the packed tarballs of one run, for the install checks: npm and Bun install `horsies` from it
+// A local npm registry of the packed tarballs of one run, for the install checks: npm and Bun install `perennial-engine` from it
 // and choose its platform package as they do from the npm registry. Run with Node or Bun:
 //
-//   node tests/packages/registry.ts --packages <folder with index.json and the tarballs> --port <port>
+//   node tests/packages/registry.ts --packages <folder with index.json and the tarballs> --port <port> [--uplink <url>]
 //
 // It serves `GET /<name>` (the package document of each name in `index.json`) and `GET /-/tarballs/<file>`, on
-// 127.0.0.1 only, and answers 404 to any other request. It runs until it is stopped. Exit status: 2 when the
-// arguments or the index do not read.
+// 127.0.0.1 only. Any other request is answered 404, or, with `--uplink`, read from the registry at that URL and
+// passed on unchanged: `perennial-engine` depends on `acorn`, which the tarballs of a run do not hold. The uplink serves no
+// name of `index.json`. It runs until it is stopped. Exit status: 2 when the arguments or the index do not read.
 
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { isArray, isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import type { Result } from "../../horsies/src/wire/result.ts";
-import type { ParsedJson } from "../public-api/package.ts";
+import { isArray, isPlainObject, isString } from "./json.ts";
+import type { Result } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
 import type { JsonObject } from "./manifest.ts";
 
 /** The most tarballs that the registry serves. */
@@ -22,6 +23,12 @@ const TARBALL_COUNT_BOUND = 32;
 
 /** The largest tarball that the registry reads into memory. */
 const TARBALL_SIZE_BOUND_BYTES = 268_435_456;
+
+/** The longest wait for one answer of the uplink registry. */
+const UPLINK_TIMEOUT_MILLISECONDS = 30_000;
+
+/** The largest answer of the uplink registry that the registry passes on. */
+const UPLINK_ANSWER_BOUND_BYTES = 67_108_864;
 
 /** The path prefix of the tarballs. */
 const TARBALL_PREFIX = "/-/tarballs/";
@@ -164,17 +171,39 @@ export function answerOf(
   }
 }
 
+/** The answer of the uplink registry to a path of a request. Effects: one HTTP request to `uplink`. */
+export async function uplinkAnswerOf(uplink: string, path: string): Promise<RegistryAnswer> {
+  try {
+    const answer = await fetch(new URL(path, uplink), { signal: AbortSignal.timeout(UPLINK_TIMEOUT_MILLISECONDS) });
+    const body = new Uint8Array(await answer.arrayBuffer());
+
+    if (!answer.ok || body.byteLength > UPLINK_ANSWER_BOUND_BYTES) {
+      return NOT_FOUND;
+    }
+
+    return { status: 200, contentType: answer.headers.get("content-type") ?? "application/octet-stream", body };
+  } catch {
+    return NOT_FOUND;
+  }
+}
+
 /** Serve the entries until the process is stopped. Effects: listens on 127.0.0.1:`port`; writes one line per request. */
-function serve(entries: readonly RegistryEntry[], tarballs: ReadonlyMap<string, Uint8Array>, port: number): void {
+function serve(entries: readonly RegistryEntry[], tarballs: ReadonlyMap<string, Uint8Array>, port: number, uplink: string | undefined): void {
   const baseUrl = `http://127.0.0.1:${port}`;
   const packuments = new Map(entries.map((entry) => [entry.name, JSON.stringify(packumentOf(entry, baseUrl))]));
 
   const server = createServer((request, response) => {
-    const target: RequestTarget = request.method === "GET" ? requestTargetOf(request.url ?? "/") : { kind: "unknown" };
-    const answer = answerOf(target, packuments, tarballs);
+    const path = request.url ?? "/";
+    const target: RequestTarget = request.method === "GET" ? requestTargetOf(path) : { kind: "unknown" };
+    const local = answerOf(target, packuments, tarballs);
 
-    response.writeHead(answer.status, { "content-type": answer.contentType }).end(answer.body);
-    console.log(`${request.method ?? "?"} ${request.url ?? "?"} ${answer.status}`);
+    const answered =
+      local.status === 404 && uplink !== undefined && request.method === "GET" ? uplinkAnswerOf(uplink, path) : Promise.resolve(local);
+
+    void answered.then((answer) => {
+      response.writeHead(answer.status, { "content-type": answer.contentType }).end(answer.body);
+      console.log(`${request.method ?? "?"} ${path} ${answer.status}`);
+    });
   });
 
   server.listen(port, "127.0.0.1", () => {
@@ -187,10 +216,14 @@ const PORT_BOUND = 65_535;
 
 /** Read the index and serve it; the exit status of a refused start. Effects: as `serve`. */
 function main(args: readonly string[]): number {
-  let values: { readonly packages?: string | undefined; readonly port?: string | undefined };
+  let values: { readonly packages?: string | undefined; readonly port?: string | undefined; readonly uplink?: string | undefined };
 
   try {
-    values = parseArgs({ args: [...args], options: { packages: { type: "string" }, port: { type: "string" } }, strict: true }).values;
+    values = parseArgs({
+      args: [...args],
+      options: { packages: { type: "string" }, port: { type: "string" }, uplink: { type: "string" } },
+      strict: true,
+    }).values;
   } catch (cause) {
     console.error(cause instanceof Error ? cause.message : String(cause));
 
@@ -222,7 +255,7 @@ function main(args: readonly string[]): number {
     return 2;
   }
 
-  serve(entries.value, tarballs.value, port);
+  serve(entries.value, tarballs.value, port, values.uplink);
 
   return 0;
 }

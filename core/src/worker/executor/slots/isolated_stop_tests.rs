@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, ended, idle_child, input, isolated_config,
     isolated_init, printf_bytes, process_ended, read_frame, reported, result_frame, send, serving,
-    shell, start_isolated, submit_isolated, take_init, task, ticket, tickets, timeout_ms, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, take_init, task,
+    ticket, tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{IsolatedWork, ProcessId};
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
@@ -26,7 +26,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
@@ -75,7 +75,7 @@ fn one_per_child() -> TaskLimit {
 /// Python `TestChildFaults::test_zero_length_header_kills_the_child`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_header_of_zero_length_kills_the_child() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}printf '{}' >&"$0"; exec sleep 60"#,
         boot(&isolated_init()),
@@ -95,8 +95,8 @@ async fn a_header_of_zero_length_kills_the_child() {
 /// A task whose run frame cannot be encoded: its metadata is over the bound.
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
-        task_name: "x".repeat(2 << 20),
-        ..task(number, ExecutionClass::Isolated)
+        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        ..task(number, ExecutionMode::Isolated)
     }
 }
 
@@ -107,7 +107,7 @@ fn unsendable(number: u128) -> ClaimedTask {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_that_cannot_be_sent_costs_only_its_task() {
     let dir = TestDir::new();
-    let next = task(2, ExecutionClass::Isolated);
+    let next = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}",
         ticket(&dir),
@@ -141,7 +141,7 @@ async fn a_frame_that_cannot_be_sent_costs_only_its_task() {
 /// failure names the slot and the last defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_send_defects_in_a_row_fail_the_pool() {
-    let finished = task(100, ExecutionClass::Isolated);
+    let finished = task(100, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -203,8 +203,8 @@ async fn three_send_defects_in_a_row_fail_the_pool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let kills = CHILD_BOOT_ATTEMPTS + 2;
     let killed_boots: Vec<String> = (3..3 + kills).map(|n| n.to_string()).collect();
@@ -241,7 +241,7 @@ async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
         || {
             tickets(&dir) == all_boots
                 && board
-                    .phases_of(ExecutionClass::Isolated)
+                    .phases_of(ExecutionMode::Isolated)
                     .iter()
                     .all(|phase| matches!(phase, SlotPhase::Serving { .. }))
         },
@@ -264,7 +264,7 @@ async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outside_kill_counts_when_no_other_child_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}case $n in 1) {}{};; *) {}kill -9 $$;; esac",
         ticket(&dir),
@@ -306,7 +306,7 @@ async fn an_outside_kill_during_the_first_start_counts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_that_cannot_boot_counts_while_another_child_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}case $n in 1|2) {}{};; *) {}exit 1;; esac",
         ticket(&dir),
@@ -386,11 +386,11 @@ async fn the_stop_ends_a_booting_child_and_starts_no_other() {
 fn a_replaced_child_does_not_count_as_another_slot_in_the_first_generation() {
     let board = PoolBoard::new(super::scripted::layout(2, 0, 0));
     let pid = ProcessId::new(10).unwrap();
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     board.set(0, SlotPhase::Retiring);
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     assert!(!board.pool_at_failure(1).first_generation_in);
-    board.set(1, SlotPhase::Serving { pid });
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
     assert!(board.pool_at_failure(0).first_generation_in);
 }
 
@@ -403,8 +403,8 @@ fn a_replaced_child_does_not_count_as_another_slot_in_the_first_generation() {
 /// ends with its result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_stop_releases_waiting_tasks_at_once() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -440,9 +440,9 @@ async fn the_stop_releases_waiting_tasks_at_once() {
 /// Python `TestStop::test_queue_past_its_limit_refuses_the_task`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
-    let third = task(3, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
+    let third = task(3, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -471,7 +471,12 @@ async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
     let refused = pool.submit(
         &third,
         input(),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         IsolatedDeadline::NoDeadline,
     );
 
@@ -499,9 +504,14 @@ async fn a_task_after_the_stop_began_is_not_dispatched() {
 
     board.begin_stop();
     let refused = pool.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         input(),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         IsolatedDeadline::NoDeadline,
     );
 
@@ -547,8 +557,8 @@ async fn the_stop_leaves_no_child_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let program = dir.path().join("sh");
     std::os::unix::fs::symlink(crate::test_support::SCRIPT_SHELL, &program).unwrap();
     let script = format!(
@@ -584,9 +594,14 @@ async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
     );
     assert!(matches!(
         pool.submit(
-            &task(3, ExecutionClass::Isolated),
+            &task(3, ExecutionMode::Isolated),
             input(),
-            IsolatedWork::Run,
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                )
+                .expect("default grace")
+            },
             IsolatedDeadline::NoDeadline,
         ),
         Submitted::NotDispatched(NotRunCause::PoolFailed)
@@ -627,7 +642,7 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
         Fate::Result,
     ];
     let tasks: Vec<ClaimedTask> = (1..=12)
-        .map(|number| task(number, ExecutionClass::Isolated))
+        .map(|number| task(number, ExecutionMode::Isolated))
         .collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
         .iter()
@@ -652,7 +667,13 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
 
     let receivers: Vec<_> = tasks
         .iter()
-        .map(|task| submit_isolated(&pool, task, IsolatedDeadline::After(timeout_ms(1_000))))
+        .map(|task| {
+            submit_isolated_with_a_short_grace(
+                &pool,
+                task,
+                IsolatedDeadline::After(timeout_micros(1_000_000)),
+            )
+        })
         .collect();
 
     for ((receiver, fate), value) in receivers.into_iter().zip(fates).zip(1_u32..) {
@@ -663,7 +684,7 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
             Fate::Hang => assert_eq!(
                 end,
                 AttemptEnd::TimedOut {
-                    timeout: timeout_ms(1_000),
+                    timeout: timeout_micros(1_000_000),
                     retry: RetryPlacement::SameClass,
                     cancel: TimeoutCancel::NoSignal,
                     seen: crate::worker::executor::slots::TimeoutSeen::AtKill,

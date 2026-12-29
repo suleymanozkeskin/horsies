@@ -58,13 +58,13 @@ describe('error mapping', () => {
     expect((error as ApiError).code).toBeNull();
   });
 
-  it('preserves 409 with the code and the re-read status', async () => {
+  it('preserves 409 with the closed code and its detail', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
         jsonResponse(409, {
-          code: 'TASK_NOT_CANCELLABLE',
-          current_status: 'COMPLETED',
+          code: 'RUN_ALREADY_ENDED',
+          detail: 'task run ended as COMPLETED',
         })
       )
     );
@@ -72,8 +72,8 @@ describe('error mapping', () => {
       (caught: unknown) => caught
     )) as ApiError;
     expect(error.status).toBe(409);
-    expect(error.code).toBe('TASK_NOT_CANCELLABLE');
-    expect(error.currentStatus).toBe('COMPLETED');
+    expect(error.code).toBe('RUN_ALREADY_ENDED');
+    expect(error.detail).toBe('task run ended as COMPLETED');
   });
 
   it('preserves 503 distinctly from a client error', async () => {
@@ -120,13 +120,13 @@ describe('mutating requests', () => {
     const fetchMock = vi.fn(async () => jsonResponse(200, { outcome: 'cancelled' }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiPost('/tasks/abc/cancel', { policy: 'INCLUDE_RUNNING' });
+    await apiPost('/tasks/abc/cancel', { scope: 'STOP_IF_RUNNING' });
 
     const init = requestInit(fetchMock);
     const headers = init.headers as Record<string, string>;
-    expect(headers['X-Horsies-Intent']).toBe('action');
+    expect(headers['X-Perennial-Intent']).toBe('action');
     expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify({ policy: 'INCLUDE_RUNNING' }));
+    expect(init.body).toBe(JSON.stringify({ scope: 'STOP_IF_RUNNING' }));
   });
 
   it('does not send the intent header on reads', async () => {
@@ -136,7 +136,7 @@ describe('mutating requests', () => {
     await apiGet('/tasks');
 
     expect(requestInit(fetchMock).headers).not.toHaveProperty(
-      'X-Horsies-Intent'
+      'X-Perennial-Intent'
     );
   });
 });

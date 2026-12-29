@@ -1,640 +1,901 @@
-//! The claim pass with classes on scripted database steps (Python
-//! `clients/python/tests/unit/test_claim_plan.py`: `TestRowClass`,
-//! `TestClaimPassWithClasses`; `clients/python/tests/unit/test_worker_helpers.py`:
-//! `TestClaimPass`). The statements themselves are tested on the test
-//! database in `broker::lifecycle_tests::claim_start_release`.
+use std::time::Duration;
 
-use std::num::NonZeroU32;
-use std::sync::Mutex;
-
-use chrono::{Duration, TimeZone};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::broker::claims::ClaimClasses;
+use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::test_support::task_send_fixture::TaskSendFixture;
 
-const ISOLATED: Execution = Execution::Isolated;
-const SHARED_ASYNC: Execution = Execution::SharedAsync;
-const SHARED_THREAD: Execution = Execution::SharedThread;
+struct ErasingCodec;
 
-fn task(name: &str) -> Uuid {
-    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes())
-}
+impl ValueCodec for ErasingCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
 
-/// The claim generation of the row named `t<n>`: one per task.
-fn claim_time(name: &str) -> DateTime<Utc> {
-    let minutes: i64 = name
-        .trim_start_matches(|character: char| !character.is_ascii_digit())
-        .parse()
-        .expect("a test row name ends with its number");
-    Utc.with_ymd_and_hms(2026, 11, 10, 9, 0, 0)
-        .single()
-        .expect("a valid test instant")
-        + Duration::minutes(minutes)
-}
-
-fn row(name: &str, task_name: &str, execution: Execution) -> ClaimedRow {
-    ClaimedRow {
-        id: task(name),
-        task_name: task_name.to_owned(),
-        queue_name: "q".to_owned(),
-        input: "{}".to_owned(),
-        task_options: None,
-        execution,
-        is_workflow_task: false,
-        claimed_at: claim_time(name),
-        retry_count: 0,
-        max_retries: 0,
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
-        priority: crate::events::Priority::try_from(100).unwrap(),
-        enqueued_at: claim_time(name),
-        read: crate::broker::claims::ClaimRead::now(),
+    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        None
     }
 }
 
-fn workflow_row(name: &str) -> ClaimedRow {
-    ClaimedRow {
-        is_workflow_task: true,
-        ..row(name, "node_task", ISOLATED)
-    }
-}
+struct PanickingCodec;
 
-fn registered(classes: &[(&str, Execution)]) -> RegisteredClasses {
-    RegisteredClasses::new(
-        classes
-            .iter()
-            .map(|(name, class)| ((*name).to_owned(), *class))
-            .collect(),
-    )
-}
-
-fn classes(budgets: &[(Execution, u32)], routes: &[(Execution, Execution)]) -> ClaimClasses {
-    ClaimClasses::new(
-        budgets.iter().copied().collect(),
-        routes.iter().copied().collect(),
-    )
-    .expect("every test route names a held budget")
-}
-
-/// The classes of a worker of one isolated child (Python
-/// `isolated_children_plan` with one slot).
-fn one_isolated_child() -> ClaimClasses {
-    classes(
-        &[(ISOLATED, 1)],
-        &[
-            (ISOLATED, ISOLATED),
-            (SHARED_ASYNC, ISOLATED),
-            (SHARED_THREAD, ISOLATED),
-        ],
-    )
-}
-
-fn request(classes: ClaimClasses) -> ClaimPassRequest {
-    ClaimPassRequest {
-        worker_id: "worker-1".to_owned(),
-        queues: vec!["q".to_owned()],
-        queue_priority: HashMap::new(),
-        queue_max_concurrency: HashMap::new(),
-        hard_cap_mode: true,
-        classes,
-        prefetch_buffer: 0,
-        max_claim_per_worker: 0,
-        max_claim_batch: 0,
-        cluster_wide_cap: None,
-        claim_lease_ms: NonZeroU32::new(60_000).expect("a lease above 0"),
-        lock_keys: Vec::new(),
-    }
-}
-
-fn short_by(rows: u32) -> ClaimTake {
-    ClaimTake::Short {
-        short_by: NonZeroU32::new(rows).expect("a short take is short by 1 or more"),
-    }
-}
-
-/// Database steps from a script: the claim answers `pass`; the workflow
-/// filter drops `non_runnable`; the release answers `released` for the ids
-/// it holds and `NotHeld` for the others. Each call is recorded.
-struct ScriptedSteps {
-    pass: ClaimPass,
-    non_runnable: Vec<Uuid>,
-    released: Vec<Uuid>,
-    requests: Mutex<Vec<ClaimClasses>>,
-    filtered: Mutex<Vec<Vec<Uuid>>>,
-    returned: Mutex<Vec<ReturnedRows>>,
-}
-
-/// The rows of one return call: task id and claim generation.
-type ReturnedRows = Vec<(Uuid, DateTime<Utc>)>;
-
-impl ScriptedSteps {
-    fn new(claimed: Vec<ClaimedRow>, take: ClaimTake) -> ScriptedSteps {
-        ScriptedSteps {
-            pass: ClaimPass { claimed, take },
-            non_runnable: Vec::new(),
-            released: Vec::new(),
-            requests: Mutex::new(Vec::new()),
-            filtered: Mutex::new(Vec::new()),
-            returned: Mutex::new(Vec::new()),
-        }
+impl ValueCodec for PanickingCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
     }
 
-    fn returned(&self) -> Vec<Vec<(Uuid, DateTime<Utc>)>> {
-        self.returned.lock().expect("record lock").clone()
+    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        panic!("simulated codec failure")
     }
-
-    fn filtered(&self) -> Vec<Vec<Uuid>> {
-        self.filtered.lock().expect("record lock").clone()
-    }
-}
-
-impl ClaimPassSteps for ScriptedSteps {
-    async fn claim(&self, request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
-        self.requests
-            .lock()
-            .expect("record lock")
-            .push(request.classes.clone());
-        Ok(self.pass.clone())
-    }
-
-    async fn non_runnable_workflow_tasks(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> Result<Vec<Uuid>, BrokerError> {
-        self.filtered
-            .lock()
-            .expect("record lock")
-            .push(claims.iter().map(|(task_id, _)| *task_id).collect());
-        Ok(self.non_runnable.clone())
-    }
-
-    async fn return_as_isolated(
-        &self,
-        claims: &[(Uuid, DateTime<Utc>)],
-    ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-        self.returned
-            .lock()
-            .expect("record lock")
-            .push(claims.to_vec());
-        Ok(claims
-            .iter()
-            .map(|(task_id, _)| {
-                let outcome = match self.released.contains(task_id) {
-                    true => ReleaseOutcome::Released,
-                    false => ReleaseOutcome::NotHeld,
-                };
-                (*task_id, outcome)
-            })
-            .collect())
-    }
-}
-
-fn ids(rows: &[ClaimedRow]) -> Vec<Uuid> {
-    rows.iter().map(|row| row.id).collect()
-}
-
-fn counts(claimed: usize, dropped: usize, take: ClaimTake) -> ClaimPassCounts {
-    ClaimPassCounts {
-        claimed,
-        dropped,
-        take,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// TestRowClass
-// ---------------------------------------------------------------------------
-
-fn three_classes() -> RegisteredClasses {
-    registered(&[
-        ("iso", ISOLATED),
-        ("async_task", SHARED_ASYNC),
-        ("thread_task", SHARED_THREAD),
-    ])
-}
-
-#[test]
-fn an_isolated_row_fits_any_function() {
-    for task_name in ["iso", "async_task", "thread_task"] {
-        assert_eq!(
-            check_row_class(ISOLATED, task_name, &three_classes()),
-            RowClassCheck::Fits,
-            "{task_name}"
-        );
-    }
-}
-
-#[test]
-fn a_shared_row_fits_a_function_of_its_class() {
-    for (row_class, task_name) in [(SHARED_ASYNC, "async_task"), (SHARED_THREAD, "thread_task")] {
-        assert_eq!(
-            check_row_class(row_class, task_name, &three_classes()),
-            RowClassCheck::Fits,
-            "{task_name}"
-        );
-    }
-}
-
-#[test]
-fn a_shared_row_of_another_class_is_a_mismatch() {
-    for (row_class, task_name, registered_class) in [
-        (SHARED_ASYNC, "iso", ISOLATED),
-        (SHARED_ASYNC, "thread_task", SHARED_THREAD),
-        (SHARED_THREAD, "iso", ISOLATED),
-        (SHARED_THREAD, "async_task", SHARED_ASYNC),
-    ] {
-        assert_eq!(
-            check_row_class(row_class, task_name, &three_classes()),
-            RowClassCheck::Mismatch {
-                row_class,
-                registered_class
-            },
-            "{task_name}"
-        );
-    }
-}
-
-#[test]
-fn an_unknown_task_is_not_registered() {
-    for row_class in [ISOLATED, SHARED_ASYNC, SHARED_THREAD] {
-        assert_eq!(
-            check_row_class(row_class, "other", &three_classes()),
-            RowClassCheck::TaskNotRegistered,
-            "{row_class:?}"
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// TestClaimPassWithClasses
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn the_pass_sends_the_budgets_and_the_routes() {
-    let steps = ScriptedSteps::new(Vec::new(), ClaimTake::Full);
-
-    let _claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &RegisteredClasses::default(),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(
-        *steps.requests.lock().expect("record lock"),
-        vec![one_isolated_child()]
-    );
 }
 
 #[tokio::test]
-async fn a_mismatched_row_goes_back_as_isolated() {
-    let mut steps = ScriptedSteps::new(
-        vec![
-            row("t1", "now_def", SHARED_ASYNC),
-            row("t2", "iso", ISOLATED),
-        ],
-        ClaimTake::Full,
-    );
-    steps.released = vec![task("t1")];
+async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
 
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &registered(&[("now_def", ISOLATED), ("iso", ISOLATED)]),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(claimed.counts, counts(2, 1, ClaimTake::Full));
-    assert_eq!(ids(&claimed.rows), vec![task("t2")]);
-    assert_eq!(steps.returned(), vec![vec![(task("t1"), claim_time("t1"))]]);
-}
-
-#[tokio::test]
-async fn a_lost_claim_is_neither_returned_nor_dispatched() {
-    let steps = ScriptedSteps::new(vec![row("t1", "now_def", SHARED_THREAD)], ClaimTake::Full);
-
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &registered(&[("now_def", ISOLATED)]),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(claimed.counts, counts(1, 1, ClaimTake::Full));
-    assert!(claimed.rows.is_empty());
-    // The release found the row not held: it wrote nothing and sent no
-    // class wake (the wake is per queue of a released row).
-    assert_eq!(steps.returned(), vec![vec![(task("t1"), claim_time("t1"))]]);
-}
-
-#[tokio::test]
-async fn rows_that_fit_or_are_unknown_are_dispatched() {
-    let steps = ScriptedSteps::new(
-        vec![
-            row("t1", "awaited", SHARED_ASYNC),
-            row("t2", "awaited", ISOLATED),
-            row("t3", "not_here", SHARED_THREAD),
-        ],
-        ClaimTake::Full,
-    );
-
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &registered(&[("awaited", SHARED_ASYNC)]),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(claimed.counts, counts(3, 0, ClaimTake::Full));
-    assert!(steps.returned().is_empty());
-    assert_eq!(ids(&claimed.rows), vec![task("t1"), task("t2"), task("t3")]);
-}
-
-// ---------------------------------------------------------------------------
-// The claim and release points
-// ---------------------------------------------------------------------------
-
-/// The type of each claim event and its task, in order.
-fn claim_events(events: &[crate::events::AnyEvent]) -> Vec<(String, Uuid)> {
-    use crate::events::AnyEvent;
-    events
-        .iter()
-        .map(|event| match event {
-            AnyEvent::TaskClaimed(claimed) => ("claimed".to_owned(), claimed.task_id),
-            AnyEvent::ClaimReleased(released) => {
-                (format!("released {:?}", released.reason), released.task_id)
-            }
-            other => panic!("the claim pass emits no {other:?}"),
-        })
-        .collect()
-}
-
-/// The count of each series of a histogram, by its label texts.
-fn histogram_counts(
-    series: Vec<(Vec<String>, crate::telemetry::registry::SampleValue)>,
-) -> Vec<(Vec<String>, u64)> {
-    use crate::telemetry::registry::SampleValue;
-    series
-        .into_iter()
-        .map(|(labels, value)| match value {
-            SampleValue::Histogram { buckets, .. } => (labels, buckets.iter().sum()),
-            other => panic!("a histogram series holds no {other:?}"),
-        })
-        .collect()
-}
-
-/// Each row that the claim statement returned is claimed once, in claim
-/// order; then each row that the pass returned to the queue is released
-/// once with its reason. A row whose claim was lost before its return is
-/// claimed and not released.
-#[tokio::test]
-async fn each_claimed_row_is_claimed_once_and_each_returned_row_released_once() {
-    use crate::telemetry::catalog::MetricId;
-    use crate::telemetry::registry::SampleValue;
-
-    let mut steps = ScriptedSteps::new(
-        vec![
-            row("t1", "now_def", SHARED_ASYNC),
-            row("t2", "iso", ISOLATED),
-            workflow_row("t3"),
-            row("t4", "now_def", SHARED_THREAD),
-        ],
-        ClaimTake::Full,
-    );
-    steps.non_runnable = vec![task("t3")];
-    steps.released = vec![task("t1")];
-    let mut watched = crate::test_support::telemetry::WatchedTelemetry::new();
-
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &registered(&[("now_def", ISOLATED), ("iso", ISOLATED)]),
-        &watched.telemetry,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(ids(&claimed.rows), vec![task("t2")]);
-    let events = watched.events();
-    assert_eq!(
-        claim_events(&events),
-        vec![
-            ("claimed".to_owned(), task("t1")),
-            ("claimed".to_owned(), task("t2")),
-            ("claimed".to_owned(), task("t3")),
-            ("claimed".to_owned(), task("t4")),
-            ("released WorkflowNotRunnable".to_owned(), task("t3")),
-            ("released ReturnedAsIsolated".to_owned(), task("t1")),
-        ]
-    );
-    match &events[1] {
-        crate::events::AnyEvent::TaskClaimed(claimed) => {
-            assert_eq!(claimed.attempt.get(), 1);
-            assert_eq!(claimed.priority.get(), 100);
-            assert_eq!(claimed.queue_wait, std::time::Duration::ZERO);
-            assert_eq!(claimed.execution, ISOLATED);
-            assert_eq!(claimed.task_name.as_str(), "iso");
-        }
-        other => panic!("the second event claims t2, not {other:?}"),
-    }
-    assert_eq!(
-        watched.series(MetricId::TaskClaimsReleased),
-        vec![
-            (
-                vec!["returned_as_isolated".to_owned()],
-                SampleValue::Counter(1)
-            ),
-            (
-                vec!["workflow_not_runnable".to_owned()],
-                SampleValue::Counter(1)
-            ),
-        ]
-    );
-    assert_eq!(
-        histogram_counts(watched.series(MetricId::TaskQueueDuration)),
-        vec![
-            (vec!["(unknown)".to_owned(), "ISOLATED".to_owned()], 2),
-            (vec!["(unknown)".to_owned(), "SHARED_ASYNC".to_owned()], 1),
-            (vec!["(unknown)".to_owned(), "SHARED_THREAD".to_owned()], 1),
-        ]
-    );
-}
-
-/// With telemetry off, a claim pass with claims and releases records no
-/// metric and queues no event.
-#[tokio::test]
-async fn with_telemetry_off_a_claim_pass_emits_nothing() {
-    use crate::telemetry::catalog::MetricId;
-
-    let mut steps = ScriptedSteps::new(
-        vec![row("t1", "now_def", SHARED_ASYNC), workflow_row("t3")],
-        ClaimTake::Full,
-    );
-    steps.non_runnable = vec![task("t3")];
-    steps.released = vec![task("t1")];
-    let mut watched = crate::test_support::telemetry::WatchedTelemetry::new();
-
-    let _claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &registered(&[("now_def", ISOLATED)]),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert!(watched.events().is_empty());
-    assert!(watched.series(MetricId::TaskClaimsReleased).is_empty());
-    assert!(watched.series(MetricId::TaskQueueDuration).is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// TestClaimPass
-// ---------------------------------------------------------------------------
-
-#[test]
-fn it_states_when_work_can_remain_unannounced() {
-    use ClaimBatchLimit::{CapsThePass, NoCap};
-    for (pass, limit, expected) in [
-        (counts(0, 0, ClaimTake::Full), NoCap, false),
-        (counts(0, 0, ClaimTake::Full), CapsThePass, false),
-        (counts(3, 0, ClaimTake::Full), NoCap, false),
-        (counts(3, 0, ClaimTake::Full), CapsThePass, true),
-        (counts(3, 1, ClaimTake::Full), NoCap, true),
-        (counts(3, 3, ClaimTake::Full), NoCap, true),
-        (counts(3, 3, ClaimTake::Full), CapsThePass, true),
-        (counts(0, 0, short_by(2)), NoCap, true),
-        (counts(1, 0, short_by(1)), NoCap, true),
-    ] {
-        assert_eq!(
-            pass.left_unannounced_work(limit, 0),
-            expected,
-            "{pass:?} {limit:?}"
-        );
-    }
-}
-
-#[test]
-fn a_short_take_asks_for_a_bounded_run_of_passes() {
-    let pass = counts(0, 0, short_by(1));
-    for (short_passes_before, expected) in [
-        (0, true),
-        (SHORT_PASS_REPASS_LIMIT - 1, true),
-        (SHORT_PASS_REPASS_LIMIT, false),
-    ] {
-        assert_eq!(
-            pass.left_unannounced_work(ClaimBatchLimit::NoCap, short_passes_before),
-            expected,
-            "{short_passes_before}"
-        );
-    }
-}
-
-#[test]
-fn short_passes_count_the_run_that_ends_with_this_pass() {
-    assert_eq!(counts(0, 0, short_by(1)).short_passes_after(2), 3);
-    assert_eq!(counts(2, 0, ClaimTake::Full).short_passes_after(2), 0);
-}
-
-#[tokio::test]
-async fn the_pass_counts_what_it_claimed_and_dropped() {
-    for (kept, dropped) in [(3, 0), (1, 2), (0, 3)] {
-        let rows = vec![workflow_row("t1"), workflow_row("t2"), workflow_row("t3")];
-        let mut steps = ScriptedSteps::new(rows.clone(), ClaimTake::Full);
-        steps.non_runnable = ids(&rows[kept..]);
-
-        let claimed = claim_for_dispatch(
-            &steps,
-            &request(one_isolated_child()),
-            &RegisteredClasses::default(),
-            &WorkerTelemetry::Off,
+    let default_qid = fx.ids.queues["default"];
+    let capped_qid = fx.ids.queues["capped"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
         )
         .await
-        .expect("the scripted pass");
+        .unwrap()
+        .get(0);
+    let capped_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&capped_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
 
-        assert_eq!(
-            claimed.counts,
-            counts(3, dropped, ClaimTake::Full),
-            "{kept} kept"
-        );
-        assert_eq!(ids(&claimed.rows), ids(&rows[..kept]), "{kept} kept");
-        assert_eq!(steps.filtered(), vec![ids(&rows)]);
+    let hosted_item = TaskSendItem::new(
+        "plain_task",
+        fx.period_14d_class,
+        br#"{"ok":true}"#.to_vec(),
+    );
+    let hosted_prep = prepare_task_send(&hosted_item, &PrepareSendConfig::default()).unwrap();
+    let hosted_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &hosted_prep,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+
+    let unhosted_item = TaskSendItem::new(
+        "capped_task",
+        fx.period_14d_class,
+        br#"{"ok":false}"#.to_vec(),
+    );
+    let unhosted_prep = prepare_task_send(&unhosted_item, &PrepareSendConfig::default()).unwrap();
+    let unhosted_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &unhosted_prep,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+
+    // Host ONLY `plain_task`, NOT `capped_task`.
+    let plain_task_name_id = fx.ids.task_names["plain_task"];
+    let capped_task_name_id = fx.ids.task_names["capped_task"];
+    let bodies = RegisteredTaskBodies::from_ids([(plain_task_name_id, ExecutionMode::Isolated)]);
+
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![
+            ClaimRouteInput {
+                route_id: capped_route,
+                queue_id: capped_qid,
+                queue_priority: 30,
+                execution_mode: ExecutionMode::Isolated,
+            },
+            ClaimRouteInput {
+                route_id: default_route,
+                queue_id: default_qid,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            },
+        ],
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+
+    let stop = CancellationToken::new();
+    let out = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: None,
+            begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
+        },
+        NoticeDrain::LeaveInOutbox,
+        &stop,
+    )
+    .await
+    .expect("claim pass succeeds");
+
+    assert_eq!(out.claimed_count, 2);
+    assert_eq!(out.missing_body_task_name_ids, vec![capped_task_name_id]);
+    assert_eq!(out.released, vec![ClaimReleaseReason::NoBody]);
+    assert_eq!(out.ready_to_dispatch.len(), 1);
+    assert_eq!(out.ready_to_dispatch[0].attempt.task_run_id, hosted_id);
+    assert_eq!(out.ready_to_dispatch[0].input, br#"{"ok":true}"#.as_slice());
+
+    // Unhosted task was released back to state = 1 with future due_at delay (5s).
+    let row = client
+        .query_one(
+            "SELECT state, due_at > perennial.perennial_now() FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+            &[&unhosted_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i16>(0), 1);
+    assert!(row.get::<_, bool>(1));
+
+    // Hosted task is in state = 3 (begun).
+    let hosted_state: i16 = client
+        .query_one(
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+            &[&hosted_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(hosted_state, 3);
+}
+
+#[tokio::test]
+async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Encode input with custom header using ErasingCodec (which encodes verbatim with header = 1).
+    let mut cfg = PrepareSendConfig::default();
+    let custom_codec = ErasingCodec;
+    cfg.codec = Some(&custom_codec);
+
+    let item1 = TaskSendItem::new(
+        "plain_task",
+        fx.period_14d_class,
+        br#"{"secret":1}"#.to_vec(),
+    );
+    let prep1 = prepare_task_send(&item1, &cfg).unwrap();
+    let t_refused = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep1,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap()
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+
+    let bodies = RegisteredTaskBodies::from_ids([(
+        fx.ids.task_names["plain_task"],
+        ExecutionMode::Isolated,
+    )]);
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: default_route,
+            queue_id: default_qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+
+    // 1. PanickingCodec fails pre-begin decode -> released unstarted (state = 1), NOT begun!
+    let panic_codec = PanickingCodec;
+    let out_refused = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&panic_codec),
+            begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
+        },
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("codec refusal handled cleanly");
+    assert_eq!(out_refused.codec_refused_task_run_ids, vec![t_refused]);
+    assert_eq!(
+        out_refused.released,
+        vec![ClaimReleaseReason::ValueCodecRefused]
+    );
+    assert!(out_refused.ready_to_dispatch.is_empty());
+    let state_after_refusal: i16 = client
+        .query_one(
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+            &[&t_refused],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state_after_refusal, 1);
+
+    // Move due_at back to now so we can re-claim and test ErasingCodec (ValueErased).
+    client
+        .execute(
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() WHERE task_run_id = $1",
+            &[&t_refused],
+        )
+        .await
+        .unwrap();
+
+    // 2. ErasingCodec returns None (ValueErased) -> proceeds through begin (state = 3)
+    //    and reports in erased_input_begun with decoded_input = None!
+    let out_erased = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&custom_codec),
+            begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
+        },
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("erased input begins cleanly");
+    assert!(out_erased.ready_to_dispatch.is_empty());
+    assert_eq!(out_erased.erased_input_begun.len(), 1);
+    assert_eq!(out_erased.erased_input_begun[0].task_run_id, t_refused);
+    let state_after_erased: i16 = client
+        .query_one(
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+            &[&t_refused],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state_after_erased, 3);
+}
+
+/// A codec whose bytes depend on the role and the root of their context.
+struct ContextKeyedCodec;
+
+impl ContextKeyedCodec {
+    fn mask(context: &CodecContext) -> u8 {
+        let root_fold = context
+            .root
+            .to_text()
+            .as_bytes()
+            .iter()
+            .fold(0u8, |acc, &byte| acc ^ byte);
+        root_fold ^ context.role.as_str().as_bytes()[0] ^ 0x3c
+    }
+}
+
+impl ValueCodec for ContextKeyedCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mask = Self::mask(context);
+        data.iter().map(|byte| byte ^ mask).collect()
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let mask = Self::mask(context);
+        Some(data.iter().map(|byte| byte ^ mask).collect())
     }
 }
 
 #[tokio::test]
-async fn a_short_take_is_reported_with_the_rows_it_took() {
-    let steps = ScriptedSteps::new(vec![row("t1", "plain", ISOLATED)], short_by(2));
+async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules_synthetic_root() {
+    use crate::broker::schedules::{
+        create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
+        CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun,
+        ScheduleTarget,
+    };
+    use crate::core::config::{IntervalSchedule, SchedulePattern};
 
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &RegisteredClasses::default(),
-        &WorkerTelemetry::Off,
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let plain = br#"{"scheduled":true}"#.to_vec();
+    let create = CreateDataScheduleRequest {
+        name: "claimed.schedule".to_owned(),
+        command_id: fx.mint_id_at_db_now().await,
+        operator_reason: "a scheduled task".to_owned(),
+        pattern: SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(60),
+        }),
+        timezone: "UTC".to_owned(),
+        target: ScheduleTarget::Task {
+            task_name: "plain_task".to_owned(),
+            priority: None,
+            deadline_after: None,
+        },
+        plain_input: plain.clone(),
+        retention_class_id: fx.period_14d_class,
+        catch_up: 1,
+    };
+    let next_fire_at = match create_data_schedule(
+        &fx.core,
+        StatementLog::Off,
+        &create,
+        Some(&ContextKeyedCodec),
     )
     .await
-    .expect("the scripted pass");
+    .expect("create")
+    {
+        CreateDataScheduleOutcome::Applied { next_fire_at, .. } => next_fire_at,
+        other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+        | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
+            panic!("expected a new schedule, got {other:?}")
+        }
+    };
+    let fire = FireScheduleNowRequest {
+        name: "claimed.schedule".to_owned(),
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(next_fire_at)
+            .expect("a fire time in whole microseconds"),
+        command_id: fx.mint_id_at_db_now().await,
+        operator_reason: "fire by hand".to_owned(),
+    };
+    let task_run_id = match fire_schedule_now(&fx.core, StatementLog::Off, None, &fire)
+        .await
+        .expect("fire")
+    {
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Task { task_run_id },
+            ..
+        } => task_run_id,
+        other => panic!("expected a fired task run, got {other:?}"),
+    };
 
-    assert_eq!(claimed.counts, counts(1, 0, short_by(2)));
-    assert_eq!(ids(&claimed.rows), vec![task("t1")]);
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: default_route,
+            queue_id: default_qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    let bodies = RegisteredTaskBodies::from_ids([(
+        fx.ids.task_names["plain_task"],
+        ExecutionMode::Isolated,
+    )]);
+    let out = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: Some(&ContextKeyedCodec),
+            begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
+        },
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("claim pass");
+    assert!(out.codec_refused_task_run_ids.is_empty());
+    assert_eq!(out.ready_to_dispatch.len(), 1);
+    assert_eq!(out.ready_to_dispatch[0].attempt.task_run_id, task_run_id);
+    assert_eq!(
+        out.ready_to_dispatch[0].input,
+        plain.as_slice(),
+        "the input that the schedule's create encoded"
+    );
+}
+
+/// An isolated seat runs every body. A shared seat runs only the bodies that the
+/// build declares for its mode; any other body runs on an isolated seat of the
+/// worker, or nowhere on a worker with no isolated child.
+#[test]
+fn a_body_runs_on_the_seats_of_its_route_or_on_an_isolated_seat_or_nowhere() {
+    use ExecutionMode::{Isolated, SharedAsync, SharedThread};
+
+    const ASYNC_TASK: i32 = 1;
+    const BLOCKING_TASK: i32 = 2;
+    const ISOLATED_TASK: i32 = 3;
+    const UNKNOWN_TASK: i32 = 4;
+    let bodies = RegisteredTaskBodies::from_ids([
+        (ASYNC_TASK, SharedAsync),
+        (BLOCKING_TASK, SharedThread),
+        (ISOLATED_TASK, Isolated),
+    ]);
+    let every_kind = ClaimPlan::for_children(1, 1, 1);
+    let no_isolated = ClaimPlan::for_children(0, 1, 1);
+    let only_isolated = ClaimPlan::for_children(1, 0, 0);
+    let on_isolated = |declared| Hosting::IsolatedSeat { declared };
+    let nowhere = |declared| Hosting::NoSeat { declared };
+    let cases = [
+        (
+            ASYNC_TASK,
+            SharedAsync,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedThread,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(SharedThread),
+        ),
+        (
+            ASYNC_TASK,
+            SharedThread,
+            every_kind,
+            on_isolated(SharedAsync),
+        ),
+        (
+            ISOLATED_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(Isolated),
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            no_isolated,
+            nowhere(SharedThread),
+        ),
+        (ASYNC_TASK, SharedThread, no_isolated, nowhere(SharedAsync)),
+        (ISOLATED_TASK, SharedThread, no_isolated, nowhere(Isolated)),
+        (ASYNC_TASK, Isolated, every_kind, Hosting::SeatsOfTheRoute),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            only_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (UNKNOWN_TASK, SharedAsync, every_kind, Hosting::NoBody),
+    ];
+
+    for (task, route_mode, plan, hosting) in cases {
+        assert_eq!(
+            bodies.hosting(task, route_mode, plan),
+            hosting,
+            "task {task} on a {route_mode} route of {plan:?}"
+        );
+    }
+}
+
+/// Each mode has its own places: a place is taken once, and a mode with
+/// none left gives none, whatever the other modes hold.
+#[test]
+fn a_begin_room_gives_each_mode_its_own_places_and_no_place_past_them() {
+    let mut room = BeginRoom::for_direct_modes(1, 0, 2);
+    assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::Taken);
+    assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::NoPlaceLeft);
+    assert_eq!(
+        room.take(ExecutionMode::SharedAsync),
+        PlaceTaken::NoPlaceLeft
+    );
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(
+        room.take(ExecutionMode::SharedThread),
+        PlaceTaken::NoPlaceLeft
+    );
+}
+
+#[test]
+fn a_begin_room_routes_fallback_modes_through_the_claim_plan_and_refuses_unserved_modes() {
+    let fallback_plan = ClaimPlan::for_children(1, 1, 0);
+    let mut room = BeginRoom::for_plan(1, 4, 0, fallback_plan);
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(room.isolated, 0);
+    assert_eq!(
+        room.take(ExecutionMode::SharedThread),
+        PlaceTaken::NoPlaceLeft
+    );
+    assert_eq!(room.take(ExecutionMode::SharedAsync), PlaceTaken::Taken);
+    assert_eq!(room.shared_async, 3);
+
+    let shared_only = ClaimPlan::for_children(0, 1, 0);
+    let mut no_isolated = BeginRoom::for_plan(0, 4, 0, shared_only);
+    assert_eq!(
+        no_isolated.take(ExecutionMode::SharedThread),
+        PlaceTaken::NotServed
+    );
+    assert_eq!(
+        no_isolated.take(ExecutionMode::Isolated),
+        PlaceTaken::NotServed
+    );
+    assert_eq!(
+        no_isolated.take(ExecutionMode::SharedAsync),
+        PlaceTaken::Taken
+    );
 }
 
 #[tokio::test]
-async fn a_pass_that_took_nothing_still_reports_its_short_take() {
-    let steps = ScriptedSteps::new(Vec::new(), short_by(2));
+async fn an_empty_claim_pass_reports_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
+        )
+        .await
+        .expect("default route")
+        .get(0);
+    let bodies = RegisteredTaskBodies::from_ids([(
+        fx.ids.task_names["plain_task"],
+        ExecutionMode::Isolated,
+    )]);
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: default_route,
+            queue_id: default_qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
 
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &RegisteredClasses::default(),
-        &WorkerTelemetry::Off,
+    let out = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: None,
+            begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
+        },
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
     )
     .await
-    .expect("the scripted pass");
+    .expect("empty claim pass succeeds");
 
-    assert_eq!(claimed.counts, counts(0, 0, short_by(2)));
+    assert_eq!(out.claimed_count, 0);
+    assert!(out.ready_to_dispatch.is_empty());
+    assert!(out.confirmations.is_empty());
+    assert!(out.claimed_ahead.is_empty());
+    assert!(out.missing_body_task_name_ids.is_empty());
+    assert!(out.codec_refused_task_run_ids.is_empty());
+    assert!(out.erased_input_begun.is_empty());
 }
 
-#[tokio::test]
-async fn an_empty_pass_reports_nothing() {
-    let steps = ScriptedSteps::new(Vec::new(), ClaimTake::Full);
+// ---------------------------------------------------------------------------
+// The routing of the answers of the begin batch
+// ---------------------------------------------------------------------------
 
-    let claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &RegisteredClasses::default(),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
-
-    assert_eq!(claimed.counts, counts(0, 0, ClaimTake::Full));
-    assert!(claimed.rows.is_empty());
-    assert!(steps.filtered().is_empty());
-    assert!(steps.returned().is_empty());
+fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
+    let now = chrono::Utc::now();
+    ReadAttempt {
+        claimed: crate::broker::claims::ClaimedAttempt {
+            task_run_id,
+            workflow_run_id: None,
+            limit_key_digest: None,
+            due_at: now,
+            claimed_at: now,
+            lease_until: now,
+            claim_generation: 1,
+            deadline: None,
+            route_id: 1,
+            queue_id: 1,
+            execution_mode: ExecutionMode::Isolated,
+            task_name_id: 1,
+            task_name: "t".to_owned(),
+            run_limit_id: None,
+            priority: 0,
+            attempt: 1,
+            claims: 1,
+            origin: 1,
+            suspect_count: 0,
+            retention_class_id: 1,
+            queue_stripe: None,
+            cluster_stripe: None,
+        },
+        hold: HeldClaims::default().hold(task_run_id, 1),
+        options_encoded: Vec::new(),
+        max_attempts: 1,
+        deadline_scope: None,
+        trace_id: None,
+        trace_carrier: None,
+        rerun_root_task_run_id: None,
+        lineage: AttemptLineage::of_plain_send(),
+        tree_root: CodecRoot::task_run(task_run_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
+        step_seq: None,
+        replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
+    }
 }
 
-/// A pass of plain tasks runs no workflow filter statement.
+/// The begin answers `SourceStateConflict` and `TaskAbsent`: the worker drops
+/// the claim, runs no child, and names each cause. A lost claim is counted as
+/// reconciled and is no dropped claim of these causes.
+#[test]
+fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
+    let route = |answer: BeginAttemptOutcome| {
+        let id = Uuid::new_v4();
+        let mut out = ClaimPassOutcome::default();
+        let item = ReadyForBegin {
+            read: read_of_a_claimed_attempt(id),
+            decoded_input: Some(b"input".to_vec()),
+        };
+        route_begin_outcome(1, item, &answer, &mut out);
+        (id, out)
+    };
+
+    let (id, out) = route(BeginAttemptOutcome::SourceStateConflict);
+    assert_eq!(
+        out.dropped_claims,
+        vec![DroppedClaim {
+            task_run_id: id,
+            log: AttemptLog::FIRST_UNTRACED,
+            cause: DroppedClaimCause::SourceStateConflict
+        }]
+    );
+    assert_eq!(out.reconciled_without_dispatch, 1);
+    assert_eq!(out.settled_without_dispatch, 1);
+    assert!(out.ready_to_dispatch.is_empty());
+
+    let (id, out) = route(BeginAttemptOutcome::TaskAbsent);
+    assert_eq!(
+        out.dropped_claims,
+        vec![DroppedClaim {
+            task_run_id: id,
+            log: AttemptLog::FIRST_UNTRACED,
+            cause: DroppedClaimCause::TaskAbsent
+        }]
+    );
+    assert_eq!(out.reconciled_without_dispatch, 1);
+
+    let (_, out) = route(BeginAttemptOutcome::LostClaim);
+    assert!(out.dropped_claims.is_empty());
+    assert_eq!(out.reconciled_without_dispatch, 1);
+}
+
+/// A begin that parked or ended its entry took it from the due ones, so the
+/// claim loop looks for the next ones at once. An attempt that is not due any
+/// more goes back to the queue and does not count.
+#[test]
+fn a_begin_that_parks_or_ends_its_entry_settles_the_claim_and_one_that_is_not_due_does_not() {
+    let settled_by = |answer: BeginAttemptOutcome| {
+        let mut out = ClaimPassOutcome::default();
+        let item = ReadyForBegin {
+            read: read_of_a_claimed_attempt(Uuid::new_v4()),
+            decoded_input: Some(b"input".to_vec()),
+        };
+        route_begin_outcome(1, item, &answer, &mut out);
+        (
+            out.reconciled_without_dispatch,
+            out.settled_without_dispatch,
+        )
+    };
+    let ended_at = Utc::now();
+    for answer in [
+        BeginAttemptOutcome::RunPaused,
+        BeginAttemptOutcome::RunQuarantined,
+        BeginAttemptOutcome::RunEnding { ended_at },
+        BeginAttemptOutcome::DeadlinePassed { ended_at },
+        BeginAttemptOutcome::LeaseExpired,
+    ] {
+        assert_eq!(settled_by(answer.clone()), (1, 1), "{answer:?}");
+    }
+    let not_due = BeginAttemptOutcome::NotDue { due_at: ended_at };
+    assert_eq!(settled_by(not_due), (1, 0));
+}
+
+/// The runs that `out` keeps for the same begin again.
+fn begun_again(out: &ClaimPassOutcome) -> Vec<Uuid> {
+    out.begin_unanswered
+        .iter()
+        .map(|attempt| attempt.read.claimed.task_run_id)
+        .collect()
+}
+
+/// The runs whose claim `out` gives back, when each is due again, and why.
+fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue, ClaimReleaseReason)> {
+    out.unbegun
+        .iter()
+        .map(|claim| (claim.claimed.task_run_id, claim.due, claim.reason))
+        .collect()
+}
+
+/// An attempt whose begin got no reply waits for the same begin again. One
+/// whose input was erased is released, because no child waits for it. An attempt
+/// that is not due yet is released too: its begin wrote nothing.
+#[test]
+fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erased() {
+    let item = |id: Uuid, decoded_input: Option<Vec<u8>>| ReadyForBegin {
+        read: read_of_a_claimed_attempt(id),
+        decoded_input,
+    };
+    let (with_input, erased, not_due) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let input = || Some(b"input".to_vec());
+    let mut out = ClaimPassOutcome::default();
+
+    out.begin_again(item(with_input, input()));
+    out.begin_again(item(erased, None));
+    let answer = BeginAttemptOutcome::NotDue {
+        due_at: chrono::Utc::now(),
+    };
+    route_begin_outcome(1, item(not_due, input()), &answer, &mut out);
+
+    assert_eq!(begun_again(&out), vec![with_input]);
+    assert_eq!(
+        given_back(&out),
+        vec![
+            (
+                erased,
+                due_after_a_failure(Duration::ZERO),
+                ClaimReleaseReason::ClaimPassEndedEarly
+            ),
+            (not_due, ReleaseDue::AtOnce, ClaimReleaseReason::NotDue),
+        ]
+    );
+}
+
+/// A failed begin is sent again as it is only when no reply came. A lock wait
+/// that ended is a refusal whose cause may clear.
 #[tokio::test]
-async fn a_pass_with_no_workflow_task_runs_no_workflow_filter() {
-    let steps = ScriptedSteps::new(vec![row("t1", "plain", ISOLATED)], ClaimTake::Full);
+async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
+    let refused_with = |code: &'static str| async move {
+        let error = crate::test_support::raised_server_error(code, "refused").await;
+        BeginFailure::of(&BrokerError::Statement(
+            StatementFailure::StatementRefused {
+                statement: "the_begin",
+                cause: crate::db::RefusalCause::Server(Box::new(error)),
+            },
+        ))
+    };
+    let not_sent = BrokerError::Statement(StatementFailure::NotSent {
+        statement: "the_begin",
+        cause: crate::db::NotSentCause::ConnectionClosed,
+    });
+    let breach = ContractBreach::outside_its_set("task run 7", "origin", 12);
+    let broken_contract = BrokerError::from(breach);
 
-    let _claimed = claim_for_dispatch(
-        &steps,
-        &request(one_isolated_child()),
-        &RegisteredClasses::default(),
-        &WorkerTelemetry::Off,
-    )
-    .await
-    .expect("the scripted pass");
+    assert_eq!(BeginFailure::of(&not_sent), BeginFailure::NoReply);
+    for lock_wait_ended in ["55P03", "57014", "40P01"] {
+        assert_eq!(
+            refused_with(lock_wait_ended).await,
+            BeginFailure::Refused(Refusal::MayClear(lock_wait_ended.to_owned())),
+            "{lock_wait_ended}"
+        );
+    }
+    // A permission, a function that is not there and a conflict with another row say
+    // nothing of the row of the run.
+    for of_no_row in ["42501", "42883", "23505", "23P01", "XX001"] {
+        assert_eq!(
+            refused_with(of_no_row).await,
+            BeginFailure::Refused(Refusal::ForGood(of_no_row.to_owned())),
+            "{of_no_row}"
+        );
+    }
+    for of_the_row in ["22008", "22003", "23514", "23502"] {
+        assert!(
+            matches!(
+                refused_with(of_the_row).await,
+                BeginFailure::Refused(Refusal::ForItsRow(_))
+            ),
+            "{of_the_row}"
+        );
+    }
+    assert_eq!(
+        BeginFailure::of(&broken_contract),
+        BeginFailure::Refused(Refusal::ForGood(BEGIN_REPLY_BROKEN.to_owned()))
+    );
+}
 
-    assert!(steps.filtered().is_empty());
+/// Two begins wait for one lock when they are steps of one workflow run, or
+/// attempts of one limit key.
+#[test]
+fn two_begins_share_a_lock_by_their_workflow_run_or_their_limit_key() {
+    let (run, other_run) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (key, other_key) = (Uuid::from_u128(3), Uuid::from_u128(4));
+    let locks = |workflow_run: Option<Uuid>, limit_key: Option<(i32, Uuid)>| BeginLocks {
+        workflow_run,
+        limit_key,
+    };
+    let step = locks(Some(run), Some((1, key)));
+
+    assert!(step.share_one_with(locks(Some(run), None)));
+    assert!(step.share_one_with(locks(Some(other_run), Some((1, key)))));
+    assert!(!step.share_one_with(locks(Some(other_run), Some((1, other_key)))));
+    assert!(!step.share_one_with(locks(None, Some((2, key)))));
+    assert!(!locks(None, None).share_one_with(locks(None, None)));
+}
+
+/// A claim whose read or begin waited long is due again after the same time; a
+/// short failure waits for the release delay.
+#[test]
+fn a_claim_that_waited_long_is_due_again_after_the_same_time() {
+    let release_delay = ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY);
+    assert_eq!(due_after_a_failure(Duration::from_millis(3)), release_delay);
+    let lock_wait = Duration::from_secs(30);
+    assert_eq!(due_after_a_failure(lock_wait), ReleaseDue::After(lock_wait));
+}
+
+/// The two causes have two label texts, and no other outcome is a dropped
+/// claim of these causes.
+#[test]
+fn a_dropped_claim_cause_has_its_own_reason_label() {
+    assert_eq!(
+        DroppedClaimCause::of(&BeginAttemptOutcome::SourceStateConflict)
+            .map(|cause| cause.reason().as_str()),
+        Some("source_state_conflict")
+    );
+    assert_eq!(
+        DroppedClaimCause::of(&BeginAttemptOutcome::TaskAbsent)
+            .map(|cause| cause.reason().as_str()),
+        Some("task_absent")
+    );
+    assert_eq!(DroppedClaimCause::of(&BeginAttemptOutcome::LostClaim), None);
 }

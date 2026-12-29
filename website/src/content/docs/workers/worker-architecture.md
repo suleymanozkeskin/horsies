@@ -1,494 +1,416 @@
 ---
 title: Worker Architecture
 section: shared
-summary: Worker-owned child processes for claiming and executing tasks.
-related: [concurrency, heartbeats-recovery, shared-async-tasks, shared-thread-tasks, ../../concepts/architecture]
-tags: [workers, architecture, child-processes]
+summary: The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker.
+related: [execution-modes, concurrency, heartbeats-recovery, child-process-hooks, ../quick-start/running-a-worker]
+tags: [workers, architecture, children, seats, claim, health]
 ---
 
-## Overview
+# Worker Architecture
 
-<!-- todo:diagram-needed - Worker process architecture -->
+A worker is one operating system process, `perennial worker <app>`, and the child processes that it starts. The `Worker` value of the app describes the child processes. The worker process claims runs from the database and writes their ends. The child processes run user code.
 
-```text
-┌─────────────────────────────────────────────────────────┐
-│  Worker Process (Main)                                  │
-│  - Subscribes to NOTIFY channels                        │
-│  - Claims tasks from PostgreSQL                         │
-│  - Assigns tasks to child slots                         │
-│  - Writes runner heartbeats (own thread, not the loop)  │
-│  - Writes results back                                  │
-│                                                         │
-│  ┌─────────────────────────────────────────────────┐    │
-│  │  Slots (one child, one socket each)             │    │
-│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐            │    │
-│  │  │ Child 1 │ │ Child 2 │ │ Child N │  ...       │    │
-│  │  │ Task A  │ │ Task B  │ │ (idle)  │            │    │
-│  │  └─────────┘ └─────────┘ └─────────┘            │    │
-│  └─────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────┘
-```
+## Client Forms
 
-## Process Model
+The worker has the same parts in each client. Only the way to write them differs.
 
-A worker owns one child process per slot:
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Run a worker | `perennial worker <module:app>` | `perennial worker ./setup.ts` | the binary of the app, which calls `perennial::cli::run(client)`: `<binary> worker` |
+| Describe the worker | `Worker("name", ...)` | `worker: { name: "name", ... }` in the options of `Perennial.create` | `Worker::new("name")`, set with `Config::worker` |
+| Shared async group | `shared_async=SharedAsyncProcesses(count=, seats_per_process=, max_drain_time=)` | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` | `.shared_async(SharedAsyncProcesses::new(SharedProcessSpec { count, seats_per_process, max_drain_time }))` |
+| Shared thread group | `shared_thread=SharedThreadProcesses(...)` | `sharedThread: { ... }` | `.shared_thread(SharedThreadProcesses::new(...))` |
+| Isolated group | `isolated=IsolatedProcesses(count=)` | `isolated: { count }` | `.isolated(IsolatedProcesses::new(count))` |
+| Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
+| Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
-- **Main process**: Coordinates claiming, dispatching, result handling, and writes the runner heartbeats of the running tasks
-- **Isolated children**: Execute task code in isolation, one task at a time. Set by `IsolatedChildren(count=N)` in the [worker profile](/horsies/workers/worker-profiles/)
-- **Shared async children**: Execute up to `seats` `SHARED_ASYNC` tasks at once, as coroutines on one event loop. Set by `SharedAsyncChildren(count=N, seats=K)`. See [Shared Async Children](#shared-async-children)
-- **Shared thread children**: Execute up to `seats` `SHARED_THREAD` tasks at once, each on a thread of its own. Set by `SharedThreadChildren(count=N, seats=K)`. See [Shared Thread Children](#shared-thread-children)
+The name of a worker is a free text of 1 to 255 bytes with no control character, such as a line feed. The app refuses another length (`NAME_INVALID`) or a control character (`NAME_TEXT_INVALID`) when it is created.
 
-Each child:
+A process runs one worker at a time. A second `serve` while the first one runs is a defect (`PerennialDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
 
-- Starts from the [preload parent](#preload-parent) on Linux, and with `exec` on other platforms. It inherits no socket or lock from the worker.
-- Has its own session, so a kill also reaches the subprocesses of its task.
-- Has its own socket to the worker. Tasks and results move over it as JSON frames.
+The code examples on this page are Python.
 
-Benefits of isolated children:
-
-- GIL doesn't block concurrent task execution
-- A crash, a timeout, or an exit in one child affects only the task of that child
-- Memory isolation between tasks
-
-Shared children trade these for more tasks per process. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
-
-## Failure Isolation
-
-Each isolated child holds one task, so a failure stays with that task. A shared child holds the tasks of its seats, so a crash or a kill of it ends every task in it; see [Shared Async Children](#shared-async-children) and [Shared Thread Children](#shared-thread-children).
-
-| Case | Result |
-| ---- | ------ |
-| A task exceeds `timeout_ms` | Its child and the subprocesses in its session are killed. After the child exits, the task fails with `TASK_TIMEOUT`. Other tasks continue |
-| A child crashes (segfault, out-of-memory kill, `os._exit()`) | The worker sees the exit at once and recovers that task. Other tasks continue |
-| An operator cancels a running task | The cancel records the attempt as `CANCELLED` and moves the task to history. The worker sends the cancel to the child of the run, and the task code gets it. With `cancel_grace_ms` on an `ISOLATED` task, the worker kills its child when the code has not stopped `cancel_grace_ms` later. Other tasks continue. See [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task) |
-| The worker dies | Each child stops at once, also while C code holds the GIL. A subprocess that a task started keeps running, because the child cannot act after a SIGKILL |
-| A supervisor sends SIGTERM to every process | Running tasks continue, and the worker drains them |
-| A task forks a helper, then its child dies | The worker sees the death at once. The helper does not hide it |
-| A timeout fires as a task ends | The kill is bound to that task, so it cannot reach the next task. The killed child takes no next task |
-| An `async def` task returns while asyncio tasks that it started are still on the loop | The child waits up to 1 s for them, then cancels them in three rounds 0.1 s apart. The worker writes what the task returned after that work ended, and replaces the child. The deadline no longer applies. Work still alive after the rounds, or no report within 26.3 s of the return: the worker kills the child, and writes what the task returned after the exit. See [Async Tasks](/horsies/tasks/defining-tasks/#async-tasks) |
-| A task holds the GIL in C code | Its runner heartbeats continue: the worker process writes them, so the reaper does not fail the task |
-| The worker cannot write runner heartbeats for half of `running_stale_threshold_ms`, or its heartbeat thread dies | With `fail_stale_running` on, the worker kills every child that holds a task, stops, and exits non-zero. With it off, the worker logs it and runs on. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-
-## Execution Flow
-
-### 1. Startup
-
-A worker starts from the CLI of its client, with the name of a worker profile. The commands are on the client pages: [`horsies worker`](/horsies/cli/#horsies-worker) (Python) and [`worker`](/horsies/rust/cli/#worker) (Rust), and [`worker`](/horsies/typescript/cli/#worker) (TypeScript). The start steps:
-
-1. Load app from module
-2. Import task modules (for registry population)
-3. Start the preload parent (Linux)
-4. Start N children (each loads app independently). A child whose app has an `async def` task creates its event loop before it reports ready
-5. Wait until each child reports ready
-6. Subscribe to NOTIFY channels
-
-### 2. Main Loop
+## The Process Tree
 
 ```text
-while not stopped:
-    await claim_and_dispatch_all()
-    await wait_for_any_notify()
+worker process
+├── beat thread               one database connection of its own; writes the heartbeat
+├── self-stop watchdog thread monotonic clock; stops the worker when the beat fails
+├── async runtime             claim, begin, end writes, calls of attempts, background passes,
+│                             LISTEN connection
+├── preload process           Python on Linux only; forks the children below
+├── shared async children     count x seats_per_process async seats
+├── shared thread children    count x seats_per_process thread seats
+└── isolated children         count x 1 seat
 ```
 
-1. **Claim pass**: Query for available tasks, claim them
-2. **Dispatch**: Assign claimed tasks to child slots, oldest first
-3. **Wait**: Block on NOTIFY until new tasks arrive
-4. Repeat
+At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
-### 3. Claiming
+### The Preload Process on Linux
 
-One stream per queue and execution class, simplified:
+A Python worker on Linux starts one more process, the preload process. It imports the Perennial library once and forks each child process. The children share the memory of the library, and they start faster. It runs no task and opens no database connection.
 
-```sql
-WITH next AS (
-  SELECT id FROM tasks
-  WHERE queue_name = :queue
-    AND execution = :class
-    AND status = 'PENDING'
-    AND enqueued_at <= now()
-    AND (good_until IS NULL OR good_until > now())
-  ORDER BY priority ASC, enqueued_at ASC, id ASC
-  FOR UPDATE SKIP LOCKED
-  LIMIT :take
-)
-UPDATE tasks SET status='CLAIMED', claimed_at=now()
-FROM next WHERE tasks.id = next.id
-RETURNING tasks.id, tasks.execution
-```
+- Each child imports your app itself, so the state of your modules is never shared between children. `Worker(child_preload=)` changes this: see the table below.
+- The worker is the parent of each child. The end of the preload process touches no running child.
+- When the preload process ends, new children start as new processes until it runs again. The worker starts it again after 5 s, at most five times.
+- When it cannot start, the worker writes one WARNING record with the cause, and each child starts as a new process.
+- Its process name is `perennial-fork` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
+- In each child, the threads that run the work of the Perennial core have the name `perennial-tasks` (`ps -L -o comm`).
+- The memory that the kernel reports for a child includes the shared pages. To see what one more child costs, read `Private_Clean` and `Private_Dirty` in `/proc/<pid>/smaps_rollup`.
 
-Key features:
+`Worker(child_preload=)` says what the children share:
 
-- `FOR UPDATE SKIP LOCKED`: Non-blocking concurrent claiming
-- One budget per execution class that the worker runs children for; see
-  [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class)
-- Priority ordering within one class: Lower priority number = higher priority
-- FIFO within same priority
-- Expiry check: Skip tasks past `good_until`
-- Class check: a claimed row of a shared class whose registered task has
-  another class goes back to the queue as `ISOLATED`
+| `ChildPreload` | The preload process imports | Use it when |
+|----------------|-----------------------------|-------------|
+| `LIBRARY` (default) | Perennial and its dependencies | Always, if you have no reason for another one |
+| `APP` | Your app too | The imports of your app are large, and memory is the limit |
+| `NO_PRELOAD` | There is no preload process: each child starts as a new process | Code must run before Perennial and its dependencies are imported, for example a patch of a module |
 
-### 4. Task Execution
+With `ChildPreload.APP`:
 
-In child process:
+- The code of your modules runs once, in the preload process. All children get a copy of its result. A `child_process_start` hook still runs in each child.
+- Make a client, a connection or a thread in the `child_process_start` hook and not at import. When the import fails, or leaves a thread or a socket open, `serve` refuses with `DeployError` `APP_PRELOAD_REFUSED`, and the detail names the cause.
+- The check sees threads and sockets. It does not prove that each library works after a fork. Run your tasks on a test system first.
+- Start the worker with `perennial worker <app>`. A worker that your own program starts is refused with the same code.
 
-1. Set the row RUNNING. A workflow task also sets its node RUNNING, in one transaction with the row
-2. Resolve task from registry by name
-3. Deserialize arguments
-4. Call task function. An `async def` task runs on the event loop that the child created at boot. The child keeps that loop until it stops, and the loop runs only while an async task runs
-5. Serialize the result
-6. Mark the row finalizing, and report the result. When the body of an `async def` task returned with asyncio tasks still on the loop, the child reports the return with the result, waits up to 1 second for that work, and cancels the work that is still alive. When that work has ended, it marks the row finalizing and reports how the work ended; work that did not stop gets no marker. The worker writes the result only after that report, and replaces the child
+On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
-The child runs no heartbeat thread. While the child holds the task, a thread of the worker process writes its runner heartbeats. See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/#runner-heartbeat).
+### The Files of a Running Worker
 
-### 5. Result Handling
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the Perennial library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
 
-Main process receives result from child:
+The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
 
-1. Parse the task result (ok or err)
-2. Check for retry eligibility
-3. Update task status (COMPLETED or FAILED)
-4. Send NOTIFY for result waiters
+| Definition | What is compared |
+|---|---|
+| Task | The name, the queue, the execution kind, the timeout, the cancel grace, the retry policy, the run limit, the retention, the names of its published values |
+| Workflow | The name, the form, the signals, the names of its published values |
+| Workflow version | The number, the queue, the priority, the execution kind, the deadline, the run limit, the retention, the steps, the wait targets, the end hooks, the signals, the steps of one segment |
+| Schedule | The name and the target |
 
-A plain task that succeeded is written in a batch. Its finalizer hands the
-outcome to the finalize batcher of the worker process and waits for the answer
-of its own row. One statement in autocommit writes up to 64 rows
-(`horsies_complete_tasks_fused`; a batch of one row runs
-`horsies_complete_task_fused` itself). For each row, in task-id order, it
-checks the claim generation, writes the attempt, moves the row to the history,
-and wakes the workers of the queue. That is one database round trip per batch
-with the defaults (`PostgresConfig.worker_pool_pre_ping=False`).
+Nothing else is compared. The name of the worker, the database settings, the counts of processes and seats, the log settings, and the times and the input of a schedule can differ in each process. So a worker name can hold the process id.
 
-- The batcher has no timer. Two flushers write whenever rows wait, each on a
-  connection of the worker pool. A lone row is written at once. The rows that
-  come while both flushers write form the next batch.
-- When a full batch of 64 rows waits while both flushers write, one more
-  flusher starts, up to the size of the worker pool. Such a flusher writes full
-  batches only, so it never makes a batch smaller.
-- A finalizer ends, and frees its seat, only after the statement of its batch
-  returned. So a seat is free only after the commit of its row.
-- A row that the server refuses (for example a row whose retention class has
-  no history partition) refuses the whole statement, and no row of it commits.
-  The batcher then writes each row of that batch alone, once: the other rows
-  commit, and the refused row takes a phase-1 error.
-- A lost reply is a retryable error for each row of the batch. The run that
-  retries a row finds it already applied when the batch committed.
-- At a stop, the batcher closes after the finalizers: it writes the queued
-  rows, for at most 10 seconds.
+- When they are the same, the child serves. A changed body with the same definition runs in each later child, because the comparison covers the definitions and not the code of the bodies.
+- When they differ, the child takes no run. The worker logs `the program of the child serves another app than the worker`, with the definitions that differ, for example `the task "send_report" differs in its timeout`. After 3 such starts, the worker stops and `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A process supervisor that starts the worker again starts it with the new files.
 
-A workflow task is written in two phases, each with its own commit, so an
-error in phase 2 never undoes phase 1.
+A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The definitions must be the same each time that the program starts. Do not make a value of a definition from the time, a random value or the process id: the refusal names the definition and the field.
 
-- Phase 1, a success: one statement in autocommit
-  (`horsies_finish_workflow_success`). It takes the task advisory lock, then
-  the row lock under the claim generation, writes the attempt, and moves the
-  row to the history with the phase-2 record of its node. It sends no wake.
-  A failure, a timeout or a crash is the read of the retry facts and one
-  call of `horsies_finish_failed_attempt`.
-- Phase 2: one transaction that holds the workflow row lock from its first
-  statement to its COMMIT. The first statement writes the node, deletes its
-  phase-2 record, sends the capacity wake of the task's queue, which the
-  COMMIT delivers, and returns whether a node of the workflow waits for this
-  node. The engine then applies the failure policy, promotes the dependents
-  and checks the completion of the workflow. A node that no node waits for
-  does not read its dependents. One update moves the promoted dependents
-  from PENDING to ENQUEUED, and the task of each one is inserted and linked
-  in one statement per node, all in one round trip.
-- A lost reply in phase 1 is a retryable error. The run that retries it
-  finds the task already applied, reads the stored result, and runs phase 2.
-  A worker that stops between the phases leaves the phase-2 record, and the
-  recovery pass runs phase 2.
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/perennial/operations/deploying-code-changes/).
 
-Round trips with the defaults (`worker_pool_pre_ping=False`; with it on, one
-more per phase whose connection waited in the pool for more than 1 s):
+## What Runs Where
 
-| Finalize of a workflow task | Phase 1 | Phase 2 |
+| Work | Runs in |
+|------|---------|
+| The body of a task attempt | A child process, on a seat of the mode of the task |
+| The builder of a graph, and every later wake-up of a graph run | A child process, on a seat of the mode of the graph |
+| The body of a durable function, one wake-up at a time | A child process, on a seat of the mode of the function |
+| Claim, begin and end of an attempt | The worker process |
+| The calls of an attempt (`attempt.output.write`, `attempt.publish`, `attempt.read_published`, `attempt.app`) | The worker process, for the child, which waits for the commit |
+| Heartbeat, stop-request poll, reaper, lease expiry, relay of caller transactions, worker snapshot | The worker process |
+| User code | Never in the worker process |
+
+User code never runs in the worker process. A crash, an out-of-memory kill or a hang of user code ends a child process and no more.
+
+## The Steps of One Attempt
+
+1. **Claim.** One transaction takes due runs from the queue into free seats of their mode. It takes the permits of capped queues and of the cluster cap first. A claim holds the run for `claim_lease`.
+2. **Begin.** One transaction marks the claimed attempts as begun. The worker sends the attempt to a child only after the begin committed. A claimed attempt that never began returns to the queue and uses no attempt.
+3. **Run.** The child runs the body. The calls of the attempt go through the worker process.
+4. **End.** The worker writes the end of the attempt, in groups of up to 64 ends per transaction, and the retry, if the policy has one.
+
+After a child exits, the worker reads the result frames that the child already wrote until the reader ends or the drain deadline passes (5 s), counted once from the observed exit. A result frame from a finished attempt is not read as a lost channel under load; a helper that keeps the socket open still reports the child's death at the latest at the drain deadline.
+
+## Connections of a Worker
+
+One worker opens at most these connections to the Perennial database:
+
+| Part | Connections |
+|------|-------------|
+| Pool of the worker process | 1 for each 10 seats of the worker, at least 5 and at most 20 |
+| Listener | 1 |
+| Heartbeat | 1 |
+| Child process, when `Definitions` holds no workflow | 0 |
+| Isolated child process, when `Definitions` holds a workflow | 1 |
+| Isolated child process that a worker with no isolated group starts for work that must run alone (at most one at a time), when `Definitions` holds a workflow | 1 |
+| Shared child process, when `Definitions` holds a workflow | 1 for each 10 seats of the child, at least 2 and at most 40 (async seats) or 26 (thread seats). Count each shared child process twice: a child that drains runs beside its replacement. |
+
+Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
+
+- An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
+- `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
+- `perennial check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
+- With `pooler_session_url`, the worker opens a second pool of the same size as its own pool on that URL. The live check does not compare the connections of such a worker, because a pooled connection is not a connection of the server.
+
+## Where the Time Limits Live
+
+| Setting of `Worker` | Default | Meaning |
+|---------------------|---------|---------|
+| `claim_lease` | 60 s | A claim that the worker does not renew expires after this time. |
+| `beat_interval` | 30 s | The interval of the heartbeat. |
+| `self_stop_after` | 120 s | A worker that has not confirmed a beat for this time stops itself. It is greater than `beat_interval`. |
+| `liveness_margin` | 30 s | The reaper waits this extra time before it declares a worker dead. |
+| `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
+
+| Python | TypeScript (key of `worker`) | Rust (method of `Worker`) |
+|--------|------------------------------|---------------------------|
+| `claim_lease` | `claimLease` | `claim_lease` |
+| `beat_interval` | `beatInterval` | `beat_interval` |
+| `self_stop_after` | `selfStopAfter` | `self_stop_after` |
+| `liveness_margin` | `livenessMargin` | `liveness_margin` |
+| `shutdown_wait_limit` | `shutdownWaitLimit` | `shutdown_wait_limit` |
+
+See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do.
+
+## Other Settings of the Worker
+
+| Setting | Default | Bound | Meaning |
+|---------|---------|-------|---------|
+| `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
+| `Worker(child_preload=)` | `ChildPreload.LIBRARY` | | Python only. What the child processes share on Linux before they load the app: see [The Preload Process on Linux](#the-preload-process-on-linux). |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | The count of failed wake-ups that quarantines a run: see [What Counts Toward the Crash Limit](#what-counts-toward-the-crash-limit). |
+| `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
+| `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
+| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
+| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
+| `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
+| `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
+
+| Python | TypeScript | Rust |
+|--------|------------|------|
+| `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
+| `Worker(child_preload=ChildPreload.APP)` | Not there: a child has no import to share | Not there: a child is the program itself |
+| `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
+| `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+
+Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
+
+A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/perennial/workers/execution-modes/#when-a-seat-is-free-again).
+
+A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
+
+The database can also refuse a statement of Perennial for a cause that stays, for example a broken constraint. The wake-up then ends with `DATABASE_STATEMENT_REFUSED`. When a row that Perennial keeps for the run, or an answer of the database, breaks its contract, the wake-up ends with `RECORD_UNREADABLE`. The run is due again after the same delays as after `DATABASE_CALL_FAILED`, and all three ends make one row for the delay. Both ends count toward `wake_up_crash_limit`. The wake-up that reaches the limit quarantines the run with the reason of the same name. The detail names the cause: for a refused statement, the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+
+The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, so it has no wake-up record, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. When the database refuses every write of the row of the run, nothing can be counted, and the run keeps coming back. The metric `perennial.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
+
+A value codec can fail on the value that ends a run: its output, or the data of its error. The wake-up then ends with `RESULT_REFUSED_BY_VALUE_CODEC`. The error of a codec does not say whether its cause clears, so this end counts toward `wake_up_crash_limit` too. Its key service can be away for some time, so the run is due again after 30 s each time, from the first failure on. With a limit of `n`, the run is quarantined `(n - 1) x 30 s` after the first failure: 60 s for a limit of 3. Set a higher limit when an outage of your key service can last longer. The recorded steps stay.
+
+### What Counts Toward the Crash Limit
+
+Each run has one count of failed wake-ups. The run is quarantined when the count reaches `wake_up_crash_limit`.
+
+| The wake-up ended with | Counts | Reason of the quarantine at the limit |
+|------------------------|--------|---------------------------------------|
+| `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`: the child process died, and this wake-up was the only work that it ever ran | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `TIME_LIMIT_ALONE_IN_OWN_CODE`: the wake-up time limit passed in the code of the run, alone in its child process | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `BLOCKED_SHARED_EVENT_LOOP`: the wake-up blocked the event loop of its shared child process | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `STUCK_CHILD_KILLED`: the code of the run did not stop, and its child process was killed | Yes | `WAKE_UP_CRASH_LIMIT_REACHED` |
+| `DATABASE_STATEMENT_REFUSED`: the database refused a statement for a cause that stays | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin for a cause that stays, and the same claim pass began another wake-up | Yes | `DATABASE_STATEMENT_REFUSED` |
+| No end, because the wake-up did not begin: the database refused the begin, and the claim pass began no other wake-up | No | |
+| `RECORD_UNREADABLE`: a row that Perennial keeps for the run, or an answer of the database, broke its contract | Yes | `RECORD_UNREADABLE` |
+| `RESULT_REFUSED_BY_VALUE_CODEC`: the value codec of the app failed on the output or the error data of the run | Yes | `RESULT_REFUSED_BY_VALUE_CODEC` |
+| `DATABASE_CALL_FAILED`: a database failure that can clear, such as a lost connection, a deadlock (40P01) or a serialization failure (40001) | No | |
+| A stop or a loss of the worker, a neighbour that was stuck or blocked the event loop, a time limit on a shared seat or inside a database call, and every other end that names no culprit | No | |
+
+- The wake-up that reaches the limit gives the reason. The wake-ups before it can have ended with another code of the table.
+- A worker with a lower limit can begin a wake-up of a run whose count is at its limit already. The run is quarantined at that begin with `WAKE_UP_CRASH_LIMIT_REACHED`, whatever counted before.
+- A stored value that does not decode into its declared type (the input of the run, a step outcome, a signal payload) does not wait for the limit. It quarantines the run at once with `RECORD_UNREADABLE`, at every limit.
+- A wake-up that ran well sets the count to 0: it suspended its run, gave its seat back or started a new segment. An end that does not count leaves the count as it is, and so does a wake-up that only finds a retry of an inline step not due yet.
+- The ending of a run starts with the count 0. When a cancel or another end comes while a wake-up runs, a failure of that wake-up does not count and quarantines nothing: the ending goes on.
+- A resume sets the count to 0, also while a wake-up runs.
+- A pair of reads that a change came between can break a contract once, and the next wake-up runs well. So a limit of 1 quarantines a run for a cause that clears by itself.
+
+When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILED`, `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE` or `RESULT_REFUSED_BY_VALUE_CODEC` was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
+
+## Stop the Worker
+
+`SIGTERM` or `SIGINT` starts a drain. `app.ops.drain_worker(worker_id, reason=)` starts the same drain from another process.
+
+1. The worker stops claiming. Each run that it claimed and did not begin goes back to the queue, with the same attempt number.
+2. Each running body gets a stop request with the cause `WORKER_DRAINING`. A body may finish its work and return its result. A body that returns the stop request releases its attempt: the run has no failure and no retry, and a worker claims it again.
+3. The worker waits for the running work up to `shutdown_wait_limit`. Then it ends the work that is still running as lost at the worker shutdown (`ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, never blamed).
+4. The worker exits with the code 0.
+
+## Run the Worker under a Supervisor
+
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
+- Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
+
+### Out-of-Memory Kills on Linux
+
+Each child process sets its own `oom_score_adj` to 1000 before its program runs. The worker process keeps its own value, normally 0. So the kernel ends a child before the worker, whatever their sizes, and among the children the one that uses the most memory. The runs of that child end as after any other death of a child process, and the worker starts a new child. One out-of-memory event can end a second child.
+
+- Give the worker a memory limit of its own: a container limit, or `MemoryMax=` of a systemd unit. Without it, the children are also the first victims of an out-of-memory kill of the whole host.
+- Let one kill end one process only: `OOMPolicy=continue` in the systemd unit, and `singleProcessOOMKill: true` in the kubelet configuration of Kubernetes nodes with cgroup v2.
+- Kubernetes: set `requests.memory` equal to `limits.memory`. The `Guaranteed` QoS class also needs equal CPU values. A `Burstable` pod gets an `oom_score_adj` of up to 999 and a `BestEffort` pod gets 1000, so the kernel hardly prefers a child over the worker.
+- At its start, the worker writes one WARNING record when its own `oom_score_adj` is above 500, or when it cannot read the value.
+- `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
+
+Other platforms have no `oom_score_adj`.
+
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span and the settle span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+
+| Supervisor | Setting | Its default |
 |---|---|---|
-| Success, promotes its dependents | 1 | 8 |
-| Success, the last node of the workflow | 1 | 7 |
-| Failure, its dependent is skipped (`on_error=FAIL`) | 2 | 12 |
-| Failure, the last node of the workflow (`on_error=FAIL`) | 2 | 8 |
+| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
+| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
+| systemd | `TimeoutStopSec` | 90 s |
 
-## Shared Async Children
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
-A shared async child runs `SHARED_ASYNC` tasks of the claimed rows. It has four threads:
+## Read the State of a Worker
 
-- The control thread reads the frames of the worker. It hands each frame to the event loop, so EOF still means the worker is gone, whatever the loop does.
-- The main thread runs the event loop from the end of the start steps to the stop frame. A run frame starts its task at once on a free seat, as an asyncio task, while other tasks run.
-- The writer thread writes the frames of the child. The loop queues a frame and returns, so a worker that reads slowly never stops the loop.
-- The watchdog thread watches the event loop. When the loop has not turned for 5 seconds, it names the task that holds the loop, with the source line, and reports it to the worker through the writer thread.
+`app.ops.health()` returns `Found(HealthReport)`. The report lists each worker with its facts, and the checks of the cluster. A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per 30 seconds by default. Its heartbeat beats continue while the coverage pass runs.
 
-The start steps, after the import of the app and the `on_child_start` hooks: the child opens an async connection pool on its loop, runs the [`on_shared_async_child_start` hooks](/horsies/workers/child-process-hooks/#shared-async-child-start-hooks), and sends its ready frame. Each task then runs on the loop: the RUNNING update, the task body, and the finalizing marker. Each write goes through the async pool, so no write of the child blocks the loop.
+The fields of `WorkerFacts` have the same names in each client. TypeScript writes them in camelCase (`seatsBusy`). Rust writes them in snake_case, as Python does. The call gives `Found(HealthReport)` in Python and TypeScript, and `Result<HealthReport, OpsReadReason>` in Rust.
 
-The worker places each `SHARED_ASYNC` task on the open shared child with the fewest tasks in flight and a free seat. Each result frame names its run, and a free seat takes the next queued task at once. The runner heartbeats of every task of the child come from the worker process, as for an isolated child.
+`app.py`, `tasks.py`:
 
-| Case | Result |
-| ---- | ------ |
-| A task reaches `timeout_ms` | The child cancels it. When its coroutine and the work that it started have ended, the worker writes `TASK_TIMEOUT`, the retry and the next workflow step. Other tasks of the child continue |
-| A task returns a value after its deadline fired | The outcome is `TASK_TIMEOUT` |
-| A task is still alive `cancel_grace_ms` after its cancel | The child cancels it a second time, with the asyncio tasks that it started, in up to three rounds 0.1 s apart. The child takes no new task, and a new child replaces it when its tasks end |
-| A task is still alive after the cancel rounds | The task is stuck and keeps its seat. The worker kills the child when every task left in it is stuck; each fails with `TASK_TIMEOUT`, and its retry runs in an isolated child |
-| The event loop has not turned for 5 s | The worker kills the child at once. The task that held the loop fails with `TASK_BLOCKED_LOOP` and retries isolated; each other task before its deadline fails with `NEIGHBOUR_BLOCKED_LOOP`; a task past its deadline with `TASK_TIMEOUT` |
-| The child reports neither the second cancel nor the end of a task by `timeout_ms + cancel_grace_ms + 10 s` | C code holds the GIL in the child. The worker kills it: each task past its deadline fails with `TASK_TIMEOUT`, and every other task takes the crash path. A task that the child reported stuck retries in an isolated child |
-| The child reported the second cancel of a task, or the cancel of the work that a task left, then reports neither the task stuck nor its end by `timeout_ms + cancel_grace_ms + 20.3 s` | The child froze after its report. The worker kills it, with the same outcomes as in the row above |
-| The child crashes | Every task of the child takes the crash path, after the worker saw the exit. A task that returned before its deadline, and whose left work the child reported stuck, ends with what it returned. A new child starts |
-| The child reaches a recycle limit | It takes no new task, its tasks finish, then it stops and a new child starts |
+```python title="tasks.py"
+import asyncio
+import os
+import time
+from dataclasses import dataclass
+from datetime import timedelta
 
-At a stop the worker closes each shared child: it takes no new task, and it exits by stop frame when its tasks have ended. At the drain deadline the worker kills a shared child that still runs tasks: each of them past its deadline fails with `TASK_TIMEOUT`, and every other one takes the crash path. A task that the worker already named as the cause of a stuck stop (a task that a shared async child reported stuck, or the task whose deadline closed a shared thread child) retries in an isolated child at this kill too.
+import perennial
+from perennial import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
 
-## Shared Thread Children
 
-A shared thread child runs `SHARED_THREAD` tasks of the claimed rows. Its threads:
+@dataclass(frozen=True)
+class Pause:
+    seconds: float
 
-- The control thread reads the frames of the worker and hands each one to the main thread.
-- The main thread starts the deadline of each run and hands the run to a free seat.
-- `seats` seat threads, started at boot. Each one runs one task at a time, and takes the next run when its task has ended.
-- The deadline thread reports each deadline at its time.
-- The writer thread writes the frames of the child.
 
-The child boots as an isolated child does: the import of the app, the `on_child_start` hooks, and one sync connection pool. Then it starts its threads and sends its ready frame. A refused thread fails the boot (`ThreadStartRefused`), and that cause can clear. Each task runs on its seat thread: the RUNNING update, the task body, and the finalizing marker. The seat threads share the sync pool of the child.
+@perennial.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+async def fetch(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    return Ok("fetched")
 
-The worker places each `SHARED_THREAD` task on the open shared thread child with the fewest tasks in flight and a free seat. The runner heartbeats of every task of the child come from the worker process.
 
-| Case | Result |
-| ---- | ------ |
-| A task reaches `timeout_ms` | The child reports the deadline, and the task runs on: a thread cannot be cancelled. The child closes: it takes no new task |
-| No task in a closed child has time left | The worker kills the child with its session. After the exit, each task that was still in it fails with `TASK_TIMEOUT`, with the retry and the next workflow step; the task whose deadline closed the child retries in an isolated child. A new child starts |
-| A task ends by itself after its deadline | The outcome is `TASK_TIMEOUT` |
-| A task in the closed child still has time left | It runs to its end or to its own deadline |
-| The child does not report a deadline by `timeout_ms + 10 s` | C code holds the GIL, and no thread of the child runs. The worker kills it: each task past its deadline fails with `TASK_TIMEOUT`, and every other task of the child takes the crash path. The task whose deadline closed the child, when one did, retries in an isolated child |
-| The child crashes or is killed | Every task of the child takes the crash path, after the worker saw the exit. A new child starts |
-| The child reaches a recycle limit | It takes no new task, its tasks finish, then it stops and a new child starts |
+@perennial.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+async def fetch_then_die(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    await asyncio.sleep(input.seconds)
+    os._exit(9)
 
-See [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/).
 
-## Child Process Initialization
+@perennial.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
+def hash_blocking(attempt: Attempt, input: Pause) -> TaskResult[str]:
+    time.sleep(input.seconds)
+    return Ok("hashed")
 
-Each child process:
 
-1. Reads its settings from the worker over its socket. The database URL is not in `argv`, because `ps` shows `argv`.
-2. Loads the app
-3. Imports task modules
-4. Populates local task registry
-5. Suppresses sends during import (prevents side effects)
+@perennial.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
+async def render(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
+    os._exit(9)
 
-A child differs from a `multiprocessing` process:
 
-- `multiprocessing.parent_process()` returns `None`.
-- `multiprocessing.current_process().name` is `horsies-child-<slot>`.
-- `__main__` is the child program, not your script. The worker refuses a `__main__:app` locator at startup.
+DEFINITIONS = Definitions(tasks=(fetch, fetch_then_die, hash_blocking, render))
+```
 
-## Preload Parent
+```python title="app.py"
+import os
+from datetime import timedelta
 
-On Linux, a worker starts one extra process: the preload parent. It imports code once, then forks each child. A child then starts in milliseconds and shares those memory pages with the other children.
+from perennial import (
+    AsyncPerennial,
+    Database,
+    Err,
+    IsolatedProcesses,
+    Ok,
+    SharedAsyncProcesses,
+    SharedThreadProcesses,
+    Worker,
+)
 
-`WorkerProfile.preload` selects what it imports:
+from tasks import DEFINITIONS
 
-| Mode | Imports | Use it when |
-| ---- | ------- | ----------- |
-| `library` (default) | Horsies and its dependencies | Always. Each child still imports your app |
-| `app` | Horsies, its dependencies, and your app | Your app has no side effect at import |
-| `none` | Nothing, and there is no preload parent | You must rule the preload parent out. Every child starts with `exec` |
+WORKER = Worker(
+    "modes-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+    shared_thread=SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+    isolated=IsolatedProcesses(count=1),
+)
 
-Conditions: 8 children, Linux, tasks that run pydantic, SQLAlchemy, and pandas (pandas app only), Postgres in the loop. Memory is the summed PSS of the children and the preload parent.
 
-| App | `preload` | Next child, p50 | Memory |
-| --- | --------- | --------------- | ------ |
-| Small | `none` | 618 ms | 461 MiB |
-| Small | `library` | 27 ms | 169 MiB |
-| Small | `app` | 20 ms | 151 MiB |
-| With pandas | `none` | 1,174 ms | 715 MiB |
-| With pandas | `library` | 486 ms | 472 MiB |
-| With pandas | `app` | 26 ms | 236 MiB |
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-With `app`:
 
-- Your app's module code runs once, in the preload parent, before any child exists. Put per-child setup in an [`on_child_start` hook](/horsies/workers/child-process-hooks/), which still runs in every child.
-- The worker refuses to start if the import leaves a Python thread or a socket. A fork copies a lock in whatever state another thread left it, and all children would share one socket.
+app = build_app()
+```
 
-With 4 children, the whole worker at start, including its main process, is measured as summed PSS:
+`health.py`:
 
-| App | `none` | `library` | `app` |
-| --- | ------ | --------- | ----- |
-| Small | 290 MiB | 159 MiB | 146 MiB |
-| With pandas | 445 MiB | 342 MiB | 212 MiB |
-
-Throughput is on the [performance](/horsies/internals/performance/#worker-start-paths) page.
-
-The worker stays the real parent of each child, so exit codes, kills, and parent-death behavior do not change.
-
-If the preload parent dies, running children continue, and new children start with `exec`. The worker replaces it after 5 seconds, up to 5 times. In `ps`, a forked child shows the command line of the preload parent.
-
-Other platforms have no preload parent, and every child starts with `exec`. Linux also falls back to `exec` and logs a warning if the kernel has no `pidfd_open` (below 5.3) or blocks `prctl`.
-
-### Choosing a Mode
-
-Keep `library` unless memory is your limit. Most of the gain from `library` is Horsies and its dependencies, so an app with heavy imports gains little from it. With 4 children, an app that imports boto3, openai, google-genai, firebase-admin, and lxml uses 651 MiB on 0.4.6, 575 MiB with `library`, and 298 MiB with `app`.
-
-Before you use `app` in production, run it on staging with real calls to every client library inside tasks. An import that passes the guard does not prove that a library works after a fork.
-
-### Limits of Each Mode
-
-Both preload modes:
-
-| Limit | Effect |
-| ----- | ------ |
-| Library code loads before your app | Anything your app sets first arrives too late. See [Things to Avoid](#things-to-avoid) |
-| A recycled child does not reload library code | After an in-place package upgrade, restart the worker |
-| Copied pages grow as tasks run | Python reference counts write to shared pages, so memory rises after start |
-| One more process | The preload parent uses about 20–30 MiB. The tables above include it |
-
-`app` only:
-
-| Limit | Effect |
-| ----- | ------ |
-| Your module code runs once | Anything built at import is shared by all children |
-| A recycled child does not reload your code | New app code needs a worker restart. Recycling still returns memory |
-| The guard does not see native threads | A BLAS pool or a gRPC client built at import passes the guard. It may hang or fail in a child |
-| Native libraries may not be fork-safe | Build their clients in a hook, after the fork |
-
-## Worker Configuration
-
-The worker command of each client builds the worker manifest of the core from the app config, the registered tasks and the command line. The core checks the manifest, picks the profile, and runs the worker:
-
-| Part | Source |
-| ---- | ------ |
-| Database | The URLs, `pgbouncer_transaction_mode` and the connection settings of the broker config |
-| Profiles | Every profile of `AppConfig.worker_profiles` ([Worker Profiles](/horsies/workers/worker-profiles/)), and the `--profile` value. The core refuses a missing or unknown name |
-| Metrics endpoint | `--metrics-listen`, or no endpoint |
-| Claim | The queues of the app, `prefetch_buffer`, the claim lease, `max_claim_renew_age_ms` and `cluster_wide_cap` |
-| Recovery, retention, resilience, payload | `AppConfig.recovery`, `retention`, `resilience` and `payload` |
-| Tasks | The execution class and the declared error codes of each registered task |
-| Event handlers | The event handlers of the app, and the switch of the spans of the attempts that the worker ended |
-| Child launch | The program that each child runs, and the preload of the profile |
-
-Workers require PostgreSQL `LISTEN` for dispatch. When using transaction-pooled
-PgBouncer, set `PostgresConfig.session_database` to a separate direct or
-session-capable URL. Workers fail startup instead of silently switching to
-poll-only dispatch if `LISTEN` is unavailable.
-
-Each child builds its own connection pool in its core, inside the child
-process, so it inherits no database socket of the worker. Child DB connections
-remain lazy by default: the `min_size` of each child pool is 0. Each connection of a child pool is in autocommit: the RUNNING update
-of a plain task and the finalizing mark are one statement each, and one round
-trip each with `pre_ping` off (the default). The RUNNING update of a
-workflow task and the start of its node run in one transaction. An isolated
-child uses one connection at a time: for the RUNNING
-update, and for the finalizing mark. Its pool is `IsolatedChildren.pool`, 0 to
-1 connection by default; see
-[Connection Pools and the Default Executor](/horsies/workers/worker-profiles/#connection-pools-and-the-default-executor). The seats of a
-shared child share the pool of the child for the same writes. See
-[Connections](/horsies/workers/shared-thread-tasks/#connections). The worker process holds one more
-connection, for the runner heartbeats.
-
-## Graceful Shutdown
-
-On SIGTERM/SIGINT the worker:
-
-1. Stops new claims
-2. Returns tasks that wait for a child or a seat to `PENDING`, because they have not started
-3. Waits up to the `drain_timeout` of the profile for running tasks (default 300 seconds). A shared child takes no new task in this time
-4. Kills the children that still run a task. Each of these tasks takes the [child crash](/horsies/workers/heartbeats-recovery/#child-process-crash) path; for a shared child, every task in it
-5. Waits for pending result writes
-6. Closes database connections
-
-Set `drain_timeout` below the stop window of your supervisor, and leave a few seconds for result writes. If the supervisor kills the worker first, its running tasks wait for the reaper. At the deadline, the worker records each killed task at once. A task whose child does not exit within 30 seconds of the kill is left to stale-task recovery, or, with stale RUNNING recovery off, written when the worker sees the exit before it stops.
-
-| Supervisor | Default stop window | Signal goes to |
-| ---------- | ------------------- | -------------- |
-| Fly.io | 5 s (`kill_timeout`), SIGINT | Main process |
-| Docker | 10 s (`docker stop --time`) | Main process |
-| Kubernetes | 30 s (`terminationGracePeriodSeconds`) | Main process |
-| Amazon ECS | 30 s (`stopTimeout`) | Main process |
-| Heroku | 30 s | Every process |
-| systemd | 90 s (`TimeoutStopSec`) | Every process, or the main process with `KillMode=mixed` |
-
-
-Children ignore SIGTERM and SIGINT. The worker decides when a child stops, so a task continues when a supervisor signals every process. A subprocess that a task starts does not ignore these signals. To keep such a subprocess running on systemd, set `KillMode=mixed`.
-
-If the worker process dies, each child stops at once. A child that continues has no way to write its result, and a retry could overlap it. The reaper recovers these rows. See [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#recovery-time-after-a-worker-stops).
-
-## Resilience
-
-Workers recover from transient infrastructure failures without operator intervention. Configure via `WorkerResilienceConfig` in `AppConfig`.
-
-### What It Handles
-
-- **Database outages**: Worker retries on connection loss during startup and claiming. It retries the write of a task end for about 3.5 s (three retries). If the database stays unreachable for longer when a task ends, the result is lost and the task ends `WORKER_CRASHED` (or is retried by policy) after stale recovery. If heartbeats cannot be written for half of `running_stale_threshold_ms`, or the liveness lock is not held for 60 s, the worker kills its children and exits (code 1, 77 or 79), and a supervisor must restart it: see [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats).
-- **Coverage gate held at startup**: On a new database, another process can hold the partition coverage gate while it creates the history partitions, for example a producer whose first send installs the schema. When no heartbeat partition covers the present instant, the worker does not fail. It logs one info line for each wait, for example `Worker start waits for the partition coverage gate: another process creates the history partitions (coverage_gate_busy). Trying again in 512 ms`, and tries the start again with the backoff of the [configuration](#configuration). If the gate is still held when `database_retry_max_attempts` is spent, the start fails with the boot cause `DATABASE_UNAVAILABLE`, and the message names the gate, the time waited and the attempts.
-- **Silent NOTIFY channels**: If the PostgreSQL NOTIFY mechanism stops delivering (broken listener connection, dropped trigger), the worker falls back to periodic polling so tasks are still picked up. A lost cancel notice (`horsies_task_cancel`) is found by one read of the cancels of the held runs, after a reconnect of the listener and when a runner heartbeat of a held run does not land.
-- **Child loss**: If a child dies, the worker starts a new child in that slot. Other children continue. A task still in CLAIMED status is requeued back to PENDING. A task already in RUNNING status is recovered through the same retry policy used by the reaper: if `WORKER_CRASHED` is listed in `retry_for` and retries remain, the task is scheduled for retry; otherwise it is marked FAILED with a `WORKER_CRASHED` result.
-- **Child start failure**: The cause of the failure decides what the worker does. See [Child Start Failures](#child-start-failures).
-
-### Child Start Failures
-
-A child that cannot start reports the cause of the failure to the worker, before it exits. The worker sees the causes that the child cannot report: a spawn that the OS refuses, a child that dies with no report, and a child that is not ready in time.
-
-| Cause | Class | What the worker does |
-| ----- | ----- | -------------------- |
-| The app or a task module does not import (`AppLoadFailed`) | Repeats | Counts an attempt |
-| The child connection pool cannot be set up, for example a URL that does not parse (`ChildPoolSetupFailed`) | Repeats | Counts an attempt |
-| The child dies with no report: a crash in native code, `os._exit()` in app code (`LostBeforeReady`) | Repeats | Counts an attempt |
-| No ready report within 120 seconds (`NotReadyInTime`) | Repeats | Counts an attempt |
-| The child cannot create its event loop for `async def` tasks for a cause other than the errno values below, for example an event loop policy that raises (`TaskLoopCreateFailed`) | Repeats | Counts an attempt |
-| The OS refuses to start the child process with another errno, for example `ENOENT` or `EACCES` for the interpreter, or a forked child does not reach the worker in 5 seconds (`SpawnFailed`) | Repeats | Counts an attempt |
-| An `on_child_start` [hook](/horsies/workers/child-process-hooks/) fails | Repeats | Stops the worker at once |
-| A start step of the child or of the worker (the socket pair, the spawn, the event loop) fails with `OSError` `EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN` (`ResourceShortage`) | Can clear | Takes the slot down |
-| The OS refuses a thread that the child starts at boot: the control thread, the watchdog of a start hook, a thread of the connection pool (`ThreadStartRefused`) | Can clear | Takes the slot down |
-
-A child that dies with no report names no cause, so the worker counts it as a cause that repeats. The worker cannot tell a crash that clears from a crash in the code. Counting it stops a worker whose code crashes at every start, instead of keeping a slot down with no end.
-
-- After three counted attempts in a row, the worker exits non-zero, so that its supervisor restarts it. This also applies when other children serve tasks.
-- A slot that is down takes no task, and the claim budget leaves it out: a worker with 4 processes and 1 slot down claims as a worker with 3 processes. The worker starts a new child for that slot after 1 second, then 2, 4, up to 60 seconds between attempts. Each failed attempt logs one line with the slot, the cause, and the next wait. The slot returns to service when a child starts.
-- A cause that can clear counts an attempt only when every other slot is down too. A worker that serves no task must fail where its supervisor can see it. A failed attempt that does not count, because another slot is in service, starts the count again. A worker with 1 process has no other slot, so each of its failed attempts counts.
-- At the first start, the worker starts when each slot has a ready child or is down, and at least one child is ready. Its [worker state](/horsies/monitoring/worker-health/#which-slots-are-down) names the slots that are down. When no child starts, the worker exits non-zero.
-- An outside SIGKILL of a booting replacement child, such as an out-of-memory kill, does not count an attempt while another child is serving: the worker waits up to 5 seconds and starts another. A kill during the first start counts, and so does a kill when no other child is serving.
-
-### Configuration
-
-The `resilience` field of the app config holds these settings. The Python example is in [Resilience Configuration](/horsies/configuration/app-config/#resilience-configuration).
-
-| Field | Default | Description |
-| ----- | ------- | ----------- |
-| `database_retry_initial_ms` | `500` | Initial backoff delay (100–60,000ms) |
-| `database_retry_max_ms` | `30000` | Maximum backoff delay (500–300,000ms) |
-| `database_retry_max_attempts` | `0` | Max retry attempts; `0` = infinite (0–10,000) |
-| `notify_poll_interval_ms` | `5000` | Poll interval when NOTIFY is silent (1,000–300,000ms) |
-
-Backoff uses exponential growth (`initial_ms * 2^attempt`) with ±25% jitter, capped at `database_retry_max_ms`. Backoff resets after each successful loop iteration.
-
-## Module Discovery
-
-Workers need to know where tasks are defined: the app lists its task modules, and the list is passed to child processes for import. See [Register Tasks for Workers](/horsies/tasks/defining-tasks/#register-tasks-for-workers) (Python) and [Registration and State](/horsies/rust/configuration/app-config/#registration-and-state) (Rust).
-
-## Error Handling
-
-| Error Type | Handling |
-| ---------- | -------- |
-| Task exception | Stored as the error of the task |
-| Serialization error | WORKER_SERIALIZATION_ERROR |
-| Task not found | WORKER_RESOLUTION_ERROR |
-| Child crash | Detected at once, `WORKER_CRASHED` for that task only |
-
-## Multiple Workers
-
-Run several worker processes of one app, on one machine or on several, for horizontal scaling. Each one starts with the same command as a single worker: see [Startup](#1-startup).
-
-- Each worker claims independently
-- `SKIP LOCKED` prevents duplicate claims
-- Advisory locks serialize certain operations
-- `cluster_wide_cap` limits total concurrency
-
-## Things to Avoid
-
-**Don't build a client at import with `preload=ChildPreload.APP`.** The client exists before the fork, and a client with native threads, such as gRPC, can hang in a child.
-
-Build such a client in an `on_child_start` hook. The Python example is in [Things to Avoid](/horsies/workers/child-process-hooks/#things-to-avoid) of Child-Process Hooks.
-
-**Don't set a library's import-time setting in a `.env` file that your app loads.** The `library` and `app` preload modes import the libraries before your app runs, so the app reads the file too late. Set such a value in the environment of the worker process. The Python example is in [Things to Avoid](/horsies/workers/worker-profiles/#things-to-avoid) of Worker Profiles.
-
-**Don't expect a recycle to load new code with `preload=ChildPreload.APP`.** A recycled child is a new fork of the same preload parent. Restart the worker.
-
-**Don't count children by process name.** A forked child shows the command line of the preload parent, and there is one more process than the profile has children. Read `processes` in [worker health](/horsies/monitoring/worker-health/).
-
-**Don't add `children_memory_mb` to get the real footprint.** It sums RSS, so with preload it counts each shared page once per child. Read the container or cgroup total.
-
+```python title="health.py"
+import asyncio
+import os
+
+from perennial import AsyncPerennial, Database, Err, Found, NotRead, Ok, WorkerFacts
+
+from tasks import DEFINITIONS
+
+
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+    async with app:
+        match await app.ops.health():
+            case Found(report):
+                pass
+            case NotRead(reason):
+                raise SystemExit(f"health refused ({reason.code}): {reason.detail}")
+
+        for worker in report.workers:
+            if not isinstance(worker, WorkerFacts):
+                continue
+            print(f"worker {worker.profile}: {worker.state.value}, seats {worker.seats_busy}/{worker.seats_total}")
+            print(f"  seats: isolated {worker.seats_isolated}, async {worker.seats_shared_async}, thread {worker.seats_shared_thread}")
+            for child in worker.child_processes:
+                print(f"  child {child.pid}: {child.execution.value} {child.state}, occupants {child.occupants}")
+        for check in report.checks:
+            print(f"check {check.name.value}: {check.status.value}")
+
+
+asyncio.run(main())
+```
+
+With the worker running, the program prints (the process ids differ):
+
+```text
+worker modes-worker: LIVE, seats 0/7
+  seats: isolated 1, async 4, thread 2
+  child 57644: ISOLATED SERVING, occupants 0
+  child 57642: SHARED_ASYNC SERVING, occupants 0
+  child 57643: SHARED_THREAD SERVING, occupants 0
+check SCHEMA: PASSING
+check FUTURE_ID_RANGES: PASSING
+check FEED_READER_LAG: PASSING
+check TASK_BODY_MISSING: PASSING
+check FEED_SEQUENCER_LAG: PASSING
+check PINNED_RANGES: PASSING
+check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
+check APP_DATABASE_RELAYS: PASSING
+```
+
+A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.
+
+## Next Steps
+
+- [Choosing an Execution Mode](/perennial/workers/execution-modes/)
+- [Concurrency](/perennial/workers/concurrency/)
+- [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/)
+- [Child-Process Hooks](/perennial/workers/child-process-hooks/)

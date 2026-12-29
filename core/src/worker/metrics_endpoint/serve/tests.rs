@@ -14,9 +14,10 @@ use crate::test_support::telemetry::worker_registry;
 use crate::worker::executor::handler_child::HandlerChildState;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotPhase};
-use crate::worker::liveness::LockHoldView;
-use crate::worker::metrics_endpoint::{telemetry_json, WorkerEndpoint};
-use crate::worker::probes::ServingFacts;
+use crate::worker::liveness::LivenessState;
+use crate::worker::metrics_endpoint::WorkerEndpoint;
+use crate::worker::probes::{LiveAnswer, ServingFacts, LIVEZ_TURN_ALLOWANCE};
+use tokio_util::sync::CancellationToken;
 
 /// The longest a test waits for a state of the endpoint or for an answer.
 const TEST_WAIT_BOUND: Duration = Duration::from_secs(15);
@@ -27,7 +28,9 @@ const STATE_POLL: Duration = Duration::from_millis(10);
 /// An endpoint of `127.0.0.1:port` that serves a worker registry.
 fn loopback_endpoint(port: u16) -> Arc<ListenEndpoint> {
     let address = ListenAddress::parse(&format!("127.0.0.1:{port}")).expect("a valid address");
-    Arc::new(ListenEndpoint::new(address, worker_registry()))
+    let endpoint = ListenEndpoint::new(address);
+    endpoint.serve_registry(worker_registry());
+    Arc::new(endpoint)
 }
 
 /// Start the thread of `endpoint`.
@@ -95,6 +98,7 @@ fn serving_board() -> Arc<PoolBoard> {
         0,
         SlotPhase::Serving {
             pid: ProcessId::new(4242).expect("4242 is a process id"),
+            runs: 0,
         },
     );
     board
@@ -124,8 +128,8 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
         head.contains(&format!("\r\ncontent-type: {PROMETHEUS_TEXT_CONTENT_TYPE}")),
         "{head}"
     );
-    assert_eq!(body, render(&endpoint.registry));
-    assert!(body.contains("\nhorsies_worker_info{"), "{body}");
+    assert_eq!(body, render(endpoint.registry()));
+    assert!(body.contains("\nperennial_worker_info{"), "{body}");
 
     // The start: live, not ready.
     let (head, body) = answer(port, "GET", "/livez").await;
@@ -139,10 +143,10 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
     assert!(head.starts_with("http/1.1 503 "), "{head}");
     assert_eq!(body, "not ready: the worker starts\n");
 
-    // The claim loop with a serving child and the lock held: live, ready.
+    // The claim loop with a serving child and the claim gate open: live, ready.
     endpoint.probes().claiming(ServingFacts {
         board: serving_board(),
-        lock: LockHoldView::held_for_test(),
+        liveness: LivenessState::new(CancellationToken::new()).gate(),
     });
     let (head, body) = answer(port, "GET", "/livez").await;
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
@@ -151,17 +155,16 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
     assert_eq!(body, "ready\n");
 
-    // The lock is lost: not ready.
+    // The claim gate is closed: not ready.
+    let closed = LivenessState::new(CancellationToken::new());
+    closed.close_claim_gate();
     endpoint.probes().claiming(ServingFacts {
         board: serving_board(),
-        lock: LockHoldView::lost_for_test("the session ended"),
+        liveness: closed.gate(),
     });
     let (head, body) = answer(port, "GET", "/readyz").await;
     assert!(head.starts_with("http/1.1 503 "), "{head}");
-    assert_eq!(
-        body,
-        "not ready: the worker liveness lock is not held: the session ended\n"
-    );
+    assert_eq!(body, "not ready: the claim gate of the worker is closed\n");
 
     // The stop: live, not ready.
     endpoint.probes().stopping();
@@ -186,6 +189,47 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
         .expect("the thread stops in time");
 }
 
+/// A claim step of several waits sets the deadline of the next turn after each
+/// of them: the loop is live until the longest wait and the allowance passed
+/// after the last one, however long the waits take together.
+#[tokio::test]
+async fn a_claim_step_moves_the_deadline_of_the_next_turn_after_each_of_its_waits() {
+    const WAIT: Duration = Duration::from_millis(100);
+    const LONGEST_WAIT: Duration = Duration::from_secs(40);
+    let listen = loopback_endpoint(9464);
+    listen.probes().claiming(ServingFacts {
+        board: serving_board(),
+        liveness: LivenessState::new(CancellationToken::new()).gate(),
+    });
+    let endpoint = WorkerEndpoint::Listen(Arc::clone(&listen));
+    let began = std::time::Instant::now();
+
+    let database_steps = endpoint
+        .turning_while(LONGEST_WAIT, async {
+            let mut steps = 0;
+            while steps < 3 {
+                tokio::time::sleep(WAIT).await;
+                steps += 1;
+            }
+            steps
+        })
+        .await;
+
+    let ended = std::time::Instant::now();
+    let turn_bound = LONGEST_WAIT + LIVEZ_TURN_ALLOWANCE;
+    assert_eq!(database_steps, 3);
+    assert_eq!(
+        listen.probes().live_at(began + turn_bound + WAIT),
+        LiveAnswer::ClaimLoopTurning,
+        "the later waits moved the deadline that the start of the step set"
+    );
+    let past = listen.probes().live_at(ended + turn_bound + WAIT);
+    assert!(
+        matches!(past, LiveAnswer::ClaimLoopLate { .. }),
+        "a wait that passes its bound makes the loop late: {past:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_port_in_use_is_down_with_its_cause_then_serves_once_free() {
     let held = bind_loopback_free_port().await;
@@ -207,15 +251,6 @@ async fn a_port_in_use_is_down_with_its_cause_then_serves_once_free() {
         }
         other => panic!("expected a failed bind, got {other:?}"),
     }
-    let column = telemetry_json(
-        &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-        &HandlerChildState::Off,
-    );
-    assert_eq!(column["endpoint"]["state"], "down");
-    assert_eq!(column["endpoint"]["host"], "127.0.0.1");
-    assert_eq!(column["endpoint"]["port"], port);
-    assert_eq!(column["endpoint"]["cause"]["kind"], "bind_failed");
-
     // The port is free: the next bind of the backoff takes it.
     drop(held);
     wait_for_state(&endpoint, |state| {
@@ -225,45 +260,15 @@ async fn a_port_in_use_is_down_with_its_cause_then_serves_once_free() {
     let (head, body) = answer(port, "GET", "/livez").await;
     assert!(head.starts_with("http/1.1 200 ok\r\n"), "{head}");
     assert_eq!(body, "live: the worker starts\n");
-    let column = telemetry_json(
-        &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-        &HandlerChildState::Off,
-    );
-    assert_eq!(column["endpoint"]["state"], "serving");
-    assert_eq!(
-        column["endpoint"]["local_address"],
-        format!("127.0.0.1:{port}")
-    );
-
     tokio::time::timeout(TEST_WAIT_BOUND, thread.stop())
         .await
         .expect("the thread stops in time");
 }
 
 #[test]
-fn the_telemetry_column_names_each_endpoint_state() {
-    assert_eq!(
-        telemetry_json(&WorkerEndpoint::NoMetricsEndpoint, &HandlerChildState::Off),
-        serde_json::json!({
-            "endpoint": { "state": "off" },
-            "handler_child": { "state": "off" },
-        })
-    );
-
+fn a_second_failure_of_the_endpoint_keeps_the_time_of_the_first() {
     let endpoint = loopback_endpoint(9100);
-    let listen = || {
-        telemetry_json(
-            &WorkerEndpoint::Listen(Arc::clone(&endpoint)),
-            &HandlerChildState::Off,
-        )
-    };
-    assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": { "state": "binding", "host": "127.0.0.1", "port": 9100 },
-            "handler_child": { "state": "off" },
-        })
-    );
+    assert_eq!(endpoint.state(), EndpointState::Binding);
 
     let first = DateTime::parse_from_rfc3339("2026-11-19T10:00:00Z")
         .expect("a valid time")
@@ -285,64 +290,17 @@ fn the_telemetry_column_names_each_endpoint_state() {
         later,
     );
     assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": {
-                "state": "down",
-                "host": "127.0.0.1",
-                "port": 9100,
-                "cause": {
-                    "kind": "bind_failed",
-                    "detail": "could not bind the metrics endpoint to 127.0.0.1:9100: in use",
-                    "failed_binds": 2,
-                },
-                "down_since": "2026-11-19T10:00:00.000000+00:00",
+        endpoint.state(),
+        EndpointState::Down(EndpointDown {
+            cause: EndpointDownCause::BindFailed {
+                detail: "could not bind the metrics endpoint to 127.0.0.1:9100: in use".to_owned(),
+                failed_binds: NonZeroU32::MIN.saturating_add(1),
             },
-            "handler_child": { "state": "off" },
+            since: first,
         })
     );
 
-    endpoint
-        .state
-        .serve(SocketAddr::from((Ipv4Addr::LOCALHOST, 9100)));
-    assert_eq!(
-        listen(),
-        serde_json::json!({
-            "endpoint": {
-                "state": "serving",
-                "host": "127.0.0.1",
-                "port": 9100,
-                "local_address": "127.0.0.1:9100",
-            },
-            "handler_child": { "state": "off" },
-        })
-    );
-
-    for (cause, kind) in [
-        (
-            EndpointDownCause::ThreadRefused {
-                detail: "no thread".to_owned(),
-            },
-            "thread_refused",
-        ),
-        (
-            EndpointDownCause::RuntimeRefused {
-                detail: "no runtime".to_owned(),
-            },
-            "runtime_refused",
-        ),
-    ] {
-        let refused = loopback_endpoint(9100);
-        refused.state.down(cause, first);
-        let column = telemetry_json(
-            &WorkerEndpoint::Listen(Arc::clone(&refused)),
-            &HandlerChildState::Off,
-        );
-        assert_eq!(column["endpoint"]["state"], "down");
-        assert_eq!(column["endpoint"]["cause"]["kind"], kind);
-        assert_eq!(
-            column["endpoint"]["down_since"],
-            "2026-11-19T10:00:00.000000+00:00"
-        );
-    }
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 9100));
+    endpoint.state.serve(local);
+    assert_eq!(endpoint.state(), EndpointState::Serving { local });
 }

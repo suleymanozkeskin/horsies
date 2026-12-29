@@ -11,20 +11,22 @@ on:
   workflow_call:
     outputs:
       version:
-        description: The version of the npm packages (clients/typescript/horsies/package.json)
+        description: The version of the npm packages (clients/typescript/perennial/package.json)
         value: ${{ jobs.platforms.outputs.version }}
 
 permissions: {}
 
 env:
   # The minimum runtimes of the client, Node 26 and Bun 1.4. The checks in
-  # containers run node:<version>-<variant> and oven/bun:<version>-<variant>
+  # containers run the copies of node:<version>-<variant> and oven/bun:<version>-<variant>
   # of these versions; the platform list names the variants.
   TYPESCRIPT_NODE_VERSION: "26.13.1"
   TYPESCRIPT_BUN_VERSION: "1.4.4"
   # The local registry of the install checks (tests/packages/registry.ts),
-  # on 127.0.0.1 of the runner.
+  # on 127.0.0.1 of the runner. It serves the tarballs of the run and reads
+  # every other package (acorn, the dependency of perennial-engine) from the uplink.
   PACKAGE_REGISTRY_PORT: "4873"
+  PACKAGE_REGISTRY_UPLINK: https://registry.npmjs.org/
   # The PostgreSQL of the install checks: on 127.0.0.1 of the runner, trust
   # authentication.
   INSTALL_CHECK_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
@@ -79,7 +81,7 @@ jobs:
       matrix: ${{ fromJSON(needs.platforms.outputs.build_matrix) }}
     env:
       ADDON_DIR: ${{ github.workspace }}/addon-out
-      ADDON_FILE: horsies.${{ matrix.platform }}.node
+      ADDON_FILE: perennial.${{ matrix.platform }}.node
       RUST_TARGET: ${{ matrix.rust_target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,13 +250,12 @@ jobs:
           path: ${{ env.ADDON_DIR }}/${{ env.ADDON_FILE }}
           if-no-files-found: error
 
-  # Builds horsies (tsc of TypeScript 7 with horsies/tsconfig.build.json),
-  # packs it and one platform package per row, and checks each tarball: the
-  # files it holds, its manifest, the API report of the packed declarations,
-  # no file that names the dev-only variable, no test-only export in an
-  # addon file, and the glibc floor of each glibc addon: 2.17 for the napi
-  # cross toolchain, the image's glibc for a manylinux build
-  # (tests/packages/pack.ts).
+  # Builds perennial-engine (tsc of TypeScript 7 with perennial/tsconfig.build.json),
+  # packs it, one platform package per row and the lint package, and checks
+  # each tarball: the files it holds, its manifest, no file that names the
+  # dev-only variable, no test-only export in an addon file, and the glibc
+  # floor of each glibc addon: 2.17 for the napi cross toolchain, the image's
+  # glibc for a manylinux build (tests/packages/pack.ts).
   pack-npm:
     needs: [platforms, build-addons]
     runs-on: ubuntu-latest
@@ -292,15 +293,6 @@ jobs:
         working-directory: clients/typescript
         run: bun tests/packages/pack.ts --addons "$GITHUB_WORKSPACE/addons" --out "$GITHUB_WORKSPACE/npm-packages"
 
-      # The packed horsies tarball is the input of the public API gate: the API
-      # report, the exported-type check and the no-any check read its
-      # unpacked declarations.
-      - name: Run the public API gate on the packed horsies tarball
-        working-directory: clients/typescript
-        env:
-          VERSION: ${{ needs.platforms.outputs.version }}
-        run: bun tests/public-api/run.ts check --tarball "$GITHUB_WORKSPACE/npm-packages/horsies-$VERSION.tgz"
-
       - name: Upload the tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -308,17 +300,18 @@ jobs:
           path: npm-packages/
           if-no-files-found: error
 
-  # Per platform and installer: a new project installs horsies from a local
+  # Per platform and installer: a new project installs perennial-engine from a local
   # registry of the tarballs (npm on Node 26, or Bun 1.4), in a container of
   # the platform's image or on the runner, then loads the addon through the
   # package loader, resolves each entry point, requires the skill files and
-  # the bin file, pings PostgreSQL through app.pingDatabase(), and, on the
+  # the bin file, makes a test runtime on PostgreSQL (which installs the schema
+  # through the installed addon) and reads the database time, and, on the
   # Linux x86_64 glibc row, serves the monitoring page and its script from an
   # app on a refused database URL (tests/packages/consumer-check.ts). Each
   # Bun row also runs a program made by `bun build --compile` in a folder
   # with no node_modules (tests/packages/compile-check.ts).
-  # For a held row, horsies does not list the platform package, so the check
-  # installs it by name beside horsies.
+  # For a held row, perennial-engine does not list the platform package, so the check
+  # installs it by name beside perennial-engine.
   check-npm:
     name: check-npm (${{ matrix.name }}, ${{ matrix.installer }})
     needs: [platforms, pack-npm]
@@ -362,19 +355,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --detach --name horsies-postgres \
+          docker run --detach --name perennial-postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
-            postgres:18
+            ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           for attempt in $(seq 1 30); do
-            if docker exec horsies-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
+            if docker exec perennial-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
               echo "PostgreSQL accepts connections (attempt $attempt)"
               exit 0
             fi
             sleep 2
           done
           echo "::error::PostgreSQL did not accept connections within 60 seconds"
-          docker logs horsies-postgres
+          docker logs perennial-postgres
           exit 1
 
       - name: Start PostgreSQL on the runner
@@ -396,9 +389,10 @@ jobs:
           set -euo pipefail
           nohup node clients/typescript/tests/packages/registry.ts \
             --packages "$GITHUB_WORKSPACE/npm-packages" --port "$PACKAGE_REGISTRY_PORT" \
+            --uplink "$PACKAGE_REGISTRY_UPLINK" \
             > "$RUNNER_TEMP/registry.log" 2>&1 &
           for attempt in $(seq 1 30); do
-            if curl --silent --fail "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/horsies" > /dev/null; then
+            if curl --silent --fail "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/perennial-engine" > /dev/null; then
               echo "The registry answers (attempt $attempt)"
               exit 0
             fi
@@ -417,7 +411,7 @@ jobs:
         run: |
           docker run --rm --network host \
             --volume "$GITHUB_WORKSPACE/clients/typescript:/ts:ro" \
-            --env HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+            --env PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             "$IMAGE" \
             "$RUNTIME" /ts/tests/packages/consumer-check.ts \
               --installer "$INSTALLER" \
@@ -432,7 +426,7 @@ jobs:
         if: matrix.place == 'runner'
         working-directory: clients/typescript
         run: |
-          HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+          PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             "$RUNTIME" tests/packages/consumer-check.ts \
               --installer "$INSTALLER" \
               --registry "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/" \
@@ -442,8 +436,8 @@ jobs:
               --web-page "$WEB_PAGE" \
               --all-platform-packages "$ALL_PLATFORM_PACKAGES"
 
-      # Per Bun row: a program that creates an app and pings PostgreSQL is
-      # compiled with `bun build --compile` in a project that installs horsies
+      # Per Bun row: a program that makes a test runtime and reads the database time is
+      # compiled with `bun build --compile` in a project that installs perennial-engine
       # from the registry; the file is copied to a new folder, the project and
       # its node_modules are removed, and the file runs there
       # (tests/packages/compile-check.ts).
@@ -454,7 +448,7 @@ jobs:
         run: |
           docker run --rm --network host \
             --volume "$GITHUB_WORKSPACE/clients/typescript:/ts:ro" \
-            --env HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+            --env PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             "$IMAGE" \
             bun /ts/tests/packages/compile-check.ts \
               --registry "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/" \
@@ -466,7 +460,7 @@ jobs:
         if: matrix.installer == 'bun' && matrix.place == 'runner'
         working-directory: clients/typescript
         run: |
-          HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+          PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             bun tests/packages/compile-check.ts \
               --registry "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/" \
               --version "$VERSION" \

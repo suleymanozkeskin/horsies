@@ -2,7 +2,7 @@
 title: Migrating to 0.6.0
 section: site
 summary: What an operator does to upgrade from 0.5.x to 0.6.0 - the stop-all upgrade rule, schema v52, new settings and flags, worker behaviour changes, and a checklist of required code changes.
-related: [../changelog, ../workers/worker-architecture, ../configuration/recovery-config, ../internals/database-schema, migration-to-0-5-0]
+related: [../changelog, ../workers/worker-architecture, ../internals/database-schema, migration-to-0-5-0]
 tags: [migration, 0.6.0, schema-v52, breaking-changes, worker, upgrade]
 ---
 
@@ -48,23 +48,23 @@ Any process that uses a `PostgresBroker` applies the migration the first time it
 
 `horsies web` does not apply the migration. Until another process applies it, `/api/meta` reports `schema_state: MISMATCH` and the web actions are off. A broker built with `run_schema_migrations=False` or `assume_initialized=True` does not apply it either.
 
-The migration is safe to run from many processes at once. A PostgreSQL advisory lock guards the DDL. See [Database Schema](/horsies/internals/database-schema/).
+The migration is safe to run from many processes at once. A PostgreSQL advisory lock guards the DDL. See [Database Schema](/perennial/internals/database-schema/).
 
 After v52 is applied, a 0.5.5 `horsies worker` or `horsies scheduler` refuses to start on that database, with `database schema v52 is newer than this build supports (v51)`. Decide your rollback before you upgrade.
 
 ## New settings and flags
 
-In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7.0](/horsies/migrations/migration-to-0-7-0/).
+In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7.0](/perennial/migrations/migration-to-0-7-0/).
 
 | Name | Default | Where | Page |
 |------|---------|-------|------|
-| `workflow_recovery_failure_limit` | `25` (3-1,000) | `RecoveryConfig` | [Recovery Config](/horsies/configuration/recovery-config/) |
-| `--drain-timeout SECONDS` | `300` (finite, `> 0`) | `horsies worker` | [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown) |
-| `--child-preload MODE` | `library` (`library`, `app`, `none`) | `horsies worker` | [Preload Parent](/horsies/workers/worker-architecture/#preload-parent) |
+| `workflow_recovery_failure_limit` | `25` (3-1,000) | `RecoveryConfig` | 0.6.0 to 0.8.x only |
+| `--drain-timeout SECONDS` | `300` (finite, `> 0`) | `horsies worker` | 0.6.0 to 0.8.x only |
+| `--child-preload MODE` | `library` (`library`, `app`, `none`) | `horsies worker` | |
 
 At the default `check_interval_ms` and the default limit, the recovery limit is reached 24 intervals after the first pass, which is about 720 seconds. A workflow that is in a failing state when you upgrade reaches the limit and fails. Set a higher `workflow_recovery_failure_limit` to get more time for a fix.
 
-Set `--drain-timeout` below the stop window of your supervisor. See [CLI Reference](/horsies/cli/).
+Set `--drain-timeout` below the stop window of your supervisor. See [CLI Reference](/perennial/cli/).
 
 ## What an operator sees
 
@@ -80,11 +80,11 @@ Set `--drain-timeout` below the stop window of your supervisor. See [CLI Referen
 - **Process names.** On Linux, a forked child shows the command line of the preload parent in `ps`. A monitor that counts `multiprocessing-fork` processes needs a change.
 - **Memory.** `children_memory_mb` counts shared pages once for each child. It reads above real use. Read the container or cgroup total.
 
-See [Worker Architecture](/horsies/workers/worker-architecture/) for the process model.
+See [Worker Architecture](/perennial/workers/worker-architecture/) for the process model.
 
 ## Required code changes
 
-Each topic below lists what to change and how to find it. The [changelog](/horsies/changelog/) has the full text of each change.
+Each topic below lists what to change and how to find it. The [changelog](/perennial/changelog/) has the full text of each change.
 
 Run `horsies check` first. The type contract refuses more shapes at definition, so a task or a model can stop registering. See topic 13.
 
@@ -146,7 +146,7 @@ Run `horsies check` first. The type contract refuses more shapes at definition, 
     - `horsies get-docs` downloads the docs of the release tag. Pass `--ref main` for the `main` branch.
     - `timeout_ms` takes 1000 to `MAX_TASK_TIMEOUT_MS` (4,294,967,295 ms, about 49.7 days). `@app.task` refuses a larger value with `HRS-102`. A queued row from an earlier version with a larger stored value fails with `WORKER_SERIALIZATION_ERROR` when a worker claims it. Before the upgrade, drain the queues of a task with such a timeout.
 13. **Strict type contract.**
-    - Run `horsies check`. A task or a model that uses a refused shape no longer registers, so a worker does not start until it changes. The list is in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition): `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, an alias whose written key does not read back, `Literal` with a plain `Enum`, a default that does not hold its type (`n: int = None`).
+    - Run `horsies check`. A task or a model that uses a refused shape no longer registers, so a worker does not start until it changes. The list is in Shapes Refused at Definition (0.6.0 to 0.8.x): `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, an alias whose written key does not read back, `Literal` with a plain `Enum`, a default that does not hold its type (`n: int = None`).
     - A conversion is refused at `.send()`, in a schedule and on a return: `"7"` for an `int`, a str for a `datetime`, `Enum`, `UUID` or `Decimal`. Pass the value of the declared type. Schedule kwargs hold Python values, so write the real value there too.
     - `.send()` refuses a missing required argument and an unknown key at any depth. A subclass with fields that the declared type lacks is refused.
     - Each `build_with` that a `SubWorkflowNode` targets follows the task rules: `Any` and bare `dict` parameters are refused, and its hints must resolve. `WorkflowDefinition[Any]` cannot feed `args_from` or be an output.

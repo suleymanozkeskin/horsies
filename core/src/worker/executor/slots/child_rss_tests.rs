@@ -30,7 +30,7 @@ fn one_of_each() -> PoolBoard {
     })
 }
 
-fn reading(slot: usize, class: ExecutionClass, child: u32, rss: RssReading) -> ChildRss {
+fn reading(slot: usize, class: ExecutionMode, child: u32, rss: RssReading) -> ChildRss {
     ChildRss {
         slot,
         class,
@@ -71,9 +71,9 @@ fn a_ready_frame_gives_the_first_reading_of_a_child_of_each_kind() {
     assert_eq!(
         board.child_rss(),
         vec![
-            reading(0, ExecutionClass::Isolated, 101, mib(10.0)),
-            reading(1, ExecutionClass::SharedAsync, 102, RssReading::Unreadable),
-            reading(2, ExecutionClass::SharedThread, 103, mib(30.0)),
+            reading(0, ExecutionMode::Isolated, 101, mib(10.0)),
+            reading(1, ExecutionMode::SharedAsync, 102, RssReading::Unreadable),
+            reading(2, ExecutionMode::SharedThread, 103, mib(30.0)),
         ]
     );
 }
@@ -94,7 +94,7 @@ fn a_result_frame_of_the_serving_child_is_its_last_reading() {
     board.note_rss(0, pid(101), mib(12.5));
     assert_eq!(
         board.child_rss(),
-        vec![reading(0, ExecutionClass::Isolated, 101, mib(12.5))]
+        vec![reading(0, ExecutionMode::Isolated, 101, mib(12.5))]
     );
 
     board.note_rss(0, pid(101), RssReading::Unreadable);
@@ -102,7 +102,7 @@ fn a_result_frame_of_the_serving_child_is_its_last_reading() {
         board.child_rss(),
         vec![reading(
             0,
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             101,
             RssReading::Unreadable
         )]
@@ -114,7 +114,7 @@ fn a_result_frame_of_the_serving_child_is_its_last_reading() {
         board.child_rss(),
         vec![reading(
             0,
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             101,
             RssReading::Unreadable
         )]
@@ -135,7 +135,13 @@ fn a_replaced_child_takes_its_reading_with_it() {
             rss: mib(40.0),
         },
     );
-    board.set(1, SlotPhase::Serving { pid: pid(102) });
+    board.set(
+        1,
+        SlotPhase::Serving {
+            pid: pid(102),
+            runs: 0,
+        },
+    );
     board.set(
         1,
         SlotPhase::Closing {
@@ -145,7 +151,7 @@ fn a_replaced_child_takes_its_reading_with_it() {
     );
     assert_eq!(
         board.child_rss(),
-        vec![reading(1, ExecutionClass::SharedAsync, 102, mib(40.0))]
+        vec![reading(1, ExecutionMode::SharedAsync, 102, mib(40.0))]
     );
 
     board.set(1, SlotPhase::Retiring);
@@ -163,7 +169,7 @@ fn a_replaced_child_takes_its_reading_with_it() {
     );
     assert_eq!(
         board.child_rss(),
-        vec![reading(1, ExecutionClass::SharedAsync, 202, mib(20.0))]
+        vec![reading(1, ExecutionMode::SharedAsync, 202, mib(20.0))]
     );
 
     board.set(
@@ -189,6 +195,12 @@ fn a_phase_of_another_child_drops_the_reading() {
             rss: mib(30.0),
         },
     );
-    board.set(2, SlotPhase::Serving { pid: pid(303) });
+    board.set(
+        2,
+        SlotPhase::Serving {
+            pid: pid(303),
+            runs: 0,
+        },
+    );
     assert_eq!(board.child_rss(), Vec::new());
 }

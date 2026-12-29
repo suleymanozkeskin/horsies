@@ -1,34 +1,52 @@
 //! Frames from the worker parent to a child: `init`, `run`, `shared_run`,
-//! `cancel_run`, `events` and `stop`.
+//! `cancel_run`, `run_lease`, `events` and `stop`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::attempt_frames::{decode_attempt_reply, AttemptReplyFrame, ReplyKind};
 use super::bounds::{
-    AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, TaskSendPool,
-    TaskTimeoutMs, ThreadSeats,
+    AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
+    PoolMaxSize, PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes,
+    TaskTimeoutMicros, ThreadSeats,
 };
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
 use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
+use super::lineage_frame::{decode_lineage, lineage_wire, LineageWire};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
+use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
+use super::run_workflow::RunWorkflow;
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
-use crate::broker::OrphanSelfHeal;
+use crate::broker::registries::SegmentStepLimit;
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
+use crate::client::config::{OtlpEndpointText, SendsAndStarts};
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
-use crate::core::task::fencing::TaskAttempt;
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
+use crate::core::task::{AttemptLineage, TaskRunOrigin};
+use crate::core::value_codec::CodecRoot;
+use crate::events::{
+    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
+use crate::worker::served_app::{
+    DefinitionField, DefinitionFields, DefinitionName, FieldDigest, ServedApp, ServedDefinitions,
+};
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -85,19 +103,16 @@ impl ChildLogLevel {
     }
 }
 
-/// Whether a claimed task is a node of a workflow: its phase 2 finishes the
-/// node. The run frames do not carry it: the start statement
-/// (`horsies_start_attempt`) reads it from the locked row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskKind {
-    Plain,
-    WorkflowTask,
-}
-
-impl TaskKind {
-    pub fn is_workflow_task(self) -> bool {
-        matches!(self, Self::WorkflowTask)
-    }
+/// Optional database settings sent in [`InitFrame`] when the child requires a
+/// database pool (for example workflow wake-up children).
+///
+/// Plain task children receive `database: None` and open zero database
+/// connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildDatabaseInit {
+    pub database_url: DatabaseUrl,
+    /// The settings of each connection of the child's pool.
+    pub connection: ChildConnection,
 }
 
 /// What a Python child imports before it reports ready.
@@ -139,7 +154,6 @@ pub struct ChildPool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IsolatedChild {
     pub pool: ChildPool,
-    pub task_send_pool: TaskSendPool,
 }
 
 /// A child that runs up to `seats` async tasks at once on one event loop.
@@ -148,7 +162,12 @@ pub struct SharedAsyncChild {
     pub seats: AsyncSeats,
     pub pool: ChildPool,
     pub executor_threads: ExecutorThreads,
-    pub task_send_pool: TaskSendPool,
+    /// The most time that the child runs once it drains (a seat occupant
+    /// is stuck) before the worker kills it.
+    pub max_drain_time: MaxDrainTimeMicros,
+    /// The connections of the child's pool for the bodies of its database
+    /// steps.
+    pub database_step_connections: DatabaseStepConnections,
 }
 
 /// A child that runs up to `seats` blocking tasks at once, each on a thread.
@@ -160,17 +179,11 @@ pub struct SharedAsyncChild {
 pub struct SharedThreadChild {
     pub seats: ThreadSeats,
     pub pool: ChildPool,
-    pub task_send_pool: TaskSendPool,
     pub recycle_above: MemoryLimit,
-}
-
-/// A child that runs the event handlers of the app. It runs no task: it
-/// takes `events` frames and no run frame, and writes nothing to the
-/// database itself. A handler may send tasks, through a pool of
-/// `task_send_pool` connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandlerChild {
-    pub task_send_pool: TaskSendPool,
+    /// As [`SharedAsyncChild::max_drain_time`].
+    pub max_drain_time: MaxDrainTimeMicros,
+    /// As [`SharedAsyncChild::database_step_connections`].
+    pub database_step_connections: DatabaseStepConnections,
 }
 
 /// The kind of a child. It decides which frames the child takes after its
@@ -180,7 +193,10 @@ pub enum ChildKind {
     Isolated(IsolatedChild),
     SharedAsync(SharedAsyncChild),
     SharedThread(SharedThreadChild),
-    Handler(HandlerChild),
+    /// A child that runs the event handlers of the app. It runs no task:
+    /// it takes `events` frames and no run frame, and writes nothing to the
+    /// database itself.
+    Handler,
 }
 
 /// How the server sessions of `database_url` are pooled.
@@ -198,7 +214,7 @@ pub enum ServerSessions {
 
 /// The connection settings of the parent's config that each connection of
 /// a child takes (Python `PostgresConfig.pooled_connect_args`,
-/// `clients/python/horsies/core/models/broker.py:384-395`, sent as the `connect_kwargs` of
+/// `clients/python/perennial/core/models/broker.py:384-395`, sent as the `connect_kwargs` of
 /// the init frame).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildConnection {
@@ -213,14 +229,11 @@ impl ChildConnection {
     /// Errors: the [`PostgresConfigError`] of [`PostgresConfig::validate`].
     pub fn of_config(config: &PostgresConfig) -> Result<Self, PostgresConfigError> {
         config.validate()?;
-        let server_sessions = match (config.pgbouncer_transaction_mode, &config.session_database) {
-            (false, _) => ServerSessions::Kept,
-            (true, SessionDatabase::Separate { url }) => ServerSessions::PgBouncerTransactionMode {
+        let server_sessions = match &config.session_database {
+            SessionDatabase::SameAsDatabaseUrl => ServerSessions::Kept,
+            SessionDatabase::Separate { url } => ServerSessions::PgBouncerTransactionMode {
                 session_database_url: DatabaseUrl::new(url.clone()),
             },
-            (true, SessionDatabase::SameAsDatabaseUrl) => unreachable!(
-                "PostgresConfig::validate refuses transaction mode without a separate session database"
-            ),
         };
         Ok(Self {
             tcp_keepalives: config
@@ -254,15 +267,45 @@ impl Default for ChildConnection {
 pub struct InitFrame {
     pub program: ChildProgram,
     pub log_level: ChildLogLevel,
-    pub database_url: DatabaseUrl,
-    /// The settings of each connection of the child's pool.
-    pub connection: ChildConnection,
+    /// Present only when the child opens its own database pool; `None` for
+    /// plain task children (zero child database connections).
+    pub database: Option<ChildDatabaseInit>,
     pub process_name: String,
     pub child_kind: ChildKind,
+    /// The start hook that the child runs before it takes work, with its
+    /// time limit, or none.
+    pub start_hook: StartHookLimit,
+    /// The registered stored value limit of the cluster: the largest value
+    /// that the child sends to be stored.
+    pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the client that serves the worker runs the creating calls. A
+    /// child that runs a wake-up refuses the creating calls of its inline
+    /// steps by it. The creating calls of a task run in the worker parent.
+    pub sends_and_starts: SendsAndStarts,
+    /// Whether the child sends the feed events that it commits to the
+    /// parent, for the handlers of the app.
+    pub notice_forwarding: NoticeForwarding,
+    /// The worker's setting for the spans of the attempts that it ends. The
+    /// handler child builds its span maker from it; a task child ignores it
+    /// and gets [`WorkerEndedSpans::NoSpans`].
+    pub ended_spans: WorkerEndedSpans,
+    /// The app that the worker serves. A child whose program serves another
+    /// one reports it and takes no work.
+    pub served_app: ServedApp,
+}
+
+/// Whether a child runs the app's start hook before it takes work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartHookLimit {
+    /// The child runs the app's start hook, for at most this long; a hook
+    /// that runs longer ends the child with exit code 173.
+    Within(StartHookMicros),
+    /// The child runs no start hook.
+    NoStartHook,
 }
 
 /// Stored options of a claimed row that the worker cannot use. The child
-/// sets the row RUNNING and fails the task with `WORKER_SERIALIZATION_ERROR`
+/// sets the row RUNNING and fails the task with `TASK_RUN_RECORD_UNREADABLE`
 /// before it resolves the task. No task code runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredOptionsRefusal {
@@ -270,20 +313,25 @@ pub enum StoredOptionsRefusal {
     /// or its `retry_policy` does not validate (the reason starts with
     /// `stored retry_policy does not validate: `, as Python's).
     OptionsUnreadable(RefusalReason),
-    /// The stored `timeout_ms` is not a whole number inside its bounds, or a
+    /// The stored `timeout_micros` is not a whole number inside its bounds, or a
     /// shared class has none.
     TimeoutValueInvalid(RefusalReason),
-    /// The stored `cancel_grace_ms` of a `SHARED_ASYNC` row is missing, or
-    /// the stored `cancel_grace_ms` of a `SHARED_ASYNC` or `ISOLATED` row is
+    /// The stored `cancel_grace_micros` of a `SHARED_ASYNC` row is missing, or
+    /// the stored `cancel_grace_micros` of a `SHARED_ASYNC` or `ISOLATED` row is
     /// outside its bounds.
     CancelGraceInvalid(RefusalReason),
 }
 
 /// What an isolated child does with the task of a run frame. The parent
-/// holds the deadline of an isolated task, so the frame carries none.
+/// holds the deadline of an isolated task, so the frame carries none; it
+/// carries `cancel_grace_micros` so the child waits the task's cancel grace
+/// (or the core default when none is declared) for left work before
+/// cancelling it, matching shared async children.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsolatedWork {
-    Run,
+    Run {
+        cancel_grace_micros: CancelGraceMicros,
+    },
     Refusal(StoredOptionsRefusal),
 }
 
@@ -292,43 +340,59 @@ pub enum IsolatedWork {
 /// `ThreadTask` or `Refusal`; any other work is a bad parent frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SharedWork {
-    /// The child cancels the task `timeout_ms` after it starts it; the task
-    /// then gets `cancel_grace_ms` to stop.
+    /// The child cancels the task `timeout_micros` after it starts it; the task
+    /// then gets `cancel_grace_micros` to stop.
     AsyncTask {
-        timeout_ms: TaskTimeoutMs,
-        cancel_grace_ms: CancelGraceMs,
+        timeout_micros: TaskTimeoutMicros,
+        cancel_grace_micros: CancelGraceMicros,
     },
-    /// The child reports the deadline `timeout_ms` after it takes the run;
+    /// The child reports the deadline `timeout_micros` after it takes the run;
     /// a thread cannot be cancelled.
     ThreadTask {
-        timeout_ms: TaskTimeoutMs,
+        timeout_micros: TaskTimeoutMicros,
     },
     Refusal(StoredOptionsRefusal),
 }
 
-/// Run one task in an isolated child. The body is the task input.
+/// Run one already-begun attempt in an isolated child. The body is the decoded
+/// task input; for a hook task run (`origin` 5 or 6), the end hook input text
+/// that the parent built from the run's subject
+/// ([`crate::workflow_engine::hooks::input_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFrame {
     pub task_id: Uuid,
     pub task_name: String,
     /// The queue of the task row.
     pub queue_name: QueueName,
-    /// The attempt that the claim runs: the retry count of the row plus 1.
+    /// The attempt number (`1..=32767`).
     pub attempt: AttemptNumber,
-    /// The retry budget of the task row (`max_retries`), from 0.
+    /// The retry budget (`max_attempts - 1`).
     pub max_retries: MaxRetries,
-    /// The worker that holds the claim. The child fences each write of the
-    /// attempt on it and on `claimed_at`.
-    pub worker_id: String,
-    /// The claim generation: the `claimed_at` that the claim returned.
-    pub claimed_at: DateTime<Utc>,
-    /// Whether the stop before start of a workflow task cancels the task
-    /// when no node links it live (the app's
-    /// `terminate_orphaned_workflow_tasks`).
-    pub orphan_self_heal: OrphanSelfHeal,
+    /// Registered numeric worker id that owns the begun attempt.
+    pub worker_id: i32,
+    /// Monotonic `perennial_claim_generation` fence committed by parent batch `begin`.
+    pub claim_generation: i64,
+    /// Committed `begun_at` timestamp from parent batch `begin`.
+    pub begun_at: DateTime<Utc>,
+    /// Partition retention class id of the task run.
+    pub retention_class_id: i16,
+    /// The codec root of the run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): the root of every
+    /// value that an attempt call of the run writes. The child gives it to
+    /// no call: the parent holds it for the run.
+    pub tree_root: Uuid,
+    /// The first task run of the operation chain of the run
+    /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
+    /// body gives as its operation key.
+    pub operation_chain_root: Uuid,
+    /// Task run origin (`1..=8`).
+    pub origin: i16,
+    /// The workflow node that the task run is: the claim knows it.
+    pub workflow: RunWorkflow,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     pub work: IsolatedWork,
-    /// The trace carrier that the send stored on the task row. The child
-    /// extracts it with the app's propagator.
+    /// The trace carrier that the send stored on the task row.
     pub trace: RunTrace,
     pub input: TaskInputText,
 }
@@ -337,12 +401,32 @@ impl RunFrame {
     /// The attempt facts of the run: its task id, attempt number and retry
     /// budget.
     pub(crate) fn task_attempt(&self) -> TaskAttempt {
-        TaskAttempt::new(self.task_id, self.attempt, self.max_retries)
+        TaskAttempt::new(
+            self.task_id,
+            self.operation_chain_root,
+            self.attempt,
+            self.max_retries,
+        )
+        .placed(AttemptPlace::Claimed(ClaimedPlace {
+            worker_id: self.worker_id,
+            retention_class_id: self.retention_class_id,
+            origin_code: self.origin,
+        }))
+        .with_lineage(self.lineage.clone())
+    }
+
+    /// The typed codec root of this run's tree: workflow-owned origins (`4`,
+    /// `5`, `6`) root at a workflow run; all other task origins root at a task
+    /// run.
+    pub fn codec_root(&self) -> CodecRoot {
+        codec_root_of_origin(self.origin, self.tree_root)
     }
 }
 
-/// Run one task on a free seat of a shared child. Every frame of the child
-/// about this run carries `dispatch`. The body is the task input.
+/// Run one already-begun attempt on a free seat of a shared child. Every frame
+/// of the child about this run carries `dispatch`. The body is as the body of
+/// [`RunFrame`]: the decoded task input, or a hook task run's end hook input
+/// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedRunFrame {
     pub dispatch: DispatchNumber,
@@ -354,14 +438,51 @@ pub struct SharedRunFrame {
     pub attempt: AttemptNumber,
     /// As [`RunFrame::max_retries`].
     pub max_retries: MaxRetries,
-    pub worker_id: String,
-    pub claimed_at: DateTime<Utc>,
-    /// As [`RunFrame::orphan_self_heal`].
-    pub orphan_self_heal: OrphanSelfHeal,
+    /// As [`RunFrame::worker_id`].
+    pub worker_id: i32,
+    /// As [`RunFrame::claim_generation`].
+    pub claim_generation: i64,
+    /// As [`RunFrame::begun_at`].
+    pub begun_at: DateTime<Utc>,
+    /// As [`RunFrame::retention_class_id`].
+    pub retention_class_id: i16,
+    /// As [`RunFrame::tree_root`].
+    pub tree_root: Uuid,
+    /// As [`RunFrame::operation_chain_root`].
+    pub operation_chain_root: Uuid,
+    /// As [`RunFrame::origin`].
+    pub origin: i16,
+    /// As [`RunFrame::workflow`].
+    pub workflow: RunWorkflow,
+    /// As [`RunFrame::lineage`].
+    pub lineage: AttemptLineage,
     pub work: SharedWork,
     /// As [`RunFrame::trace`].
     pub trace: RunTrace,
     pub input: TaskInputText,
+}
+
+/// The codec root of the tree `tree_root` of a task run whose origin has the
+/// stored code `origin`: a workflow-owned origin roots at a workflow run, any
+/// other origin at a task run. Pure.
+///
+/// Panics on a code outside `1..=8`: frame decode refuses such a code, so a
+/// frame that holds one was built wrong.
+pub(super) fn codec_root_of_origin(origin: i16, tree_root: Uuid) -> CodecRoot {
+    let Some(origin) = TaskRunOrigin::from_db_code(origin) else {
+        panic!("a run frame has the origin {origin}, outside 1 to 8");
+    };
+    match origin.has_workflow_owner() {
+        true => CodecRoot::workflow_run(tree_root),
+        false => CodecRoot::task_run(tree_root),
+    }
+}
+
+impl SharedRunFrame {
+    /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
+    pub fn codec_root(&self) -> CodecRoot {
+        codec_root_of_origin(self.origin, self.tree_root)
+    }
 }
 
 /// Lifecycle events for a handler child, in the order that the core emitted
@@ -381,19 +502,218 @@ pub enum CancelTarget {
     Shared(RunRef),
 }
 
+/// Why the parent stops a run with `cancel_run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRunCause {
+    /// An operator cancelled the task run (`stop_cause = 3`).
+    Operator,
+    /// Owning workflow run entered ending (`stop_cause = 4`).
+    WorkflowEnding,
+    /// Owning workflow code called `stop_steps` (`stop_cause = 6`).
+    WorkflowStopSteps,
+    /// Another run cancelled the task run (`stop_cause = 7`).
+    RunCancel,
+    /// The claim fence of the attempt was lost.
+    ClaimLost,
+    /// The wake-up reached its `wake_up_time_limit`.
+    WakeUpTimeLimit,
+    /// The worker is draining; cooperative task code may finish cleanly
+    /// before `shutdown_wait_limit`.
+    WorkerDraining,
+    /// The timeout of the run passed. Only the run of an isolated child gets
+    /// this cause: a shared child holds the deadlines of its runs itself.
+    Timeout,
+}
+
+impl CancelRunCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::WorkflowEnding => "workflow_ending",
+            Self::WorkflowStopSteps => "workflow_stop_steps",
+            Self::RunCancel => "run_cancel",
+            Self::ClaimLost => "claim_lost",
+            Self::WakeUpTimeLimit => "wake_up_time_limit",
+            Self::WorkerDraining => "worker_draining",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Why the worker stops a running wake-up (`cancel_wake_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpCancelCause {
+    /// The worker stops serving (its graceful stop or an operator's drain
+    /// request): the wake-up ends as soon as its body stopped, and its run is
+    /// due again for any worker. The worker kills the child of a body that goes
+    /// on at its drain deadline.
+    WorkerStop,
+}
+
+impl WakeUpCancelCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkerStop => "worker_stop",
+        }
+    }
+}
+
+/// The wire text of a workflow form. Pure.
+fn workflow_form_text(form: WorkflowForm) -> &'static str {
+    match form {
+        WorkflowForm::Graph => "graph",
+        WorkflowForm::DurableFunction => "durable_function",
+    }
+}
+
+/// How long a child may run the runs it holds without a newer confirmation
+/// of their claims by the parent. The parent sends it with each run frame
+/// and renews it after each covered beat pass (`run_lease`). The child
+/// counts it on its monotonic clock from the receipt of the frame. When it
+/// ends while the child holds a run, the child ends its process with
+/// [`super::RUN_LEASE_ENDED_EXIT_CODE`]; a child with no run ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLease {
+    /// The lease ends `remaining_micros` after the receipt of the frame: the
+    /// parent's fail-closed window less the time since the coverage start
+    /// of its newest covered beat pass.
+    Until { remaining_micros: RunLeaseMicros },
+    /// No lease: no reaper of this worker fails RUNNING rows
+    /// (`fail_stale_running` off), so nothing needs the guard.
+    NotEnforced,
+}
+
+impl RunLease {
+    /// The time the lease leaves after the receipt of its frame, or `None`
+    /// for [`RunLease::NotEnforced`]. Pure.
+    pub fn remaining(self) -> Option<Duration> {
+        match self {
+            Self::Until { remaining_micros } => Some(Duration::from_micros(remaining_micros.get())),
+            Self::NotEnforced => None,
+        }
+    }
+
+    /// The lease that is left once `waited` more passed: less by that time, and
+    /// never below 0. Pure.
+    fn after(self, waited: Duration) -> Self {
+        match self {
+            Self::Until { remaining_micros } => {
+                let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+                let left = remaining_micros.get().saturating_sub(waited);
+                match RunLeaseMicros::new(left) {
+                    Some(remaining_micros) => Self::Until { remaining_micros },
+                    None => unreachable!("a shorter lease is within the bound of its frame"),
+                }
+            }
+            Self::NotEnforced => Self::NotEnforced,
+        }
+    }
+}
+
+/// Run one already-begun workflow wake-up in a child process (isolated or shared seat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeUpFrame {
+    pub workflow_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub workflow_version_id: i32,
+    pub pending_version_id: Option<i32>,
+    /// The workflow whose code the child runs: the version that the wake-up
+    /// runs (the pending version of a move, else the run's version).
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    /// The form of the workflow: the engine that the child runs.
+    pub form: WorkflowForm,
+    /// The step limit of one segment of a durable function version, from its
+    /// checked declaration; `None` for a graph.
+    pub max_steps_per_segment: Option<SegmentStepLimit>,
+    /// The facts that the begin of the wake-up read under the run's row lock.
+    pub run_state: WorkflowRunState,
+    pub wake_up_placement: i16,
+    pub wake_up_crash_count: i16,
+    pub wake_up_suspect_count: i16,
+    pub deadline: Option<DateTime<Utc>>,
+    pub end_window_ends_at: Option<DateTime<Utc>>,
+    /// The begin closed an older generation that had not recorded its end.
+    pub had_older_running_defect: bool,
+    pub worker_id: i32,
+    pub claim_generation: i64,
+    pub began_at: DateTime<Utc>,
+    pub wake_up_time_limit_micros: u64,
+    pub wake_up_time_slice_micros: u64,
+    pub wake_up_linger_micros: u64,
+    pub cancel_grace_micros: u64,
+    pub wake_up_crash_limit: i16,
+    pub trace: RunTrace,
+    /// The trace id of the run span tree.
+    pub run_trace_id: Uuid,
+    /// The span id of the run span.
+    pub run_span_id: i64,
+    /// The span id of this wake-up.
+    pub wake_up_span_id: i64,
+}
+
 /// A frame from the worker parent to a child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParentFrame {
     Init(InitFrame),
-    Run(RunFrame),
-    SharedRun(SharedRunFrame),
-    /// An operator cancelled the task of a run: the cancel statement moved
-    /// its row to history and recorded the attempt as `CANCELLED`. The child
-    /// gives the cancel to the task code and reports the end of the run as
-    /// cancelled. A cancel of a run that the child does not run (it ended
-    /// while the frame was on its way) is ignored. No body.
-    CancelRun(CancelTarget),
+    /// Run one task in an isolated child, with the first run lease of the
+    /// run, computed when the frame is sent.
+    Run {
+        run: RunFrame,
+        run_lease: RunLease,
+    },
+    /// Run one task on a free seat of a shared child, with the run lease
+    /// computed when the frame is sent.
+    SharedRun {
+        run: SharedRunFrame,
+        run_lease: RunLease,
+    },
+    /// Run one already-begun workflow wake-up in an isolated child process.
+    RunWakeUp {
+        wake_up: WakeUpFrame,
+        run_lease: RunLease,
+    },
+    /// Run one already-begun workflow wake-up on a free seat of a shared child.
+    SharedRunWakeUp {
+        dispatch: DispatchNumber,
+        wake_up: WakeUpFrame,
+        run_lease: RunLease,
+    },
+    /// Wake a lingering wake-up because new inbox/change work arrived for it.
+    WakeUpLingerWake {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    /// Ask a lingering wake-up to suspend immediately so its seat serves queued work.
+    SuspendLingerNow {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    /// Stop a running wake-up for `cause`.
+    CancelWakeUp {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        cause: WakeUpCancelCause,
+    },
+    /// Stop the run `target` for `cause`: an operator cancelled its task, its
+    /// claim is lost, or the timeout of an isolated run passed. The child
+    /// gives the cancel, with its cause, to the
+    /// task code and reports the end of the run as cancelled. A cancel of a
+    /// run that the child does not run (it ended while the frame was on its
+    /// way) is ignored. No body.
+    CancelRun {
+        target: CancelTarget,
+        cause: CancelRunCause,
+    },
+    /// The renewed run lease of every run that the child holds. Sent to
+    /// each child that holds a run after each covered beat pass. No body.
+    RunLease(RunLease),
     Events(EventsFrame),
+    /// The answer to a call of a task attempt: no run lease, no seat state.
+    AttemptReply(AttemptReplyFrame),
+    /// The facts of the span of an attempt that the worker ended. Sent to a
+    /// handler child only. No body.
+    WorkerEndedSpan(WorkerEndedSpanFrame),
     /// Exit normally. Sent only to a child with no task.
     Stop,
 }
@@ -422,16 +742,61 @@ fn protocol_refusal(check: ProtocolCheck) -> ParentFrameRefusal {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
+struct DatabaseInitWire<'a> {
+    database_url: &'a str,
+    connection: ConnectionWire<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedAppWire<'a> {
+    OfClient {
+        definitions: Vec<ServedDefinitionWire<'a>>,
+    },
+    NoClient,
+}
+
+/// The digest of each field of one definition, by the name of the field.
+type FieldDigestsWire = BTreeMap<&'static str, String>;
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedDefinitionWire<'a> {
+    Task {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    Workflow {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    WorkflowVersion {
+        name: &'a str,
+        version: i16,
+        fields: FieldDigestsWire,
+    },
+    Schedule {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+}
+
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ParentWire<'a> {
     Init {
         protocol: u32,
         program: ProgramWire<'a>,
         log_level: &'static str,
-        database_url: &'a str,
-        connection: ConnectionWire<'a>,
+        database: Option<DatabaseInitWire<'a>>,
         process_name: &'a str,
         child_kind: ChildKindWire,
+        start_hook: StartHookWire,
+        stored_value_limit_bytes: u64,
+        sends_and_starts: &'static str,
+        notice_forwarding: &'static str,
+        ended_spans: EndedSpansWire<'a>,
+        served_app: ServedAppWire<'a>,
     },
     Run {
         task_id: Uuid,
@@ -439,11 +804,18 @@ enum ParentWire<'a> {
         queue_name: &'a str,
         attempt: u32,
         max_retries: u32,
-        worker_id: &'a str,
-        claimed_at: String,
-        orphan_self_heal: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        retention_class_id: i16,
+        tree_root: Uuid,
+        operation_chain_root: Uuid,
+        origin: i16,
+        workflow: WorkflowWire,
+        lineage: LineageWire<'a>,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
+        run_lease: RunLeaseWire,
     },
     SharedRun {
         dispatch: u64,
@@ -452,17 +824,145 @@ enum ParentWire<'a> {
         queue_name: &'a str,
         attempt: u32,
         max_retries: u32,
-        worker_id: &'a str,
-        claimed_at: String,
-        orphan_self_heal: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        retention_class_id: i16,
+        tree_root: Uuid,
+        operation_chain_root: Uuid,
+        origin: i16,
+        workflow: WorkflowWire,
+        lineage: LineageWire<'a>,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
+        run_lease: RunLeaseWire,
     },
     CancelRun {
         target: CancelTargetWire,
+        cause: &'static str,
+    },
+    RunWakeUp {
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        workflow_version_id: i32,
+        pending_version_id: Option<i32>,
+        workflow_name: &'a str,
+        workflow_version: i16,
+        form: &'static str,
+        max_steps_per_segment: Option<i32>,
+        run_state: &'static str,
+        wake_up_placement: i16,
+        wake_up_crash_count: i16,
+        wake_up_suspect_count: i16,
+        deadline: Option<String>,
+        end_window_ends_at: Option<String>,
+        had_older_running_defect: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        wake_up_time_limit_micros: u64,
+        wake_up_time_slice_micros: u64,
+        wake_up_linger_micros: u64,
+        cancel_grace_micros: u64,
+        wake_up_crash_limit: i16,
+        trace: TraceWire<'a>,
+        run_trace_id: Uuid,
+        run_span_id: u64,
+        wake_up_span_id: u64,
+        run_lease: RunLeaseWire,
+    },
+    SharedRunWakeUp {
+        dispatch: u64,
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        workflow_version_id: i32,
+        pending_version_id: Option<i32>,
+        workflow_name: &'a str,
+        workflow_version: i16,
+        form: &'static str,
+        max_steps_per_segment: Option<i32>,
+        run_state: &'static str,
+        wake_up_placement: i16,
+        wake_up_crash_count: i16,
+        wake_up_suspect_count: i16,
+        deadline: Option<String>,
+        end_window_ends_at: Option<String>,
+        had_older_running_defect: bool,
+        worker_id: i32,
+        claim_generation: i64,
+        begun_at: String,
+        wake_up_time_limit_micros: u64,
+        wake_up_time_slice_micros: u64,
+        wake_up_linger_micros: u64,
+        cancel_grace_micros: u64,
+        wake_up_crash_limit: i16,
+        trace: TraceWire<'a>,
+        run_trace_id: Uuid,
+        run_span_id: u64,
+        wake_up_span_id: u64,
+        run_lease: RunLeaseWire,
+    },
+    WakeUpLingerWake {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    SuspendLingerNow {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
+    CancelWakeUp {
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+        cause: &'static str,
+    },
+    RunLease {
+        lease: RunLeaseWire,
     },
     Events,
+    AttemptReply {
+        call_id: u64,
+        reply: AttemptReplyWire,
+    },
+    WorkerEndedSpan {
+        task_id: Uuid,
+        task_name: &'a str,
+        queue_name: &'a str,
+        attempt: u32,
+        worker_id: &'a str,
+        child_execution: serde_json::Value,
+        seat_end: &'static str,
+        error_code: &'static str,
+        started_at: String,
+        ended_at: String,
+        trace: TraceWire<'a>,
+        workflow: WorkflowWire,
+    },
     Stop,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AttemptReplyWire {
+    Answered { meta_bytes: u64 },
+    Refused { meta_bytes: u64 },
+    ParentDefect,
+}
+
+/// The reply object of an `attempt_reply` frame. Pure.
+fn attempt_reply_wire(reply: &AttemptReplyFrame) -> AttemptReplyWire {
+    let meta_bytes = reply.meta_len() as u64;
+    match reply.kind() {
+        ReplyKind::Answered => AttemptReplyWire::Answered { meta_bytes },
+        ReplyKind::Refused => AttemptReplyWire::Refused { meta_bytes },
+        ReplyKind::ParentDefect => AttemptReplyWire::ParentDefect,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum RunLeaseWire {
+    Until { remaining_micros: u64 },
+    NotEnforced,
 }
 
 #[derive(Serialize)]
@@ -507,7 +1007,7 @@ enum KeepalivesWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum UserTimeoutWire {
     SystemDefault,
-    After { milliseconds: u32 },
+    After { microseconds: u64 },
 }
 
 #[derive(Serialize)]
@@ -531,7 +1031,7 @@ struct PoolWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MemoryLimitWire {
     Off,
-    AtMb { mb: u64 },
+    AtBytes { bytes: u64 },
 }
 
 #[derive(Serialize)]
@@ -539,23 +1039,47 @@ enum MemoryLimitWire {
 enum ChildKindWire {
     Isolated {
         pool: PoolWire,
-        task_send_pool: u64,
     },
     SharedAsync {
         seats: u64,
         pool: PoolWire,
         executor_threads: u64,
-        task_send_pool: u64,
+        max_drain_time_micros: u64,
+        database_step_connections: u64,
     },
     SharedThread {
         seats: u64,
         pool: PoolWire,
-        task_send_pool: u64,
         recycle_above: MemoryLimitWire,
+        max_drain_time_micros: u64,
+        database_step_connections: u64,
     },
-    Handler {
-        task_send_pool: u64,
+    Handler,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkflowWire {
+    NotInWorkflow,
+    InWorkflow {
+        workflow_id: Uuid,
+        step_seq: u32,
+        root_workflow_id: Uuid,
     },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum EndedSpansWire<'a> {
+    MakeSpans { endpoint: &'a str },
+    NoSpans,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StartHookWire {
+    Within { max_micros: u64 },
+    NoStartHook,
 }
 
 #[derive(Serialize)]
@@ -576,7 +1100,7 @@ enum RefusalWire<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum IsolatedWorkWire<'a> {
-    Run,
+    Run { cancel_grace_micros: u64 },
     Refusal { refusal: RefusalWire<'a> },
 }
 
@@ -584,23 +1108,15 @@ enum IsolatedWorkWire<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum SharedWorkWire<'a> {
     Task {
-        timeout_ms: u64,
-        cancel_grace_ms: u64,
+        timeout_micros: u64,
+        cancel_grace_micros: u64,
     },
     ThreadTask {
-        timeout_ms: u64,
+        timeout_micros: u64,
     },
     Refusal {
         refusal: RefusalWire<'a>,
     },
-}
-
-/// The wire flag of an orphan self-heal: `true` for on. Pure.
-fn self_heal_flag(self_heal: OrphanSelfHeal) -> bool {
-    match self_heal {
-        OrphanSelfHeal::On => true,
-        OrphanSelfHeal::Off => false,
-    }
 }
 
 fn program_wire(program: &ChildProgram) -> ProgramWire<'_> {
@@ -632,8 +1148,8 @@ fn connection_wire(connection: &ChildConnection) -> ConnectionWire<'_> {
         },
         tcp_user_timeout: match connection.tcp_user_timeout {
             TcpUserTimeoutConfig::SystemDefault => UserTimeoutWire::SystemDefault,
-            TcpUserTimeoutConfig::After { milliseconds } => UserTimeoutWire::After {
-                milliseconds: milliseconds.get(),
+            TcpUserTimeoutConfig::After { microseconds } => UserTimeoutWire::After {
+                microseconds: microseconds.get(),
             },
         },
         server_sessions: match &connection.server_sessions {
@@ -658,7 +1174,7 @@ fn pool_wire(pool: ChildPool) -> PoolWire {
 fn memory_limit_wire(limit: MemoryLimit) -> MemoryLimitWire {
     match limit {
         MemoryLimit::Off => MemoryLimitWire::Off,
-        MemoryLimit::AtMb(mb) => MemoryLimitWire::AtMb { mb: mb.get() },
+        MemoryLimit::AtBytes(bytes) => MemoryLimitWire::AtBytes { bytes: bytes.get() },
     }
 }
 
@@ -666,23 +1182,97 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
     match kind {
         ChildKind::Isolated(child) => ChildKindWire::Isolated {
             pool: pool_wire(child.pool),
-            task_send_pool: child.task_send_pool.get(),
         },
         ChildKind::SharedAsync(child) => ChildKindWire::SharedAsync {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
             executor_threads: child.executor_threads.get(),
-            task_send_pool: child.task_send_pool.get(),
+            max_drain_time_micros: child.max_drain_time.get(),
+            database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::SharedThread(child) => ChildKindWire::SharedThread {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
-            task_send_pool: child.task_send_pool.get(),
             recycle_above: memory_limit_wire(child.recycle_above),
+            max_drain_time_micros: child.max_drain_time.get(),
+            database_step_connections: child.database_step_connections.get(),
         },
-        ChildKind::Handler(child) => ChildKindWire::Handler {
-            task_send_pool: child.task_send_pool.get(),
+        ChildKind::Handler => ChildKindWire::Handler,
+    }
+}
+
+fn workflow_wire(workflow: RunWorkflow) -> WorkflowWire {
+    match workflow {
+        RunWorkflow::NotInWorkflow => WorkflowWire::NotInWorkflow,
+        RunWorkflow::InWorkflow {
+            workflow_id,
+            step_seq,
+            root_workflow_id,
+        } => WorkflowWire::InWorkflow {
+            workflow_id,
+            step_seq: step_seq.get(),
+            root_workflow_id,
         },
+    }
+}
+
+/// The wire text of the sends and starts setting. Pure.
+const fn sends_and_starts_text(setting: SendsAndStarts) -> &'static str {
+    match setting {
+        SendsAndStarts::Allowed => "allowed",
+        SendsAndStarts::TurnedOff => "turned_off",
+    }
+}
+
+fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
+    match spans {
+        WorkerEndedSpans::MakeSpans { endpoint } => EndedSpansWire::MakeSpans {
+            endpoint: endpoint.as_str(),
+        },
+        WorkerEndedSpans::NoSpans => EndedSpansWire::NoSpans,
+    }
+}
+
+fn served_app_wire(app: &ServedApp) -> ServedAppWire<'_> {
+    match app {
+        ServedApp::OfClient(served) => ServedAppWire::OfClient {
+            definitions: served
+                .iter()
+                .map(|(name, fields)| served_definition_wire(name, fields))
+                .collect(),
+        },
+        ServedApp::NoClient => ServedAppWire::NoClient,
+    }
+}
+
+fn served_definition_wire<'a>(
+    name: &'a DefinitionName,
+    fields: &DefinitionFields,
+) -> ServedDefinitionWire<'a> {
+    let fields: FieldDigestsWire = fields
+        .iter()
+        .map(|(field, digest)| (field.as_str(), digest.to_hex()))
+        .collect();
+    match name {
+        DefinitionName::Task(name) => ServedDefinitionWire::Task { name, fields },
+        DefinitionName::Workflow(name) => ServedDefinitionWire::Workflow { name, fields },
+        DefinitionName::WorkflowVersion { workflow, version } => {
+            ServedDefinitionWire::WorkflowVersion {
+                name: workflow,
+                version: *version,
+                fields,
+            }
+        }
+        DefinitionName::Schedule(name) => ServedDefinitionWire::Schedule { name, fields },
+    }
+}
+
+fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
+    match limit {
+        StartHookLimit::Within(max) => StartHookWire::Within {
+            max_micros: max.get(),
+        },
+        StartHookLimit::NoStartHook => StartHookWire::NoStartHook,
     }
 }
 
@@ -711,10 +1301,23 @@ fn refusal_wire(refusal: &StoredOptionsRefusal) -> RefusalWire<'_> {
 
 fn isolated_work_wire(work: &IsolatedWork) -> IsolatedWorkWire<'_> {
     match work {
-        IsolatedWork::Run => IsolatedWorkWire::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros,
+        } => IsolatedWorkWire::Run {
+            cancel_grace_micros: cancel_grace_micros.get(),
+        },
         IsolatedWork::Refusal(refusal) => IsolatedWorkWire::Refusal {
             refusal: refusal_wire(refusal),
         },
+    }
+}
+
+fn run_lease_wire(lease: RunLease) -> RunLeaseWire {
+    match lease {
+        RunLease::Until { remaining_micros } => RunLeaseWire::Until {
+            remaining_micros: remaining_micros.get(),
+        },
+        RunLease::NotEnforced => RunLeaseWire::NotEnforced,
     }
 }
 
@@ -731,14 +1334,14 @@ fn cancel_target_wire(target: CancelTarget) -> CancelTargetWire {
 fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
     match work {
         SharedWork::AsyncTask {
-            timeout_ms,
-            cancel_grace_ms,
+            timeout_micros,
+            cancel_grace_micros,
         } => SharedWorkWire::Task {
-            timeout_ms: timeout_ms.get(),
-            cancel_grace_ms: cancel_grace_ms.get(),
+            timeout_micros: timeout_micros.get(),
+            cancel_grace_micros: cancel_grace_micros.get(),
         },
-        SharedWork::ThreadTask { timeout_ms } => SharedWorkWire::ThreadTask {
-            timeout_ms: timeout_ms.get(),
+        SharedWork::ThreadTask { timeout_micros } => SharedWorkWire::ThreadTask {
+            timeout_micros: timeout_micros.get(),
         },
         SharedWork::Refusal(refusal) => SharedWorkWire::Refusal {
             refusal: refusal_wire(refusal),
@@ -749,37 +1352,60 @@ fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
 /// Encode a parent frame. `Err`: the metadata or the input is over a bound
 /// of the header; nothing is sent then.
 pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    encode_waited_parent_frame(frame, Duration::ZERO)
+}
+
+/// [`encode_parent_frame`] for a frame that waited for `waited` since it was
+/// made: its run lease, if it carries one, has that time less, so the child
+/// never counts a longer lease than its worker has.
+pub fn encode_waited_parent_frame(
+    frame: &ParentFrame,
+    waited: Duration,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
     match frame {
         ParentFrame::Init(init) => pack(
             &ParentWire::Init {
                 protocol: PROTOCOL_VERSION,
                 program: program_wire(&init.program),
                 log_level: init.log_level.as_str(),
-                database_url: init.database_url.as_str(),
-                connection: connection_wire(&init.connection),
+                database: init.database.as_ref().map(|db| DatabaseInitWire {
+                    database_url: db.database_url.as_str(),
+                    connection: connection_wire(&db.connection),
+                }),
                 process_name: &init.process_name,
                 child_kind: child_kind_wire(init.child_kind),
+                start_hook: start_hook_wire(init.start_hook),
+                stored_value_limit_bytes: init.stored_value_limit.get(),
+                sends_and_starts: sends_and_starts_text(init.sends_and_starts),
+                notice_forwarding: init.notice_forwarding.as_str(),
+                ended_spans: ended_spans_wire(&init.ended_spans),
+                served_app: served_app_wire(&init.served_app),
             },
             NO_BODY,
         ),
-        ParentFrame::Run(run) => pack(
+        ParentFrame::Run { run, run_lease } => pack(
             &ParentWire::Run {
                 task_id: run.task_id,
                 task_name: &run.task_name,
                 queue_name: run.queue_name.as_str(),
                 attempt: run.attempt.get(),
                 max_retries: run.max_retries.get(),
-                worker_id: &run.worker_id,
-                // The claim generation keeps every sub-second digit, so the
-                // child fences on the exact value.
-                claimed_at: time_text(&run.claimed_at),
-                orphan_self_heal: self_heal_flag(run.orphan_self_heal),
+                worker_id: run.worker_id,
+                claim_generation: run.claim_generation,
+                begun_at: time_text(&run.begun_at),
+                retention_class_id: run.retention_class_id,
+                tree_root: run.tree_root,
+                operation_chain_root: run.operation_chain_root,
+                origin: run.origin,
+                workflow: workflow_wire(run.workflow),
+                lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
-        ParentFrame::SharedRun(run) => pack(
+        ParentFrame::SharedRun { run, run_lease } => pack(
             &ParentWire::SharedRun {
                 dispatch: run.dispatch.get(),
                 task_id: run.task_id,
@@ -787,21 +1413,150 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 queue_name: run.queue_name.as_str(),
                 attempt: run.attempt.get(),
                 max_retries: run.max_retries.get(),
-                worker_id: &run.worker_id,
-                claimed_at: time_text(&run.claimed_at),
-                orphan_self_heal: self_heal_flag(run.orphan_self_heal),
+                worker_id: run.worker_id,
+                claim_generation: run.claim_generation,
+                begun_at: time_text(&run.begun_at),
+                retention_class_id: run.retention_class_id,
+                tree_root: run.tree_root,
+                operation_chain_root: run.operation_chain_root,
+                origin: run.origin,
+                workflow: workflow_wire(run.workflow),
+                lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
-        ParentFrame::CancelRun(target) => pack(
+        ParentFrame::RunWakeUp { wake_up, run_lease } => pack(
+            &ParentWire::RunWakeUp {
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                workflow_version_id: wake_up.workflow_version_id,
+                pending_version_id: wake_up.pending_version_id,
+                workflow_name: &wake_up.workflow_name,
+                workflow_version: wake_up.workflow_version,
+                form: workflow_form_text(wake_up.form),
+                max_steps_per_segment: wake_up.max_steps_per_segment.map(|limit| {
+                    i32::try_from(limit.get()).expect("the segment limit fits in an i32")
+                }),
+                run_state: wake_up.run_state.as_str(),
+                wake_up_placement: wake_up.wake_up_placement,
+                wake_up_crash_count: wake_up.wake_up_crash_count,
+                wake_up_suspect_count: wake_up.wake_up_suspect_count,
+                deadline: wake_up.deadline.as_ref().map(time_text),
+                end_window_ends_at: wake_up.end_window_ends_at.as_ref().map(time_text),
+                had_older_running_defect: wake_up.had_older_running_defect,
+                worker_id: wake_up.worker_id,
+                claim_generation: wake_up.claim_generation,
+                begun_at: time_text(&wake_up.began_at),
+                wake_up_time_limit_micros: wake_up.wake_up_time_limit_micros,
+                wake_up_time_slice_micros: wake_up.wake_up_time_slice_micros,
+                wake_up_linger_micros: wake_up.wake_up_linger_micros,
+                cancel_grace_micros: wake_up.cancel_grace_micros,
+                wake_up_crash_limit: wake_up.wake_up_crash_limit,
+                trace: trace_wire(&wake_up.trace),
+                run_trace_id: wake_up.run_trace_id,
+                run_span_id: wake_up.run_span_id as u64,
+                wake_up_span_id: wake_up.wake_up_span_id as u64,
+                run_lease: run_lease_wire(run_lease.after(waited)),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::SharedRunWakeUp {
+            dispatch,
+            wake_up,
+            run_lease,
+        } => pack(
+            &ParentWire::SharedRunWakeUp {
+                dispatch: dispatch.get(),
+                workflow_run_id: wake_up.workflow_run_id,
+                retention_class_id: wake_up.retention_class_id,
+                workflow_version_id: wake_up.workflow_version_id,
+                pending_version_id: wake_up.pending_version_id,
+                workflow_name: &wake_up.workflow_name,
+                workflow_version: wake_up.workflow_version,
+                form: workflow_form_text(wake_up.form),
+                max_steps_per_segment: wake_up.max_steps_per_segment.map(|limit| {
+                    i32::try_from(limit.get()).expect("the segment limit fits in an i32")
+                }),
+                run_state: wake_up.run_state.as_str(),
+                wake_up_placement: wake_up.wake_up_placement,
+                wake_up_crash_count: wake_up.wake_up_crash_count,
+                wake_up_suspect_count: wake_up.wake_up_suspect_count,
+                deadline: wake_up.deadline.as_ref().map(time_text),
+                end_window_ends_at: wake_up.end_window_ends_at.as_ref().map(time_text),
+                had_older_running_defect: wake_up.had_older_running_defect,
+                worker_id: wake_up.worker_id,
+                claim_generation: wake_up.claim_generation,
+                begun_at: time_text(&wake_up.began_at),
+                wake_up_time_limit_micros: wake_up.wake_up_time_limit_micros,
+                wake_up_time_slice_micros: wake_up.wake_up_time_slice_micros,
+                wake_up_linger_micros: wake_up.wake_up_linger_micros,
+                cancel_grace_micros: wake_up.cancel_grace_micros,
+                wake_up_crash_limit: wake_up.wake_up_crash_limit,
+                trace: trace_wire(&wake_up.trace),
+                run_trace_id: wake_up.run_trace_id,
+                run_span_id: wake_up.run_span_id as u64,
+                wake_up_span_id: wake_up.wake_up_span_id as u64,
+                run_lease: run_lease_wire(run_lease.after(waited)),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::WakeUpLingerWake {
+            workflow_run_id,
+            claim_generation,
+        } => pack(
+            &ParentWire::WakeUpLingerWake {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+            },
+            NO_BODY,
+        ),
+        ParentFrame::SuspendLingerNow {
+            workflow_run_id,
+            claim_generation,
+        } => pack(
+            &ParentWire::SuspendLingerNow {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+            },
+            NO_BODY,
+        ),
+        ParentFrame::CancelWakeUp {
+            workflow_run_id,
+            claim_generation,
+            cause,
+        } => pack(
+            &ParentWire::CancelWakeUp {
+                workflow_run_id: *workflow_run_id,
+                claim_generation: *claim_generation,
+                cause: cause.as_str(),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::CancelRun { target, cause } => pack(
             &ParentWire::CancelRun {
                 target: cancel_target_wire(*target),
+                cause: cause.as_str(),
+            },
+            NO_BODY,
+        ),
+        ParentFrame::RunLease(lease) => pack(
+            &ParentWire::RunLease {
+                lease: run_lease_wire(lease.after(waited)),
             },
             NO_BODY,
         ),
         ParentFrame::Events(events) => pack(&ParentWire::Events, events.events.body().as_bytes()),
+        ParentFrame::AttemptReply(reply) => pack(
+            &ParentWire::AttemptReply {
+                call_id: reply.call_id.get(),
+                reply: attempt_reply_wire(reply),
+            },
+            reply.body(),
+        ),
+        ParentFrame::WorkerEndedSpan(span) => encode_worker_ended_span(span),
         ParentFrame::Stop => pack(&ParentWire::Stop, NO_BODY),
     }
 }
@@ -824,13 +1579,64 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             no_body("init", &body)?;
             Ok(ParentFrame::Init(decode_init(&fields)?))
         }
-        "run" => Ok(ParentFrame::Run(decode_run(&fields, body)?)),
-        "shared_run" => Ok(ParentFrame::SharedRun(decode_shared_run(&fields, body)?)),
+        "run" => Ok(ParentFrame::Run {
+            run: decode_run(&fields, body)?,
+            run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+        }),
+        "shared_run" => Ok(ParentFrame::SharedRun {
+            run: decode_shared_run(&fields, body)?,
+            run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+        }),
+        "run_wake_up" => {
+            no_body("run_wake_up", &body)?;
+            Ok(ParentFrame::RunWakeUp {
+                wake_up: decode_wake_up(&fields, false)?,
+                run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+            })
+        }
+        "shared_run_wake_up" => {
+            no_body("shared_run_wake_up", &body)?;
+            Ok(ParentFrame::SharedRunWakeUp {
+                dispatch: fields.dispatch("dispatch")?,
+                wake_up: decode_wake_up(&fields, true)?,
+                run_lease: decode_run_lease(&fields.object("run_lease")?)?,
+            })
+        }
+        "wake_up_linger_wake" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation"])?;
+            no_body("wake_up_linger_wake", &body)?;
+            Ok(ParentFrame::WakeUpLingerWake {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+            })
+        }
+        "suspend_linger_now" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation"])?;
+            no_body("suspend_linger_now", &body)?;
+            Ok(ParentFrame::SuspendLingerNow {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+            })
+        }
+        "cancel_wake_up" => {
+            fields.only(&["kind", "workflow_run_id", "claim_generation", "cause"])?;
+            no_body("cancel_wake_up", &body)?;
+            Ok(ParentFrame::CancelWakeUp {
+                workflow_run_id: fields.task_id("workflow_run_id")?,
+                claim_generation: fields.positive_i64("claim_generation")?,
+                cause: decode_wake_up_cancel_cause(&fields)?,
+            })
+        }
         "cancel_run" => {
-            fields.only(&["kind", "target"])?;
+            fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
-            Ok(ParentFrame::CancelRun(decode_cancel_target(
-                &fields.object("target")?,
+            Ok(decode_cancel_run(&fields)?)
+        }
+        "run_lease" => {
+            fields.only(&["kind", "lease"])?;
+            no_body("run_lease", &body)?;
+            Ok(ParentFrame::RunLease(decode_run_lease(
+                &fields.object("lease")?,
             )?))
         }
         "events" => {
@@ -839,12 +1645,45 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
                 events: decode_event_batch(body)?,
             }))
         }
+        "attempt_reply" => Ok(ParentFrame::AttemptReply(decode_attempt_reply(
+            &fields, body,
+        )?)),
+        "worker_ended_span" => {
+            no_body("worker_ended_span", &body)?;
+            Ok(ParentFrame::WorkerEndedSpan(decode_worker_ended_span(
+                &fields,
+            )?))
+        }
         "stop" => {
             fields.only(&["kind"])?;
             no_body("stop", &body)?;
             Ok(ParentFrame::Stop)
         }
         other => Err(fields.unknown_kind(other).into()),
+    }
+}
+
+/// A `cancel_run` frame. The cause `timeout` fits the run of an isolated child
+/// only.
+fn decode_cancel_run(fields: &Fields<'_>) -> Result<ParentFrame, MalformedFrame> {
+    let target = decode_cancel_target(&fields.object("target")?)?;
+    let cause = decode_cancel_run_cause(fields)?;
+    match (target, cause) {
+        (CancelTarget::Shared(_), CancelRunCause::Timeout) => Err(fields.broken_rule(
+            "cause",
+            "is timeout for the run of a shared child, which holds the deadline itself",
+        )),
+        (CancelTarget::Isolated { .. }, _)
+        | (
+            CancelTarget::Shared(_),
+            CancelRunCause::Operator
+            | CancelRunCause::WorkflowEnding
+            | CancelRunCause::WorkflowStopSteps
+            | CancelRunCause::RunCancel
+            | CancelRunCause::ClaimLost
+            | CancelRunCause::WakeUpTimeLimit
+            | CancelRunCause::WorkerDraining,
+        ) => Ok(ParentFrame::CancelRun { target, cause }),
     }
 }
 
@@ -869,25 +1708,301 @@ fn decode_cancel_target(target: &Fields<'_>) -> Result<CancelTarget, MalformedFr
     }
 }
 
+/// A run lease: `until` with `remaining_micros`, or `not_enforced`.
+fn decode_run_lease(lease: &Fields<'_>) -> Result<RunLease, MalformedFrame> {
+    match lease.kind()? {
+        "until" => {
+            lease.only(&["kind", "remaining_micros"])?;
+            Ok(RunLease::Until {
+                remaining_micros: lease.bounded_count("remaining_micros")?,
+            })
+        }
+        "not_enforced" => {
+            lease.only(&["kind"])?;
+            Ok(RunLease::NotEnforced)
+        }
+        other => Err(lease.unknown_kind(other)),
+    }
+}
+
+/// The `cause` of a `cancel_run` frame.
+fn decode_wake_up_cancel_cause(fields: &Fields<'_>) -> Result<WakeUpCancelCause, MalformedFrame> {
+    match fields.text("cause")? {
+        "worker_stop" => Ok(WakeUpCancelCause::WorkerStop),
+        _ => Err(fields.broken_rule("cause", "is not worker_stop")),
+    }
+}
+
+fn decode_run_state(fields: &Fields<'_>) -> Result<WorkflowRunState, MalformedFrame> {
+    WorkflowRunState::from_str_code(fields.text("run_state")?)
+        .ok_or_else(|| fields.broken_rule("run_state", "is not a workflow run state"))
+}
+
+fn decode_workflow_form(fields: &Fields<'_>) -> Result<WorkflowForm, MalformedFrame> {
+    match fields.text("form")? {
+        "graph" => Ok(WorkflowForm::Graph),
+        "durable_function" => Ok(WorkflowForm::DurableFunction),
+        _ => Err(fields.broken_rule("form", "is not one of graph, durable_function")),
+    }
+}
+
+fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, MalformedFrame> {
+    match fields.text("cause")? {
+        "operator" => Ok(CancelRunCause::Operator),
+        "workflow_ending" => Ok(CancelRunCause::WorkflowEnding),
+        "workflow_stop_steps" => Ok(CancelRunCause::WorkflowStopSteps),
+        "run_cancel" => Ok(CancelRunCause::RunCancel),
+        "claim_lost" => Ok(CancelRunCause::ClaimLost),
+        "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
+        "worker_draining" => Ok(CancelRunCause::WorkerDraining),
+        "timeout" => Ok(CancelRunCause::Timeout),
+        _ => Err(fields.broken_rule(
+            "cause",
+            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost, \
+             wake_up_time_limit, worker_draining, timeout",
+        )),
+    }
+}
+
+fn decode_database_init(db: &Fields<'_>) -> Result<ChildDatabaseInit, MalformedFrame> {
+    db.only(&["database_url", "connection"])?;
+    Ok(ChildDatabaseInit {
+        database_url: DatabaseUrl::new(db.owned_text("database_url")?),
+        connection: decode_connection(&db.object("connection")?)?,
+    })
+}
+
 fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
     fields.only(&[
         "kind",
         "protocol",
         "program",
         "log_level",
-        "database_url",
-        "connection",
+        "database",
         "process_name",
         "child_kind",
+        "start_hook",
+        "stored_value_limit_bytes",
+        "sends_and_starts",
+        "notice_forwarding",
+        "ended_spans",
+        "served_app",
     ])?;
+    let database = match fields.optional_object("database")? {
+        Some(db_fields) => Some(decode_database_init(&db_fields)?),
+        None => None,
+    };
     Ok(InitFrame {
         program: decode_program(&fields.object("program")?)?,
         log_level: decode_log_level(fields)?,
-        database_url: DatabaseUrl::new(fields.owned_text("database_url")?),
-        connection: decode_connection(&fields.object("connection")?)?,
+        database,
         process_name: fields.owned_text("process_name")?,
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
+        start_hook: decode_start_hook(&fields.object("start_hook")?)?,
+        stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
+        sends_and_starts: decode_sends_and_starts(fields)?,
+        notice_forwarding: decode_notice_forwarding(fields)?,
+        ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
+        served_app: decode_served_app(&fields.object("served_app")?)?,
     })
+}
+
+fn decode_workflow(workflow: &Fields<'_>) -> Result<RunWorkflow, MalformedFrame> {
+    match workflow.kind()? {
+        "not_in_workflow" => {
+            workflow.only(&["kind"])?;
+            Ok(RunWorkflow::NotInWorkflow)
+        }
+        "in_workflow" => {
+            workflow.only(&["kind", "workflow_id", "step_seq", "root_workflow_id"])?;
+            let step_seq = StepNumber::try_from(workflow.positive_i32("step_seq")?.unsigned_abs())
+                .map_err(|_outside| workflow.out_of_bounds("step_seq"))?;
+            Ok(RunWorkflow::InWorkflow {
+                workflow_id: workflow.task_id("workflow_id")?,
+                step_seq,
+                root_workflow_id: workflow.task_id("root_workflow_id")?,
+            })
+        }
+        other => Err(workflow.unknown_kind(other)),
+    }
+}
+
+fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedFrame> {
+    match spans.kind()? {
+        "make_spans" => {
+            spans.only(&["kind", "endpoint"])?;
+            let endpoint = OtlpEndpointText::new(spans.owned_text("endpoint")?).map_err(|_| {
+                spans.broken_rule("endpoint", "is not an endpoint of 1 to the bound in bytes")
+            })?;
+            Ok(WorkerEndedSpans::MakeSpans { endpoint })
+        }
+        "no_spans" => {
+            spans.only(&["kind"])?;
+            Ok(WorkerEndedSpans::NoSpans)
+        }
+        other => Err(spans.unknown_kind(other)),
+    }
+}
+
+fn decode_served_app(app: &Fields<'_>) -> Result<ServedApp, MalformedFrame> {
+    match app.kind()? {
+        "of_client" => {
+            app.only(&["kind", "definitions"])?;
+            let mut definitions = BTreeMap::new();
+            for definition in app.objects("definitions")? {
+                let (name, fields) = decode_served_definition(&definition)?;
+                if definitions.insert(name, fields).is_some() {
+                    return Err(definition.broken_rule("name", "names a definition twice"));
+                }
+            }
+            Ok(ServedApp::OfClient(Arc::new(ServedDefinitions::of_frame(
+                definitions,
+            ))))
+        }
+        "no_client" => {
+            app.only(&["kind"])?;
+            Ok(ServedApp::NoClient)
+        }
+        other => Err(app.unknown_kind(other)),
+    }
+}
+
+fn decode_served_definition(
+    definition: &Fields<'_>,
+) -> Result<(DefinitionName, DefinitionFields), MalformedFrame> {
+    let name_only = || -> Result<String, MalformedFrame> {
+        definition.only(&["kind", "name", "fields"])?;
+        definition.owned_text("name")
+    };
+    let name = match definition.kind()? {
+        "task" => DefinitionName::Task(name_only()?),
+        "workflow" => DefinitionName::Workflow(name_only()?),
+        "schedule" => DefinitionName::Schedule(name_only()?),
+        "workflow_version" => {
+            definition.only(&["kind", "name", "version", "fields"])?;
+            DefinitionName::WorkflowVersion {
+                workflow: definition.owned_text("name")?,
+                version: i16::try_from(definition.whole("version")?)
+                    .map_err(|_| definition.out_of_bounds("version"))?,
+            }
+        }
+        other => return Err(definition.unknown_kind(other)),
+    };
+    let digests = definition.object("fields")?;
+    let fields = digests
+        .keys()
+        .map(|key| {
+            let field = DefinitionField::of_text(key)
+                .ok_or_else(|| digests.broken_rule(key, "is no field of a definition"))?;
+            let digest = FieldDigest::of_hex(digests.text(key)?)
+                .ok_or_else(|| digests.broken_rule(key, "is not 16 hexadecimal digits"))?;
+            Ok((field, digest))
+        })
+        .collect::<Result<DefinitionFields, MalformedFrame>>()?;
+    Ok((name, fields))
+}
+
+fn decode_sends_and_starts(fields: &Fields<'_>) -> Result<SendsAndStarts, MalformedFrame> {
+    match fields.text("sends_and_starts")? {
+        "allowed" => Ok(SendsAndStarts::Allowed),
+        "turned_off" => Ok(SendsAndStarts::TurnedOff),
+        _ => Err(fields.broken_rule("sends_and_starts", "is not one of allowed, turned_off")),
+    }
+}
+
+fn decode_notice_forwarding(fields: &Fields<'_>) -> Result<NoticeForwarding, MalformedFrame> {
+    NoticeForwarding::parse(fields.text("notice_forwarding")?)
+        .ok_or_else(|| fields.broken_rule("notice_forwarding", "is not forwarded or not_forwarded"))
+}
+
+fn encode_worker_ended_span(
+    span: &WorkerEndedSpanFrame,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    pack(
+        &ParentWire::WorkerEndedSpan {
+            task_id: span.task_id,
+            task_name: span.task_name.as_str(),
+            queue_name: span.queue_name.as_str(),
+            attempt: span.attempt.get(),
+            worker_id: span.worker_id.as_str(),
+            child_execution: wire_of(&span.child_execution),
+            seat_end: span.seat_end.as_str(),
+            error_code: span.error_code.as_str(),
+            started_at: time_text(&span.started_at),
+            ended_at: time_text(&span.ended_at),
+            trace: trace_wire(&span.trace),
+            workflow: workflow_wire(span.workflow),
+        },
+        NO_BODY,
+    )
+}
+
+/// The wire value of a closed type of the event contract. The closed types
+/// give no refusal: a choice is its name.
+fn wire_of<T: EventValue>(value: &T) -> serde_json::Value {
+    match value.to_wire() {
+        Ok(wire) => wire,
+        Err(refusal) => unreachable!("a choice of the contract has a wire form: {refusal}"),
+    }
+}
+
+/// The value of a closed type of the event contract from the field `key`.
+fn closed_value<T: EventValue>(fields: &Fields<'_>, key: &str) -> Result<T, MalformedFrame> {
+    let text = fields.text(key)?;
+    T::from_wire(&serde_json::Value::String(text.to_owned()))
+        .map_err(|_unknown| fields.broken_rule(key, "is not a value of its closed type"))
+}
+
+fn decode_worker_ended_span(fields: &Fields<'_>) -> Result<WorkerEndedSpanFrame, MalformedFrame> {
+    fields.only(&[
+        "kind",
+        "task_id",
+        "task_name",
+        "queue_name",
+        "attempt",
+        "worker_id",
+        "child_execution",
+        "seat_end",
+        "error_code",
+        "started_at",
+        "ended_at",
+        "trace",
+        "workflow",
+    ])?;
+    let attempt = u32::try_from(fields.whole("attempt")?)
+        .ok()
+        .and_then(|attempt| AttemptNumber::try_from(attempt).ok())
+        .ok_or_else(|| fields.out_of_bounds("attempt"))?;
+    Ok(WorkerEndedSpanFrame {
+        task_id: fields.task_id("task_id")?,
+        task_name: fields.bounded_text("task_name")?,
+        queue_name: fields.bounded_text("queue_name")?,
+        attempt,
+        worker_id: fields.bounded_text("worker_id")?,
+        child_execution: closed_value(fields, "child_execution")?,
+        seat_end: SeatEndCode::from_str_code(fields.text("seat_end")?)
+            .ok_or_else(|| fields.broken_rule("seat_end", "is not a seat end code"))?,
+        error_code: BuiltInCode::from_str_code(fields.text("error_code")?)
+            .ok_or_else(|| fields.broken_rule("error_code", "is not a built-in code"))?,
+        started_at: fields.time("started_at")?,
+        ended_at: fields.time("ended_at")?,
+        trace: decode_trace(&fields.object("trace")?)?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
+    })
+}
+
+fn decode_start_hook(hook: &Fields<'_>) -> Result<StartHookLimit, MalformedFrame> {
+    match hook.kind()? {
+        "within" => {
+            hook.only(&["kind", "max_micros"])?;
+            Ok(StartHookLimit::Within(hook.bounded_count("max_micros")?))
+        }
+        "no_start_hook" => {
+            hook.only(&["kind"])?;
+            Ok(StartHookLimit::NoStartHook)
+        }
+        other => Err(hook.unknown_kind(other)),
+    }
 }
 
 fn decode_program(program: &Fields<'_>) -> Result<ChildProgram, MalformedFrame> {
@@ -935,6 +2050,13 @@ fn config_count<T: TryFrom<u32>>(fields: &Fields<'_>, key: &str) -> Result<T, Ma
         .ok_or_else(|| fields.out_of_bounds(key))
 }
 
+/// The 64-bit member `key` as the bounded type `T`.
+fn bounded_count_of<T: TryFrom<u64>>(fields: &Fields<'_>, key: &str) -> Result<T, MalformedFrame> {
+    T::try_from(fields.whole(key)?)
+        .ok()
+        .ok_or_else(|| fields.out_of_bounds(key))
+}
+
 fn decode_connection(connection: &Fields<'_>) -> Result<ChildConnection, MalformedFrame> {
     connection.only(&["tcp_keepalives", "tcp_user_timeout", "server_sessions"])?;
     Ok(ChildConnection {
@@ -969,9 +2091,9 @@ fn decode_user_timeout(timeout: &Fields<'_>) -> Result<TcpUserTimeoutConfig, Mal
             Ok(TcpUserTimeoutConfig::SystemDefault)
         }
         "after" => {
-            timeout.only(&["kind", "milliseconds"])?;
+            timeout.only(&["kind", "microseconds"])?;
             Ok(TcpUserTimeoutConfig::After {
-                milliseconds: config_count(timeout, "milliseconds")?,
+                microseconds: bounded_count_of(timeout, "microseconds")?,
             })
         }
         other => Err(timeout.unknown_kind(other)),
@@ -1011,10 +2133,12 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
             limit.only(&["kind"])?;
             Ok(MemoryLimit::Off)
         }
-        "at_mb" => {
-            limit.only(&["kind", "mb"])?;
-            let mb: NonZeroU32 = config_count(limit, "mb")?;
-            Ok(MemoryLimit::AtMb(NonZeroU64::from(mb)))
+        "at_bytes" => {
+            limit.only(&["kind", "bytes"])?;
+            let bytes = limit.whole("bytes")?;
+            let bytes = crate::core::config::worker_profile::MemoryBytes::try_from(bytes)
+                .map_err(|_| limit.out_of_bounds("bytes"))?;
+            Ok(MemoryLimit::AtBytes(NonZeroU64::from(bytes)))
         }
         other => Err(limit.unknown_kind(other)),
     }
@@ -1023,10 +2147,9 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
 fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
     match kind.kind()? {
         "isolated" => {
-            kind.only(&["kind", "pool", "task_send_pool"])?;
+            kind.only(&["kind", "pool"])?;
             Ok(ChildKind::Isolated(IsolatedChild {
                 pool: decode_pool(&kind.object("pool")?)?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
             }))
         }
         "shared_async" => {
@@ -1035,29 +2158,37 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "seats",
                 "pool",
                 "executor_threads",
-                "task_send_pool",
+                "max_drain_time_micros",
+                "database_step_connections",
             ])?;
             Ok(ChildKind::SharedAsync(SharedAsyncChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 executor_threads: kind.bounded_count("executor_threads")?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
+                max_drain_time: kind.bounded_count("max_drain_time_micros")?,
+                database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
         "shared_thread" => {
-            kind.only(&["kind", "seats", "pool", "task_send_pool", "recycle_above"])?;
+            kind.only(&[
+                "kind",
+                "seats",
+                "pool",
+                "recycle_above",
+                "max_drain_time_micros",
+                "database_step_connections",
+            ])?;
             Ok(ChildKind::SharedThread(SharedThreadChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
-                task_send_pool: kind.bounded_count("task_send_pool")?,
                 recycle_above: decode_memory_limit(&kind.object("recycle_above")?)?,
+                max_drain_time: kind.bounded_count("max_drain_time_micros")?,
+                database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
         "handler" => {
-            kind.only(&["kind", "task_send_pool"])?;
-            Ok(ChildKind::Handler(HandlerChild {
-                task_send_pool: kind.bounded_count("task_send_pool")?,
-            }))
+            kind.only(&["kind"])?;
+            Ok(ChildKind::Handler)
         }
         other => Err(kind.unknown_kind(other)),
     }
@@ -1083,8 +2214,10 @@ fn decode_refusal(refusal: &Fields<'_>) -> Result<StoredOptionsRefusal, Malforme
 fn decode_isolated_work(work: &Fields<'_>) -> Result<IsolatedWork, MalformedFrame> {
     match work.kind()? {
         "run" => {
-            work.only(&["kind"])?;
-            Ok(IsolatedWork::Run)
+            work.only(&["kind", "cancel_grace_micros"])?;
+            Ok(IsolatedWork::Run {
+                cancel_grace_micros: work.bounded_count("cancel_grace_micros")?,
+            })
         }
         "refusal" => {
             work.only(&["kind", "refusal"])?;
@@ -1099,16 +2232,16 @@ fn decode_isolated_work(work: &Fields<'_>) -> Result<IsolatedWork, MalformedFram
 fn decode_shared_work(work: &Fields<'_>) -> Result<SharedWork, MalformedFrame> {
     match work.kind()? {
         "task" => {
-            work.only(&["kind", "timeout_ms", "cancel_grace_ms"])?;
+            work.only(&["kind", "timeout_micros", "cancel_grace_micros"])?;
             Ok(SharedWork::AsyncTask {
-                timeout_ms: work.bounded_count("timeout_ms")?,
-                cancel_grace_ms: work.bounded_count("cancel_grace_ms")?,
+                timeout_micros: work.bounded_count("timeout_micros")?,
+                cancel_grace_micros: work.bounded_count("cancel_grace_micros")?,
             })
         }
         "thread_task" => {
-            work.only(&["kind", "timeout_ms"])?;
+            work.only(&["kind", "timeout_micros"])?;
             Ok(SharedWork::ThreadTask {
-                timeout_ms: work.bounded_count("timeout_ms")?,
+                timeout_micros: work.bounded_count("timeout_micros")?,
             })
         }
         "refusal" => {
@@ -1143,8 +2276,16 @@ fn decode_trace(trace: &Fields<'_>) -> Result<RunTrace, MalformedFrame> {
 }
 
 /// Whether `text` is one strict JSON object whose values are texts. Pure.
-fn is_carrier_object(text: &str) -> bool {
+pub(crate) fn is_carrier_object(text: &str) -> bool {
     check_json_text(text).is_ok() && serde_json::from_str::<BTreeMap<String, String>>(text).is_ok()
+}
+
+fn decode_origin(fields: &Fields<'_>) -> Result<i16, MalformedFrame> {
+    let origin = fields.positive_i16("origin")?;
+    if !(1..=8).contains(&origin) {
+        return Err(fields.out_of_bounds("origin"));
+    }
+    Ok(origin)
 }
 
 fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedFrame> {
@@ -1156,10 +2297,17 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "attempt",
         "max_retries",
         "worker_id",
-        "claimed_at",
-        "orphan_self_heal",
+        "claim_generation",
+        "begun_at",
+        "retention_class_id",
+        "tree_root",
+        "operation_chain_root",
+        "origin",
+        "workflow",
+        "lineage",
         "work",
         "trace",
+        "run_lease",
     ])?;
     Ok(RunFrame {
         task_id: fields.task_id("task_id")?,
@@ -1167,9 +2315,15 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         queue_name: fields.bounded_text("queue_name")?,
         attempt: config_count(fields, "attempt")?,
         max_retries: config_count(fields, "max_retries")?,
-        worker_id: fields.owned_text("worker_id")?,
-        claimed_at: fields.time("claimed_at")?,
-        orphan_self_heal: OrphanSelfHeal::of_recovery_flag(fields.flag("orphan_self_heal")?),
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        begun_at: fields.time("begun_at")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        tree_root: fields.task_id("tree_root")?,
+        operation_chain_root: fields.task_id("operation_chain_root")?,
+        origin: decode_origin(fields)?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
+        lineage: decode_lineage(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),
@@ -1186,10 +2340,17 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "attempt",
         "max_retries",
         "worker_id",
-        "claimed_at",
-        "orphan_self_heal",
+        "claim_generation",
+        "begun_at",
+        "retention_class_id",
+        "tree_root",
+        "operation_chain_root",
+        "origin",
+        "workflow",
+        "lineage",
         "work",
         "trace",
+        "run_lease",
     ])?;
     Ok(SharedRunFrame {
         dispatch: fields.dispatch("dispatch")?,
@@ -1198,11 +2359,167 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         queue_name: fields.bounded_text("queue_name")?,
         attempt: config_count(fields, "attempt")?,
         max_retries: config_count(fields, "max_retries")?,
-        worker_id: fields.owned_text("worker_id")?,
-        claimed_at: fields.time("claimed_at")?,
-        orphan_self_heal: OrphanSelfHeal::of_recovery_flag(fields.flag("orphan_self_heal")?),
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        begun_at: fields.time("begun_at")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        tree_root: fields.task_id("tree_root")?,
+        operation_chain_root: fields.task_id("operation_chain_root")?,
+        origin: decode_origin(fields)?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
+        lineage: decode_lineage(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),
     })
+}
+
+fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFrame, MalformedFrame> {
+    if with_dispatch {
+        fields.only(&[
+            "kind",
+            "dispatch",
+            "workflow_run_id",
+            "retention_class_id",
+            "workflow_version_id",
+            "pending_version_id",
+            "workflow_name",
+            "workflow_version",
+            "form",
+            "max_steps_per_segment",
+            "run_state",
+            "wake_up_placement",
+            "wake_up_crash_count",
+            "wake_up_suspect_count",
+            "deadline",
+            "end_window_ends_at",
+            "had_older_running_defect",
+            "worker_id",
+            "claim_generation",
+            "begun_at",
+            "wake_up_time_limit_micros",
+            "wake_up_time_slice_micros",
+            "wake_up_linger_micros",
+            "cancel_grace_micros",
+            "wake_up_crash_limit",
+            "trace",
+            "run_trace_id",
+            "run_span_id",
+            "wake_up_span_id",
+            "run_lease",
+        ])?;
+    } else {
+        fields.only(&[
+            "kind",
+            "workflow_run_id",
+            "retention_class_id",
+            "workflow_version_id",
+            "pending_version_id",
+            "workflow_name",
+            "workflow_version",
+            "form",
+            "max_steps_per_segment",
+            "run_state",
+            "wake_up_placement",
+            "wake_up_crash_count",
+            "wake_up_suspect_count",
+            "deadline",
+            "end_window_ends_at",
+            "had_older_running_defect",
+            "worker_id",
+            "claim_generation",
+            "begun_at",
+            "wake_up_time_limit_micros",
+            "wake_up_time_slice_micros",
+            "wake_up_linger_micros",
+            "cancel_grace_micros",
+            "wake_up_crash_limit",
+            "trace",
+            "run_trace_id",
+            "run_span_id",
+            "wake_up_span_id",
+            "run_lease",
+        ])?;
+    }
+    let max_steps_per_segment = match fields.optional_positive_i32("max_steps_per_segment")? {
+        Some(limit) => {
+            let whole =
+                u32::try_from(limit).map_err(|_| fields.out_of_bounds("max_steps_per_segment"))?;
+            Some(
+                SegmentStepLimit::new(whole)
+                    .map_err(|_| fields.out_of_bounds("max_steps_per_segment"))?,
+            )
+        }
+        None => None,
+    };
+    let form = decode_workflow_form(fields)?;
+    match (form, max_steps_per_segment.is_some()) {
+        (WorkflowForm::DurableFunction, false) => {
+            return Err(fields.broken_rule(
+                "max_steps_per_segment",
+                "a durable function wake-up needs its segment limit",
+            ));
+        }
+        (WorkflowForm::Graph, true) => {
+            return Err(fields.broken_rule(
+                "max_steps_per_segment",
+                "a graph wake-up has no segment limit",
+            ));
+        }
+        (WorkflowForm::DurableFunction, true) | (WorkflowForm::Graph, false) => {}
+    }
+    let wake_up_time_limit_micros = fields.whole("wake_up_time_limit_micros")?;
+    let wake_up_time_slice_micros = fields.whole("wake_up_time_slice_micros")?;
+    let wake_up_linger_micros = fields.whole("wake_up_linger_micros")?;
+    let cancel_grace_micros = fields.whole("cancel_grace_micros")?;
+    if wake_up_time_slice_micros == 0 {
+        return Err(fields.out_of_bounds("wake_up_time_slice_micros"));
+    }
+    if cancel_grace_micros == 0 {
+        return Err(fields.out_of_bounds("cancel_grace_micros"));
+    }
+    if wake_up_time_limit_micros <= wake_up_time_slice_micros.saturating_add(wake_up_linger_micros)
+    {
+        return Err(fields.broken_rule(
+            "wake_up_time_limit_micros",
+            "must exceed wake_up_time_slice_micros + wake_up_linger_micros",
+        ));
+    }
+    Ok(WakeUpFrame {
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        retention_class_id: fields.positive_i16("retention_class_id")?,
+        workflow_version_id: fields.positive_i32("workflow_version_id")?,
+        pending_version_id: fields.optional_positive_i32("pending_version_id")?,
+        workflow_name: fields.owned_text("workflow_name")?,
+        workflow_version: fields.positive_i16("workflow_version")?,
+        form,
+        max_steps_per_segment,
+        run_state: decode_run_state(fields)?,
+        wake_up_placement: fields.positive_i16("wake_up_placement")?,
+        wake_up_crash_count: fields.non_negative_i16("wake_up_crash_count")?,
+        wake_up_suspect_count: fields.non_negative_i16("wake_up_suspect_count")?,
+        deadline: fields.optional_time("deadline")?,
+        end_window_ends_at: fields.optional_time("end_window_ends_at")?,
+        had_older_running_defect: fields.flag("had_older_running_defect")?,
+        worker_id: fields.positive_i32("worker_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
+        began_at: fields.time("begun_at")?,
+        wake_up_time_limit_micros,
+        wake_up_time_slice_micros,
+        wake_up_linger_micros,
+        cancel_grace_micros,
+        wake_up_crash_limit: fields.positive_i16("wake_up_crash_limit")?,
+        trace: decode_trace(&fields.object("trace")?)?,
+        run_trace_id: fields.task_id("run_trace_id")?,
+        run_span_id: decode_span_id(fields, "run_span_id")?,
+        wake_up_span_id: decode_span_id(fields, "wake_up_span_id")?,
+    })
+}
+
+fn decode_span_id(fields: &Fields<'_>, name: &'static str) -> Result<i64, MalformedFrame> {
+    let raw = fields.whole(name)?;
+    if raw == 0 || raw > i64::MAX as u64 {
+        return Err(fields.out_of_bounds(name));
+    }
+    Ok(raw as i64)
 }

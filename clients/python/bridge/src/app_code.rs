@@ -1,0 +1,1966 @@
+//! Host code registry (`AppCodeParts`) bridging Python task bodies, database
+//! step bodies, durable bodies, graph builders, stored value type checks,
+//! child start hooks, notice handlers, and `TestRuntime` stand-ins to
+//! `perennial-core`.
+//!
+//! Async Python bodies are dispatched onto the host's `asyncio` event loop via
+//! `loop.call_soon_threadsafe` and started in a fresh `contextvars.copy_context()`
+//! (`loop.create_task(coro, context=copy_context())`). Blocking Python bodies
+//! run directly on the core seat / blocking thread under `Python::try_attach`
+//! and release the GIL around every core call.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use perennial_core::check::{CheckText, DeclaredNumber};
+use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
+use perennial_core::events::{encode_event, AnyEvent, FeedNotice};
+use perennial_core::host::step_statements::run_step_statement;
+use perennial_core::host::HostLoop;
+use perennial_core::host::{
+    current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
+    run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
+    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
+    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
+    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
+    EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
+    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
+    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork, HostWorkRefused,
+    NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
+    ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+};
+use perennial_core::operations::CallOrigin;
+use perennial_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
+use perennial_core::testing::{
+    AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
+};
+use perennial_core::values::JsonText;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::attempt::CoreAttempt;
+use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
+use crate::loop_occupant::{mark_context, LoopHolder, LoopOccupant, LoopWatch};
+use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
+use crate::parse_definitions::req_number;
+use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
+use crate::shared_object::replace_shared;
+use crate::value_codec::PyValueCodec;
+
+/// Shared slot holding the active `asyncio` event loop of the host thread.
+#[derive(Clone, Default)]
+pub struct EventLoopSlot {
+    loop_obj: Arc<Mutex<Option<Py<PyAny>>>>,
+    watch: LoopWatch,
+}
+
+impl EventLoopSlot {
+    pub fn new(initial: Option<Py<PyAny>>) -> Self {
+        Self {
+            loop_obj: Arc::new(Mutex::new(initial)),
+            watch: LoopWatch::NotWatched,
+        }
+    }
+
+    /// A slot whose loop the core watches through `host_loop`.
+    pub fn watched(host_loop: Arc<HostLoop>) -> Self {
+        Self {
+            loop_obj: Arc::new(Mutex::new(None)),
+            watch: LoopWatch::Watched(host_loop),
+        }
+    }
+
+    /// Whether the core watches the loop of the slot.
+    fn watch(&self) -> LoopWatch {
+        self.watch.clone()
+    }
+
+    /// Keep `event_loop` in place of the loop of an earlier call.
+    pub fn set(&self, _py: Python<'_>, event_loop: &Bound<'_, PyAny>) {
+        replace_shared(&self.loop_obj, event_loop);
+    }
+
+    pub fn capture_running(&self, py: Python<'_>) {
+        if let Ok(asyncio) = py.import("asyncio") {
+            if let Ok(running) = asyncio.call_method0("get_running_loop") {
+                self.set(py, &running);
+            }
+        }
+    }
+
+    pub fn get(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.loop_obj
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|l| l.clone_ref(py))
+    }
+}
+
+/// Build `AppCodeParts` from Python's `code` dict plus shared `EventLoopSlot`.
+pub fn parse_app_code(
+    py: Python<'_>,
+    code: &Bound<'_, PyDict>,
+    loop_slot: &EventLoopSlot,
+) -> PyResult<AppCodeParts> {
+    if let Some(ev_loop) = code.get_item("event_loop")? {
+        if !ev_loop.is_none() {
+            loop_slot.set(py, &ev_loop);
+        }
+    }
+    let tasks = parse_task_bodies(&req_dict(code, "tasks")?, loop_slot)?;
+    let database_steps = parse_db_step_bodies(&req_dict(code, "database_steps")?, loop_slot)?;
+    let workflows = parse_workflow_code(&req_dict(code, "workflows")?, loop_slot)?;
+    let value_types = parse_value_types(&req_list(code, "value_types")?)?;
+    let child_start = parse_child_start_hooks(&req_list(code, "child_start")?, loop_slot)?;
+    let codec = match code.get_item("value_codec")? {
+        Some(obj) if !obj.is_none() => AppCodec::Codec(PyValueCodec::new(obj.unbind())),
+        Some(_) | None => AppCodec::PlainValues,
+    };
+    Ok(AppCodeParts {
+        tasks,
+        database_steps,
+        workflows,
+        value_types,
+        child_start,
+        codec,
+    })
+}
+
+/// Build `WorkflowCode` from Python's `workflows` dict (also used by `TestRuntime.deploy`).
+///
+/// A version whose key (`workflow_code_key`) the registry cannot hold is not
+/// registered: the check refuses its declaration (`NAME_INVALID`,
+/// `VALUE_OUT_OF_BOUND`), so no engine runs it.
+pub fn parse_workflow_code(
+    workflows_dict: &Bound<'_, PyDict>,
+    loop_slot: &EventLoopSlot,
+) -> PyResult<WorkflowCode> {
+    let mut wf_code = WorkflowCode::new();
+    let durables = req_list(workflows_dict, "durable")?;
+    for item in durables.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("durable workflow entry must be dict"))?;
+        let Some(key) = workflow_code_key(d)? else {
+            continue;
+        };
+        let is_blocking = req_bool(d, "is_blocking")?;
+        let callable = req_item(d, "body")?.unbind();
+        let body: Arc<dyn DurableBody> = Arc::new(PyDurableBody {
+            callable,
+            is_blocking,
+            loop_slot: loop_slot.clone(),
+        });
+        wf_code
+            .register_durable(key, body)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    }
+    let graphs = req_list(workflows_dict, "graphs")?;
+    for item in graphs.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("graph workflow entry must be dict"))?;
+        let Some(key) = workflow_code_key(d)? else {
+            continue;
+        };
+        let callable = req_item(d, "builder")?.unbind();
+        let builder = Arc::new(TextGraphBuilder(PyGraphTextBuilder {
+            callable,
+            loop_slot: loop_slot.clone(),
+        }));
+        wf_code
+            .register_graph(&key, builder)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    }
+    Ok(wf_code)
+}
+
+/// Register one Python notice handler on an `EventHandlerSet`.
+pub fn add_py_notice_handler(
+    set: &mut EventHandlerSet,
+    name: String,
+    handler: Py<PyAny>,
+) -> Result<(), EventHandlerRefused> {
+    set.add_blocking::<FeedNotice>(name, move |notice: FeedNotice| {
+        let wire = encode_event(&AnyEvent::FeedNotice(notice))
+            .map_err(|e| HandlerError::new(format!("encode FeedNotice failed: {e}")))?;
+        let json_text = serde_json::to_string(&wire)
+            .map_err(|e| HandlerError::new(format!("serialize FeedNotice failed: {e}")))?;
+        let outcome = Python::try_attach(|py| -> Result<(), String> {
+            handler
+                .bind(py)
+                .call1((json_text,))
+                .map(|_| ())
+                .map_err(|e| format_py_err(py, &e))
+        });
+        match outcome {
+            Some(Ok(())) => Ok(()),
+            Some(Err(msg)) => Err(HandlerError::new(msg)),
+            None => Err(HandlerError::new("Python interpreter shutting down")),
+        }
+    })
+}
+
+/// Build an `AsyncStandIn` for `TestRuntime.with_body`.
+pub fn make_async_stand_in(callable: Py<PyAny>, loop_slot: EventLoopSlot) -> AsyncStandIn {
+    Arc::new(move |handle: AttemptHandle, view: AttemptView| {
+        let callable = Python::try_attach(|py| callable.clone_ref(py));
+        let loop_slot = loop_slot.clone();
+        Box::pin(async move {
+            let Some(callable) = callable else {
+                return StandInResult::Failed(StandInFailure {
+                    error_code: "UNHANDLED_EXCEPTION".to_owned(),
+                    error_message: Some("Python interpreter shutting down".to_owned()),
+                    error_data: None,
+                });
+            };
+            let input = view.input.clone();
+            let attempt = CoreAttempt::from_view(handle, &view);
+            match run_py_coro_on_loop(&loop_slot, move |py| {
+                let py_attempt = Py::new(py, attempt)?;
+                let py_input = PyBytes::new(py, &input);
+                callable.bind(py).call1((py_attempt, py_input))
+            })
+            .await
+            {
+                Ok(result_obj) => Python::try_attach(|py| decode_stand_in_result(py, &result_obj))
+                    .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down")),
+                Err(msg) => stand_in_unhandled(&msg),
+            }
+        })
+    })
+}
+
+/// Build a `BlockingStandIn` for `TestRuntime.with_blocking_body`.
+pub fn make_blocking_stand_in(callable: Py<PyAny>) -> BlockingStandIn {
+    Arc::new(move |handle: AttemptHandle, view: AttemptView| {
+        let input = view.input.clone();
+        let attempt = CoreAttempt::from_view(handle, &view);
+        Python::try_attach(|py| {
+            let Ok(py_attempt) = Py::new(py, attempt) else {
+                return stand_in_unhandled("failed to allocate CoreAttempt");
+            };
+            let py_input = PyBytes::new(py, &input);
+            match callable.bind(py).call1((py_attempt, py_input)) {
+                Ok(result_obj) => decode_stand_in_result(py, &result_obj.unbind()),
+                Err(err) => stand_in_unhandled(&format_py_err(py, &err)),
+            }
+        })
+        .unwrap_or_else(|| stand_in_unhandled("Python interpreter shutting down"))
+    })
+}
+
+/// Build a `DatabaseStepStandIn` for `TestRuntime.with_database_step_body`.
+pub fn make_db_step_stand_in(
+    callable: Py<PyAny>,
+    is_blocking: bool,
+    loop_slot: EventLoopSlot,
+) -> DatabaseStepStandIn {
+    Arc::new(PyDatabaseStepBody {
+        callable,
+        is_blocking,
+        loop_slot,
+    })
+}
+
+/// The key of the code of the workflow version entry `d`, or none when the
+/// registry cannot hold its name or its version.
+///
+/// The check refuses the declaration of such a version (`NAME_INVALID` for
+/// the name, `VALUE_OUT_OF_BOUND` for a version outside 1 to 32,767) and
+/// reads no code under a key it cannot build, so the body is not registered:
+/// one cause, one problem, and never a raise here.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn workflow_code_key(d: &Bound<'_, PyDict>) -> PyResult<Option<WorkflowCodeKey>> {
+    let name = RegisteredName::new(req_str(d, "workflow_name")?).ok();
+    let version = registrable_version(&req_number(d, "version")?);
+    Ok(name
+        .zip(version)
+        .map(|(name, version)| WorkflowCodeKey { name, version }))
+}
+
+/// The version number of a declared version when the registry can hold it
+/// (1 to 32,767); none otherwise. Pure.
+fn registrable_version(version: &DeclaredNumber) -> Option<WorkflowVersionNumber> {
+    let narrow = i16::try_from(version.whole()?).ok()?;
+    WorkflowVersionNumber::new(narrow).ok()
+}
+
+/// The bodies of the queued tasks of the `tasks` dict, each under its name.
+///
+/// A name that the task registry refuses (an empty name), or a name that has
+/// a body already, gets no body and raises nothing: the check refuses the
+/// declaration (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under
+/// such a name, so the cause is one problem of the check. The first body of
+/// a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn parse_task_bodies(
+    dict: &Bound<'_, PyDict>,
+    loop_slot: &EventLoopSlot,
+) -> PyResult<TaskRegistry> {
+    let mut registry = TaskRegistry::new();
+    for (k, v) in dict.iter() {
+        let name: String = k.extract()?;
+        let entry = v
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err(format!("tasks[{name}] must be dict")))?;
+        let is_blocking = req_bool(entry, "is_blocking")?;
+        let body = req_item(entry, "body")?.unbind();
+        let registered = if is_blocking {
+            RegisteredTask::Blocking {
+                task: Arc::new(PyBlockingTask {
+                    task_name: name.clone(),
+                    callable: body,
+                }),
+                metadata: TaskMetadata::default(),
+            }
+        } else {
+            RegisteredTask::Async {
+                task: Arc::new(PyAsyncTask {
+                    task_name: name.clone(),
+                    callable: body,
+                    loop_slot: loop_slot.clone(),
+                }),
+                metadata: TaskMetadata::default(),
+            }
+        };
+        match registry.register(name, registered) {
+            Ok(()) => {}
+            // The check reports the name (`NAME_INVALID`) or its repeat
+            // (`TASK_NAME_REPEATED`); the body is not registered.
+            Err(
+                TaskRegistrationRefused::NameEmpty | TaskRegistrationRefused::NameRegistered { .. },
+            ) => {}
+        }
+    }
+    Ok(registry)
+}
+
+/// The bodies of the database step tasks of the `database_steps` dict, each
+/// under its name.
+///
+/// A name that a registered name cannot hold (empty, or above
+/// `DEFINITION_NAME_MAX_BYTES`), or a name that has a body already, gets no
+/// body and raises nothing: the check refuses the declaration
+/// (`NAME_INVALID`, `TASK_NAME_REPEATED`) and reads no body under such a
+/// name. The first body of a name is its body.
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn parse_db_step_bodies(
+    dict: &Bound<'_, PyDict>,
+    loop_slot: &EventLoopSlot,
+) -> PyResult<BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>> {
+    let mut map = BTreeMap::new();
+    for (k, v) in dict.iter() {
+        let name_str: String = k.extract()?;
+        let entry = v.cast::<PyDict>().map_err(|_| {
+            PyValueError::new_err(format!("database_steps[{name_str}] must be dict"))
+        })?;
+        let is_blocking = req_bool(entry, "is_blocking")?;
+        let callable = req_item(entry, "body")?.unbind();
+        let name = match RegisteredName::new(name_str) {
+            Ok(name) => name,
+            // The check reports the name (`NAME_INVALID`,
+            // `NAME_TEXT_INVALID`); the body is not registered.
+            Err(
+                RegisteredNameRefused::Empty
+                | RegisteredNameRefused::AboveMaximum { .. }
+                | RegisteredNameRefused::HasNul(_),
+            ) => continue,
+        };
+        let body: Arc<dyn DatabaseStepBody> = Arc::new(PyDatabaseStepBody {
+            callable,
+            is_blocking,
+            loop_slot: loop_slot.clone(),
+        });
+        let _first_body = map.entry(name).or_insert(body);
+    }
+    Ok(map)
+}
+
+/// The stored value type checks of the `value_types` list. An entry whose
+/// owner the registry cannot hold (a name or a version that the check
+/// refuses) has no check: no value of that owner is stored.
+fn parse_value_types(
+    list: &Bound<'_, PyList>,
+) -> PyResult<BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>> {
+    let mut map = BTreeMap::new();
+    for item in list.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("value_type entry must be dict"))?;
+        let Some(owner) = value_owner(d)? else {
+            continue;
+        };
+        let checker = req_item(d, "check")?.unbind();
+        let _prev = map.insert(owner, Arc::new(PyStoredValueTypeCheck { checker }) as _);
+    }
+    Ok(map)
+}
+
+/// The owner of the value type entry `d`, or none when the registry cannot
+/// hold its name or its version (see `workflow_code_key`).
+///
+/// Errors: `ValueError` for an entry that is not shaped as the wire form.
+fn value_owner(d: &Bound<'_, PyDict>) -> PyResult<Option<StoredValueOwner>> {
+    let name = RegisteredName::new(req_str(d, "name")?).ok();
+    let kind = req_str(d, "kind")?;
+    let owner = match kind.as_str() {
+        "TASK_OUTCOME" => name.map(StoredValueOwner::TaskOutcome),
+        "TASK_INPUT" => name.map(StoredValueOwner::TaskInput),
+        "WORKFLOW_OUTCOME" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .map(|(name, version)| StoredValueOwner::WorkflowOutcome { name, version }),
+        "WORKFLOW_INPUT" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .map(|(name, version)| StoredValueOwner::WorkflowInput { name, version }),
+        "DURABLE_STEP_OUTCOME" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .zip(RegisteredName::new(req_str(d, "step")?).ok())
+            .map(
+                |((function, version), step)| StoredValueOwner::DurableStepOutcome {
+                    function,
+                    version,
+                    step,
+                },
+            ),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown value_type kind {other:?}"
+            )))
+        }
+    };
+    Ok(owner)
+}
+
+pub(crate) fn parse_child_start_hooks(
+    list: &Bound<'_, PyList>,
+    loop_slot: &EventLoopSlot,
+) -> PyResult<ChildStartHook> {
+    if list.is_empty() {
+        return Ok(ChildStartHook::NoHook);
+    }
+    let mut hooks = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("child_start entry must be dict"))?;
+        let name = req_str(d, "name")?;
+        let is_blocking = req_bool(d, "is_blocking")?;
+        let callable = req_item(d, "hook")?.unbind();
+        let slot = loop_slot.clone();
+        hooks.push(NamedChildStartHook {
+            name,
+            start: Box::new(move |facts: ChildStartFacts| -> ChildStartFuture {
+                run_child_start_hook(callable, is_blocking, facts, slot)
+            }),
+        });
+    }
+    Ok(ChildStartHook::Run(hooks))
+}
+
+fn run_child_start_hook(
+    callable: Py<PyAny>,
+    is_blocking: bool,
+    facts: ChildStartFacts,
+    loop_slot: EventLoopSlot,
+) -> ChildStartFuture {
+    let kind_str = match facts {
+        ChildStartFacts::Isolated => "ISOLATED",
+        ChildStartFacts::SharedAsync { .. } => "SHARED_ASYNC",
+        ChildStartFacts::SharedThread { .. } => "SHARED_THREAD",
+        ChildStartFacts::Handler => "HANDLER",
+    };
+    if is_blocking {
+        return Box::pin(async move {
+            let joined = tokio::task::spawn_blocking(move || {
+                Python::try_attach(|py| {
+                    callable
+                        .bind(py)
+                        .call1((kind_str,))
+                        .map(|_| ())
+                        .map_err(|e| format_py_err(py, &e))
+                })
+                .unwrap_or_else(|| Err("Python interpreter shutting down".to_owned()))
+            })
+            .await;
+            match joined {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(cause)) => Err(ChildHookFailure { cause }),
+                Err(join_err) => Err(ChildHookFailure {
+                    cause: join_err.to_string(),
+                }),
+            }
+        });
+    }
+    Box::pin(async move {
+        match run_py_coro_on_loop(&loop_slot, move |py| callable.bind(py).call1((kind_str,))).await
+        {
+            Ok(_) => Ok(()),
+            Err(cause) => Err(ChildHookFailure { cause }),
+        }
+    })
+}
+
+struct PyAsyncTask {
+    task_name: String,
+    callable: Py<PyAny>,
+    loop_slot: EventLoopSlot,
+}
+
+impl PyAsyncTask {
+    /// Whose code the body of `attempt` is on the loop: the run of the task,
+    /// or, for an inline step, the wake-up that runs it. `None` for a body
+    /// outside a run.
+    fn occupant(
+        &self,
+        attempt: &AttemptHandle,
+        task_run_id: Option<Uuid>,
+        run_tasks: Option<&Arc<RunTasks>>,
+    ) -> Option<LoopOccupant> {
+        let holder = match attempt.fence() {
+            HeldFence::Here(CallOrigin::InlineStep(step)) => {
+                LoopHolder::WakeUp(step.workflow_run.uuid())
+            }
+            HeldFence::Here(CallOrigin::Attempt(_) | CallOrigin::App)
+            | HeldFence::InWorkerParent => LoopHolder::Run(task_run_id?),
+        };
+        Some(LoopOccupant::new(holder, self.loop_slot.watch(), run_tasks))
+    }
+}
+
+impl AsyncTaskFn for PyAsyncTask {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let input = args.to_vec();
+        Box::pin(async move {
+            let attempt_handle = match current_attempt() {
+                Ok(handle) => handle,
+                Err(err) => panic!("client defect: no AttemptHandle in task scope: {err}"),
+            };
+            let scope = run_task_attempt().ok();
+            let run_tasks = RunTasks::of_current_run();
+            let occupant = self.occupant(
+                &attempt_handle,
+                scope.as_ref().map(|attempt| attempt.task_id()),
+                run_tasks.as_ref(),
+            );
+            let attempt = CoreAttempt::from_scope(
+                attempt_handle,
+                self.task_name.clone(),
+                scope,
+                run_cancel_signal().ok(),
+                run_tasks.clone(),
+            );
+            let Some(callable) = Python::try_attach(|py| self.callable.clone_ref(py)) else {
+                return task_unhandled("Python interpreter shutting down");
+            };
+            let outcome = run_body_on_loop(
+                &self.loop_slot,
+                move |py| {
+                    let py_attempt = Py::new(py, attempt)?;
+                    let py_input = PyBytes::new(py, &input);
+                    callable.bind(py).call1((py_attempt, py_input))
+                },
+                occupant,
+                run_tasks,
+                &self.task_name,
+            )
+            .await;
+            match outcome {
+                Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj))
+                    .unwrap_or_else(|| task_unhandled("Python interpreter shutting down")),
+                Err(msg) => task_unhandled(&msg),
+            }
+        })
+    }
+}
+
+struct PyBlockingTask {
+    task_name: String,
+    callable: Py<PyAny>,
+}
+
+impl BlockingTaskFn for PyBlockingTask {
+    fn execute(&self, args: &[u8]) -> RawTaskResult {
+        let attempt_handle = match current_attempt() {
+            Ok(handle) => handle,
+            Err(err) => panic!("client defect: no AttemptHandle in blocking task scope: {err}"),
+        };
+        let attempt = CoreAttempt::from_scope(
+            attempt_handle,
+            self.task_name.clone(),
+            run_task_attempt().ok(),
+            run_cancel_signal().ok(),
+            None,
+        );
+        Python::try_attach(|py| {
+            let Ok(py_attempt) = Py::new(py, attempt) else {
+                return task_unhandled("failed to allocate CoreAttempt");
+            };
+            let py_input = PyBytes::new(py, args);
+            match self.callable.bind(py).call1((py_attempt, py_input)) {
+                Ok(obj) => decode_raw_task_result(py, &obj.unbind()),
+                Err(err) => task_unhandled(&format_py_err(py, &err)),
+            }
+        })
+        .unwrap_or_else(|| task_unhandled("Python interpreter shutting down"))
+    }
+}
+
+struct PyDatabaseStepBody {
+    callable: Py<PyAny>,
+    is_blocking: bool,
+    loop_slot: EventLoopSlot,
+}
+
+impl DatabaseStepBody for PyDatabaseStepBody {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let is_blocking = self.is_blocking;
+        let loop_slot = self.loop_slot.clone();
+        let workflow_run_id = tx.workflow_run_id();
+        Box::pin(async move {
+            let Some(callable) = callable else {
+                return Err(DatabaseStepBodyError::Unhandled(
+                    "Python interpreter shutting down".to_owned(),
+                ));
+            };
+            let (step_tx, mut stmt_rx) = CoreStepTx::pair();
+            let host_fut: Pin<Box<dyn Future<Output = Result<Py<PyAny>, String>> + Send>> =
+                if is_blocking {
+                    Box::pin(async move {
+                        // The thread is work of the wake-up until the body returned, as the thread of a
+                        // blocking durable body is.
+                        let held = hold_blocking_code(DATABASE_STEP_BODY).map_err(|refused| {
+                            format!("the body of the database step did not start: {refused}")
+                        })?;
+                        let joined = tokio::task::spawn_blocking(move || {
+                            // Ends with the body, also when its call panics.
+                            let _held = held;
+                            Python::try_attach(|py| {
+                                let py_tx =
+                                    Py::new(py, step_tx).map_err(|e| format_py_err(py, &e))?;
+                                let py_input = PyBytes::new(py, &plain_input);
+                                callable
+                                    .bind(py)
+                                    .call1((py_tx, py_input))
+                                    .map(Bound::unbind)
+                                    .map_err(|e| format_py_err(py, &e))
+                            })
+                            .unwrap_or_else(|| Err("Python interpreter shutting down".to_owned()))
+                        })
+                        .await;
+                        match joined {
+                            Ok(res) => res,
+                            Err(e) => Err(e.to_string()),
+                        }
+                    })
+                } else {
+                    Box::pin(run_wake_up_code_on_loop(
+                        &loop_slot,
+                        workflow_run_id,
+                        DATABASE_STEP_BODY,
+                        move |py| {
+                            let py_tx = Py::new(py, step_tx)?;
+                            let py_input = PyBytes::new(py, &plain_input);
+                            callable.bind(py).call1((py_tx, py_input))
+                        },
+                    ))
+                };
+            let mut host_fut = host_fut;
+            let raw_outcome = loop {
+                tokio::select! {
+                    biased;
+                    done = &mut host_fut => break done,
+                    msg = stmt_rx.recv() => match msg {
+                        Some(StepTxMsg::Statement { statement, reply }) => {
+                            let outcome = Box::pin(run_step_statement(&mut tx, &statement)).await;
+                            let _ignored = reply.send(outcome);
+                        }
+                        Some(StepTxMsg::CallerWire { call, reply }) => {
+                            let wire_reply =
+                                Box::pin(tx.run_caller_wire(call, ClientFamily::Python)).await;
+                            let _ignored = reply.send(wire_reply);
+                        }
+                        None => break host_fut.await,
+                    }
+                }
+            };
+            database_step_end(raw_outcome)
+        })
+    }
+}
+
+/// The end of a database step whose Python body ended with `raw_outcome`: the
+/// decoded result, or the failure that the call of the body gave.
+fn database_step_end(
+    raw_outcome: Result<Py<PyAny>, String>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    match raw_outcome {
+        Ok(obj) => Python::try_attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
+            Err(DatabaseStepBodyError::Unhandled(
+                "Python interpreter shutting down".to_owned(),
+            ))
+        }),
+        Err(msg) => Err(DatabaseStepBodyError::Unhandled(msg)),
+    }
+}
+
+struct PyDurableBody {
+    callable: Py<PyAny>,
+    is_blocking: bool,
+    loop_slot: EventLoopSlot,
+}
+
+impl DurableBody for PyDurableBody {
+    fn run(&self, context: DurableContextHandle) -> DurableBodyFuture {
+        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let is_blocking = self.is_blocking;
+        let loop_slot = self.loop_slot.clone();
+        Box::pin(async move {
+            let py_ctx = CoreDurableContext::new(context.clone());
+            let end = match (callable, is_blocking) {
+                (None, _) => {
+                    durable_body_not_run("RuntimeError", "Python interpreter shutting down")
+                }
+                (Some(callable), true) => end_of_blocking_durable_body(callable, py_ctx).await,
+                (Some(callable), false) => {
+                    end_of_async_durable_body(
+                        callable,
+                        py_ctx,
+                        &loop_slot,
+                        context.workflow_run_id(),
+                    )
+                    .await
+                }
+            };
+            context.settle_body_end(end).await
+        })
+    }
+}
+
+/// The name of a durable body in the reports of the work of its wake-up.
+const DURABLE_BODY: &str = "durable body";
+/// The name of the body of a database step in the same reports.
+const DATABASE_STEP_BODY: &str = "database step body";
+
+/// Runs the blocking durable body `callable` on a thread of the runtime, and
+/// gives its end. The thread is work of the wake-up until the body returned:
+/// nothing can stop it, and a drop of this future leaves it running.
+async fn end_of_blocking_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+) -> HostBodyEnd {
+    let held = match hold_blocking_code(DURABLE_BODY) {
+        Ok(held) => held,
+        Err(refused) => {
+            return durable_body_not_run(
+                "RuntimeError",
+                &format!("the durable body did not start: {refused}"),
+            )
+        }
+    };
+    let joined = tokio::task::spawn_blocking(move || {
+        // Ends with the body, also when its call panics.
+        let _held = held;
+        Python::try_attach(|py| {
+            let Ok(ctx_obj) = Py::new(py, py_ctx) else {
+                return durable_body_not_run(
+                    "RuntimeError",
+                    "failed to allocate CoreDurableContext",
+                );
+            };
+            match callable.bind(py).call1((ctx_obj,)) {
+                Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
+                Err(err) => classify_durable_py_err(py, &err),
+            }
+        })
+        .unwrap_or_else(|| durable_body_not_run("RuntimeError", "Python interpreter shutting down"))
+    })
+    .await;
+    joined.unwrap_or_else(|failed| durable_body_not_run("RuntimeError", &failed.to_string()))
+}
+
+/// Runs the async durable body `callable` on the event loop of the child, in
+/// the wake-up of the workflow run `workflow_run_id`, and gives its end.
+async fn end_of_async_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+    loop_slot: &EventLoopSlot,
+    workflow_run_id: Uuid,
+) -> HostBodyEnd {
+    let answer = run_wake_up_code_on_loop(loop_slot, workflow_run_id, DURABLE_BODY, move |py| {
+        let ctx_obj = Py::new(py, py_ctx)?;
+        callable.bind(py).call1((ctx_obj,))
+    })
+    .await;
+    match answer {
+        Ok(obj) => {
+            Python::try_attach(|py| decode_durable_body_end(py, &obj)).unwrap_or_else(|| {
+                durable_body_not_run("RuntimeError", "Python interpreter shutting down")
+            })
+        }
+        Err(msg) => durable_body_not_run("Exception", &msg),
+    }
+}
+
+/// The end of a durable body that gave none: its call failed with the error
+/// `error_type` and the text `message`. Pure.
+fn durable_body_not_run(error_type: &str, message: &str) -> HostBodyEnd {
+    HostBodyEnd::Raised {
+        error_type: BoundedText::new(error_type),
+        message: BoundedText::new(message),
+    }
+}
+
+/// Enters blocking code that starts now into the work of the scope around it,
+/// named `name` in the reports: the scope is over only when the returned piece
+/// is dropped. `None` outside a scope of the core (a test runtime).
+///
+/// Errors: the refusal of the core; nothing is entered, and the code must not
+/// start.
+fn hold_blocking_code(name: &str) -> Result<Option<HostWork>, HostWorkRefused> {
+    match current_run() {
+        Ok(scope) => scope.register_host_work(name).map(Some),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
+    }
+}
+
+struct PyGraphTextBuilder {
+    callable: Py<PyAny>,
+    loop_slot: EventLoopSlot,
+}
+
+impl GraphTextBuilder for PyGraphTextBuilder {
+    fn build_text<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
+        let plain_input = ctx.plain_input.clone();
+        let workflow_name = ctx.workflow_name.clone();
+        let version = ctx.version;
+        let origin = ctx.origin.clone();
+        let root_origin = ctx.root_origin.clone();
+        let callable = Python::try_attach(|py| self.callable.clone_ref(py));
+        let loop_slot = self.loop_slot.clone();
+        Box::pin(async move {
+            let Some(callable) = callable else {
+                return Err(GraphBuildUserError::new("Python interpreter shutting down").into());
+            };
+            let Some(plain_bytes) = plain_input else {
+                return Err(GraphBuildUserError::new(
+                    "graph build has no plain input: the stored input is opaque",
+                )
+                .into());
+            };
+            let joined = tokio::task::spawn_blocking(move || {
+                Python::try_attach(|py| {
+                    let py_input = PyBytes::new(py, &plain_bytes);
+                    let raised = |e: PyErr| GraphBuildUserError::new(format_py_err(py, &e));
+                    let origin_to_py = crate::durable_context::workflow_origin_to_py;
+                    let py_origin = origin_to_py(py, &origin).map_err(raised)?;
+                    let py_root_origin = origin_to_py(py, &root_origin).map_err(raised)?;
+                    let answer = callable
+                        .bind(py)
+                        .call1((workflow_name, version, py_input, py_origin, py_root_origin))
+                        .map_err(raised)?;
+                    decode_graph_answer(&answer)
+                })
+                .unwrap_or_else(|| {
+                    Err(GraphBuildUserError::new("Python interpreter shutting down").into())
+                })
+            })
+            .await;
+            let _ = loop_slot;
+            match joined {
+                Ok(answer) => answer,
+                Err(e) => Err(GraphBuildUserError::new(e.to_string()).into()),
+            }
+        })
+    }
+}
+
+/// The answer of the Python graph builder runner: the blueprint text of a
+/// kind `BLUEPRINT`, or an unreadable input of a kind `INPUT_UNREADABLE`. An
+/// answer of another shape is a failed build that names the shape.
+fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFailure> {
+    let Ok(d) = answer.cast::<PyDict>() else {
+        return Err(GraphBuildUserError::new("graph builder runner must return dict").into());
+    };
+    let kind = required_text(d, "kind", "graph builder result");
+    match kind.as_str() {
+        "BLUEPRINT" => blueprint_text(d),
+        "INPUT_UNREADABLE" => {
+            const SUBJECT: &str = "graph builder result INPUT_UNREADABLE";
+            Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
+                declared_type: required_text(d, "declared_type", SUBJECT),
+                cause: required_text(d, "cause", SUBJECT),
+            }))
+        }
+        other => Err(GraphBuildUserError::new(format!(
+            "graph builder result of unknown kind {other:?}"
+        ))
+        .into()),
+    }
+}
+
+/// The blueprint text of an answer of the kind `BLUEPRINT`. It takes no escape
+/// for a code point that UTF-8 cannot encode ([`wire_text`] writes one): in a
+/// JSON text the escape is another text.
+///
+/// Errors: a failed build with the error of Python for such a code point. The
+/// code of the builder gave it, for example in the id of a node.
+fn blueprint_text(answer: &Bound<'_, PyDict>) -> Result<String, GraphTextFailure> {
+    const SUBJECT: &str = "graph builder result BLUEPRINT";
+    let text = match answer.get_item("text") {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("client defect: {SUBJECT} names no text"),
+        Err(err) => panic!("client defect: cannot read {SUBJECT}.text: {err}"),
+    };
+    let Ok(text) = text.cast::<PyString>() else {
+        panic!("client defect: {SUBJECT}.text is not text");
+    };
+    match text.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(refused) => Err(GraphBuildUserError::new(format_py_err(answer.py(), &refused)).into()),
+    }
+}
+
+struct PyStoredValueTypeCheck {
+    checker: Py<PyAny>,
+}
+
+impl StoredValueTypeCheck for PyStoredValueTypeCheck {
+    fn check(&self, stored: &[u8]) -> Result<(), TypeMismatch> {
+        with_host_callback_mark(|| {
+            let outcome = Python::try_attach(|py| -> Result<(), String> {
+                let bytes_arg = PyBytes::new(py, stored);
+                let res = self
+                    .checker
+                    .bind(py)
+                    .call1((bytes_arg,))
+                    .map_err(|e| format_py_err(py, &e))?;
+                if res.is_none() {
+                    return Ok(());
+                }
+                let detail: String = res
+                    .extract()
+                    .unwrap_or_else(|_| "stored value type mismatch".to_owned());
+                Err(detail)
+            });
+            match outcome {
+                Some(Ok(())) => Ok(()),
+                Some(Err(detail)) => Err(TypeMismatch {
+                    detail: CheckText::new(&detail),
+                }),
+                None => Err(TypeMismatch {
+                    detail: CheckText::new("Python interpreter shutting down"),
+                }),
+            }
+        })
+    }
+}
+
+/// What a coroutine gave: its value, or the text of its failure.
+type CoroAnswer = Result<Py<PyAny>, String>;
+type PyReplySlot = Arc<Mutex<Option<oneshot::Sender<CoroAnswer>>>>;
+type CoroFactory = Box<dyn for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send>;
+
+/// Where the coroutine of one host call is on the loop.
+enum CoroPlace {
+    /// The loop has not started it.
+    NotStarted,
+    /// Its asyncio task.
+    Started(Py<PyAny>),
+    /// The Rust future that waited for it is gone: the loop starts nothing.
+    Abandoned,
+}
+
+/// The place of a coroutine, shared by its starter on the loop and the Rust
+/// future that waits for it.
+type SharedPlace = Arc<Mutex<CoroPlace>>;
+
+fn lock_place(place: &SharedPlace) -> std::sync::MutexGuard<'_, CoroPlace> {
+    // A poisoned lock means a panic while it was held; the place is a valid value.
+    place.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The left work of the run whose body a coroutine is, and the piece of the
+/// body itself, which the Rust future or its watcher holds.
+#[derive(Clone)]
+struct BodyRun {
+    tasks: Arc<RunTasks>,
+    piece: Weak<HostWork>,
+}
+
+/// Bridge task completion callback for Python coroutines scheduled onto the host loop.
+#[pyclass(module = "perennial._core", name = "_PyCoroDone", frozen)]
+struct PyCoroDone {
+    reply: PyReplySlot,
+    /// The run whose body the coroutine is: the tasks that the body left are
+    /// registered with the core before the answer is sent.
+    body_run: Option<BodyRun>,
+}
+
+#[pymethods]
+impl PyCoroDone {
+    fn __call__(&self, py: Python<'_>, task: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Some(BodyRun { tasks, piece }) = &self.body_run {
+            if let Err(error) = task
+                .call_method0("get_loop")
+                .and_then(|event_loop| tasks.adopt_alive(py, &event_loop, piece))
+            {
+                error.write_unraisable(py, Some(task));
+            }
+        }
+        let Some(tx) = self
+            .reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return Ok(());
+        };
+        if task
+            .call_method0("cancelled")
+            .and_then(|v| v.is_truthy())
+            .unwrap_or(false)
+        {
+            let _ignored = tx.send(Err("CancelledError: task cancelled".to_owned()));
+            return Ok(());
+        }
+        match task.call_method0("exception") {
+            Ok(exc) if !exc.is_none() => {
+                let _ignored = tx.send(Err(format_py_exception(&exc)));
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ignored = tx.send(Err(format_py_err(py, &err)));
+                return Ok(());
+            }
+        }
+        match task.call_method0("result") {
+            Ok(val) => {
+                let _ignored = tx.send(Ok(val.unbind()));
+            }
+            Err(err) => {
+                let _ignored = tx.send(Err(format_py_err(py, &err)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Starter posted via `loop.call_soon_threadsafe` to run a coroutine inside a
+/// fresh `contextvars.copy_context()` on the host asyncio event loop.
+#[pyclass(module = "perennial._core", name = "_PyCoroStart", frozen)]
+struct PyCoroStart {
+    event_loop: Py<PyAny>,
+    make_coro: Mutex<Option<CoroFactory>>,
+    /// Whose code the coroutine is, when the core can name it.
+    occupant: Option<Py<LoopOccupant>>,
+    place: SharedPlace,
+    reply: PyReplySlot,
+    body_run: Option<BodyRun>,
+}
+
+#[pymethods]
+impl PyCoroStart {
+    /// Start the coroutine. A panic of the start (a defect of the factory
+    /// that builds the coroutine) is caught and answered on the reply slot
+    /// as the defect, with its subject and cause: it never unwinds into the
+    /// loop, where the awaiting core call would wait forever.
+    fn __call__(&self, py: Python<'_>) -> PyResult<()> {
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.start(py)))
+        {
+            let defect = crate::defect::panic_to_defect(
+                payload,
+                perennial_core::refusal::CoreComponent::HostCallback,
+            );
+            finish_coro_err(
+                &self.reply,
+                format!(
+                    "PerennialDefect: {}: {}",
+                    defect.subject.text(),
+                    defect.cause.text()
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl PyCoroStart {
+    /// The body of [`PyCoroStart::__call__`]: every failure is answered on
+    /// the reply slot. A coroutine whose waiter is gone does not start: the
+    /// loop was busy, and the core has ended the call since.
+    fn start(&self, py: Python<'_>) {
+        if matches!(*lock_place(&self.place), CoroPlace::Abandoned) {
+            return;
+        }
+        let task = match self.create_task(py) {
+            Ok(Some(task)) => task,
+            Ok(None) => return,
+            Err(err) => {
+                finish_coro_err(&self.reply, format_py_err(py, &err));
+                return;
+            }
+        };
+        let done = PyCoroDone {
+            reply: Arc::clone(&self.reply),
+            body_run: self.body_run.clone(),
+        };
+        if let Err(err) = task.call_method1("add_done_callback", (done,)) {
+            finish_coro_err(&self.reply, format_py_err(py, &err));
+        }
+        if self.is_abandoned_with(&task) {
+            // The waiter left while the task was made: the task ends before
+            // its first step. A failed cancel leaves it as the loop has it.
+            if let Err(err) = task.call_method0("cancel") {
+                err.write_unraisable(py, Some(&task));
+            }
+        }
+    }
+
+    /// The asyncio task of the coroutine, in a fresh context that carries the
+    /// mark of its occupant; `None` when the coroutine was started before.
+    fn create_task<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(make) = self
+            .make_coro
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return Ok(None);
+        };
+        let coro = make(py)?;
+        let fresh_ctx = py.import("contextvars")?.call_method0("copy_context")?;
+        let coro = match &self.occupant {
+            Some(occupant) => {
+                let occupant = occupant.bind(py);
+                mark_context(&fresh_ctx, occupant)?;
+                occupant.get().steps_of(coro)?
+            }
+            None => coro,
+        };
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("context", fresh_ctx)?;
+        let task = self
+            .event_loop
+            .bind(py)
+            .call_method("create_task", (coro,), Some(&kwargs))?;
+        Ok(Some(task))
+    }
+
+    /// Give `task` to the waiter of the coroutine; `true` when the waiter is
+    /// gone, so nobody else cancels the task.
+    fn is_abandoned_with(&self, task: &Bound<'_, PyAny>) -> bool {
+        let mut place = lock_place(&self.place);
+        match *place {
+            CoroPlace::Abandoned => true,
+            CoroPlace::NotStarted | CoroPlace::Started(_) => {
+                *place = CoroPlace::Started(task.clone().unbind());
+                false
+            }
+        }
+    }
+}
+
+/// The wait of a Rust future for a coroutine on the host loop.
+///
+/// A drop before the answer (the core dropped the call) abandons the
+/// coroutine: one that the loop has not started never starts, and one that
+/// runs is cancelled at its current `await`. The coroutine of a run's body
+/// stays work of its run until it ended ([`RunTasks::stop_body`]).
+struct CoroWait {
+    open: Option<OpenWait>,
+}
+
+struct OpenWait {
+    event_loop: Py<PyAny>,
+    place: SharedPlace,
+    answer: oneshot::Receiver<CoroAnswer>,
+    /// The run and the piece of the body, when the coroutine is a body.
+    body: Option<(Arc<RunTasks>, Piece)>,
+}
+
+impl CoroWait {
+    /// The answer of the coroutine. The piece of a body ends before the
+    /// answer goes on, so the run sees no work of a body that returned.
+    async fn answered(mut self) -> CoroAnswer {
+        let Some(open) = self.open.as_mut() else {
+            unreachable!("a wait is open until it is answered or dropped")
+        };
+        let answer = (&mut open.answer).await;
+        self.open = None;
+        answer.unwrap_or_else(|_callbacks_gone| {
+            Err("asyncio task channel dropped without result".to_owned())
+        })
+    }
+}
+
+impl Drop for CoroWait {
+    fn drop(&mut self) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        let OpenWait {
+            event_loop,
+            place,
+            answer,
+            body,
+        } = open;
+        let before = std::mem::replace(&mut *lock_place(&place), CoroPlace::Abandoned);
+        match (before, body) {
+            (CoroPlace::Started(task), Some((tasks, piece))) => {
+                tasks.stop_body(piece, task, event_loop, answer);
+            }
+            (CoroPlace::Started(task), None) => cancel_on_loop(&task, &event_loop),
+            // The starter finds the place abandoned and starts nothing.
+            (CoroPlace::NotStarted | CoroPlace::Abandoned, _) => {}
+        }
+    }
+}
+
+/// Schedule a coroutine factory onto `loop_slot`'s asyncio event loop inside a
+/// fresh `contextvars.copy_context()` and await its outcome.
+async fn run_py_coro_on_loop<F>(loop_slot: &EventLoopSlot, make_coro: F) -> CoroAnswer
+where
+    F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
+{
+    run_on_loop(loop_slot, Box::new(make_coro), None, None).await
+}
+
+/// [`run_body_on_loop`] for code that runs inside the wake-up of the workflow
+/// run `workflow_run_id`: its durable body, or the body of a database step. The
+/// core names the wake-up when the code blocks the loop. The code is work of
+/// the wake-up when the core polls this future in the scope of the wake-up.
+async fn run_wake_up_code_on_loop<F>(
+    loop_slot: &EventLoopSlot,
+    workflow_run_id: Uuid,
+    code_name: &str,
+    make_coro: F,
+) -> CoroAnswer
+where
+    F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
+{
+    let run_tasks = RunTasks::of_current_run();
+    let occupant = LoopOccupant::new(
+        LoopHolder::WakeUp(workflow_run_id),
+        loop_slot.watch(),
+        run_tasks.as_ref(),
+    );
+    run_body_on_loop(loop_slot, make_coro, Some(occupant), run_tasks, code_name).await
+}
+
+/// [`run_py_coro_on_loop`] for the body of an async run, or of a wake-up, named
+/// `body_name`, which is the code of `occupant`: with `run_tasks`, the coroutine
+/// is work of its run from before its start to its end, and the asyncio tasks
+/// that it leaves are registered with the core when it ends.
+async fn run_body_on_loop<F>(
+    loop_slot: &EventLoopSlot,
+    make_coro: F,
+    occupant: Option<LoopOccupant>,
+    run_tasks: Option<Arc<RunTasks>>,
+    body_name: &str,
+) -> CoroAnswer
+where
+    F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
+{
+    let body = match run_tasks {
+        None => None,
+        Some(tasks) => match tasks.hold_body(body_name) {
+            Ok(piece) => Some((tasks, piece)),
+            // The run ended before its body started: the core drops this future.
+            Err(refused) => return Err(format!("the body did not start: {refused}")),
+        },
+    };
+    run_on_loop(loop_slot, Box::new(make_coro), occupant, body).await
+}
+
+async fn run_on_loop(
+    loop_slot: &EventLoopSlot,
+    make_coro: CoroFactory,
+    occupant: Option<LoopOccupant>,
+    body: Option<(Arc<RunTasks>, Piece)>,
+) -> CoroAnswer {
+    let (tx, rx) = oneshot::channel();
+    let place: SharedPlace = Arc::new(Mutex::new(CoroPlace::NotStarted));
+    let body_run = body.as_ref().map(|(tasks, piece)| BodyRun {
+        tasks: Arc::clone(tasks),
+        piece: Arc::downgrade(piece),
+    });
+    let starter_place = Arc::clone(&place);
+    // The starter holds the only sender: when it, or the done callback, ends
+    // without an answer, the sender is dropped and the wait ends.
+    let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, String> {
+        let Some(ev_loop) = loop_slot.get(py) else {
+            return Ok(None);
+        };
+        let occupant = occupant
+            .map(|occupant| Py::new(py, occupant))
+            .transpose()
+            .map_err(|e| format_py_err(py, &e))?;
+        let starter = PyCoroStart {
+            event_loop: ev_loop.clone_ref(py),
+            make_coro: Mutex::new(Some(make_coro)),
+            occupant,
+            place: starter_place,
+            reply: Arc::new(Mutex::new(Some(tx))),
+            body_run,
+        };
+        ev_loop
+            .bind(py)
+            .call_method1("call_soon_threadsafe", (starter,))
+            .map_err(|e| format_py_err(py, &e))?;
+        Ok(Some(ev_loop))
+    });
+    match scheduled {
+        Some(Ok(Some(event_loop))) => {
+            let wait = CoroWait {
+                open: Some(OpenWait {
+                    event_loop,
+                    place,
+                    answer: rx,
+                    body,
+                }),
+            };
+            wait.answered().await
+        }
+        Some(Ok(None)) => Err("no asyncio event loop registered for async host body".to_owned()),
+        Some(Err(msg)) => Err(msg),
+        None => Err("Python interpreter shutting down".to_owned()),
+    }
+}
+
+fn finish_coro_err(reply: &PyReplySlot, msg: String) {
+    if let Some(tx) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        let _ignored = tx.send(Err(msg));
+    }
+}
+
+/// The end that the core builds for a body outcome: a failed outcome the body never looked at
+/// or returned, or a Maybe outcome the body never looked at.
+/// The core gives the code and the message, so the three clients end the same way.
+enum BodyOutcomeEnd {
+    NeverLookedAt(UnhandledFailedOutcome),
+    MaybeNeverLookedAt(UnhandledMaybeOutcome),
+    Returned(ReturnedFailedOutcome),
+}
+
+impl BodyOutcomeEnd {
+    fn code(&self) -> perennial_core::catalog::BuiltInCode {
+        match self {
+            Self::NeverLookedAt(_) => perennial_core::catalog::BuiltInCode::UnhandledFailedOutcome,
+            Self::MaybeNeverLookedAt(_) => {
+                perennial_core::catalog::BuiltInCode::UnhandledMaybeOutcome
+            }
+            Self::Returned(end) => end.code(),
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::NeverLookedAt(end) => end.message(),
+            Self::MaybeNeverLookedAt(end) => end.message(),
+            Self::Returned(end) => end.message(),
+        }
+    }
+
+    fn error_data(&self) -> Option<&[u8]> {
+        match self {
+            Self::NeverLookedAt(_) | Self::MaybeNeverLookedAt(_) => None,
+            Self::Returned(end) => end.error_data(),
+        }
+    }
+
+    fn into_task_error(self) -> TaskError {
+        match self {
+            Self::NeverLookedAt(end) => end.into_task_error(),
+            Self::MaybeNeverLookedAt(end) => end.into_task_error(),
+            Self::Returned(end) => end.into_task_error(),
+        }
+    }
+
+    fn into_body_result(self) -> DurableBodyResult {
+        match self {
+            Self::NeverLookedAt(end) => end.into_body_result(),
+            Self::MaybeNeverLookedAt(end) => end.into_body_result(),
+            Self::Returned(end) => end.into_body_result(),
+        }
+    }
+}
+
+/// A text member of a Python body answer as it crosses to Rust: a lone surrogate becomes a text escape
+/// (`\ud800`), never a generic fallback text. Another Python error stays the error of the extraction.
+fn wire_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if !value.is_instance_of::<PyString>() {
+        return value.extract::<String>();
+    }
+    match value.extract::<String>() {
+        Ok(text) => Ok(text),
+        Err(_) => {
+            let encoded = value.call_method1("encode", ("utf-8", "backslashreplace"))?;
+            let decoded = encoded.call_method1("decode", ("utf-8",))?;
+            decoded.extract::<String>()
+        }
+    }
+}
+
+/// A required text of a Python body answer, with bad code points escaped ([`wire_text`]). A missing member, a null or
+/// a member that is no text is a client defect, not an empty text.
+fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
+    match d.get_item(key) {
+        Ok(Some(value)) if !value.is_none() => match wire_text(&value) {
+            Ok(text) => text,
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
+        },
+        Ok(Some(_)) => panic!("client defect: {subject}.{key} is null"),
+        Ok(None) => panic!("client defect: {subject} names no {key}"),
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// Extract a Python `EncodedOutput` (zero-copy `ResultBlocks` move) or `PyBytes`.
+fn extract_result_blocks(val: &Bound<'_, PyAny>) -> Option<ResultBlocks> {
+    if let Ok(encoded) = val.cast::<crate::encode::EncodedOutput>() {
+        return encoded.get().take_blocks();
+    }
+    val.cast::<PyBytes>()
+        .ok()
+        .map(|b| ResultBlocks::from_vec(b.as_bytes().to_vec()))
+}
+
+/// Extract a Python `EncodedOutput` (zero-copy `Vec<u8>` move for single block) or `PyBytes`.
+fn extract_output_vec(val: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
+    if let Ok(encoded) = val.cast::<crate::encode::EncodedOutput>() {
+        return encoded.get().take_vec();
+    }
+    val.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec())
+}
+
+/// A required bytes member of a Python body answer. A missing member is a client defect, not empty bytes.
+fn required_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Vec<u8> {
+    match d.get_item(key) {
+        Ok(Some(value)) if !value.is_none() => match extract_output_vec(&value) {
+            Some(bytes) => bytes,
+            None => panic!("client defect: {subject}.{key} is not bytes or EncodedOutput"),
+        },
+        Ok(_) => panic!("client defect: {subject} names no {key}"),
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional bytes member of a Python body answer: absent or `None` is none; another type is a defect.
+fn optional_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<Vec<u8>> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match extract_output_vec(&value) {
+            Some(bytes) => Some(bytes),
+            None => panic!("client defect: {subject}.{key} is not bytes or EncodedOutput"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional text member of a Python body answer, with bad code points escaped ([`wire_text`]): absent or `None` is
+/// none; another type is a defect.
+fn optional_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<String> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match wire_text(&value) {
+            Ok(text) => Some(text),
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// An optional `i16` member of a Python body answer: absent or `None` is none; another type or a value outside
+/// `i16` is a defect.
+fn optional_i16(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<i16> {
+    match d.get_item(key) {
+        Ok(None) => None,
+        Ok(Some(value)) if value.is_none() => None,
+        Ok(Some(value)) => match value.extract::<i16>() {
+            Ok(number) => Some(number),
+            Err(err) => panic!("client defect: {subject}.{key} is not an i16: {err}"),
+        },
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
+    }
+}
+
+/// The declared-error data of a task answer as strict JSON text. Malformed bytes or JSON are a client defect.
+fn declared_error_data(d: &Bound<'_, PyDict>, subject: &str) -> Option<JsonText> {
+    let bytes = optional_bytes(d, "error_data", subject)?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => panic!("client defect: the error_data of {subject} is not UTF-8: {err}"),
+    };
+    match JsonText::parse(&text) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => panic!("client defect: the error_data of {subject} is not JSON: {err}"),
+    }
+}
+
+/// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+/// `FAILED_OUTCOME_RETURNED` or `RETURNED_CAUSE_ABOVE_STORED_MAXIMUM` (the data of the returned outcome was not sent). A name that the core refuses (empty, over the bound) and any other
+/// kind are an `Err` with the reason as text.
+fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutcomeEnd, String> {
+    let subject = format!("body outcome end {kind}");
+    let call = required_text(d, "call", &subject);
+    let outcome = required_text(d, "outcome", &subject);
+    match kind {
+        "UNHANDLED_FAILED_OUTCOME" => UnhandledFailedOutcome::new(&call, &outcome)
+            .map(BodyOutcomeEnd::NeverLookedAt)
+            .map_err(|refused| refused.to_string()),
+        "UNHANDLED_MAYBE_OUTCOME" => UnhandledMaybeOutcome::new(&call, &outcome)
+            .map(BodyOutcomeEnd::MaybeNeverLookedAt)
+            .map_err(|refused| refused.to_string()),
+        "FAILED_OUTCOME_RETURNED" => {
+            let reason_code = required_text(d, "reason_code", &subject);
+            let returned = ReturnedFailedOutcome::new(&call, &outcome, &reason_code)
+                .map_err(|refused| refused.to_string())?;
+            let returned = match optional_bytes(d, "error_data", &subject) {
+                Some(data) => returned
+                    .with_error_data(data)
+                    .map_err(|refused| refused.to_string())?,
+                None => returned,
+            };
+            Ok(BodyOutcomeEnd::Returned(returned))
+        }
+        "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM" => {
+            let reason_code = required_text(d, "reason_code", &subject);
+            ReturnedFailedOutcome::new(&call, &outcome, &reason_code)
+                .map(|returned| {
+                    BodyOutcomeEnd::Returned(returned.with_cause_above_stored_maximum())
+                })
+                .map_err(|refused| refused.to_string())
+        }
+        other => Err(format!("{other:?} is not the kind of a body outcome end")),
+    }
+}
+
+fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
+    let bound = obj.bind(py);
+    let Ok(d) = bound.cast::<PyDict>() else {
+        return task_unhandled("task runner wrapper must return dict");
+    };
+    let Ok(kind) = req_str(d, "kind") else {
+        return task_unhandled("task runner result missing 'kind'");
+    };
+    match kind.as_str() {
+        "OK" => match d.get_item("output").ok().flatten() {
+            Some(val) => match extract_result_blocks(&val) {
+                Some(blocks) => RawTaskResult::Ok(blocks),
+                None => task_unhandled("task runner OK output must be bytes"),
+            },
+            None => task_unhandled("task runner OK missing 'output'"),
+        },
+        "DECLARED_ERROR" => {
+            let subject = "task runner result DECLARED_ERROR";
+            let code = required_text(d, "error_code", subject);
+            let message = optional_text(d, "error_message", subject);
+            let data = declared_error_data(d, subject);
+            if let Some(built_in) = perennial_core::catalog::BuiltInCode::from_str_code(&code) {
+                return body_built_in_end(built_in, message);
+            }
+            match CustomCode::parse(code) {
+                Ok(custom) => RawTaskResult::Err(TaskError {
+                    exception: None,
+                    error_code: TaskErrorCode::Custom(custom),
+                    data,
+                    message,
+                    kind: TaskErrorKind::Plain,
+                }),
+                Err(refused) => panic!(
+                    "client defect: task runner result DECLARED_ERROR has an invalid error code: {refused}"
+                ),
+            }
+        }
+        "STOP_REQUESTED" => RawTaskResult::StopRequested,
+        "UNHANDLED" => {
+            let msg = required_text(d, "message", "task runner result UNHANDLED");
+            task_unhandled(&msg)
+        }
+        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
+        | "UNHANDLED_MAYBE_OUTCOME"
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
+            Ok(end) => RawTaskResult::Err(end.into_task_error()),
+            Err(refused) => task_unhandled(&refused),
+        },
+        other => task_unhandled(&format!("unknown task runner result kind {other:?}")),
+    }
+}
+
+fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
+    let bound = obj.bind(py);
+    let Ok(d) = bound.cast::<PyDict>() else {
+        return stand_in_unhandled("stand-in wrapper must return dict");
+    };
+    let Ok(kind) = req_str(d, "kind") else {
+        return stand_in_unhandled("stand-in result missing 'kind'");
+    };
+    match kind.as_str() {
+        "OK" => match d.get_item("output").ok().flatten() {
+            Some(val) => match extract_output_vec(&val) {
+                Some(bytes) => StandInResult::Completed(bytes),
+                None => stand_in_unhandled("stand-in OK output must be bytes"),
+            },
+            None => stand_in_unhandled("stand-in OK missing 'output'"),
+        },
+        "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
+            error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
+            error_message: optional_text(d, "error_message", "stand-in result DECLARED_ERROR"),
+            error_data: optional_bytes(d, "error_data", "stand-in result DECLARED_ERROR"),
+        }),
+        "UNHANDLED" => {
+            let msg = required_text(d, "message", "stand-in result UNHANDLED");
+            stand_in_unhandled(&msg)
+        }
+        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
+        | "UNHANDLED_MAYBE_OUTCOME"
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
+            Ok(end) => StandInResult::Failed(StandInFailure {
+                error_code: end.code().as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: end.error_data().map(|b| b.to_vec()),
+            }),
+            Err(refused) => stand_in_unhandled(&refused),
+        },
+        "STOP_REQUESTED" => StandInResult::StopRequested,
+        other => stand_in_unhandled(&format!("unknown stand-in result kind {other:?}")),
+    }
+}
+
+fn decode_db_step_result(
+    py: Python<'_>,
+    obj: &Py<PyAny>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    let bound = obj.bind(py);
+    let Ok(d) = bound.cast::<PyDict>() else {
+        return Err(DatabaseStepBodyError::Unhandled(
+            "database step wrapper must return dict".to_owned(),
+        ));
+    };
+    let Ok(kind) = req_str(d, "kind") else {
+        return Err(DatabaseStepBodyError::Unhandled(
+            "database step result missing 'kind'".to_owned(),
+        ));
+    };
+    match kind.as_str() {
+        "OK" => match d.get_item("output").ok().flatten() {
+            Some(val) => match extract_output_vec(&val) {
+                Some(bytes) => returned_step_output(bytes),
+                None => Err(DatabaseStepBodyError::Unhandled(
+                    "database step OK output must be bytes".to_owned(),
+                )),
+            },
+            None => Err(DatabaseStepBodyError::Unhandled(
+                "database step OK missing 'output'".to_owned(),
+            )),
+        },
+        "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
+            error_code: required_text(d, "error_code", "database step result DECLARED_ERROR"),
+            error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
+            error_data: optional_bytes(d, "error_data", "database step result DECLARED_ERROR"),
+        }),
+        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(required_text(
+            d,
+            "message",
+            "database step result UNHANDLED",
+        ))),
+        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
+        | "UNHANDLED_MAYBE_OUTCOME"
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
+            Ok(end) => Err(DatabaseStepBodyError::Declared {
+                error_code: end.code().as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: end.error_data().map(|b| b.to_vec()),
+            }),
+            Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+        },
+        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+            "a database step body returned StopRequested: only the body of a task attempt can \
+             stop at a stop request"
+                .to_owned(),
+        )),
+        other => Err(DatabaseStepBodyError::Unhandled(format!(
+            "unknown database step result kind {other:?}"
+        ))),
+    }
+}
+
+fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
+    match kind {
+        "COMPLETED" => {
+            returned_workflow_output(required_bytes(d, "output", "durable body result COMPLETED"))
+        }
+        "FAILED" => {
+            let subject = "durable body result FAILED";
+            let error_code = required_text(d, "error_code", subject);
+            let error_message = optional_text(d, "error_message", subject);
+            HostBodyEnd::Returned(DurableBodyResult::Failed {
+                error_code,
+                error_message,
+                error_data: optional_bytes(d, "error_data", subject),
+            })
+        }
+        "OUTPUT_ABOVE_STORED_MAXIMUM" => {
+            HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
+        }
+        kind @ "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let subject = format!("durable body result {kind}");
+            let error_code = required_text(d, "error_code", &subject);
+            let end = EndAboveStoredMaximum::ErrorData { error_code };
+            HostBodyEnd::Returned(end.into_body_result())
+        }
+        "NEW_SEGMENT" => {
+            let carry_bytes = required_bytes(d, "carry", "durable body result NEW_SEGMENT");
+            let target_version =
+                optional_i16(d, "target_version", "durable body result NEW_SEGMENT");
+            HostBodyEnd::Returned(DurableBodyResult::NewSegment {
+                carry_bytes,
+                target_version,
+            })
+        }
+        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
+        | "UNHANDLED_MAYBE_OUTCOME"
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
+            Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
+            Err(refused) => HostBodyEnd::Raised {
+                error_type: BoundedText::new("ValueError"),
+                message: BoundedText::new(&refused),
+            },
+        },
+        "YIELD" => HostBodyEnd::Returned(DurableBodyResult::Yield),
+        "CANCELLED_BY_END_REQUEST" => {
+            let command_id_str = required_text(
+                d,
+                "command_id",
+                "durable body result CANCELLED_BY_END_REQUEST",
+            );
+            match Uuid::parse_str(&command_id_str) {
+                Ok(command_id) => {
+                    let cancelled = EndRunCancelled::of_command_id(command_id);
+                    HostBodyEnd::Returned(DurableBodyResult::CancelledByEndRequest(cancelled))
+                }
+                Err(e) => HostBodyEnd::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new(&format!("invalid command_id: {e}")),
+                },
+            }
+        }
+        other => HostBodyEnd::Raised {
+            error_type: BoundedText::new("ValueError"),
+            message: BoundedText::new(&format!("unknown durable body result kind {other:?}")),
+        },
+    }
+}
+
+fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
+    let bound = obj.bind(py);
+    let Ok(d) = bound.cast::<PyDict>() else {
+        return HostBodyEnd::Raised {
+            error_type: BoundedText::new("TypeError"),
+            message: BoundedText::new("durable body runner must return dict"),
+        };
+    };
+    let Ok(kind) = req_str(d, "kind") else {
+        return HostBodyEnd::Raised {
+            error_type: BoundedText::new("ValueError"),
+            message: BoundedText::new("durable body result missing 'kind'"),
+        };
+    };
+    match kind.as_str() {
+        "SUSPENDED" => HostBodyEnd::Suspended,
+        "RAISED" => HostBodyEnd::Raised {
+            error_type: BoundedText::new(&required_text(
+                d,
+                "error_type",
+                "durable body result RAISED",
+            )),
+            message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
+        },
+        "RETURN_REFUSED" => {
+            let subject = "durable body result RETURN_REFUSED";
+            refused_return(
+                &required_text(d, "error_code", subject),
+                &required_text(d, "message", subject),
+            )
+        }
+        "RECORD_UNREADABLE" => {
+            let record_text = required_text(d, "record", "durable body result RECORD_UNREADABLE");
+            let Some(record) = UnreadableRecord::from_name(&record_text) else {
+                return HostBodyEnd::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new(&format!(
+                        "durable body result RECORD_UNREADABLE names an unknown record {record_text:?}"
+                    )),
+                };
+            };
+            HostBodyEnd::RecordUnreadable {
+                record,
+                declared_type: BoundedText::new(&required_text(
+                    d,
+                    "declared_type",
+                    "durable body result RECORD_UNREADABLE",
+                )),
+                cause: BoundedText::new(&required_text(
+                    d,
+                    "cause",
+                    "durable body result RECORD_UNREADABLE",
+                )),
+            }
+        }
+        other => decode_durable_returned(other, d),
+    }
+}
+
+fn classify_durable_py_err(py: Python<'_>, err: &PyErr) -> HostBodyEnd {
+    let ty_name = match err.get_type(py).name() {
+        Ok(name) => name.to_string_lossy().into_owned(),
+        Err(read_error) => format!("<unreadable error type: {read_error}>"),
+    };
+    if ty_name == "_PerennialSuspend" {
+        return HostBodyEnd::Suspended;
+    }
+    let msg = match err.value(py).str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => format!("<unreadable error message: {read_error}>"),
+    };
+    HostBodyEnd::Raised {
+        error_type: BoundedText::new(&ty_name),
+        message: BoundedText::new(&msg),
+    }
+}
+
+/// The end of a body that names a built-in code in its `DECLARED_ERROR` answer: the core decides it
+/// (`task_body_built_in_end`). The client's own encoder always names the message of such an end; none is a
+/// client defect.
+fn body_built_in_end(
+    code: perennial_core::catalog::BuiltInCode,
+    message: Option<String>,
+) -> RawTaskResult {
+    let message = message.unwrap_or_else(|| {
+        panic!(
+            "client defect: the body end {} names no message",
+            code.as_str()
+        )
+    });
+    perennial_core::host::task_body_built_in_end(code, message)
+}
+
+fn task_unhandled(message: &str) -> RawTaskResult {
+    RawTaskResult::Err(TaskError {
+        exception: None,
+        error_code: TaskErrorCode::BuiltIn(perennial_core::host::BuiltInTaskCode::Operational(
+            OperationalCode::UnhandledException,
+        )),
+        data: None,
+        message: Some(message.to_owned()),
+        kind: TaskErrorKind::Plain,
+    })
+}
+
+fn stand_in_unhandled(message: &str) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: "UNHANDLED_EXCEPTION".to_owned(),
+        error_message: Some(message.to_owned()),
+        error_data: None,
+    })
+}
+
+fn format_py_exception(exc: &Bound<'_, PyAny>) -> String {
+    let msg = match exc.str() {
+        Ok(message) => message.to_string_lossy().into_owned(),
+        Err(read_error) => format!("<exception __str__ failed: {read_error}>"),
+    };
+    match exc.get_type().name() {
+        Ok(name) => format!("{}: {msg}", name.to_string_lossy()),
+        Err(read_error) => format!("<exception type name failed: {read_error}>: {msg}"),
+    }
+}
+
+fn format_py_err(py: Python<'_>, err: &PyErr) -> String {
+    format_py_exception(err.value(py))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn an_exception_whose_str_raises_reports_the_str_failure() {
+        Python::initialize();
+        Python::attach(|py| {
+            let code = CString::new(
+                "class Broken(Exception):\n    def __str__(self):\n        raise RuntimeError('boom')\nexc = Broken()\n",
+            )
+            .expect("cstr");
+            let globals = PyDict::new(py);
+            py.run(&code, Some(&globals), None).expect("define Broken");
+            let exc = globals
+                .get_item("exc")
+                .expect("read exc")
+                .expect("exc present");
+            let formatted = format_py_exception(&exc);
+            assert!(
+                formatted.starts_with("Broken: <exception __str__ failed:"),
+                "unexpected formatted exception: {formatted}"
+            );
+            assert!(formatted.contains("boom"), "{formatted}");
+        });
+    }
+
+    #[test]
+    fn a_task_stop_requested_result_decodes_to_raw_stop_requested() {
+        Python::initialize();
+        Python::attach(|py| {
+            let dict = PyDict::new(py);
+            dict.set_item("kind", "STOP_REQUESTED").expect("set kind");
+            let obj: Py<PyAny> = dict.into_any().unbind();
+            assert!(
+                matches!(
+                    decode_raw_task_result(py, &obj),
+                    RawTaskResult::StopRequested
+                ),
+                "expected RawTaskResult::StopRequested"
+            );
+        });
+    }
+}

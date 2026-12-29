@@ -12,46 +12,73 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::args::{ChildArgs, CHILD_MODE_ARGUMENT};
-use super::body_scope::BodyScope;
+use super::body_scope::{BodyScope, BodyScopeSource};
 use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
 use super::host_core::HostCoreWatch;
-use super::link::{read_frame, start_control_thread, write_frame, FrameWriter, ReadEnd};
+use super::link::{
+    read_frame, start_control_thread, write_frame, FrameWriter, LeaseIntake, ReadEnd,
+};
 use super::panic::{install_panic_hook, CatchPanic};
-use super::producer::{publish_child_producer, task_send_manifest, task_send_pool_of};
+use super::relay::{ChildRelay, ReplyIntake};
 use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
-use super::run::HostContext;
+use super::run::{ClaimHolder, HostContext};
+use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+    SEAT_THREAD_NAME,
 };
-use crate::broker::client_family::ClientFamily;
-use crate::broker::PostgresBroker;
+use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
+use crate::client::{AttemptAppFacts, IdClock};
 use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::core::TaskRegistry;
 use crate::db::KeptOpen;
-use crate::manifest::{PoolRecycle, ProducerManifest};
+use crate::host::AppCode;
+use crate::manifest::PoolRecycle;
+use crate::operations::wire::operation::BuildFacts;
 use crate::process_exit::ProcessExit;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
 };
+use crate::telemetry::otlp::OtlpTraceError;
 use crate::worker::executor::protocol::{
     decode_parent_frame, AsyncSeats, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
     ChildExitCode, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FrameReader,
     InitFrame, IsolatedChild, MemoryLimit, ParentFrame, ParentFrameRefusal, ProcessId, ReadyFrame,
     ReportedBootCause, ServerSessions, SharedAsyncChild, SharedThreadChild, ShortageErrno,
-    TaskSendPool, ThreadSeats,
+    StartHookLimit, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
+use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
+use crate::worker::served_app::{served_app_refusal, ServedApp};
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
-/// Runtime threads of an isolated or a shared thread child: the start and
-/// marker writes and one async body at a time.
+/// Runtime threads of a child whose runtime polls at most one body: an isolated
+/// child, a shared thread child, and a shared async child whose bodies run on the
+/// event loop of the host program. The runtime then carries the frames, the start
+/// and marker writes and the connections of the child: waits, and little work.
+///
+/// At least two: an async body that blocks its thread leaves one thread for the
+/// frames of the worker and for the batch task of the span exporter. No more: two
+/// threads gave the same latency of a call as eight
+/// ([`PRODUCER_WORKER_THREADS`](crate::process_runtime::PRODUCER_WORKER_THREADS)),
+/// and each child of a worker starts its own.
 const SMALL_RUNTIME_THREADS: usize = 2;
-const RUNTIME_THREAD_NAME: &str = "horsies-child-runtime";
+const _: () = assert!(
+    SMALL_RUNTIME_THREADS >= 2,
+    "an async body that blocks its thread leaves one runtime thread for the frames"
+);
+/// Not a name that begins with `perennial-child-`: Linux keeps 15 bytes of a
+/// thread name, and those of the other threads of a child are the same there.
+const RUNTIME_THREAD_NAME: &str = "perennial-tasks";
+const _: () = assert!(
+    RUNTIME_THREAD_NAME.len() <= 15,
+    "Linux keeps 15 bytes of a thread name"
+);
 /// The most threads of the blocking pool of a child runtime (tokio's
 /// default).
 const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {
@@ -60,35 +87,39 @@ const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {
 };
 /// The checkout wait of the child's pool, in seconds (Python
 /// `CHILD_POOL_CONNECTION_WAIT_S`).
-pub(super) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
+pub(crate) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
 /// The age at which the child's pool replaces a connection (Python
 /// `CHILD_POOL_MAX_LIFETIME_S`).
 pub(super) const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(300);
-/// The longest run of each start hook (Python `CHILD_HOOK_TIMEOUT_SECONDS`).
+/// The longest run of each start hook of a handler child (Python
+/// `CHILD_HOOK_TIMEOUT_SECONDS`). A task child takes the time limit of its
+/// init frame.
 pub const CHILD_START_HOOK_BOUND: Duration = Duration::from_secs(10);
 
-/// What a worker binary gives its child mode: its tasks and the settings a
-/// child reads from the app.
+/// What a worker binary gives its child mode: the code of its app and the
+/// facts of the host program.
 pub struct ChildApp {
-    pub registry: Arc<TaskRegistry>,
+    /// The code of the app: its tasks, the workflow code and the value codec
+    /// of the wake-ups, and the start hooks of a task child.
+    pub code: AppCode,
+    /// The facts of the host program that runs the child.
+    pub host: ChildHostFacts,
+}
+
+/// The facts of the host program of a child: what it is called and how it
+/// ends the process. None of them is code of the app.
+pub struct ChildHostFacts {
     /// The host name written with each start.
     pub hostname: String,
-    /// The start hooks that the child runs before it reports ready.
-    pub start_hook: ChildStartHook,
-    /// The app's producer manifest. Task code in the child sends through a
-    /// handle of it whose pool is the `task_send_pool` of the child's kind
-    /// ([`super::child_producer`]).
-    pub producer_manifest: ProducerManifest,
     /// What the child does with the log level of its init frame.
     pub log_setup: ChildLogSetup,
-    /// The client family of the binary: the child's broker writes as it and
-    /// checks it before its first write.
-    pub family: ClientFamily,
     /// What the child does around each task body: nothing, or the span that
-    /// the client opens for the run ([`super::BodySpans`]).
-    pub body_scope: BodyScope,
+    /// the client opens for the run ([`super::BodySpans`]), or the span that
+    /// the setting of the worker describes ([`BodyScopeSource`]).
+    pub body_scope: BodyScopeSource,
     /// What a handler child runs: the app's event handlers and the start
-    /// hooks of the handler child. A task child reads neither.
+    /// hooks of the handler child. A task child reads neither. The handlers
+    /// are not part of `AppCode`: `on_notice` registers them after create.
     pub handler_child: HandlerChildApp,
     /// The loops whose block a task child reports: the Rust runtime only,
     /// or also the host program's own event loop. A shared async child
@@ -104,6 +135,10 @@ pub struct ChildApp {
     /// of its core ([`HostCoreWatch`]). A Rust binary gives
     /// [`HostCoreWatch::NoHostCore`]. A handler child does not read it.
     pub host_core: HostCoreWatch,
+    /// The app that the program of this child serves
+    /// ([`crate::client::ClientCore::served_app`]). A child that serves
+    /// another app than its worker reports a failed boot and takes no work.
+    pub served_app: ServedApp,
 }
 
 /// What a child does with the log level of its init frame (the worker's
@@ -134,11 +169,13 @@ pub type ChildStartFuture = Pin<Box<dyn Future<Output = Result<(), ChildHookFail
 /// replacement child included, on the child's runtime: after the child
 /// connected its pool, before it reports ready, one after the other in
 /// registration order, each with the child's [`ChildStartFacts`] and for at
-/// most [`CHILD_START_HOOK_BOUND`]. A hook that returns an error, panics or
+/// most the start hook time limit of the init frame of a task child
+/// ([`CHILD_START_HOOK_BOUND`] in a handler child). A hook that returns an error, panics or
 /// runs longer ends the child with exit code 173 and runs no later hook,
-/// and the worker stops with `ChildHookFailed`. The logged cause names the
-/// hook. Work that a hook starts and leaves running is not the work of any
-/// task. `Run` with an empty list runs nothing, as `NoHook`.
+/// and the worker stops with `ChildHookFailed`. The child logs the hook and
+/// its cause and reports them to the worker. Work that a hook starts and
+/// leaves running is not the work of any task. `Run` with an empty list runs
+/// nothing, as `NoHook`.
 pub enum ChildStartHook {
     NoHook,
     Run(Vec<NamedChildStartHook>),
@@ -156,21 +193,19 @@ pub struct NamedChildStartHook {
 /// The kind of the child that a start hook runs in, read from its init
 /// frame before the first hook: a host that starts its own seats in a hook
 /// (for example one isolate per seat of a shared thread child) reads the
-/// seat count here, and for a shared thread child the task-send pool and the
-/// resident-memory limit of the child too.
+/// seat count here, and for a shared thread child the resident-memory limit
+/// of the child too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildStartFacts {
     /// An isolated child: one run at a time.
     Isolated,
     /// A shared async child with `seats` runs at once.
     SharedAsync { seats: AsyncSeats },
-    /// A shared thread child with `seats` runs at once. `task_send_pool` is
-    /// the number of connections that its task sends share. `recycle_above`
+    /// A shared thread child with `seats` runs at once. `recycle_above`
     /// is the resident-memory limit of the child (`recycle.above` of the
     /// profile): [`MemoryLimit::Off`] is no limit.
     SharedThread {
         seats: ThreadSeats,
-        task_send_pool: TaskSendPool,
         recycle_above: MemoryLimit,
     },
     /// The handler child: it runs the app's event handlers and no task.
@@ -185,7 +220,6 @@ fn task_start_facts(kind: TaskChild) -> ChildStartFacts {
         TaskChild::SharedAsync(child) => ChildStartFacts::SharedAsync { seats: child.seats },
         TaskChild::SharedThread(child) => ChildStartFacts::SharedThread {
             seats: child.seats,
-            task_send_pool: child.task_send_pool,
             recycle_above: child.recycle_above,
         },
     }
@@ -202,11 +236,16 @@ pub enum ChildHostExit {
     /// After a `boot_failed` frame that names the cause.
     BootFailed,
     ProtocolMismatch,
-    /// The start hook failed, panicked or ran past its bound: exit 173.
+    /// The start hook failed, panicked or ran past its bound: exit 173,
+    /// after a `boot_failed` frame that names the cause.
     ChildHookFailed,
-    /// A run met the stopped host core ([`HostCoreWatch`]); its frame is
-    /// written: exit 80.
+    /// The core of the child stopped: a run met the stopped host core
+    /// ([`HostCoreWatch`]), or the seat of a run panicked outside its body; the
+    /// frames queued before are written: exit 80.
     CoreStopped,
+    /// The workflow engine of a wake-up panicked outside its body; the
+    /// frames queued before are written: exit 84.
+    EnginePanicked,
     /// The resident memory of the child went above its `recycle_above`
     /// limit: exit 81. The worker recycles the child.
     MemoryLimit,
@@ -224,6 +263,7 @@ impl ChildHostExit {
             Self::ProtocolMismatch => ChildExitCode::ProtocolMismatch.code(),
             Self::ChildHookFailed => ChildExitCode::ChildHookFailed.code(),
             Self::CoreStopped => ChildExitCode::CoreStopped.code(),
+            Self::EnginePanicked => ChildExitCode::EnginePanicked.code(),
             Self::MemoryLimit => ChildExitCode::MemoryLimit.code(),
         }
     }
@@ -327,10 +367,18 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
     let init = match decode_parent_frame(&raw.meta, raw.body) {
         Ok(ParentFrame::Init(init)) => init,
         Ok(
-            ParentFrame::Run(_)
-            | ParentFrame::SharedRun(_)
-            | ParentFrame::CancelRun(_)
+            ParentFrame::Run { .. }
+            | ParentFrame::SharedRun { .. }
+            | ParentFrame::RunWakeUp { .. }
+            | ParentFrame::SharedRunWakeUp { .. }
+            | ParentFrame::WakeUpLingerWake { .. }
+            | ParentFrame::SuspendLingerNow { .. }
+            | ParentFrame::CancelWakeUp { .. }
+            | ParentFrame::CancelRun { .. }
+            | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
+            | ParentFrame::AttemptReply(_)
+            | ParentFrame::WorkerEndedSpan(_)
             | ParentFrame::Stop,
         ) => {
             tracing::error!("the first parent frame was not an init frame");
@@ -380,7 +428,7 @@ fn hosted_child(kind: ChildKind) -> HostedChild {
         ChildKind::Isolated(child) => HostedChild::Task(TaskChild::Isolated(child)),
         ChildKind::SharedAsync(child) => HostedChild::Task(TaskChild::SharedAsync(child)),
         ChildKind::SharedThread(child) => HostedChild::Task(TaskChild::SharedThread(child)),
-        ChildKind::Handler(_) => HostedChild::Handler,
+        ChildKind::Handler => HostedChild::Handler,
     }
 }
 
@@ -414,22 +462,38 @@ fn shortage_of(os_error: OsErrorCode, step_cause: ReportedBootCause) -> Reported
     }
 }
 
+/// The shape of a child runtime with `worker_threads` runtime threads: the
+/// child's async bodies, its writes and its connections run on it, so the
+/// child starts one runtime.
+pub fn child_runtime_shape(worker_threads: NonZeroUsize) -> RuntimeShape {
+    RuntimeShape {
+        worker_threads,
+        max_blocking_threads: CHILD_MAX_BLOCKING_THREADS,
+        thread_name: RUNTIME_THREAD_NAME,
+        on_thread_start: ThreadStart::Nothing,
+    }
+}
+
+/// The shape of a child runtime before its init frame names its kind: the
+/// smallest child shape (an isolated or a shared thread child). A client
+/// process that knows it is a child before it imports the app uses this shape
+/// from the first call; the child host keeps the shape its kind asks for when
+/// no core call ran before it.
+pub fn default_child_runtime_shape() -> RuntimeShape {
+    let worker_threads =
+        NonZeroUsize::new(SMALL_RUNTIME_THREADS).expect("SMALL_RUNTIME_THREADS is not zero");
+    child_runtime_shape(worker_threads)
+}
+
 /// The runtime of the process, shaped for a child with `worker_threads`
-/// runtime threads: the child's async bodies, its writes and its
-/// connections run on it, so the child starts one runtime. A runtime that
-/// ran before child mode (code that `main` ran first) is used with the
-/// shape it started with.
+/// runtime threads. A runtime that ran before child mode (code that `main`
+/// ran first) is used with the shape it started with.
 ///
 /// Errors: the boot cause and the detail of a runtime that cannot start.
 pub(super) fn start_child_runtime(
     worker_threads: NonZeroUsize,
 ) -> Result<&'static tokio::runtime::Runtime, (ReportedBootCause, String)> {
-    let shape = RuntimeShape {
-        worker_threads,
-        max_blocking_threads: CHILD_MAX_BLOCKING_THREADS,
-        thread_name: RUNTIME_THREAD_NAME,
-        on_thread_start: ThreadStart::Nothing,
-    };
+    let shape = child_runtime_shape(worker_threads);
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped => {}
         ShapeOutcome::AlreadyRunning => tracing::warn!(
@@ -458,15 +522,40 @@ pub(super) fn boot_failed(
     error_name: &str,
     detail: &str,
 ) -> ChildHostExit {
+    match write_boot_failed(socket, cause, error_name, detail) {
+        Ok(()) => ChildHostExit::BootFailed,
+        Err(_) => ChildHostExit::ParentGone,
+    }
+}
+
+/// Report the start hook that failed on the socket and end with the code of
+/// a failed start hook, whatever became of the report: a worker without the
+/// report reads the code.
+pub(super) fn start_hook_failed(socket: &UnixStream, failed: &StartHookFailed) -> ChildHostExit {
+    let _written = write_boot_failed(
+        socket,
+        ReportedBootCause::StartHookFailed,
+        "StartHookFailed",
+        &failed.to_string(),
+    );
+    ChildHostExit::ChildHookFailed
+}
+
+/// Write the `boot_failed` frame on the socket, in place of the ready frame.
+///
+/// Errors: the `io::Error` of the write; the parent is gone.
+fn write_boot_failed(
+    socket: &UnixStream,
+    cause: ReportedBootCause,
+    error_name: &str,
+    detail: &str,
+) -> io::Result<()> {
     let frame = ChildFrame::BootFailed(BootFailedFrame {
         cause,
         error_name: BootErrorName::cut(error_name),
         detail: BootDetail::cut(detail),
     });
-    match write_frame(socket, &frame) {
-        Ok(()) => ChildHostExit::BootFailed,
-        Err(_) => ChildHostExit::ParentGone,
-    }
+    write_frame(socket, &frame)
 }
 
 /// The pool of the own writes of a task child: the start, the marker and
@@ -483,7 +572,7 @@ pub(super) fn pool_of(kind: ChildKind) -> OwnWritesPool {
         ChildKind::Isolated(child) => OwnWritesPool::Pool(child.pool),
         ChildKind::SharedAsync(child) => OwnWritesPool::Pool(child.pool),
         ChildKind::SharedThread(child) => OwnWritesPool::Pool(child.pool),
-        ChildKind::Handler(_) => OwnWritesPool::NoOwnWrites,
+        ChildKind::Handler => OwnWritesPool::NoOwnWrites,
     }
 }
 
@@ -493,6 +582,23 @@ fn task_pool_of(kind: TaskChild) -> ChildPool {
         TaskChild::Isolated(child) => child.pool,
         TaskChild::SharedAsync(child) => child.pool,
         TaskChild::SharedThread(child) => child.pool,
+    }
+}
+
+/// The connections of a task child that only its database steps use. An
+/// isolated child has none: its one wake-up runs one transaction after the
+/// other on its one connection. Pure.
+fn step_connections_of(kind: TaskChild) -> StepConnections {
+    let connections = match kind {
+        TaskChild::Isolated(_) => return StepConnections::NoneOfTheirOwn,
+        TaskChild::SharedAsync(child) => child.database_step_connections,
+        TaskChild::SharedThread(child) => child.database_step_connections,
+    };
+    let connections = u32::try_from(connections.get())
+        .expect("database_step_connections is from 0 to MAX_CHILD_POOL_CONNECTIONS");
+    match NonZeroU32::new(connections) {
+        None => StepConnections::NoneOfTheirOwn,
+        Some(own) => StepConnections::Own(own),
     }
 }
 
@@ -506,15 +612,40 @@ fn seats_of(kind: TaskChild) -> usize {
     usize::try_from(seats).unwrap_or(usize::MAX).max(1)
 }
 
-/// The runtime threads of a task child.
-fn runtime_threads(kind: TaskChild) -> NonZeroUsize {
-    let threads = match kind {
-        TaskChild::Isolated(_) | TaskChild::SharedThread(_) => SMALL_RUNTIME_THREADS,
-        TaskChild::SharedAsync(child) => {
-            usize::try_from(child.executor_threads.get()).unwrap_or(SMALL_RUNTIME_THREADS)
+/// Hands the event loop of the host program the size of its default executor:
+/// in a shared async child, the size that the worker computed from the seats.
+/// The loop of another child keeps the executor of its host language.
+fn size_host_executor(kind: TaskChild, event_loop: &EventLoopWatch) {
+    match (kind, event_loop) {
+        (TaskChild::SharedAsync(child), EventLoopWatch::Host(host)) => {
+            host.set_executor_threads(executor_threads(child));
         }
-    };
-    NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN)
+        (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _)
+        | (TaskChild::SharedAsync(_), EventLoopWatch::RuntimeOnly) => {}
+    }
+}
+
+/// The size of the executor of a shared async child, which the worker computed
+/// from the seats. Pure.
+fn executor_threads(child: SharedAsyncChild) -> NonZeroUsize {
+    usize::try_from(child.executor_threads.get())
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The runtime threads of a task child whose bodies run where `event_loop` says.
+/// A shared async child of a host program with an event loop of its own polls no
+/// body on this runtime. In a Rust child the runtime is the executor of the
+/// bodies: a body that blocks its thread must leave one for its neighbours. Pure.
+fn runtime_threads(kind: TaskChild, event_loop: &EventLoopWatch) -> NonZeroUsize {
+    match (kind, event_loop) {
+        (TaskChild::SharedAsync(child), EventLoopWatch::RuntimeOnly) => executor_threads(child),
+        (TaskChild::SharedAsync(_), EventLoopWatch::Host(_))
+        | (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _) => {
+            NonZeroUsize::new(SMALL_RUNTIME_THREADS).unwrap_or(NonZeroUsize::MIN)
+        }
+    }
 }
 
 /// The broker config of a child: the URL of the init frame with the
@@ -525,11 +656,11 @@ fn runtime_threads(kind: TaskChild) -> NonZeroUsize {
 /// profile ([`kept_open_of`], [`PostgresBroker::connect_child`]). Pure.
 ///
 /// Python's child pool takes the same settings as psycopg connect kwargs
-/// (`clients/python/horsies/core/worker/child_pool.py:123-132`, the `kwargs` of
+/// (`clients/python/perennial/core/worker/child_pool.py:123-132`, the `kwargs` of
 /// `PostgresConfig.pooled_connect_args`). In PgBouncer transaction mode the
 /// config also names the parent's session URL, which
 /// [`PostgresConfig::validate`] requires in that mode.
-fn child_broker_config(
+pub(super) fn child_broker_config(
     database_url: &str,
     connection: &ChildConnection,
     pool: ChildPool,
@@ -538,22 +669,20 @@ fn child_broker_config(
         .ok()
         .and_then(NonZeroU32::new)
         .expect("a child pool max_size is from 1 to MAX_CHILD_POOL_CONNECTIONS");
-    let (pgbouncer_transaction_mode, session_database) = match &connection.server_sessions {
-        ServerSessions::Kept => (false, SessionDatabase::SameAsDatabaseUrl),
+    let session_database = match &connection.server_sessions {
+        ServerSessions::Kept => SessionDatabase::SameAsDatabaseUrl,
         ServerSessions::PgBouncerTransactionMode {
             session_database_url,
-        } => (
-            true,
-            SessionDatabase::Separate {
-                url: session_database_url.as_str().to_owned(),
-            },
-        ),
+        } => SessionDatabase::Separate {
+            url: session_database_url.as_str().to_owned(),
+        },
     };
     PostgresConfig {
         session_database,
-        pgbouncer_transaction_mode,
         pool_pre_ping: pool.check,
-        pool_timeout_seconds: CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        pool_timeout: crate::manifest::WholeMicroseconds::from_secs(
+            CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        ),
         pool_recycle: CHILD_POOL_MAX_AGE,
         tcp_keepalives: connection.tcp_keepalives.into(),
         tcp_user_timeout: connection.tcp_user_timeout.into(),
@@ -561,9 +690,7 @@ fn child_broker_config(
     }
 }
 
-/// The connections that a child pool keeps open: its `min_size` (Python
-/// `ConnectionPool(min_size=...)`, `clients/python/horsies/core/worker/child_pool.py:123-132`
-/// and `:169-178`, opened at `:136` and `:179`). Pure.
+/// The connections that a child pool keeps open: its `min_size`. Pure.
 pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     let min_size = u32::try_from(pool.min_size.get())
         .expect("a child pool min_size is from 0 to MAX_CHILD_POOL_CONNECTIONS");
@@ -573,30 +700,112 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     }
 }
 
-/// The child's broker of `family` ([`PostgresBroker::connect_child`]): the
-/// child applies no migration. Its main pool keeps `min_size` connections open and,
-/// with `check`, pings every pooled connection at checkout (Python
-/// `check=ConnectionPool.check_connection`,
-/// `clients/python/horsies/core/worker/child_pool.py:122` and `:168`). Errors: the text of a
-/// refused config or of a failed connect; a `min_size` above `max_size` is a
-/// refused config, as Python's `ValueError`.
-async fn connect(
+/// The facts of the client that serves the worker, as the init frame gives
+/// them: what the calls that the steps of a wake-up make read of the app. The
+/// run ids of a worker's client come from the wall clock. Pure.
+fn app_facts_of(init: &InitFrame) -> AttemptAppFacts {
+    AttemptAppFacts::of_worker(BuildFacts {
+        stored_value_limit: init.stored_value_limit,
+        sends_and_starts: init.sends_and_starts,
+        ids: IdClock::Wall,
+    })
+}
+
+/// The database of the child's wake-ups: none on the plain task path (the
+/// init frame gives no database), else the pool of the child's kind on the
+/// database of the init frame, built inside `runtime` (a pool that keeps
+/// connections open starts its open there), and the pool of its database steps
+/// ([`step_connections_of`]).
+///
+/// Errors: the text of the refused settings; no connection is open then.
+fn wake_up_database_of(
+    runtime: &tokio::runtime::Runtime,
     init: &InitFrame,
     kind: TaskChild,
-    family: ClientFamily,
-) -> Result<PostgresBroker, String> {
+) -> Result<WakeUpDatabase, String> {
+    let Some(database) = &init.database else {
+        return Ok(WakeUpDatabase::NoDatabase);
+    };
     let pool = task_pool_of(kind);
-    let config = child_broker_config(init.database_url.as_str(), &init.connection, pool);
-    PostgresBroker::connect_child(&config, kept_open_of(pool), pool.check, family)
-        .await
-        .map_err(|error| error.to_string())
+    let config = child_broker_config(database.database_url.as_str(), &database.connection, pool);
+    config.validate().map_err(|error| error.to_string())?;
+    let _entered = runtime.enter();
+    open_wake_up_database(
+        &config,
+        kept_open_of(pool),
+        pool.check,
+        init.notice_forwarding,
+        step_connections_of(kind),
+        app_facts_of(init),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// What the serve loop of a child kind needs beyond the shared context.
 enum Serving {
     Isolated,
-    SharedAsync { watch: PollWatch, seats: usize },
-    SharedThread { seats: usize },
+    SharedAsync {
+        watch: PollWatch,
+        seats: usize,
+    },
+    /// `threads` are the seat threads, started at boot.
+    SharedThread {
+        seats: usize,
+        threads: SeatThreads,
+    },
+}
+
+impl Serving {
+    /// How this child runs the bodies of its wake-ups. Pure.
+    fn body_hosting(&self) -> BodyHosting {
+        match self {
+            Self::Isolated => BodyHosting::RuntimeTasks,
+            Self::SharedAsync { watch, .. } => {
+                BodyHosting::TimedRuntimeTasks(Arc::new(watch.clone()))
+            }
+            Self::SharedThread { threads, .. } => BodyHosting::SeatThreads(threads.clone()),
+        }
+    }
+}
+
+/// Why a boot step that starts threads failed.
+#[derive(Debug)]
+enum BootThreadsError {
+    /// A thread or a socket of the child's own service failed.
+    Service(io::Error),
+    /// A seat thread of a shared thread child was refused.
+    SeatThread(SeatThreadRefused),
+}
+
+impl From<io::Error> for BootThreadsError {
+    fn from(error: io::Error) -> Self {
+        Self::Service(error)
+    }
+}
+
+impl From<SeatThreadRefused> for BootThreadsError {
+    fn from(refused: SeatThreadRefused) -> Self {
+        Self::SeatThread(refused)
+    }
+}
+
+impl BootThreadsError {
+    /// The boot report of this failure: its cause (a resource shortage for
+    /// a clearable errno), the name of its error, and its detail. Pure.
+    fn boot_report(&self) -> (ReportedBootCause, &'static str, String) {
+        match self {
+            Self::Service(error) => (
+                shortage_or(error, ReportedBootCause::ThreadStartRefused),
+                "ThreadStartFailed",
+                error.to_string(),
+            ),
+            Self::SeatThread(refused) => (
+                shortage_or(&refused.source, ReportedBootCause::ThreadStartRefused),
+                "SeatThreadStartFailed",
+                refused.to_string(),
+            ),
+        }
+    }
 }
 
 /// Whether the watch thread of a task child of `kind` reads the host loop
@@ -616,41 +825,70 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 
 /// Start the writer thread, the watch thread (the poll watch of a shared
 /// async child; the host loop watch of a shared thread child whose app
-/// gives a host loop), and the control thread. The writer and the control
-/// thread end the process through `exit`.
+/// gives a host loop), the seat threads of a shared thread child (one per
+/// seat), the run lease watch of `held`, and the control thread, which
+/// records the leases. The writer and the control thread end the process
+/// through `exit`; the lease watch ends it at once
+/// (`run_lease::start_lease_watch`). It publishes how this process hosts
+/// its wake-up bodies ([`Serving::body_hosting`]).
+///
+/// Errors: the first thread that the OS refused, as [`BootThreadsError`];
+/// the child reports it and exits. A refused seat thread is its own cause,
+/// never a stuck occupant.
 fn start_threads(
     socket: &UnixStream,
     reader: FrameReader,
     kind: TaskChild,
     event_loop: &EventLoopWatch,
     exit: &ProcessExit,
-) -> io::Result<(
-    FrameWriter,
-    Serving,
-    tokio::sync::mpsc::Receiver<ParentFrame>,
-)> {
+    held: &HeldRuns,
+) -> Result<
+    (
+        FrameWriter,
+        ChildRelay,
+        Serving,
+        tokio::sync::mpsc::Receiver<ParentFrame>,
+    ),
+    BootThreadsError,
+> {
     let seats = seats_of(kind);
     let bound =
         MailboxBound::for_seats(NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN)).get();
     let writer = FrameWriter::start(socket.try_clone()?, bound, exit.clone())?;
+    let relay = ChildRelay::new(writer.clone());
     let serving = match (kind, host_loop_watched(kind, event_loop)) {
         (TaskChild::Isolated(_), _) => Serving::Isolated,
-        (TaskChild::SharedAsync(_), host) => Serving::SharedAsync {
-            watch: PollWatch::start(writer.clone(), host)?,
-            seats,
-        },
-        (TaskChild::SharedThread(_), HostLoopWatched::NotWatched) => {
-            Serving::SharedThread { seats }
+        (TaskChild::SharedAsync(_), host) => {
+            let watch = PollWatch::start(writer.clone(), host)?;
+            Serving::SharedAsync { watch, seats }
         }
-        (TaskChild::SharedThread(_), host @ HostLoopWatched::Watched(_)) => {
-            // The watch of the main thread runs on its own thread; no run
-            // registers polls on it.
-            let _main_thread_watch = PollWatch::start(writer.clone(), host)?;
-            Serving::SharedThread { seats }
+        (TaskChild::SharedThread(_), host) => {
+            if let HostLoopWatched::Watched(_) = &host {
+                // The watch of the main thread runs on its own thread; no
+                // run registers polls on it.
+                let _main_thread_watch = PollWatch::start(writer.clone(), host)?;
+            }
+            let threads = start_seat_threads(seats)?;
+            Serving::SharedThread { seats, threads }
         }
     };
-    let frames = start_control_thread(socket.try_clone()?, reader, bound, exit.clone())?;
-    Ok((writer, serving, frames))
+    let clock = RunLeaseClock::new();
+    start_lease_watch(clock.clone(), held.clone(), LeaseEndLog::Tracing)?;
+    let frames = start_control_thread(
+        socket.try_clone()?,
+        reader,
+        bound,
+        exit.clone(),
+        LeaseIntake::Record(clock),
+        ReplyIntake::To(relay.clone()),
+    )?;
+    Ok((writer, relay, serving, frames))
+}
+
+/// Starts one thread per seat of a shared thread child.
+fn start_seat_threads(seats: usize) -> Result<SeatThreads, SeatThreadRefused> {
+    let seats = NonZeroUsize::new(seats).unwrap_or(NonZeroUsize::MIN);
+    SeatThreads::start(seats, SEAT_THREAD_NAME)
 }
 
 /// What the worker does after a start hook of a child failed: the end of
@@ -676,18 +914,46 @@ impl AfterHookFailure {
     }
 }
 
+/// A start hook of a child that failed: its position (from 1) in the `count`
+/// hooks of the child, its name and the cause. The child reports its text to
+/// the worker ([`start_hook_failed`]). The text names the hook only when the
+/// child has more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StartHookFailed {
+    position: usize,
+    count: usize,
+    name: String,
+    cause: StartHookFailure,
+}
+
+impl std::fmt::Display for StartHookFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.count {
+            1 => write!(f, "{}", self.cause),
+            count => write!(
+                f,
+                "hook {} of {count} '{}': {}",
+                self.position, self.name, self.cause
+            ),
+        }
+    }
+}
+
 /// Run the start hooks on `runtime` in their order, each with `facts` and
 /// each bounded by `bound` alone (the child passes
 /// [`CHILD_START_HOOK_BOUND`]). The first failure ends the run: no later
 /// hook runs. A failure is logged with the hook's position, its name, the
-/// cause and `after`, and gives [`ChildHostExit::ChildHookFailed`].
+/// cause and `after`.
+///
+/// Errors: [`StartHookFailed`]. The caller reports it to the worker and ends
+/// the child ([`start_hook_failed`]).
 pub(super) fn run_start_hook(
     runtime: &tokio::runtime::Runtime,
     hook: ChildStartHook,
     facts: ChildStartFacts,
     bound: Duration,
     after: AfterHookFailure,
-) -> Result<(), ChildHostExit> {
+) -> Result<(), StartHookFailed> {
     let hooks = match hook {
         ChildStartHook::NoHook => return Ok(()),
         ChildStartHook::Run(hooks) => hooks,
@@ -695,21 +961,26 @@ pub(super) fn run_start_hook(
     let count = hooks.len();
     for (index, hook) in hooks.into_iter().enumerate() {
         let name = hook.name;
+        let position = index + 1;
         if let Err(cause) = run_one_start_hook(runtime, hook.start, facts, bound) {
             tracing::error!(
                 pid = std::process::id(),
-                "start hook {} of {count} '{name}' of the child failed: {cause}; {}",
-                index + 1,
+                "start hook {position} of {count} '{name}' of the child failed: {cause}; {}",
                 after.text(),
             );
-            return Err(ChildHostExit::ChildHookFailed);
+            return Err(StartHookFailed {
+                position,
+                count,
+                name,
+                cause,
+            });
         }
     }
     Ok(())
 }
 
-/// Why one start hook failed. The text is the cause that the child logs
-/// after the hook's name.
+/// Why one start hook failed. The text is the cause that the child logs and
+/// reports after the hook's name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum StartHookFailure {
     #[error("it returned an error: {0}")]
@@ -752,26 +1023,127 @@ fn run_one_start_hook(
     }
 }
 
+/// Why the init frame and the app of a task child disagree about the start
+/// hook: a closed boot refusal, never a panic.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum StartHookMismatch {
+    #[error(
+        "the init frame names a start hook of at most {0} microseconds, and the app of this child \
+         has none"
+    )]
+    FrameWithoutHook(u64),
+    #[error("the app of this child has a start hook, and its init frame names none")]
+    HookWithoutFrame,
+}
+
+/// The outcome of [`run_task_start_hook`]: the hook ran, the hook failed, or
+/// the init frame and the app disagree about the hook.
+#[derive(Debug)]
+enum TaskStartHookError {
+    Mismatch(StartHookMismatch),
+    Failed(StartHookFailed),
+}
+
+/// Run the start hook of a task child of `kind` for at most the time
+/// limit of its init frame `limit` ([`run_start_hook`]).
+///
+/// Errors: [`StartHookMismatch`] when the init frame and the app disagree
+/// about the start hook (a closed boot refusal), or [`StartHookFailed`] when
+/// the hook fails.
+fn run_task_start_hook(
+    runtime: &tokio::runtime::Runtime,
+    hook: ChildStartHook,
+    limit: StartHookLimit,
+    kind: TaskChild,
+) -> Result<(), TaskStartHookError> {
+    let has_hook = match &hook {
+        ChildStartHook::NoHook => false,
+        ChildStartHook::Run(hooks) => !hooks.is_empty(),
+    };
+    let bound = match (limit, has_hook) {
+        (StartHookLimit::Within(max), true) => Duration::from_micros(max.get()),
+        (StartHookLimit::NoStartHook, false) => return Ok(()),
+        (StartHookLimit::Within(max), false) => {
+            return Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::FrameWithoutHook(max.get()),
+            ))
+        }
+        (StartHookLimit::NoStartHook, true) => {
+            return Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::HookWithoutFrame,
+            ))
+        }
+    };
+    run_start_hook(
+        runtime,
+        hook,
+        task_start_facts(kind),
+        bound,
+        AfterHookFailure::WorkerStops,
+    )
+    .map_err(TaskStartHookError::Failed)
+}
+
 fn boot_and_serve(
     mut app: ChildApp,
     socket: &UnixStream,
     reader: FrameReader,
     init: &InitFrame,
 ) -> ChildHostExit {
-    match std::mem::replace(&mut app.log_setup, ChildLogSetup::NoSetup) {
+    match std::mem::replace(&mut app.host.log_setup, ChildLogSetup::NoSetup) {
         ChildLogSetup::NoSetup => {}
         ChildLogSetup::Install(install) => install(init.log_level),
     }
-    publish_child_producer(
-        task_send_manifest(&app.producer_manifest, task_send_pool_of(init.child_kind)),
-        app.family,
-    );
+    if let Err(another) = served_app_refusal(&init.served_app, &app.host.served_app) {
+        tracing::error!(error = %another, "{another}");
+        return boot_failed(
+            socket,
+            ReportedBootCause::AnotherAppServed,
+            "AnotherAppServed",
+            &another.to_string(),
+        );
+    }
     match hosted_child(init.child_kind) {
         HostedChild::Task(kind) => boot_and_serve_tasks(app, socket, reader, init, kind),
-        HostedChild::Handler => {
-            boot_and_serve_handlers(app.handler_child, socket, reader, app.exit)
+        HostedChild::Handler => boot_and_serve_handlers(
+            app.host.handler_child,
+            &init.ended_spans,
+            socket,
+            reader,
+            app.host.exit,
+        ),
+    }
+}
+
+/// The body scope of a task child: the scope of the host, or the one that
+/// `worker_setting` (the init frame) describes. The exporter starts on
+/// `runtime`.
+///
+/// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+/// cannot be built. The child then runs its bodies with no span
+/// ([`log_no_spans`]).
+fn body_scope_of(
+    runtime: &tokio::runtime::Runtime,
+    source: &BodyScopeSource,
+    worker_setting: &WorkerEndedSpans,
+) -> Result<BodyScope, OtlpTraceError> {
+    match source {
+        BodyScopeSource::Scope(scope) => Ok(scope.clone()),
+        BodyScopeSource::WorkerSetting => {
+            let _entered = runtime.enter();
+            BodyScope::from_manifest(worker_setting)
         }
     }
+}
+
+/// Logs that this child exports no attempt span, with the cause. A task needs
+/// no span, so the child boots and serves without them: a host with no CA
+/// certificates builds no exporter in any child.
+pub(super) fn log_no_spans(error: &OtlpTraceError) {
+    tracing::warn!(
+        %error,
+        "this child exports no attempt span; it serves its tasks and handlers: {error}",
+    );
 }
 
 /// Boot a task child of `kind` and serve its runs until the stop frame or
@@ -784,41 +1156,62 @@ fn boot_and_serve_tasks(
     kind: TaskChild,
 ) -> ChildHostExit {
     mark_process_runs_task_bodies();
-    let runtime = match start_child_runtime(runtime_threads(kind)) {
+    let runtime = match start_child_runtime(runtime_threads(kind, &app.host.event_loop)) {
         Ok(runtime) => runtime,
         Err((cause, detail)) => {
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
         }
     };
-    let broker = match runtime.block_on(connect(init, kind, app.family)) {
-        Ok(broker) => Arc::new(broker),
+    let body_scope = match body_scope_of(runtime, &app.host.body_scope, &init.ended_spans) {
+        Ok(scope) => scope,
+        Err(error) => {
+            log_no_spans(&error);
+            BodyScope::NoScope
+        }
+    };
+    if let WorkerEndedSpans::MakeSpans { endpoint } = &init.ended_spans {
+        crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+    }
+    let wake_ups = match wake_up_database_of(runtime, init, kind) {
+        Ok(database) => database,
         Err(detail) => {
             return boot_failed(
                 socket,
                 ReportedBootCause::ChildPoolSetupFailed,
                 "DatabaseError",
                 &detail,
-            )
+            );
         }
     };
-    let start_hook = std::mem::replace(&mut app.start_hook, ChildStartHook::NoHook);
-    if let Err(exit) = run_start_hook(
-        runtime,
-        start_hook,
-        task_start_facts(kind),
-        CHILD_START_HOOK_BOUND,
-        AfterHookFailure::WorkerStops,
-    ) {
-        return exit;
+    size_host_executor(kind, &app.host.event_loop);
+    let start_hook = app.code.take_child_start();
+    match run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
+        Ok(()) => {}
+        Err(TaskStartHookError::Mismatch(mismatch)) => {
+            return boot_failed(
+                socket,
+                ReportedBootCause::AppLoadFailed,
+                "StartHookMismatch",
+                &mismatch.to_string(),
+            );
+        }
+        Err(TaskStartHookError::Failed(failed)) => return start_hook_failed(socket, &failed),
     }
-    let (writer, serving, mut frames) =
-        match start_threads(socket, reader, kind, &app.event_loop, &app.exit) {
-            Ok(threads) => threads,
-            Err(error) => {
-                let cause = shortage_or(&error, ReportedBootCause::ThreadStartRefused);
-                return boot_failed(socket, cause, "ThreadStartFailed", &error.to_string());
-            }
-        };
+    let held_runs = HeldRuns::default();
+    let (writer, relay, serving, mut frames) = match start_threads(
+        socket,
+        reader,
+        kind,
+        &app.host.event_loop,
+        &app.host.exit,
+        &held_runs,
+    ) {
+        Ok(threads) => threads,
+        Err(error) => {
+            let (cause, error_name, detail) = error.boot_report();
+            return boot_failed(socket, cause, error_name, &detail);
+        }
+    };
     let pid = std::process::id();
     let own_pid =
         ProcessId::new(pid).expect("the OS gives a process a pid from 1 to the largest pid_t");
@@ -826,30 +1219,45 @@ fn boot_and_serve_tasks(
         pid: own_pid,
         rss: read_rss(),
     }));
+    let ChildApp { code, host } = app;
     let context = HostContext {
-        broker,
-        app: Arc::new(app),
-        pid: own_pid.as_pid_t(),
+        code: Arc::new(code),
+        host: Arc::new(host),
+        body_scope,
         writer,
+        relay,
+        held_runs,
+        wake_ups,
+        body_hosting: serving.body_hosting(),
+        claimed_by: ClaimHolder::Worker,
     };
+    let scope_at_stop = context.body_scope.clone();
     let end = runtime.block_on(async move {
         match serving {
             Serving::Isolated => serve_isolated(context, &mut frames).await,
             Serving::SharedAsync { watch, seats } => {
                 serve_shared_async(context, watch, &mut frames, seats).await
             }
-            Serving::SharedThread { seats } => {
-                serve_shared_thread(context, &mut frames, seats).await
+            Serving::SharedThread { seats, threads } => {
+                serve_shared_thread(context, &mut frames, seats, threads).await
             }
         }
     });
+    scope_at_stop.finish();
+    crate::telemetry::hierarchy::flush();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
+    exit_of_serve(end)
+}
+
+/// The exit of a task child whose serve loop ended with `end`. Pure.
+pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     match end {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
         TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
         TaskServeEnd::ParentGone => ChildHostExit::ParentGone,
         TaskServeEnd::CoreStopped => ChildHostExit::CoreStopped,
+        TaskServeEnd::EnginePanicked => ChildHostExit::EnginePanicked,
     }
 }
 
@@ -858,13 +1266,14 @@ mod tests {
     use super::*;
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
-        TcpUserTimeoutMs,
+        TcpUserTimeoutMicros,
     };
     use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
     use crate::worker::executor::protocol::{
-        AsyncSeats, DatabaseUrl, ExecutorThreads, HandlerChild, PoolMaxSize, PoolMinSize,
-        TaskSendPool, ThreadSeats,
+        AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
+        ThreadSeats,
     };
+    use crate::workflow_engine::durable::StepPool;
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -954,7 +1363,8 @@ mod tests {
     }
 
     /// #1402: a hook that returns an error, one that panics, and one that
-    /// runs past its bound each end the child with 173.
+    /// runs past its bound each end the child with 173, and the report that
+    /// the worker reads names the cause.
     #[test]
     fn a_hook_that_fails_panics_or_hangs_ends_the_child_with_173() {
         let runtime = small_runtime();
@@ -973,18 +1383,143 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
             Ok(())
         });
-        for start in [failing, panicking, hanging] {
-            let ended = run_start_hook(
+        for (start, cause) in [
+            (failing, "it returned an error: the cache did not open"),
+            (panicking, "it panicked: "),
+            (hanging, "it ran longer than 200 ms"),
+        ] {
+            let failed = run_start_hook(
                 &runtime,
                 start,
                 FACTS,
                 SHORT_BOUND,
                 AfterHookFailure::WorkerStops,
+            )
+            .expect_err("the hook fails");
+            let text = failed.to_string();
+            assert!(text.starts_with(cause), "{text}");
+            let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+            let exit = start_hook_failed(&ours, &failed);
+            assert_eq!(exit, ChildHostExit::ChildHookFailed);
+            assert_eq!(exit.exit_code(), 173);
+            drop(ours);
+            assert_eq!(
+                the_one_frame_of(&theirs),
+                ChildFrame::BootFailed(BootFailedFrame {
+                    cause: ReportedBootCause::StartHookFailed,
+                    error_name: BootErrorName::cut("StartHookFailed"),
+                    detail: BootDetail::cut(&text),
+                })
             );
-            assert_eq!(ended, Err(ChildHostExit::ChildHookFailed));
-            assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
         }
         runtime.shutdown_background();
+    }
+
+    /// A worker that the report of a failed start hook does not reach reads
+    /// the exit code: the code stays the one of the hook.
+    #[test]
+    fn a_failed_start_hook_keeps_its_exit_code_when_the_report_reaches_nobody() {
+        let (gone, peer) = UnixStream::pair().expect("a socket pair");
+        drop(peer);
+        let failed = StartHookFailed {
+            position: 1,
+            count: 1,
+            name: "open_cache".to_owned(),
+            cause: StartHookFailure::NoOutcome,
+        };
+        assert_eq!(
+            start_hook_failed(&gone, &failed),
+            ChildHostExit::ChildHookFailed
+        );
+    }
+
+    /// An isolated task child for the tests of the start hook limit.
+    fn isolated_task_child() -> TaskChild {
+        TaskChild::Isolated(IsolatedChild {
+            pool: child_pool(1, false),
+        })
+    }
+
+    /// A task child runs its start hook for the time limit of its init
+    /// frame: a hook within the limit lets the child start, a hook past it
+    /// ends the child with 173, and a child with no hook and a frame that
+    /// names none starts.
+    #[test]
+    fn a_task_child_runs_its_start_hook_for_the_limit_of_its_init_frame() {
+        let runtime = small_runtime();
+        let limit = StartHookLimit::Within(StartHookMicros::new(1_000_000).expect("1 s"));
+        let quick = hook(|| async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(())
+        });
+        assert!(matches!(
+            run_task_start_hook(&runtime, quick, limit, isolated_task_child()),
+            Ok(())
+        ));
+        let short = StartHookLimit::Within(StartHookMicros::new(100_000).expect("100 ms"));
+        let slow = hook(|| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        });
+        assert!(matches!(
+            run_task_start_hook(&runtime, slow, short, isolated_task_child()),
+            Err(TaskStartHookError::Failed(StartHookFailed {
+                cause: StartHookFailure::RanPastBound(_),
+                ..
+            }))
+        ));
+        assert!(matches!(
+            run_task_start_hook(
+                &runtime,
+                ChildStartHook::NoHook,
+                StartHookLimit::NoStartHook,
+                isolated_task_child()
+            ),
+            Ok(())
+        ));
+        runtime.shutdown_background();
+    }
+
+    /// An init frame that names no start hook for an app that has one is a
+    /// closed boot refusal, not a panic.
+    #[test]
+    fn a_hook_with_no_limit_in_the_init_frame_is_a_closed_refusal() {
+        let runtime = small_runtime();
+        let ended = run_task_start_hook(
+            &runtime,
+            hook(|| async { Ok(()) }),
+            StartHookLimit::NoStartHook,
+            isolated_task_child(),
+        );
+        runtime.shutdown_background();
+        assert!(matches!(
+            ended,
+            Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::HookWithoutFrame
+            ))
+        ));
+    }
+
+    /// An init frame that names a start hook for an app without one is a
+    /// closed boot refusal, not a panic.
+    #[test]
+    fn a_limit_without_a_hook_in_the_app_is_a_closed_refusal() {
+        let runtime = small_runtime();
+        let max = crate::worker::executor::protocol::StartHookMicros::new(1_000)
+            .expect("a positive bound");
+        let ended = run_task_start_hook(
+            &runtime,
+            ChildStartHook::NoHook,
+            StartHookLimit::Within(max),
+            isolated_task_child(),
+        );
+        runtime.shutdown_background();
+        assert!(matches!(
+            ended,
+            Err(TaskStartHookError::Mismatch(
+                StartHookMismatch::FrameWithoutHook(1_000)
+            ))
+        ));
     }
 
     /// #656, Python `on_shared_async_child_start`: each hook has the bound
@@ -1029,15 +1564,17 @@ mod tests {
             failing,
             recording(&calls, "third", Duration::ZERO),
         ]);
+        let failed = run_start_hook(
+            &runtime,
+            hooks,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the second hook fails");
         assert_eq!(
-            run_start_hook(
-                &runtime,
-                hooks,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
+            failed.to_string(),
+            "hook 2 of 3 'second': it returned an error: the cache did not open"
         );
         assert_eq!(*calls.lock().expect("the test lock"), vec!["first"]);
         runtime.shutdown_background();
@@ -1107,16 +1644,15 @@ mod tests {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
-        assert_eq!(
-            run_start_hook(
-                &runtime,
-                holding,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
-        );
+        let failed = run_start_hook(
+            &runtime,
+            holding,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the hook runs past its bound");
+        assert_eq!(failed.cause, StartHookFailure::RanPastBound(SHORT_BOUND));
         assert!(started.elapsed() < Duration::from_secs(4));
         runtime.shutdown_background();
     }
@@ -1138,26 +1674,33 @@ mod tests {
     /// shared child.
     #[test]
     fn the_start_facts_name_the_kind_and_the_seats_of_a_task_child() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
         let isolated = TaskChild::Isolated(IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         });
         let fifty = AsyncSeats::new(50).expect("50 async seats");
         let shared_async = TaskChild::SharedAsync(SharedAsyncChild {
             seats: fifty,
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         });
         let four = ThreadSeats::new(4).expect("4 thread seats");
-        let shared_thread_send_pool = TaskSendPool::new(3).expect("3 is a task-send pool");
-        let limit_mb = std::num::NonZeroU64::new(1536).expect("1536 is above 0");
+        let limit_bytes = std::num::NonZeroU64::new(1_610_612_736).expect("1.5 GiB is above 0");
         let shared_thread = |recycle_above: MemoryLimit| {
             TaskChild::SharedThread(SharedThreadChild {
                 seats: four,
                 pool: child_pool(3, true),
-                task_send_pool: shared_thread_send_pool,
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+                    15_000_000,
+                )
+                .expect("15 s is a drain time"),
+                database_step_connections:
+                    crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                        .expect("0 is a database step pool size"),
                 recycle_above,
             })
         };
@@ -1168,23 +1711,83 @@ mod tests {
         );
         assert_eq!(fifty.get(), 50);
         assert_eq!(
-            task_start_facts(shared_thread(MemoryLimit::AtMb(limit_mb))),
+            task_start_facts(shared_thread(MemoryLimit::AtBytes(limit_bytes))),
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: shared_thread_send_pool,
-                recycle_above: MemoryLimit::AtMb(limit_mb),
+                recycle_above: MemoryLimit::AtBytes(limit_bytes),
             }
         );
         assert_eq!(
             task_start_facts(shared_thread(MemoryLimit::Off)),
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: shared_thread_send_pool,
                 recycle_above: MemoryLimit::Off,
             }
         );
         assert_eq!(four.get(), 4);
-        assert_eq!(shared_thread_send_pool.get(), 3);
+    }
+
+    /// The longest that a seat job waits for the other seats, and that the
+    /// test waits for the report of a seat. A child with fewer seat threads
+    /// than seats fails the test within it, and does not hang it.
+    const SEAT_MEETING_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A thread child starts one thread per seat: as many jobs as seats run
+    /// at once. Each job counts itself running and waits, within
+    /// [`SEAT_MEETING_BOUND`], until every seat runs a job.
+    #[test]
+    fn a_thread_child_starts_the_seat_threads_of_its_seats_at_boot() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let seats = 3;
+        let threads = start_seat_threads(seats).expect("the seat threads start");
+        let running = Arc::new(AtomicUsize::new(0));
+        let (report, reports) = std::sync::mpsc::channel();
+        for _ in 0..seats {
+            let running = Arc::clone(&running);
+            let report = report.clone();
+            threads
+                .run(Box::new(move || {
+                    running.fetch_add(1, Ordering::SeqCst);
+                    let until = std::time::Instant::now() + SEAT_MEETING_BOUND;
+                    while running.load(Ordering::SeqCst) < seats
+                        && std::time::Instant::now() < until
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    let _sent = report.send(running.load(Ordering::SeqCst) >= seats);
+                }))
+                .expect("a seat takes the job");
+        }
+        for _ in 0..seats {
+            let met = reports
+                .recv_timeout(SEAT_MEETING_BOUND * 2)
+                .expect("every seat job reports within the bound");
+            assert!(met, "every seat runs its job at the same time");
+        }
+    }
+
+    /// An OS refusal of a seat thread is a named boot failure: a clearable
+    /// errno is a resource shortage, and the error name is its own, not the
+    /// name of a failure of the child's service threads.
+    #[test]
+    fn a_refused_seat_thread_is_a_boot_failure_with_its_own_name_and_cause() {
+        let refused = SeatThreadRefused {
+            index: 2,
+            seats: 4,
+            source: io::Error::from_raw_os_error(libc::EAGAIN),
+        };
+        let (cause, name, detail) = BootThreadsError::SeatThread(refused).boot_report();
+        assert_eq!(
+            cause,
+            ReportedBootCause::ResourceShortage(ShortageErrno::Eagain)
+        );
+        assert_eq!(name, "SeatThreadStartFailed");
+        assert!(detail.contains("seat thread 2 of 4"), "{detail}");
+        let service = BootThreadsError::Service(io::Error::other("no socket"));
+        let (cause, name, detail) = service.boot_report();
+        assert_eq!(cause, ReportedBootCause::ThreadStartRefused);
+        assert_eq!(name, "ThreadStartFailed");
+        assert_eq!(detail, "no socket");
     }
 
     /// Each start hook gets the facts that the child passes: every hook of
@@ -1199,7 +1802,6 @@ mod tests {
             ChildStartFacts::SharedAsync { seats: fifty },
             ChildStartFacts::SharedThread {
                 seats: four,
-                task_send_pool: TaskSendPool::new(2).expect("2 is a task-send pool"),
                 recycle_above: MemoryLimit::Off,
             },
         ] {
@@ -1239,14 +1841,9 @@ mod tests {
     /// child with its own settings and runtime threads.
     #[test]
     fn the_init_kind_names_the_child_that_the_host_boots() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
-        assert_eq!(
-            hosted_child(ChildKind::Handler(HandlerChild { task_send_pool })),
-            HostedChild::Handler
-        );
+        assert_eq!(hosted_child(ChildKind::Handler), HostedChild::Handler);
         let isolated = IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         };
         assert_eq!(
             hosted_child(ChildKind::Isolated(isolated)),
@@ -1256,15 +1853,24 @@ mod tests {
             seats: AsyncSeats::new(8).expect("8 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         };
         let HostedChild::Task(kind) = hosted_child(ChildKind::SharedAsync(shared)) else {
             panic!("a shared async child runs task bodies");
         };
         assert_eq!(seats_of(kind), 8);
-        assert_eq!(runtime_threads(kind).get(), 4);
+        // A Rust child polls its bodies on the runtime; a host loop polls them itself.
+        let on_the_runtime = EventLoopWatch::RuntimeOnly;
+        let on_a_host_loop = EventLoopWatch::Host(Arc::new(super::super::HostLoop::new()));
+        assert_eq!(runtime_threads(kind, &on_the_runtime).get(), 4);
+        assert_eq!(runtime_threads(kind, &on_a_host_loop).get(), 2);
         assert_eq!(task_pool_of(kind), child_pool(3, true));
-        assert_eq!(runtime_threads(TaskChild::Isolated(isolated)).get(), 2);
+        let isolated_kind = TaskChild::Isolated(isolated);
+        assert_eq!(runtime_threads(isolated_kind, &on_the_runtime).get(), 2);
         assert_eq!(seats_of(TaskChild::Isolated(isolated)), 1);
     }
 
@@ -1273,21 +1879,27 @@ mod tests {
     /// child, and an app with no host loop, watch none.
     #[test]
     fn the_host_loop_is_watched_in_shared_children_only() {
-        let task_send_pool = TaskSendPool::new(1).expect("1 is a task-send pool");
         let isolated = TaskChild::Isolated(IsolatedChild {
             pool: child_pool(2, false),
-            task_send_pool,
         });
         let shared_async = TaskChild::SharedAsync(SharedAsyncChild {
             seats: AsyncSeats::new(50).expect("50 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
         });
         let shared_thread = TaskChild::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).expect("4 thread seats"),
             pool: child_pool(3, true),
-            task_send_pool,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
             recycle_above: MemoryLimit::Off,
         });
         let host = Arc::new(super::super::HostLoop::new());
@@ -1308,6 +1920,101 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The init frame of a child of `child_kind` that runs wake-ups on [`URL`].
+    fn wake_up_init(child_kind: ChildKind) -> InitFrame {
+        InitFrame {
+            program: ChildProgram::Host,
+            log_level: ChildLogLevel::Info,
+            database: Some(crate::worker::executor::protocol::ChildDatabaseInit {
+                database_url: DatabaseUrl::new(URL.to_owned()),
+                connection: ChildConnection::default(),
+            }),
+            process_name: "perennial-child".to_owned(),
+            start_hook: StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
+            child_kind,
+            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+            ended_spans: WorkerEndedSpans::NoSpans,
+            served_app: ServedApp::NoClient,
+        }
+    }
+
+    /// The most connections that a child of `kind` opens for its wake-ups and
+    /// for its database steps. It connects to nothing.
+    fn pool_sizes_of(kind: TaskChild) -> (usize, usize) {
+        let child_kind = match kind {
+            TaskChild::Isolated(child) => ChildKind::Isolated(child),
+            TaskChild::SharedAsync(child) => ChildKind::SharedAsync(child),
+            TaskChild::SharedThread(child) => ChildKind::SharedThread(child),
+        };
+        let runtime = small_runtime();
+        let opened = wake_up_database_of(&runtime, &wake_up_init(child_kind), kind);
+        runtime.shutdown_background();
+        let Ok(WakeUpDatabase::Open(core)) = opened else {
+            panic!("a child with a database opens its pools");
+        };
+        let steps = match core.step_pool() {
+            StepPool::SameAsWakeUp => 0,
+            StepPool::Separate { pool } => pool.status().max_size,
+        };
+        (core.pool().status().max_size, steps)
+    }
+
+    /// A shared child opens a pool for its `database_step_connections` beside
+    /// the pool of its wake-ups: together they hold the connections that the
+    /// connection fit of the worker counts for the child. A child with none, and
+    /// an isolated child, opens one pool.
+    #[test]
+    fn a_shared_child_opens_a_pool_of_its_database_step_connections() {
+        let steps = |connections: u64| {
+            crate::worker::executor::protocol::DatabaseStepConnections::new(connections)
+                .expect("a database step pool size")
+        };
+        let drain = crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+            .expect("15 s is a drain time");
+        let shared_async = |connections: u64| {
+            TaskChild::SharedAsync(SharedAsyncChild {
+                seats: AsyncSeats::new(50).expect("50 async seats"),
+                pool: child_pool(5, false),
+                executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
+                max_drain_time: drain,
+                database_step_connections: steps(connections),
+            })
+        };
+        let shared_thread = TaskChild::SharedThread(SharedThreadChild {
+            seats: ThreadSeats::new(4).expect("4 thread seats"),
+            pool: child_pool(2, false),
+            max_drain_time: drain,
+            database_step_connections: steps(1),
+            recycle_above: MemoryLimit::Off,
+        });
+        let isolated = TaskChild::Isolated(IsolatedChild {
+            pool: child_pool(1, false),
+        });
+
+        let (of_wake_ups, of_steps) = pool_sizes_of(shared_async(3));
+        assert_eq!((of_wake_ups, of_steps), (5, 3));
+        assert_eq!(pool_sizes_of(shared_async(0)), (5, 0));
+        assert_eq!(pool_sizes_of(shared_thread), (2, 1));
+        assert_eq!(pool_sizes_of(isolated), (1, 0));
+        let counted = crate::worker::connection_fit::ModePools {
+            mode: crate::broker::registries::ExecutionMode::SharedAsync,
+            children: 1,
+            draining_children: 0,
+            per_child: 5,
+            database_step_connections: 3,
+        };
+        assert_eq!(
+            u64::try_from(of_wake_ups + of_steps).expect("a small count"),
+            counted.connections(),
+            "the worker counts the connections that the child can open"
+        );
     }
 
     /// Python `min_size=0`: no connection stays open; another `min_size`
@@ -1335,7 +2042,10 @@ mod tests {
         assert_eq!(config.pool_size, 7);
         assert_eq!(config.max_overflow, 0);
         assert!(!config.pool_pre_ping);
-        assert_eq!(config.pool_timeout_seconds, 30);
+        assert_eq!(
+            config.pool_timeout,
+            crate::manifest::WholeMicroseconds::from_secs(30)
+        );
         assert_eq!(config.pool_recycle, PoolRecycle::after_seconds(300));
         assert!(config.validate().is_ok());
     }
@@ -1358,7 +2068,7 @@ mod tests {
                 probes: KeepaliveProbes::try_from(5_u32).expect("in bounds"),
             },
             tcp_user_timeout: TcpUserTimeoutConfig::After {
-                milliseconds: TcpUserTimeoutMs::try_from(1500_u32).expect("in bounds"),
+                microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
             server_sessions: ServerSessions::Kept,
         };
@@ -1374,7 +2084,7 @@ mod tests {
                 tcp_user_timeout: TcpUserTimeout::After(Duration::from_millis(1500)),
             }
         );
-        assert!(!config.pgbouncer_transaction_mode);
+        assert!(!config.pgbouncer_transaction_mode());
         assert_eq!(config.session_database, SessionDatabase::SameAsDatabaseUrl);
     }
 
@@ -1391,7 +2101,7 @@ mod tests {
             },
         };
         let config = child_broker_config(URL, &connection, child_pool(2, false));
-        assert!(config.pgbouncer_transaction_mode);
+        assert!(config.pgbouncer_transaction_mode());
         assert_eq!(config.effective_session_database_url(), SESSION_URL);
         assert_eq!(
             config.socket_settings(),
@@ -1401,5 +2111,298 @@ mod tests {
             }
         );
         assert!(config.validate().is_ok());
+    }
+
+    // ----- The first frame of a parent, and the boot report of a child -----
+
+    use std::io::{Read, Write};
+
+    use crate::test_support::LogCapture;
+    use crate::worker::executor::protocol::{
+        decode_child_frame, BAD_PARENT_FRAME_EXIT_CODE, HEADER_BYTES, MAX_META_BYTES,
+        PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+    };
+
+    /// A frame of `meta` and `body`, with its header.
+    fn frame_bytes(meta: &str, body: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(
+            &u32::try_from(meta.len())
+                .expect("a short meta")
+                .to_be_bytes(),
+        );
+        bytes.extend_from_slice(
+            &u64::try_from(body.len())
+                .expect("a short body")
+                .to_be_bytes(),
+        );
+        bytes.extend_from_slice(meta.as_bytes());
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    /// The exit code that [`read_init`] gives for `bytes` as the first
+    /// bytes of the parent, and the error lines it logged.
+    fn init_read_of(bytes: &[u8]) -> (Option<i32>, Vec<String>) {
+        let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+        theirs.write_all(bytes).expect("the parent side writes");
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let read = read_init(&ours, &mut FrameReader::new());
+        let lines = capture
+            .events()
+            .into_iter()
+            .filter(|event| event.level == tracing::Level::ERROR)
+            .map(|event| event.message)
+            .collect();
+        (read.err().map(|exit| exit.exit_code()), lines)
+    }
+
+    #[test]
+    fn a_header_over_the_bounds_ends_the_child_with_the_bad_frame_code_and_the_log_names_both_sizes(
+    ) {
+        let mut header = Vec::new();
+        header.extend_from_slice(&(MAX_META_BYTES + 1).to_be_bytes());
+        header.extend_from_slice(&7_u64.to_be_bytes());
+        assert_eq!(header.len(), HEADER_BYTES);
+        let (exit, lines) = init_read_of(&header);
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        let named = format!(
+            "declares {} bytes of metadata and 7 bytes of body",
+            MAX_META_BYTES + 1
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("Parent sent a frame over the bounds")
+                    && line.contains(&named)
+            ),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_frame_without_its_begin_time_ends_the_child_with_the_bad_frame_code_and_the_log_names_the_field(
+    ) {
+        let meta = concat!(
+            r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
+            r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"#,
+            r#""worker_id":1,"claim_generation":7}"#,
+        );
+        let (exit, lines) = init_read_of(&frame_bytes(meta, b"{}"));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Parent sent a bad frame") && line.contains("begun_at")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_init_frame_of_another_protocol_version_ends_the_child_with_the_mismatch_code() {
+        for version in [1, 3, PROTOCOL_VERSION + 1] {
+            let meta = format!(r#"{{"kind":"init","protocol":{version}}}"#);
+            let (exit, lines) = init_read_of(&frame_bytes(&meta, b""));
+            assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE), "version {version}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(&format!("version {version}"))),
+                "version {version}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_init_frame_that_names_no_protocol_ends_the_child_with_the_mismatch_code() {
+        let (exit, _lines) = init_read_of(&frame_bytes(r#"{"kind":"init"}"#, b""));
+        assert_eq!(exit, Some(PROTOCOL_MISMATCH_EXIT_CODE));
+    }
+
+    #[test]
+    fn a_frame_of_an_unknown_kind_ends_the_child_with_the_bad_frame_code() {
+        let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"dance"}"#, b""));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(lines.iter().any(|line| line.contains("dance")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_stop_frame_before_the_init_frame_ends_the_child_with_the_bad_frame_code() {
+        let (exit, lines) = init_read_of(&frame_bytes(r#"{"kind":"stop"}"#, b""));
+        assert_eq!(exit, Some(BAD_PARENT_FRAME_EXIT_CODE));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("the first parent frame was not an init frame")),
+            "{lines:?}"
+        );
+    }
+
+    /// An init frame of an isolated child for a worker that serves the task
+    /// `task_name`.
+    fn init_of_worker(task_name: &str) -> InitFrame {
+        let meta = serde_json::json!({
+            "kind": "init",
+            "protocol": PROTOCOL_VERSION,
+            "program": {"kind": "host"},
+            "log_level": "info",
+            "database": null,
+            "process_name": "perennial-child",
+            "child_kind": {"kind": "isolated", "pool": {"min_size": 0, "max_size": 1, "check": false}},
+            "start_hook": {"kind": "no_start_hook"},
+            "stored_value_limit_bytes": 1_048_576,
+            "sends_and_starts": "allowed",
+            "notice_forwarding": "not_forwarded",
+            "ended_spans": {"kind": "no_spans"},
+            "served_app": {"kind": "of_client", "definitions": [
+                {"kind": "task", "name": task_name, "fields": {"timeout": "0123456789abcdef"}},
+            ]},
+        })
+        .to_string();
+        let raw = frame_bytes(&meta, b"");
+        let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+        theirs.write_all(&raw).expect("the parent side writes");
+        read_init(&ours, &mut FrameReader::new()).expect("the init frame is read")
+    }
+
+    /// The program of a child reached the `serve` of another app: the child
+    /// reports the tasks that differ, takes no run and never reports ready.
+    #[test]
+    fn a_child_that_serves_another_app_than_its_worker_reports_it_and_serves_nothing() {
+        let init = init_of_worker("orders");
+        let app = ChildApp {
+            code: AppCode::of_tasks(crate::core::TaskRegistry::new()),
+            host: ChildHostFacts {
+                hostname: "another-app".to_owned(),
+                log_setup: ChildLogSetup::NoSetup,
+                body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
+                handler_child: HandlerChildApp::without_handlers(),
+                event_loop: EventLoopWatch::RuntimeOnly,
+                exit: ProcessExit::Standard,
+                host_core: HostCoreWatch::NoHostCore,
+                served_app: init_of_worker("invoices").served_app,
+            },
+        };
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let exit = boot_and_serve(app, &ours, FrameReader::new(), &init);
+        assert_eq!(exit, ChildHostExit::BootFailed);
+        let mut reader = FrameReader::new();
+        let mut parent = &theirs;
+        let Ok(raw) = read_frame(&mut parent, &mut reader) else {
+            panic!("the child wrote no frame");
+        };
+        let Ok(ChildFrame::BootFailed(report)) = decode_child_frame(&raw.meta, raw.body) else {
+            panic!("the first frame of the child is no boot failure");
+        };
+        assert_eq!(report.cause, ReportedBootCause::AnotherAppServed);
+        let detail = report.detail.as_str();
+        assert!(
+            detail.contains("\"orders\"") && detail.contains("\"invoices\""),
+            "{detail}"
+        );
+    }
+
+    /// Every errno of the shortage table is a resource shortage of that
+    /// errno, whatever the cause of the step that failed.
+    #[test]
+    fn an_errno_in_the_table_is_a_resource_shortage_for_each_step() {
+        for step in [
+            ReportedBootCause::ThreadStartRefused,
+            ReportedBootCause::ChildPoolSetupFailed,
+        ] {
+            for (errno, shortage) in [
+                (libc::EMFILE, ShortageErrno::Emfile),
+                (libc::ENFILE, ShortageErrno::Enfile),
+                (libc::ENOMEM, ShortageErrno::Enomem),
+                (libc::EAGAIN, ShortageErrno::Eagain),
+            ] {
+                assert_eq!(
+                    shortage_or(&io::Error::from_raw_os_error(errno), step),
+                    ReportedBootCause::ResourceShortage(shortage),
+                    "errno {errno} at {step:?}"
+                );
+            }
+        }
+    }
+
+    /// An errno outside the table, and an error that is no OS error, keep
+    /// the cause of the step that raised them.
+    #[test]
+    fn any_other_error_keeps_the_cause_of_its_step() {
+        for step in [
+            ReportedBootCause::ThreadStartRefused,
+            ReportedBootCause::ChildPoolSetupFailed,
+        ] {
+            for error in [
+                io::Error::from_raw_os_error(libc::ENOENT),
+                io::Error::from_raw_os_error(libc::EPERM),
+                io::Error::other("no socket"),
+            ] {
+                assert_eq!(shortage_or(&error, step), step, "{error} at {step:?}");
+            }
+        }
+    }
+
+    /// A refused seat thread that is no shortage is a thread-start refusal
+    /// whose detail names the thread.
+    #[test]
+    fn a_refused_seat_thread_that_is_no_shortage_is_a_thread_start_refusal() {
+        let refused = SeatThreadRefused {
+            index: 1,
+            seats: 4,
+            source: io::Error::from_raw_os_error(libc::EPERM),
+        };
+        let (cause, name, detail) = BootThreadsError::SeatThread(refused).boot_report();
+        assert_eq!(cause, ReportedBootCause::ThreadStartRefused);
+        assert_eq!(name, "SeatThreadStartFailed");
+        assert!(detail.contains("seat thread 1 of 4"), "{detail}");
+    }
+
+    /// The one frame that a child wrote before it closed its end of the
+    /// socket `parent`.
+    fn the_one_frame_of(mut parent: &UnixStream) -> ChildFrame {
+        let mut written = Vec::new();
+        let _read = parent.read_to_end(&mut written).expect("the frame is read");
+        let mut reader = FrameReader::new();
+        reader.read_space()[..written.len()].copy_from_slice(&written);
+        reader.arrived(written.len());
+        let raw = reader
+            .next_frame()
+            .expect("the header is inside the bounds")
+            .expect("one whole frame");
+        let frame = decode_child_frame(&raw.meta, raw.body).expect("the frame is well formed");
+        assert!(reader.next_frame().expect("no bad header").is_none());
+        frame
+    }
+
+    /// The boot report is the one frame that the parent gets: it names the
+    /// cause, the error name and the detail, and the child ends with the
+    /// boot-failed code. A parent that is gone ends the child as parent-gone.
+    #[test]
+    fn a_boot_failure_writes_its_frame_with_its_cause_name_and_detail() {
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let exit = boot_failed(
+            &ours,
+            ReportedBootCause::ThreadStartRefused,
+            "ThreadStartFailed",
+            "cannot start the task loop",
+        );
+        assert_eq!(exit, ChildHostExit::BootFailed);
+        drop(ours);
+        assert_eq!(
+            the_one_frame_of(&theirs),
+            ChildFrame::BootFailed(BootFailedFrame {
+                cause: ReportedBootCause::ThreadStartRefused,
+                error_name: BootErrorName::cut("ThreadStartFailed"),
+                detail: BootDetail::cut("cannot start the task loop"),
+            })
+        );
+
+        let (gone, peer) = UnixStream::pair().expect("a socket pair");
+        drop(peer);
+        assert_eq!(
+            boot_failed(&gone, ReportedBootCause::ThreadStartRefused, "E", "d"),
+            ChildHostExit::ParentGone
+        );
     }
 }

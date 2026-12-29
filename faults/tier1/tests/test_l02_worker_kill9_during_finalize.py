@@ -2,7 +2,7 @@
 
 Holds the worker's finalize write in flight using a Toxiproxy ``latency`` toxic,
 waits for the task body to commit external state and return, verifies via public
-``horsies.monitoring.get_task_detail`` that the task is still ``RUNNING``, then
+``perennial.monitoring.get_task_detail`` that the task is still ``RUNNING``, then
 sends ``SIGKILL`` to the ``worker`` container (asserting exit code 137) and
 drops buffered proxy traffic before clearing the toxic. Exercises both:
 
@@ -21,8 +21,12 @@ from typing import Any, Final
 
 import pytest
 
-from horsies import is_ok
-from horsies.monitoring import AttemptFinalizingMarkedInfo, AttemptPhasesCapturedInfo
+from faults.tier1.harness.compat_api import (
+    AttemptFinalizingMarkedInfo,
+    AttemptPhasesCapturedInfo,
+    is_ok,
+    send_task,
+)
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l2_finalize_once, fault_l2_finalize_retryable
@@ -61,7 +65,7 @@ async def _run_kill9_case(
         env.timing.worker_state_snapshot_interval_ms / 1000.0 + HOLD_TIMEOUT_MARGIN_S,
     )
     task_fn = fault_l2_finalize_retryable if retryable else fault_l2_finalize_once
-    sent = await task_fn.send_async(
+    sent = await send_task(task_fn, 
         run_id=run_id,
         case_id=case_id,
         hold_timeout_s=hold_timeout_s,
@@ -86,6 +90,7 @@ async def _run_kill9_case(
         f'{case_id}_attempt_1_returning.json',
         timeout_s=MARKER_RETURNING_TIMEOUT_S,
     )
+    returning_seen = True
     await asyncio.sleep(POST_RETURNING_HOLD_S)
 
     # Confirm via public monitoring that the task is still RUNNING right before SIGKILL.
@@ -122,6 +127,7 @@ async def _run_kill9_case(
         'case_id': case_id,
         'retryable': retryable,
         'task_id': task_id,
+        'returning_seen': returning_seen,
         'hit_before_commit': hit_before_commit,
         'live_status_at_kill': live_status_at_kill,
         'finalizing_at_set_at_kill': finalizing_at_set_at_kill,
@@ -155,6 +161,8 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
             retry_status=str(retry_res['status']),
             retry_attempts=tuple(retry_res['attempts']),
             retry_fenced_commits=int(retry_res['fenced_commits']),
+            once_returning_seen=bool(once_res['returning_seen']),
+            retry_returning_seen=bool(retry_res['returning_seen']),
         ),
     )
 

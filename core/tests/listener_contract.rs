@@ -3,24 +3,32 @@
 //! The core's [`Listener`] hands one [`PayloadSubscription`] per
 //! subscription.
 //!
-//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! `PERENNIAL_TEST_DATABASE_URL` names the server; each test creates its own
 //! empty database through the core's test support (`src/test_support/database.rs`)
 //! and drops it at the end, so NOTIFY traffic of other tests cannot reach it.
 
+use crate::test_database;
 use std::sync::Arc;
 use std::time::Duration;
 
 use uuid::Uuid;
 
-use horsies_core::db::{
-    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectionAge,
+use perennial_core::db::{
+    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, DatabasePassword, EnvironmentPassword, HomeDirectory,
     IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription, PoolPlan,
-    PoolRole, PoolSizing, QueueCapacity, Reserve, StatementBound, StatementProtocol,
-    TypedStatement, DEFAULT_SOCKET_SETTINGS,
+    PoolRole, PoolSizing, QueueCapacity, Reserve, StatementProtocol, TypedStatement, WorkDeadline,
+    DEFAULT_SOCKET_SETTINGS,
 };
 
-const NOTIFY: TypedStatement = TypedStatement::new(
+/// The time a test gives one unit of work on a healthy test database.
+const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
+
+fn test_deadline() -> WorkDeadline {
+    WorkDeadline::caller_work(TEST_WORK_BOUND)
+}
+
+static NOTIFY: TypedStatement = TypedStatement::new(
     "listener_contract_notify",
     "SELECT pg_notify($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
@@ -59,32 +67,17 @@ fn test_environment() -> ConnectionEnvironment {
     ConnectionEnvironment::new(password, Vec::new(), home)
 }
 
-/// The test databases of the core (`src/test_support/database.rs`). This
-/// binary creates empty databases only.
-#[allow(dead_code)]
-#[path = "../src/test_support/database.rs"]
-mod test_database;
-
-/// Installs the schema into a test template through the public API. This
-/// binary creates empty databases only, so it never runs.
-#[allow(dead_code)]
-async fn install_template(url: &str) {
-    let broker = horsies_core::PostgresBroker::connect(url, horsies_core::ClientFamily::Rust)
-        .await
-        .expect("connect the template broker");
-    broker
-        .migrate()
-        .await
-        .expect("install the schema into the test template");
-    broker.close().await;
-}
-
 fn load_plan(url: &str) -> Arc<ConnectPlan> {
     let environment = test_environment();
     let settings = parse_connection_url(url, &environment).expect("test URL parses");
     Arc::new(
-        ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .expect("test plan loads"),
+        ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .expect("test plan loads"),
     )
 }
 
@@ -137,7 +130,7 @@ impl ListenerDatabase {
             .query(
                 CheckoutClass::Reserved,
                 &NOTIFY.bind().value(&channel).value(&payload).finish(),
-                StatementBound::ConnectionTimeouts,
+                test_deadline(),
             )
             .await
             .expect("notify");

@@ -11,20 +11,20 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::core::task::Execution;
-use crate::events::{
-    decode_event, AnyEvent, ChildStarted, EventTypeName, SlotIndex, SlotRecovered,
-};
+use crate::core::task::ExecutionMode;
+use crate::events::{decode_event, AnyEvent, EventTypeName};
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
-use crate::telemetry::worker::{DeclaredCodesByTask, Emitted, Offer, SentEventTypes, TelemetryOn};
-use crate::test_support::telemetry::series_of;
+use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
+use crate::test_support::notices::{numbered_notice, numbers_of};
+use crate::test_support::telemetry::{counted_series_of, series_of};
+use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
-    DatabaseUrl, HandlerChild, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
-    ParentFrame, ProcessId, ReadyFrame, RssMb, SpanReadCounts, TaskSendPool, HEADER_BYTES,
+    encode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
+    ChildLogLevel, ChildProgram, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
+    ParentFrame, ProcessId, ReadyFrame, ReportedBootCause, RssMb, HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
@@ -53,21 +53,27 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
     crate::worker::executor::protocol::InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
+        database: None,
         process_name: HANDLER_CHILD_PROCESS_NAME.to_owned(),
-        child_kind: ChildKind::Handler(HandlerChild {
-            task_send_pool: TaskSendPool::new(1).unwrap(),
-        }),
+        child_kind: ChildKind::Handler,
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .unwrap(),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 
-/// A worker registry that declares the handler [`ON_END`].
+/// A worker registry.
 fn handler_registry() -> Arc<Registry> {
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),
         queues: DeclaredNames::none(),
-        handlers: DeclaredNames::new([ON_END]).declared,
+        workflows: DeclaredNames::none(),
         schedules: DeclaredNames::none(),
         error_codes: ErrorCodeValues::none(),
         process: ProcessFacts::Worker(WorkerFacts {
@@ -84,6 +90,8 @@ fn handler_registry() -> Arc<Registry> {
 /// its registry, its supervision and the spawner.
 struct Harness {
     points: TelemetryOn,
+    /// The parent's end of the span frame queue.
+    spans: SpanLink,
     registry: Arc<Registry>,
     run: HandlerChildRun,
     spawner: Spawner,
@@ -101,8 +109,8 @@ impl Harness {
         let registry = handler_registry();
         let (points, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
-            DeclaredCodesByTask::none(),
             NonZeroUsize::new(capacity).unwrap(),
+            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
             sent,
         )
         .unwrap();
@@ -115,18 +123,20 @@ impl Harness {
             bounds,
         };
         let metrics = HandlerChildMetrics::of(&registry).unwrap();
-        let run = HandlerChildRun::start(config, queue, metrics, spawner.handle());
+        let (spans, span_queue) = span_link();
+        let run = HandlerChildRun::start(config, queue, span_queue, metrics, spawner.handle());
         Self {
             points,
+            spans,
             registry,
             run,
             spawner,
         }
     }
 
-    /// Offer the `SlotRecovered` event of slot `slot`.
-    fn offer(&self, slot: u32) -> Emitted {
-        self.points.emit(|| slot_recovered(slot))
+    /// Offer the notice numbered `number`.
+    fn offer(&self, number: u32) -> Emitted {
+        self.points.emit(|| numbered_notice(number))
     }
 
     /// The state of the child now.
@@ -143,14 +153,6 @@ impl Harness {
         let took = began.elapsed();
         let _report = self.spawner.stop(SPAWNER_STOP_WAIT);
         (stopped, took)
-    }
-}
-
-fn slot_recovered(slot: u32) -> SlotRecovered {
-    SlotRecovered {
-        at: Utc::now(),
-        child_execution: Execution::Isolated,
-        slot: SlotIndex::try_from(slot).unwrap(),
     }
 }
 
@@ -188,6 +190,10 @@ fn recorded(dir: &TestDir) -> Vec<AnyEvent> {
         .iter()
         .flat_map(|(_number, path)| {
             let body = std::fs::read_to_string(path).unwrap();
+            // A frame with no body (a span frame) holds no event.
+            if body.is_empty() {
+                return Vec::new();
+            }
             let items: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
             items
                 .iter()
@@ -197,15 +203,9 @@ fn recorded(dir: &TestDir) -> Vec<AnyEvent> {
         .collect()
 }
 
-/// The slot of each `SlotRecovered` event of `events`.
+/// The number of each event of `events`.
 fn recovered_slots(events: &[AnyEvent]) -> Vec<u32> {
-    events
-        .iter()
-        .map(|event| match event {
-            AnyEvent::SlotRecovered(recovered) => recovered.slot.get(),
-            other => panic!("the child takes only SlotRecovered here, not {other:?}"),
-        })
-        .collect()
+    numbers_of(events)
 }
 
 /// A handler child that boots, then keeps the body of each frame in `dir`.
@@ -241,10 +241,70 @@ async fn a_handler_child_boots_and_takes_the_events_in_order() {
         .iter()
         .all(|offer| *offer == Emitted::Offered(Offer::Queued)));
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2]);
-    assert!(series_of(&child.registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&child.registry, MetricId::EventsDropped).is_empty());
     let (stopped, took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// The number of frames that the child kept in `dir`, whatever their body.
+fn frames_kept(dir: &TestDir) -> usize {
+    std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("frame-"))
+        })
+        .count()
+}
+
+fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
+    crate::worker::executor::protocol::WorkerEndedSpanFrame {
+        task_id: uuid::Uuid::from_u128(7),
+        task_name: BoundedText::new("send_email".to_owned()).unwrap(),
+        queue_name: BoundedText::new("default".to_owned()).unwrap(),
+        attempt: crate::events::AttemptNumber::try_from(1).unwrap(),
+        worker_id: BoundedText::new("worker-1".to_owned()).unwrap(),
+        child_execution: ExecutionMode::Isolated,
+        seat_end: crate::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: crate::catalog::BuiltInCode::TaskTimeout,
+        started_at: Utc::now(),
+        ended_at: Utc::now(),
+        trace: crate::events::RunTrace::NoCarrier,
+        workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
+    }
+}
+
+/// A span frame that the parent offers reaches the child as a frame of its
+/// own, beside the events; the stop writes the frames that wait before the
+/// stop frame, and a full queue drops and counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_span_frame_that_the_worker_offers_reaches_the_child_beside_the_events() {
+    let dir = TestDir::new();
+    let child = Harness::start(recording_child(&dir), bounds(), SentEventTypes::all(), 64);
+    let first = child.run.first_boot().await;
+    assert!(matches!(first, HandlerChildState::Up { .. }), "{first:?}");
+
+    assert_eq!(child.spans.offer(span_frame()), SpanOffer::Queued);
+    let event = child.offer(4);
+    until(
+        "the child kept the span frame and the event",
+        STATE_WAIT,
+        &[],
+        || frames_kept(&dir) >= 2,
+    )
+    .await;
+
+    assert_eq!(event, Emitted::Offered(Offer::Queued));
+    assert_eq!(recovered_slots(&recorded(&dir)), vec![4]);
+    assert_eq!(frames_kept(&dir), 2);
+    assert_eq!(child.spans.dropped(), 0);
+    let (stopped, _took) = child.stop().await;
+    assert_eq!(stopped, HandlerChildStopped::Ended);
 }
 
 /// A child with no ready frame in time stays down: the wait of the worker
@@ -284,7 +344,7 @@ async fn a_child_not_ready_in_time_stays_down_and_the_worker_goes_on() {
         Emitted::Offered(Offer::Dropped(EventDropCause::ChildDown))
     );
     assert_eq!(
-        series_of(&child.registry, MetricId::EventsDropped),
+        counted_series_of(&child.registry, MetricId::EventsDropped),
         vec![(vec!["child_down".to_owned()], SampleValue::Counter(1))]
     );
     let (stopped, _took) = child.stop().await;
@@ -292,11 +352,18 @@ async fn a_child_not_ready_in_time_stays_down_and_the_worker_goes_on() {
 }
 
 /// A start hook that fails (exit code 173) leaves the child down with no
-/// second boot; the worker is not stopped.
+/// second boot, and the detail names the cause of the hook; the worker is not
+/// stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_start_hook_leaves_the_child_down_with_no_second_boot() {
     let dir = TestDir::new();
-    let script = format!("{}{}exit 173", ticket(&dir), take_init());
+    let hook_text = "it panicked: no exporter";
+    let report = ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::cut("StartHookFailed"),
+        detail: BootDetail::cut(hook_text),
+    });
+    let script = format!("{}{}{}exit 173", ticket(&dir), take_init(), send(&[report]));
     let child = Harness::start(shell(&script), bounds(), SentEventTypes::all(), 64);
 
     let settled = child.run.view().settled(STATE_WAIT).await;
@@ -304,6 +371,7 @@ async fn a_failed_start_hook_leaves_the_child_down_with_no_second_boot() {
     match settled {
         HandlerChildState::Down(down) => {
             assert_eq!(down.cause, HandlerDownCause::StartHookFailed);
+            assert_eq!(down.detail, hook_text);
             assert_eq!(down.next, AfterDown::StaysDown);
         }
         other => panic!("the child is down, not {other:?}"),
@@ -387,40 +455,26 @@ async fn a_full_queue_drops_and_counts_queue_full() {
     );
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2, 3]);
     assert_eq!(
-        series_of(&child.registry, MetricId::EventsDropped),
+        counted_series_of(&child.registry, MetricId::EventsDropped),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(2))]
     );
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
 }
 
-/// Only the event types that a handler takes reach the child: an event of
-/// another type is not built, not sent and not counted as a drop.
+/// An event of a type that no handler takes does not reach the child: it is
+/// not built, not sent and not counted as a drop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_event_types_that_the_child_takes_reach_it() {
+async fn an_event_of_a_type_that_no_handler_takes_does_not_reach_the_child() {
     let dir = TestDir::new();
-    let child = Harness::start(
-        recording_child(&dir),
-        bounds(),
-        SentEventTypes::of([EventTypeName::SlotRecovered]),
-        64,
-    );
+    let child = Harness::start(recording_child(&dir), bounds(), SentEventTypes::of([]), 64);
     let _first = child.run.first_boot().await;
 
-    let started = child.points.emit(|| ChildStarted {
-        at: Utc::now(),
-        child_execution: Execution::Isolated,
-        slot: SlotIndex::try_from(0).unwrap(),
-        child_pid: ProcessId::new(42).unwrap(),
-        boot_duration: Duration::from_millis(3),
-    });
-    let recovered = child.offer(1);
-    until_recorded(&dir, 1).await;
+    let offered = child.offer(1);
 
-    assert_eq!(started, Emitted::TypeNotSent);
-    assert_eq!(recovered, Emitted::Offered(Offer::Queued));
-    assert_eq!(recovered_slots(&recorded(&dir)), vec![1]);
-    assert!(series_of(&child.registry, MetricId::EventsDropped).is_empty());
+    assert_eq!(offered, Emitted::TypeNotSent);
+    assert!(recorded(&dir).is_empty());
+    assert!(counted_series_of(&child.registry, MetricId::EventsDropped).is_empty());
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
 }
@@ -449,7 +503,7 @@ async fn the_stop_writes_the_waiting_events_then_the_stop_frame() {
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(4), "{took:?}");
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2, 3, 4]);
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 /// A child that does not exit after the stop frame is killed after the
@@ -474,7 +528,7 @@ async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
 
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(3), "{took:?}");
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -482,14 +536,6 @@ async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
 // ---------------------------------------------------------------------------
 
 fn stats(handlers: &[(&str, u64, u64)], rss_mib: f64) -> ChildFrame {
-    stats_with_reads(handlers, SpanReadCounts::default(), rss_mib)
-}
-
-fn stats_with_reads(
-    handlers: &[(&str, u64, u64)],
-    span_reads: SpanReadCounts,
-    rss_mib: f64,
-) -> ChildFrame {
     ChildFrame::HandlerStats(HandlerStatsFrame {
         handlers: HandlerCountsList::new(
             handlers
@@ -502,15 +548,13 @@ fn stats_with_reads(
                 .collect(),
         )
         .unwrap(),
-        span_reads,
         rss: crate::worker::executor::protocol::RssReading::Mb(RssMb::new(rss_mib).unwrap()),
     })
 }
 
 /// The `handler_stats` frames hold totals: each counter gets the growth of
-/// its handler's total; a name that the registry does not declare counts
-/// under `(unknown)`; the RSS of the child is the gauge of the handler
-/// child.
+/// the total of each handler (by its position in the frame) and has no
+/// label; the RSS of the child is the gauge of the handler child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
     let dir = TestDir::new();
@@ -528,22 +572,13 @@ async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
         "the second stats frame is recorded",
         STATE_WAIT,
         &[],
-        || {
-            series_of(&registry, MetricId::HandlerErrors)
-                == vec![
-                    (vec!["(unknown)".to_owned()], SampleValue::Counter(1)),
-                    (vec![ON_END.to_owned()], SampleValue::Counter(5)),
-                ]
-        },
+        || series_of(&registry, MetricId::HandlerErrors) == vec![(vec![], SampleValue::Counter(6))],
     )
     .await;
 
     assert_eq!(
         series_of(&registry, MetricId::HandlerDropped),
-        vec![
-            (vec!["(unknown)".to_owned()], SampleValue::Counter(0)),
-            (vec![ON_END.to_owned()], SampleValue::Counter(1)),
-        ]
+        vec![(vec![], SampleValue::Counter(1))]
     );
     assert_eq!(
         series_of(&registry, MetricId::MemoryRss),
@@ -554,143 +589,6 @@ async fn handler_stats_frames_give_the_handler_counters_and_the_rss() {
     );
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
-}
-
-/// The span read counts of the `handler_stats` frames are totals: each
-/// reason of `horsies.spans.worker_ended.read_failures` gets the growth of
-/// its total.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handler_stats_frames_give_the_span_read_failures() {
-    let dir = TestDir::new();
-    let script = format!(
-        "{}{}{}{}",
-        boot_any_kind(),
-        send(&[stats_with_reads(
-            &[],
-            SpanReadCounts {
-                read_failed: 2,
-                not_read: 0,
-            },
-            10.0
-        )]),
-        send(&[stats_with_reads(
-            &[],
-            SpanReadCounts {
-                read_failed: 3,
-                not_read: 4,
-            },
-            10.0
-        )]),
-        record_frames(&dir),
-    );
-    let child = Harness::start(shell(&script), bounds(), SentEventTypes::all(), 64);
-
-    let registry = Arc::clone(&child.registry);
-    until(
-        "the second stats frame is recorded",
-        STATE_WAIT,
-        &[],
-        || {
-            series_of(&registry, MetricId::SpanReadFailures)
-                == vec![
-                    (vec!["not_read".to_owned()], SampleValue::Counter(4)),
-                    (vec!["read_failed".to_owned()], SampleValue::Counter(3)),
-                ]
-        },
-    )
-    .await;
-
-    let (stopped, _took) = child.stop().await;
-    assert_eq!(stopped, HandlerChildStopped::Ended);
-}
-
-// ---------------------------------------------------------------------------
-// Snapshot form
-// ---------------------------------------------------------------------------
-
-/// Each state of the handler child has its form in the `telemetry`
-/// column.
-#[test]
-fn each_state_has_its_snapshot_form() {
-    let since = Utc.with_ymd_and_hms(2026, 11, 19, 9, 30, 0).unwrap();
-    let cases = [
-        (HandlerChildState::Off, json!({"state": "off"})),
-        (HandlerChildState::Starting, json!({"state": "starting"})),
-        (
-            HandlerChildState::Up {
-                pid: ProcessId::new(4242).unwrap(),
-            },
-            json!({"state": "up", "pid": 4242}),
-        ),
-        (
-            HandlerChildState::Down(HandlerChildDown {
-                cause: HandlerDownCause::BootFailed(BootFailureCause::NotReadyInTime),
-                detail: "no ready frame after 30s".to_owned(),
-                since,
-                next: AfterDown::StaysDown,
-            }),
-            json!({
-                "state": "down",
-                "cause": {"kind": "boot_failed", "boot": "not_ready_in_time"},
-                "detail": "no ready frame after 30s",
-                "down_since": "2026-11-19T09:30:00.000000+00:00",
-                "next": {"kind": "stays_down"},
-            }),
-        ),
-        (
-            HandlerChildState::Down(HandlerChildDown {
-                cause: HandlerDownCause::Lost(LossCause::ChildDied),
-                detail: "child died: exit code 3".to_owned(),
-                since,
-                next: AfterDown::BootsAgainAfter(Duration::from_secs(2)),
-            }),
-            json!({
-                "state": "down",
-                "cause": {"kind": "lost", "loss": "child_died"},
-                "detail": "child died: exit code 3",
-                "down_since": "2026-11-19T09:30:00.000000+00:00",
-                "next": {"kind": "boots_again", "after_ms": 2000},
-            }),
-        ),
-        (
-            HandlerChildState::Down(HandlerChildDown {
-                cause: HandlerDownCause::StartHookFailed,
-                detail: "the start hook of the child failed or hung".to_owned(),
-                since,
-                next: AfterDown::StaysDown,
-            }),
-            json!({
-                "state": "down",
-                "cause": {"kind": "start_hook_failed"},
-                "detail": "the start hook of the child failed or hung",
-                "down_since": "2026-11-19T09:30:00.000000+00:00",
-                "next": {"kind": "stays_down"},
-            }),
-        ),
-    ];
-    for (state, handler_child) in cases {
-        assert_eq!(handler_child_json(&state), handler_child, "{state:?}");
-    }
-}
-
-/// A resource shortage names its errno.
-#[test]
-fn a_resource_shortage_names_its_errno() {
-    use crate::worker::executor::protocol::ShortageErrno;
-
-    let down = HandlerChildState::Down(HandlerChildDown {
-        cause: HandlerDownCause::BootFailed(BootFailureCause::ResourceShortage(
-            ShortageErrno::Emfile,
-        )),
-        detail: "Too many open files".to_owned(),
-        since: Utc.with_ymd_and_hms(2026, 11, 19, 9, 30, 0).unwrap(),
-        next: AfterDown::BootsAgainAfter(Duration::from_secs(1)),
-    });
-
-    assert_eq!(
-        handler_child_json(&down)["cause"],
-        json!({"kind": "boot_failed", "boot": "resource_shortage", "errno": "EMFILE"})
-    );
 }
 
 /// The view of a worker with no handler child is off at once.

@@ -1,0 +1,510 @@
+# Perennial API v10: caller transactions (capability rows CTX-*).
+# A failed call leaves the caller transaction able only to roll back, so a call here has no Maybe: the commit of the
+# caller decides. The transaction has no verb of its own. Its two objects say when a call takes effect:
+# - `now` (the Perennial database only): a new run with no key: an unkeyed send, start, send batch, start batch and rerun.
+#   The call is written in the caller transaction and gives ...OnCommit: the run exists if and only if the caller
+#   transaction commits, and a refusal comes before the commit. Nothing of the run executes at the call: a worker takes
+#   it after the commit.
+# - `after_commit`: every other call, and every call on an app database. The call gives ...Held: Perennial applies it
+#   after the commit, and app.held_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
+#   refuse the call.
+# A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
+# at once.
+# A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition.
+# A repaired keyed send or start answers what its first call answered (Sent or Started with the first limit
+# disposition, never AlreadySent or AlreadyStarted); the first answer is stored with the run and never rebuilt from
+# queue state. The caller transaction status is read first: aborted answers CallNotCommitted; a status that cannot be
+# known answers OutcomeUnknowable. A rerun of a database step carries the step lineage (parent run and step) like the
+# other held verbs.
+
+[input_group.tx_send_options]
+inputs = [
+  { name = "start_by", type = "StartBy", default = "none" },
+  { name = "delay", type = "duration or time", default = "none" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "the definition's" },
+]
+
+[input_group.tx_start_options]
+inputs = [
+  { name = "deadline", type = "duration", default = "none" },
+  { name = "delay", type = "duration or time", default = "none" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "the definition's" },
+]
+
+[[call]]
+id = "app.transaction"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["app"]
+name = "transaction"
+family = "value"
+blocking = true
+languages = ["python", "rust"]
+note = "Python and Rust take the caller transaction inside the driver's own scope; TypeScript has app.in_transaction (below), the projection of the same concept."
+inputs = [
+  { name = "connection", type = "a driver connection in an open transaction" },
+  { name = "database", type = "text", default = "none (the Perennial database)", bound = "the name of a configured AppDatabase" },
+]
+returns = "CallerTransaction (no database) or OutboxTransaction (database); no I/O"
+
+[[call]]
+id = "app.in_transaction"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["app"]
+name = "in_transaction"
+family = "write"
+languages = ["typescript"]
+inputs = [
+  { name = "connection", type = "a driver connection" },
+  { name = "database", type = "text", default = "none (the Perennial database)" },
+  { name = "body", type = "a function of the caller transaction that gives T" },
+]
+outcomes = ["Committed", "RolledBack", { name = "NotCommitted", reasons = ["TransientError"] }, { name = "MaybeCommitted", reasons = ["OutcomeUnknowable"] }]
+answer_type = "TransactionOutcome"
+codes = ["tx_begin_commit"]
+note = "The TypeScript projection of the caller transaction; Perennial owns BEGIN and COMMIT there because node-pg has no transaction scope. Python and Rust use app.transaction(connection) inside the driver's own scope. A body that throws rolls back and the throw passes on."
+
+[[call]]
+id = "caller_transaction.connection"
+capability = ["CTX-11"]
+surfaces = ["caller_transaction", "outbox_transaction"]
+name = "connection"
+family = "value"
+blocking = true
+returns = "the driver connection of the caller transaction"
+
+[[call]]
+id = "caller_transaction.now"
+capability = ["CTX-1"]
+surfaces = ["caller_transaction"]
+name = "now"
+family = "value"
+blocking = true
+returns = "CallsNow: the calls that are written in the caller transaction"
+
+[[call]]
+id = "caller_transaction.after_commit"
+capability = ["CTX-1"]
+surfaces = ["caller_transaction"]
+name = "after_commit"
+family = "value"
+blocking = true
+returns = "CallsAfterCommit: the held calls, which Perennial applies after the commit"
+
+[[call]]
+id = "outbox_transaction.after_commit"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "after_commit"
+family = "value"
+blocking = true
+returns = "OutboxCallsAfterCommit: every call of an app database, which Perennial applies after the commit"
+
+[[call]]
+id = "calls_now.send"
+capability = ["CTX-2"]
+surfaces = ["calls_now"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SentOnCommit", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_send"]
+
+[[call]]
+id = "calls_after_commit.send_keyed"
+capability = ["CTX-3"]
+surfaces = ["calls_after_commit"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_keyed"
+codes = ["tx_keyed_send"]
+
+[[call]]
+id = "calls_now.send_batch"
+capability = ["CTX-7"]
+surfaces = ["calls_now"]
+name = "send_batch"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]", bound = "1..1,000 items" }]
+outcomes = ["BatchSentOnCommit", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_batch_send"]
+
+[[call]]
+id = "calls_after_commit.send_batch_keyed"
+capability = ["CTX-7"]
+surfaces = ["calls_after_commit"]
+name = "send_batch_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]", bound = "1..1,000 items" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch_keyed"
+codes = ["tx_keyed_batch_send"]
+
+[[call]]
+id = "calls_now.start"
+capability = ["CTX-4"]
+surfaces = ["calls_now"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_start_options"]
+outcomes = ["StartedOnCommit", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_start"]
+
+[[call]]
+id = "calls_after_commit.start_keyed"
+capability = ["CTX-4"]
+surfaces = ["calls_after_commit"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_start_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_keyed"
+codes = ["tx_keyed_start"]
+
+[[call]]
+id = "calls_now.start_batch"
+capability = ["CTX-7"]
+surfaces = ["calls_now"]
+name = "start_batch"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" }]
+outcomes = ["BatchStartedOnCommit", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_batch_start"]
+
+[[call]]
+id = "calls_after_commit.start_batch_keyed"
+capability = ["CTX-7"]
+surfaces = ["calls_after_commit"]
+name = "start_batch_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]", bound = "1..1,000 items" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch_keyed"
+codes = ["tx_batch_start"]
+
+[[call]]
+id = "calls_after_commit.signal"
+capability = ["CTX-5"]
+surfaces = ["calls_after_commit"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal"
+codes = ["tx_signal"]
+
+# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.held_answer reads it.
+[[call]]
+id = "calls_after_commit.signal_or_start"
+capability = ["CTX-5"]
+surfaces = ["calls_after_commit"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal_or_start"
+codes = ["tx_signal_or_start"]
+
+[[call]]
+id = "calls_now.rerun.task"
+capability = ["CTX-6"]
+surfaces = ["calls_now"]
+name = "rerun"
+family = "write"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_rerun"]
+
+[[call]]
+id = "calls_now.rerun.workflow"
+capability = ["CTX-6"]
+surfaces = ["calls_now"]
+name = "rerun"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_rerun"]
+
+[[call]]
+id = "calls_after_commit.rerun_keyed"
+capability = ["CTX-6"]
+surfaces = ["calls_after_commit"]
+name = "rerun_keyed"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun_keyed"
+codes = ["tx_keyed_rerun"]
+
+# On a separate app database every call is held: it writes one outbox row in the caller transaction.
+
+[[call]]
+id = "outbox_calls_after_commit.send"
+capability = ["CTX-2", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.send_keyed"
+capability = ["CTX-3", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.send_batch"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "send_batch"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.send_batch_keyed"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "send_batch_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.start"
+capability = ["CTX-4", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_start_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.start_keyed"
+capability = ["CTX-4", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_start_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.start_batch"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "start_batch"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.start_batch_keyed"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "start_batch_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.signal"
+capability = ["CTX-5", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.signal_or_start"
+capability = ["CTX-5", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal_or_start"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.rerun"
+capability = ["CTX-6", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "rerun"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_calls_after_commit.rerun_keyed"
+capability = ["CTX-6", "CTX-10"]
+surfaces = ["outbox_calls_after_commit"]
+name = "rerun_keyed"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "app.held_answer"
+capability = ["CTX-8"]
+surfaces = ["app"]
+name = "held_answer"
+family = "read"
+blocking = true
+per_verb = true
+inputs = [{ name = "call", type = "one per-verb held call (Held<Verb>, from a ...Held outcome or a narrowed HeldCall.parse answer)" }]
+outcomes = [
+  "@held_answer", "CallNotCommittedYet", "CallNotYetApplied", "CallNotCommitted",
+  { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["held_answer"]
+note = "One form per held verb ([held_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
+
+[[call]]
+id = "held_call.parse"
+capability = ["CTX-9"]
+surfaces = ["held_call"]
+name = "parse"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a held call" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+ok_value = "HeldCall (the closed union [union.HeldCall], values left encoded)"
+codes = ["parse_held_call"]
+
+# The per-verb held calls. A ...Held outcome carries the held call of
+# its verb; app.held_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
+# HeldCall.parse reads it back as the closed union of these types. The type name of each is `type`.
+[held_call.send]
+type = "HeldSend"
+[held_call.send_keyed]
+type = "HeldKeyedSend"
+[held_call.send_batch]
+type = "HeldBatchSend"
+[held_call.send_batch_keyed]
+type = "HeldKeyedBatchSend"
+[held_call.start]
+type = "HeldStart"
+[held_call.start_keyed]
+type = "HeldKeyedStart"
+[held_call.start_batch]
+type = "HeldBatchStart"
+[held_call.start_batch_keyed]
+type = "HeldKeyedBatchStart"
+[held_call.signal]
+type = "HeldSignal"
+[held_call.signal_or_start]
+type = "HeldSignalOrStart"
+[held_call.rerun]
+type = "HeldRerun"
+[held_call.rerun_keyed]
+type = "HeldKeyedRerun"
+
+# The answer of the apply of each held call: what app.held_answer gives beyond the pending answers. The reasons
+# carry no call-time codes (the call was checked when it was held); ApplyRefused.cause uses the profile apply_refused.
+
+[held_answer.send]
+outcomes = ["Sent", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_keyed]
+outcomes = ["Sent", "AlreadySent", "KeyConflict", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeKeyedSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_batch]
+outcomes = ["BatchSent", { name = "NotSent", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_batch_keyed]
+outcomes = ["KeyedBatchSent", { name = "NotSent", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeKeyedBatchSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start]
+outcomes = ["Started", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_keyed]
+outcomes = ["Started", "AlreadyStarted", "KeyConflict", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeKeyedStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_batch]
+outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_batch_keyed]
+outcomes = ["KeyedBatchStarted", { name = "NotStarted", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeKeyedBatchStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.signal]
+outcomes = ["Signaled", { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaled", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.signal_or_start]
+outcomes = ["SignaledOpenRun", "StartedWithSignal", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaledOrStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.rerun]
+outcomes = ["Rerun", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.rerun_keyed]
+outcomes = ["Rerun", "AlreadyRerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeKeyedRerun", reasons = ["OutcomeUnknowable"] }]

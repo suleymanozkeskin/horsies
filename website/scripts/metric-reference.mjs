@@ -8,18 +8,19 @@
  * snapshot differ, so the page follows the catalog through the snapshot.
  * One block per metric:
  *
- *     horsies.task.attempts
- *       prometheus: horsies_task_attempts_total
+ *     perennial.task.attempts
+ *       prometheus: perennial_task_attempts_total
  *       kind: counter
  *       unit: 1
  *       recorder: worker
  *       help: ...
  *       buckets: 0.005 0.01 ...                      (histograms only)
- *       label task (horsies.task.name): <values>     (zero or more)
+ *       label task (perennial.task.name): <values>     (zero or more)
  *
  * A label's values are a quoted list (a closed set), `declared <names>,
  * fallback "<text>"`, a quoted list then ` then declared <names>, fallback
- * "<text>"`, or `the <fact> of the process`.
+ * "<text>"`, either of the two declared forms followed by `, then` and a quoted
+ * list (values that follow the fallback), or `the <fact> of the process`.
  *
  * Output: `src/content/docs/observability/metric-reference.md`.
  *
@@ -60,7 +61,7 @@ const RECORDERS = Object.freeze(['worker', 'producer', 'fleet collector']);
 
 const FIELD_LINE = /^ {2}(prometheus|kind|unit|recorder|help|buckets): (.*)$/;
 const LABEL_LINE = /^ {2}label (\S+) \((\S+)\): (.*)$/;
-const DECLARED_VALUES = /^declared (.+), fallback "((?:[^"\\]|\\.)*)"$/;
+const DECLARED_VALUES = /^declared (.+?), fallback "((?:[^"\\]|\\.)*)"(?:, then ((?:"(?:[^"\\]|\\.)*"(?: |$))+))?$/;
 const PROCESS_FACT = /^the (.+) of the process$/;
 const QUOTED_VALUE = /"((?:[^"\\]|\\.)*)"/g;
 const DECLARED_TAIL = ' then declared ';
@@ -71,7 +72,7 @@ const DECLARED_TAIL = ' then declared ';
  * @typedef {'worker' | 'producer' | 'fleet collector'} Recorder
  * @typedef {(
  *   | { kind: 'closed', values: readonly string[] }
- *   | { kind: 'declared', fixed: readonly string[], names: string, fallback: string }
+ *   | { kind: 'declared', fixed: readonly string[], names: string, fallback: string, after: readonly string[] }
  *   | { kind: 'process-fact', fact: string }
  * )} LabelValues
  * @typedef {{ name: string, attribute: string, values: LabelValues }} Label
@@ -118,7 +119,9 @@ export function labelValues(text) {
 	if (declared !== null) {
 		const fixed = fixedText === undefined ? [] : quotedValues(fixedText);
 		if (fixed === undefined) return undefined;
-		return { kind: 'declared', fixed, names: declared[1], fallback: declared[2] };
+		const after = declared[3] === undefined ? [] : quotedValues(declared[3]);
+		if (after === undefined) return undefined;
+		return { kind: 'declared', fixed, names: declared[1], fallback: declared[2], after };
 	}
 	const closed = quotedValues(text);
 	if (closed === undefined || closed.length === 0) return undefined;
@@ -254,7 +257,8 @@ function valuesText(values) {
 			return values.values.map(code).join(', ');
 		case 'declared': {
 			const fixed = values.fixed.length === 0 ? '' : `${values.fixed.map(code).join(', ')}, then `;
-			return `${fixed}the declared ${values.names}; any other value is ${code(values.fallback)}`;
+			const after = values.after.length === 0 ? '' : `; the fixed ${values.after.length === 1 ? 'value' : 'values'} ${values.after.map(code).join(', ')} follow${values.after.length === 1 ? 's' : ''} the fallback`;
+			return `${fixed}the declared ${values.names}; any other value is ${code(values.fallback)}${after}`;
 		}
 		case 'process-fact':
 			return `The ${values.fact} of the process: one value`;
@@ -322,11 +326,11 @@ function unitText(unit) {
 function recorderText(recorder) {
 	switch (recorder) {
 		case 'worker':
-			return 'The core worker of each worker process records them. Its metrics endpoint (`--metrics-listen HOST:PORT`) serves them.';
+			return 'The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them.';
 		case 'producer':
-			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them.';
+			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of Perennial serves them. Their attributes have keys such as `perennial.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.';
 		case 'fleet collector':
-			return 'The fleet collector: `horsies metrics`, and `GET /metrics` of the web UI. It reads them from PostgreSQL.';
+			return 'The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL.';
 	}
 }
 
@@ -359,6 +363,34 @@ function metricAnchor(metric) {
 }
 
 /**
+ * The name that a Prometheus exporter writes for an attribute key. Pure.
+ *
+ * @param {string} attribute
+ * @returns {string}
+ */
+function exporterName(attribute) {
+	return attribute.replaceAll('.', '_');
+}
+
+/**
+ * The name of `label` in the label column of the table of `metric`: the
+ * attribute key for a producer metric, the label name otherwise. Pure.
+ *
+ * @param {Metric} metric
+ * @param {Label} label
+ * @returns {string}
+ */
+function labelColumnName(metric, label) {
+	switch (metric.recorder) {
+		case 'producer':
+			return label.attribute;
+		case 'worker':
+		case 'fleet collector':
+			return label.name;
+	}
+}
+
+/**
  * The section of one metric. Pure.
  *
  * @param {Metric} metric
@@ -377,6 +409,14 @@ function metricSection(metric) {
 	lines.push('');
 	if (metric.labels.length === 0) {
 		lines.push('No labels: one series.', '');
+		return lines;
+	}
+	if (metric.recorder === 'producer') {
+		lines.push('| Attribute key and exporter name | Values |', '| ------------------------------- | ------ |');
+		for (const label of metric.labels) {
+			lines.push(`| ${code(label.attribute)} / ${code(exporterName(label.attribute))} | ${cell(valuesText(label.values))} |`);
+		}
+		lines.push('');
 		return lines;
 	}
 	lines.push('| Label and attribute | Values |', '| ------------------- | ------ |');
@@ -414,7 +454,7 @@ export function renderPage(metrics, sourcePath) {
 		'---',
 		'title: Metric Reference',
 		'section: shared',
-		'summary: Every metric of horsies, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.',
+		'summary: Every metric of Perennial, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.',
 		'related: [overview, metrics, fleet-collector, ../tasks/errors]',
 		'tags: [observability, metrics, prometheus, opentelemetry, reference]',
 		'---',
@@ -425,9 +465,10 @@ export function renderPage(metrics, sourcePath) {
 		'',
 		'## Names',
 		'',
-		'- Each metric has an OpenTelemetry name, for example `horsies.task.attempts`, and a Prometheus name, for example `horsies_task_attempts_total`.',
+		'- Each metric has an OpenTelemetry name, for example `perennial.task.attempts`, and a Prometheus name, for example `perennial_task_attempts_total`.',
 		'- The Prometheus name is the OpenTelemetry name with each `.` replaced by `_`, then the unit suffix (`_seconds` for `s`, `_bytes` for `By`), then `_total` for a counter.',
-		'- Each label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.',
+		'- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `perennial.task.name`.',
+		'- A producer metric has attributes only. Its attribute keys are `perennial.task.name`, `perennial.queue`, `perennial.result` and `perennial.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `perennial_task_name`. A query on a producer series uses that name, not `task`.',
 		'- A label value that is not in the set of its label is written as the fallback value of the label. A label with no fallback value has a closed set.',
 		'',
 		'## Recorders',
@@ -455,7 +496,7 @@ export function renderPage(metrics, sourcePath) {
 	lines.push(
 		'## Series Bounds',
 		'',
-		`A series exists from its first sample. The ${closedWorker.length} worker metrics whose labels are all closed sets hold at most ${closedTotal.toLocaleString('en-US')} series together. The other worker metrics have labels whose values the app declares, so the app decides their count:`,
+		`A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The ${closedWorker.length} worker metrics whose labels are all closed sets hold at most ${closedTotal.toLocaleString('en-US')} series together. The other worker metrics have labels whose values the app declares, so the app decides their count:`,
 		'',
 	);
 	for (const { metric } of workerBounds.filter((entry) => entry.bound === undefined)) {
@@ -474,7 +515,7 @@ export function renderPage(metrics, sourcePath) {
 		);
 		const recorded = metrics.filter((metric) => metric.recorder === recorder);
 		for (const metric of recorded) {
-			const labels = metric.labels.length === 0 ? 'none' : metric.labels.map((label) => code(label.name)).join(', ');
+			const labels = metric.labels.length === 0 ? 'none' : metric.labels.map((label) => code(labelColumnName(metric, label))).join(', ');
 			lines.push(`| [${code(metric.name)}](#${metricAnchor(metric)}) | ${code(metric.prometheus)} | ${metric.kind} | ${labels} |`);
 		}
 		lines.push('');

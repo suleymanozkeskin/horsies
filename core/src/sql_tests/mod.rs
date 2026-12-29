@@ -1,25 +1,28 @@
-//! Database tests of the SQL of the migration chain (`core/baseline/`,
-//! `core/migrations/`).
+//! Database tests of the 0.9.0 baseline schema (`core/baseline/`).
 //!
 //! - The case files are in `cases/`. The tests compile them in with
 //!   `include_str!`, so the files ship with the crate.
-//! - Each test creates the databases it uses ([`harness::BaselineDatabase`]):
-//!   the text of every migration of the chain applied to an empty database in
-//!   one transaction, with no reader publication and no client family row
-//!   unless the test applies them.
-//! - A case file runs as one simple-query message. A failed case raises, and
-//!   the server error fails the test with the case name in it.
+//! - Each bookkeeping SQL test creates the databases it uses
+//!   ([`harness::BaselineDatabase`]): the text of every file of the baseline
+//!   applied to an empty database in one transaction, with no client family
+//!   row unless the test applies one.
+//! - The `v57` module runs the 11 baseline schema verification suites directly
+//!   against `0001_schema.sql` and `0002_row_rules.sql`.
+//! - The `state_events` module runs every pair of a state and an event of a task
+//!   run and of a workflow run against its table.
+//! - The `workflow_measures` module measures the work of the workflow write
+//!   paths (WAL, SQL time, lock entries, statements and their generic plans);
+//!   its measures are ignored and run one at a time on a quiet server, and
+//!   its WAL check of the recorded calls runs in the regression set.
 
-mod baseline_key_reservation_claim;
-mod baseline_lifecycle_functions;
-mod baseline_scheduler_monitoring_sql;
-mod baseline_sql;
-mod baseline_workflow_functions;
 mod harness;
-mod history_functions_sql;
-mod history_maintenance_sql;
-mod lifecycle_record_sql;
-mod monitoring_timing_sql;
+mod installation_sql;
+mod notices_after_the_commit;
+mod rerun_in_sql;
 mod retry_count_rule;
+mod seat_end_checks;
+mod send_in_sql;
+mod state_events;
 mod terminalization_functions;
-mod workflow_events_sql;
+mod v57;
+mod workflow_measures;

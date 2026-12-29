@@ -1,11 +1,11 @@
+mod support;
+
 use acme_showcase::settings::resolve_database_settings;
 use acme_showcase::store::{ensure_database, TaskStore};
 
 #[tokio::test]
 async fn concurrent_task_adapters_share_one_pool_and_separate_apps_stay_independent() {
-    if std::env::var("ACME_DATABASE_URL").is_err() {
-        return;
-    }
+    support::require_database_variable();
     let settings = resolve_database_settings().expect("database settings");
     ensure_database(&settings).await.expect("database");
     let shared = TaskStore::new(settings.sqlx_url());

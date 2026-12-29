@@ -1,289 +1,320 @@
 ---
 title: Web UI Mount
-summary: Serve the monitoring web UI of an app with createMonitoringHandler, a Fetch-API handler for Bun.serve, node:http, Hono and Next.js routes, and decide access per request with a MonitoringAuthorizationPolicy.
-related: [monitoring-queries, ../cli, ../../monitoring/web-ui-overview, ../../monitoring/web-ui-deployment, ../../monitoring/action-semantics]
-tags: [typescript, monitoring, web, createMonitoringHandler, Bun.serve, node:http, Hono, Next.js, MonitoringAuthorizationPolicy, trustedHeader]
+summary: Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, decide in the host who may view and who may act, and call a command route.
+related: [monitoring-queries, health-reads, ../cli, ../../monitoring/web-ui-overview, ../../monitoring/web-ui-deployment, ../../monitoring/action-semantics]
+tags: [typescript, monitoring, web, ops.webUi, allowCommands, Bun.serve, authorization]
 ---
 
 # Web UI Mount
 
-`createMonitoringHandler(app, options)` returns the monitoring web UI of an app as a Fetch-API handler: a function `(request: Request) => Promise<Response>`. The host serves it with `Bun.serve`, `node:http`, Hono or a Next.js route. The core serves every route, guard, read cache and event of the UI, so the handler answers as the Python and Rust mounts do; the handler runs the access policy of the host. The surfaces of the UI are on [Web UI Overview](/horsies/monitoring/web-ui-overview/); the deployment modes, the policies and the schema contract are on [Web UI Deployment & Authentication](/horsies/monitoring/web-ui-deployment/).
+`app.ops.webUi({ allowCommands })` returns the monitoring web UI of an app: a page and a JSON API that read the database of the cluster. It is not a server. It has one method, `handle(request)`, which takes one HTTP request as plain data and returns one response as plain data. Your server calls it from its own route.
 
-The `web` command of `cli.run(app)` serves the handler of the app with no host server: see [CLI Reference](/horsies/typescript/cli/).
+What the pages show and what the commands do is on [Web UI Overview](/perennial/monitoring/web-ui-overview/) and [Action Semantics](/perennial/monitoring/action-semantics/).
 
-## Create the Handler
+## Who May View and Who May Act
 
-```ts
-import { createMonitoringHandler, type Horsies, trustedHeader } from "horsies";
+`handle` checks no identity. Every request that reaches it may view. Decide in your server, before you call `handle`, who gets in.
 
-function serveMonitoring(app: Horsies): void {
-  const policy = trustedHeader("X-Forwarded-User", { actions: "enabled" });
+`allowCommands` decides whether a request may act:
 
-  if (!policy.ok) {
-    console.error(`the header name is refused: ${policy.error.kind}`);
+| `allowCommands` | Command routes (`POST /api/...`) |
+|-----------------|----------------------------------|
+| `false` | Answer 403 `NOT_AUTHORIZED`. The page shows no command button. |
+| `true` | Run, for every request that reaches this handler, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
 
-    return;
+To give viewers and operators different rights, make one handler of each kind and choose by the identity of the caller. The server below does this with two bearer tokens. Use the session or token check of your own server in its place.
+
+## The Program
+
+`tasks.ts` and `app.ts` are the worker of [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/). The task `build_report` runs for a number of seconds and stops at a stop request:
+
+```ts title="tasks.ts"
+import {
+  AllOf,
+  Cap,
+  defineDurableFunction,
+  defineGraph,
+  definePublishedValue,
+  defineSignal,
+  defineTask,
+  Definitions,
+  Duration,
+  h,
+  implement,
+  ok,
+  Queue,
+  Retention,
+  type TaskResult,
+  type WorkflowContext,
+  type WorkflowResult,
+} from "perennial-engine";
+
+export const REPORTS = Queue("reports", { priority: 40, cap: Cap.atMost(2) });
+
+export const PROGRESS = definePublishedValue({ name: "progress", value: h.string() });
+
+export const buildReport = defineTask({
+  name: "build_report",
+  input: h.object({ name: h.string(), seconds: h.int() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(60),
+  queue: REPORTS,
+  retention: Retention.days(1),
+  published: [PROGRESS],
+});
+
+export const buildReportBody = implement(buildReport, async (attempt, input): Promise<TaskResult<string>> => {
+  await attempt.publish(PROGRESS, `started ${input.name}`);
+  const endsAt = Date.now() + input.seconds * 1000;
+  while (Date.now() < endsAt) {
+    // A stop request (a cancel, a fail, a drain) is answered at the next check.
+    const stop = attempt.stopRequest();
+    if (stop.kind === "STOP_REQUESTED") return stop;
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  return ok(`report ${input.name}`);
+});
 
-  const monitoring = createMonitoringHandler(app, { authorizationPolicy: policy.value, basePath: "/monitoring" });
+export const APPROVAL = defineSignal({
+  name: "approval",
+  payload: h.object({ by: h.string() }),
+  bufferLimit: 10,
+});
 
-  const server = Bun.serve({
-    port: 3000,
-    // Two event stream heartbeats (15 s each): Bun closes an idle connection after 10 s by default.
-    idleTimeout: 30,
-    fetch: async (request) => {
-      const { pathname } = new URL(request.url);
+export const STAGE = definePublishedValue({ name: "stage", value: h.string() });
 
-      if (pathname === "/monitoring" || pathname.startsWith("/monitoring/")) {
-        return monitoring(request);
-      }
-
-      return new Response("Not found", { status: 404 });
-    },
-  });
-
-  process.once("SIGTERM", () => {
-    void monitoring.close().then(async () => server.stop());
-  });
+function approveReportDeclaration(version: number) {
+  return {
+    name: "approve_report",
+    version,
+    input: h.object({ name: h.string() }),
+    output: h.string(),
+    execution: "SHARED_ASYNC",
+    deadline: Duration.hours(1),
+    retention: Retention.days(1),
+    signals: [APPROVAL],
+    published: [STAGE],
+  } as const;
 }
+
+export const approveReport = defineDurableFunction(approveReportDeclaration(1));
+export const approveReportV2 = defineDurableFunction(approveReportDeclaration(2));
+
+async function approve(
+  ctx: WorkflowContext,
+  input: { readonly name: string },
+): Promise<WorkflowResult<string, never>> {
+  await ctx.publish(STAGE, "BUILDING");
+  const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
+  if (built.kind !== "COMPLETED") return built;
+  await ctx.publish(STAGE, "AWAITING_APPROVAL");
+  const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
+  if (arrival.kind === "TIME_REACHED") return ok("not approved");
+  await ctx.publish(STAGE, "APPROVED");
+  return ok(`${built.value} approved by ${arrival.payload.by}`);
+}
+
+export const approveReportBody = implement(approveReport, approve);
+export const approveReportV2Body = implement(approveReportV2, approve);
+
+export const reportBatch = defineGraph({
+  name: "report_batch",
+  version: 1,
+  input: h.object({ names: h.array(h.string()), seconds: h.int() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+});
+
+export const reportBatchBody = implement(reportBatch, {
+  checkInputs: [{ names: ["a", "b"], seconds: 1 }],
+  build(g, input) {
+    const nodes = input.names.map((name, i) => g.task(`report_${i}`, buildReport, { name, seconds: input.seconds }));
+    const [first, ...rest] = nodes;
+    const last = nodes[nodes.length - 1];
+    if (first === undefined || last === undefined) throw new Error("names is empty");
+    return g.end({ output: last, completesWhen: AllOf([first, ...rest]) });
+  },
+});
+
+export const definitions = Definitions({
+  tasks: [buildReportBody],
+  workflows: [approveReportBody, approveReportV2Body, reportBatchBody],
+});
 ```
 
-The handler serves every path of the mount: the page and its assets, `/api/...`, the event stream `GET /api/events`, and `GET /metrics`, the fleet metrics of the app's database behind the view verdict. The `queue` label values of `/metrics` are the queues of the app config, and the `schedule` label values are the names of the entries of its `schedule` section. Every other name is `(unknown)`. See [Fleet Collector](/horsies/observability/fleet-collector/).
+```ts title="app.ts"
+import { Duration, Perennial } from "perennial-engine";
 
-- `createMonitoringHandler` does no I/O. The first request connects the app's handle. A request whose handle cannot be built is answered with the cause as `{"detail": ...}`: 503 when the cause may clear, 500 when it stays (for example a connection setting that the core refuses). The next request tries again.
-- The handler runs no schema step. The schema gate of the core answers 409 `SCHEMA_INCOMPATIBLE`: see [Schema Handling](/horsies/monitoring/web-ui-deployment/#schema-handling).
-- A workflow resume builds the sub-workflow children that it owes from the workflows of the app: the `workflows` list of `Horsies.create`. Create the handler from the app that lists every workflow whose runs the UI resumes.
-- A request body is read up to the core's bound (1 MiB) plus one byte; a longer body is answered 413.
-- Every expected outcome is a response. The handler throws only the process-state errors of the package (`CoreError`) and defects (`CoreDefect`): see [Task Errors](/horsies/typescript/tasks/errors/).
-- `createMonitoringHandler` runs on the main thread of a process. In a `worker_threads` thread it throws `AddonOutsideMainThread`.
+import { definitions } from "./tasks.ts";
 
-## MonitoringHandler
+const created = Perennial.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "monitored-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 
-| Member | Does |
-|--------|------|
-| `(request: Request): Promise<Response>` | Answers one request |
-| `close(): Promise<void>` | Ends every event stream of the handler after the degraded frame. A stream that opens later answers the degraded frame, then the end. The other routes still answer. Call it before the server stops |
-
-An event stream sends a heartbeat frame after 15 s with no event, so that a proxy does not close it. Set the idle timeout of the server and of each proxy above 15 s.
-
-## MonitoringHandlerOptions
-
-| Field | Type | Default |
-|-------|------|---------|
-| `authorizationPolicy` | `MonitoringAuthorizationPolicy` | Required, with no default: a deployment chooses it |
-| `actions` | `ActionsSwitch`: `"enabled"` or `"disabled"` | `"enabled"` |
-| `ui` | `MonitoringUiOptions`: `customCssUrl?: string`, `traceLink?: TraceLinkTemplate` | No stylesheet; no trace link (the task detail shows the trace id as text) |
-| `basePath` | `MountPathText`: `` `/${string}` `` | `"/"` |
-
-- With `actions: "disabled"`, every action route answers 403 and the policy's `canAct` is not asked for it.
-- `customCssUrl` names one stylesheet that the page loads after its own, so its CSS custom properties win. A lone surrogate in the text becomes U+FFFD. See [Custom CSS](/horsies/monitoring/web-ui-deployment/#custom-css).
-- `basePath` is the path where the host mounts the handler, as it appears in the URL (percent-encoded). A trailing `/` is ignored. The page builds its links from it. A prefix matches whole path segments only: with `"/monitoring"`, `/monitoring` and `/monitoring/api/tasks` are inside the mount, and `/monitoringx` is outside. A path outside the mount is answered 404 `{"detail": "Not found."}`, and no policy runs.
-
-### Trace Link
-
-```ts
-import { createMonitoringHandler, type Horsies, type MonitoringHandler, TraceLinkTemplate, viewOnly } from "horsies";
-
-function withTraceLink(app: Horsies): MonitoringHandler | undefined {
-  const traceLink = TraceLinkTemplate.parse("https://grafana.example.com/explore?traceId={trace_id}");
-
-  if (!traceLink.ok) {
-    console.error(traceLink.error.rule);
-
-    return undefined;
-  }
-
-  return createMonitoringHandler(app, { authorizationPolicy: viewOnly(), ui: { traceLink: traceLink.value } });
-}
+export { definitions };
+export const app = created.value;
 ```
 
-`TraceLinkTemplate.parse(text)` returns `Result<TraceLinkTemplate, TraceLinkRefusal>`. The core checks the text: 1 to 2,048 bytes of printable ASCII with no space, an `http://` or `https://` scheme, a host, one `{trace_id}`, and no other brace. The page fills `{trace_id}` with the 32 hex digits of the trace id of a task. Each refusal has `kind`, `template` (the text) and `rule` (the core's text of the rule):
+`server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment:
 
-| `kind` | Extra field | The template |
-|--------|-------------|--------------|
-| `"length"` | `bytes`: its UTF-8 byte count | Has 0 bytes or more than 2,048 bytes |
-| `"character"` | `byte`: the first such byte | Holds a space, a control or a non-ASCII byte |
-| `"scheme"` | - | Does not start with `https://` or `http://` |
-| `"noHost"` | - | Has no host after its scheme |
-| `"placeholderCount"` | `count`: the times it holds `{trace_id}` | Does not hold `{trace_id}` once |
-| `"strayBrace"` | - | Holds a `{` or `}` outside `{trace_id}` |
+```ts title="server.ts"
+import { Perennial } from "perennial-engine";
 
-## Access Policy
+import { definitions } from "./tasks.ts";
 
-| Policy | `canView` | `canAct` |
-|--------|-----------|----------|
-| `allowAll()` | Yes | Yes. The host owns authentication: mount the handler behind it |
-| `viewOnly()` | Yes | No |
-| `trustedHeader(headerName, { actions })` | The header is present, and no member between its commas is blank | With `actions: "enabled"`, the same check; with `"disabled"`, no |
+const VIEW_TOKEN = process.env["MONITOR_VIEW_TOKEN"] ?? "";
+const OPERATOR_TOKEN = process.env["MONITOR_OPERATOR_TOKEN"] ?? "";
 
-`trustedHeader` returns `Result<MonitoringAuthorizationPolicy, TrustedHeaderRefused>`. It refuses a blank name (`{ kind: "blankHeaderName" }`) and a name that is not an HTTP token (`{ kind: "invalidHeaderName", headerName, rule }`). A request with the header two times, one of them blank, is refused: `Headers.get` joins the values with `", "`.
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
 
-### Write a Policy
+// One handler that refuses every command, and one that allows them.
+const viewOnly = app.ops.webUi({ allowCommands: false });
+const withCommands = app.ops.webUi({ allowCommands: true });
 
-```ts
-import type { MonitoringAuthorizationPolicy } from "horsies";
-
-const adminHeader: MonitoringAuthorizationPolicy = {
-  canView: (request) => request.headers.has("x-admin-user"),
-  canAct: (request) => request.headers.get("x-admin-role") === "operator",
-};
-```
-
-- `MonitoringAuthorizationPolicy` has `canView(request)` and `canAct(request)`. Each returns `boolean` or `Promise<boolean>`. Only an answer of `true` allows; every other answer refuses.
-- The `request` of a verdict has the method, the URL, the headers and the signal of the incoming request, and no body: the core reads the body.
-- A verdict that throws or rejects answers the request with 500 `Internal Server Error`, and writes one ERROR record of the `horsies.web` logger that names the route.
-- The handler asks only the verdicts that the route needs, in this order: `canView` for every read route, the event stream, `/metrics` and `/api/meta`; then, when the view is allowed, `canAct` for an action route while actions are enabled, and for `/api/meta`, which reports it. The page and its assets ask nothing.
-- An action route also needs the header `X-Horsies-Intent: action`. It guards against cross-site requests; it is not authentication.
-
-The answers to a refused request are on [Authorization Policies](/horsies/monitoring/web-ui-deployment/#authorization-policies).
-
-## Mount in node:http
-
-`node:http` gives an `IncomingMessage` and a `ServerResponse`. An adapter turns them into a `Request` and writes the `Response`:
-
-<!-- ts-check: alone -->
-```ts
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { pipeline } from "node:stream/promises";
-
-import { createMonitoringHandler, type Horsies, type MonitoringHandler, viewOnly } from "horsies";
-
-/** The core's request body bound (1 MiB) plus one byte: the handler answers a longer body with 413. */
-const BODY_READ_LIMIT_BYTES = 1_048_577;
-
-/** The body of `incoming`, at most `BODY_READ_LIMIT_BYTES` and one chunk; the rest is read and dropped. */
-async function bodyOf(incoming: IncomingMessage): Promise<Uint8Array<ArrayBuffer>> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-
-  for await (const part of incoming) {
-    const chunk: Buffer = part;
-
-    if (size < BODY_READ_LIMIT_BYTES) {
-      chunks.push(chunk);
-    }
-
-    size += chunk.length;
-  }
-
-  return new Uint8Array(Buffer.concat(chunks));
+/** The handler for a request, or the reason that the host refuses it. The host decides who may view and who may act. */
+function handlerFor(request: Request): typeof viewOnly | undefined {
+  const token = request.headers.get("authorization");
+  if (token === `Bearer ${OPERATOR_TOKEN}`) return withCommands;
+  if (token === `Bearer ${VIEW_TOKEN}`) return viewOnly;
+  return undefined;
 }
 
-async function requestOf(incoming: IncomingMessage, signal: AbortSignal): Promise<Request> {
-  const headers = new Headers();
-
-  for (let index = 0; index + 1 < incoming.rawHeaders.length; index += 2) {
-    headers.append(incoming.rawHeaders[index] ?? "", incoming.rawHeaders[index + 1] ?? "");
-  }
-
-  const method = incoming.method ?? "GET";
-  const url = new URL(incoming.url ?? "/", "http://127.0.0.1:8600");
-
-  switch (method) {
-    case "GET":
-    case "HEAD":
-      return new Request(url, { method, headers, signal });
-    default:
-      return new Request(url, { method, headers, signal, body: await bodyOf(incoming) });
-  }
-}
-
-async function answer(monitoring: MonitoringHandler, incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> {
-  const leaving = new AbortController();
-
-  outgoing.once("close", () => leaving.abort());
-
-  const response = await monitoring(await requestOf(incoming, leaving.signal));
-
-  outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-  // An event stream can send no frame for a while: the client gets the head now.
-  outgoing.flushHeaders();
-
-  if (response.body === null) {
-    outgoing.end();
-
-    return;
-  }
-
-  await pipeline(response.body, outgoing);
-}
-
-function serveOnNode(app: Horsies): void {
-  const monitoring = createMonitoringHandler(app, { authorizationPolicy: viewOnly() });
-
-  const server = createServer((incoming, outgoing) => {
-    answer(monitoring, incoming, outgoing).catch((cause: unknown) => {
-      console.error("the monitoring request ended early", cause);
-      outgoing.destroy();
+const server = Bun.serve({
+  port: 0,
+  // A request of the event stream waits up to 20 seconds. Bun closes a connection after 10 idle seconds by default.
+  idleTimeout: 30,
+  async fetch(request) {
+    const handler = handlerFor(request);
+    if (handler === undefined) return new Response("Not authorized.", { status: 401 });
+    const url = new URL(request.url);
+    const answer = await handler.handle({
+      method: request.method,
+      path: url.pathname + url.search,
+      headers: new Map(request.headers.entries()),
+      body: new Uint8Array(await request.arrayBuffer()),
     });
-  });
+    return new Response(answer.body, { status: answer.status, headers: Object.fromEntries(answer.headers) });
+  },
+});
+console.log(`web UI on http://127.0.0.1:${server.port}/`);
+```
 
-  server.listen(8600, "127.0.0.1");
+`probe.ts` sends a run and calls the server as no one, as a viewer and as an operator:
+
+```ts title="probe.ts"
+import { Duration, Perennial } from "perennial-engine";
+
+import { buildReport, definitions } from "./tasks.ts";
+
+const base = process.argv[2] ?? "";
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+
+async function show(label: string, request: Promise<Response>): Promise<void> {
+  const response = await request;
+  const text = (await response.text()).slice(0, 80).replace(/\s+/g, " ");
+  console.log(`${label}: ${response.status} ${text}`);
+}
+
+try {
+  const sent = await app.send(buildReport, { name: "ui", seconds: 20 });
+  if (sent.kind !== "SENT") throw new Error(`send: ${sent.kind}`);
+  const viewer = { authorization: `Bearer ${process.env["MONITOR_VIEW_TOKEN"] ?? ""}` };
+  const operator = { authorization: `Bearer ${process.env["MONITOR_OPERATOR_TOKEN"] ?? ""}` };
+  const cancel = `${base}/api/tasks/${sent.run.id.toText()}/cancel`;
+  const body = JSON.stringify({ reason: "stopped in the web UI", scope: "STOP_IF_RUNNING" });
+  const action = { "x-perennial-intent": "action", "content-type": "application/json" };
+
+  await show("no token        ", fetch(`${base}/api/meta`));
+  await show("viewer, meta    ", fetch(`${base}/api/meta`, { headers: viewer }));
+  await show("viewer, queues  ", fetch(`${base}/api/queues`, { headers: viewer }));
+  await show("viewer, cancel  ", fetch(cancel, { method: "POST", headers: { ...viewer, ...action }, body }));
+  await show("operator, cancel", fetch(cancel, { method: "POST", headers: { ...operator, ...action }, body }));
+
+  const ended = await app.wait(sent.run, { maxWait: Duration.seconds(10) });
+  console.log(`run: ${ended.kind}`);
+} finally {
+  await app.close();
 }
 ```
 
-- The abort of `leaving` when the client leaves aborts the request's signal: the handler then ends the event stream and drops its subscription.
-- The monitoring routes take small JSON bodies. `bodyOf` keeps at most the core's bound plus one byte, so a longer body gets the 413 of the core and the memory of one request stays bounded.
-- `pipeline` writes the response body with back pressure, so a long event stream holds one frame at a time. A client that leaves an event stream also ends `pipeline` with an error.
-- The handler answers at the root (`basePath` `"/"`) here. With a prefix, give the same prefix as `basePath`.
+Start the worker and the server in two terminals, then run the probe with the address that the server prints:
 
-## Mount in Hono
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+export MONITOR_VIEW_TOKEN=viewer-secret MONITOR_OPERATOR_TOKEN=operator-secret
+perennial worker app.ts
+```
 
-Route the mount path and every path under it to the handler, with the same prefix as `basePath`. `context.req.raw` is the Fetch `Request`:
+```bash
+bun server.ts
+```
 
-<!-- ts-check: skip partial -- hono is not a dependency of the docs check -->
-```ts
-import { Hono } from "hono";
-import { createMonitoringHandler, type Horsies, viewOnly } from "horsies";
+```bash
+bun probe.ts http://127.0.0.1:PORT
+```
 
-export function honoServer(app: Horsies): Hono {
-  const monitoring = createMonitoringHandler(app, { authorizationPolicy: viewOnly(), basePath: "/monitoring" });
-  const server = new Hono();
+```text
+no token        : 401 Not authorized.
+viewer, meta    : 200 {"perennial_version":"0.9.0","base_path":"/","actions":"DISABLED","can_act":false,
+viewer, queues  : 200 []
+viewer, cancel  : 403 {"code":"NOT_AUTHORIZED","detail":"Not authorized."}
+operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outcome":"APPLIED","at":"2
+run: NOT_COMPLETED
+```
 
-  server.all("/monitoring", async (context) => monitoring(context.req.raw));
-  server.all("/monitoring/*", async (context) => monitoring(context.req.raw));
+- The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run. The [address of a run](/perennial/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
+- A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
+- `GET /api/meta` reports `actions` and `can_act` for the handler.
 
-  return server;
+## Routes
+
+| Route | Needs |
+|-------|-------|
+| `GET /` and every other path that is not an API route | The page (a single-page app). |
+| `GET /api/meta`, `/metrics` | View. `/api/meta` reports whether actions are on. `/metrics` holds the fleet metrics. |
+| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events`, and each other GET path under `/api/` | View. |
+| `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
+
+A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
+
+```json
+{
+  "code": "QUERY_VALUE_NOT_ACCEPTED",
+  "detail": "owner \"LOST\" is not accepted; accepted values: CODE, DATA",
+  "parameter": "owner",
+  "value": "LOST",
+  "accepted": ["CODE", "DATA"]
 }
 ```
 
-## Mount in a Next.js Route
+Every other refusal has the fields `code` and `detail`.
 
-An optional catch-all route handler (`app/monitoring/[[...path]]/route.ts`) answers `/monitoring` and every path under it. The addon is a Node-API addon: the route runs on the Node.js runtime, not on the edge runtime.
+## Mount Under a Path
 
-<!-- ts-check: skip partial -- next is not a dependency of the docs check, and the app module is the user's own -->
-```ts
-import { createMonitoringHandler, viewOnly } from "horsies";
+Give `basePath` in the request to serve the web UI under a path of your site, such as `/ops`: `handle({ method, path, headers, body, basePath: "/ops" })`. The page and its API calls use that path. `path` may have the mount path or not: `/ops/api/meta` and `/api/meta` give the same answer. Without `basePath` the web UI is at the root of its origin.
 
-import { app } from "@/horsies/app";
+## Options of the Page
 
-export const runtime = "nodejs";
+| Option of `webUi` | Effect |
+|-------------------|--------|
+| `traceLink` | A `TraceLink`: it links the trace id in a task detail. `TraceLink.parse(text)` reads the template, an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. It gives `OK` with the link, or `ERR` with an `INVALID_CALL` of the code `TEXT_FORM_MALFORMED` and the rule that does not hold. With no link the page shows the trace id as text. |
+| `styleSheetUrl` | Adds the style sheet at this URL to the page, after its own. |
 
-const monitoring = createMonitoringHandler(app, { authorizationPolicy: viewOnly(), basePath: "/monitoring" });
+A request body is limited. A larger body gets 413.
 
-export async function GET(request: Request): Promise<Response> {
-  return monitoring(request);
-}
+## Hold the Credentials
 
-export async function HEAD(request: Request): Promise<Response> {
-  return monitoring(request);
-}
-
-export async function POST(request: Request): Promise<Response> {
-  return monitoring(request);
-}
-```
-
-The module `@/horsies/app` builds the app with `Horsies.create` and exports it. See [App Config](/horsies/typescript/configuration/app-config/).
-
-## Things to Avoid
-
-**Do not mount `allowAll()` without the host's own authentication.** It allows every read and every action.
-
-**Do not trust an identity header that the reverse proxy passes through.** `trustedHeader` is safe only when the proxy strips or overwrites the header on each incoming request. The package cannot detect a forwarded header that the client set.
-
-**Do not keep the default idle timeout of `Bun.serve`.** Bun closes a connection after 10 s with no traffic, and the event stream sends its heartbeat after 15 s. Set `idleTimeout` to 30 or more.
-
-**Do not give a `basePath` that differs from the path where the host routes the handler.** A request outside `basePath` is answered 404, and the page builds its links from `basePath`.
-
-**Do not point the handler at a database to create the schema.** The handler runs no schema step. Start a worker or send a task from the app to install it.
+The web UI shows run data. Serve it only on a network and behind an identity check that you trust. The stream `GET /api/events` carries ids, codes and positions only, and no input, output or reason text.

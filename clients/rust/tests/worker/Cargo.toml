@@ -1,27 +1,33 @@
 [package]
-name = "horsies-test-worker"
-version = "0.1.0-alpha.1"
-edition = "2021"
+name = "perennial-test-worker"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.91"
 description = "The app of the Rust end-to-end tests: its tasks, its instances and the binary that serves as its worker, its children and its scheduler"
 publish = false
 
-# The binary builds the app of the instance that its environment names, then
-# hands over to `horsies::cli::run`: worker, worker child, scheduler, check.
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]
+
 [[bin]]
-name = "horsies-test-worker"
+name = "perennial-test-worker"
 path = "src/main.rs"
 
 [dependencies]
-horsies = { path = "../../horsies" }
-horsies-test-support = { path = "../support" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+perennial-engine = { path = "../../perennial" }
+perennial-core = { path = "../../../../core" }
+perennial-test-support = { path = "../support" }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
 
 [dev-dependencies]
+# The caller's transaction of the live tests is a tokio-postgres transaction.
+perennial-engine = { path = "../../perennial", features = ["tokio-postgres"] }
 serial_test = "3"
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"

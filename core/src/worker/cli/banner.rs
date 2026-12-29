@@ -1,4 +1,4 @@
-//! Startup banner for the horsies worker.
+//! Startup banner for the Perennial worker.
 //!
 //! Prints a rich startup banner with ASCII art, version, configuration
 //! summary, and registered tasks list -- matching the Python library's
@@ -39,7 +39,7 @@ const HORSE_BRAILLE: &str = r"
 ⠄⡤⠦⠤⠤⢤⡤⠡⠤⠤⢤⠬⠤⠤⠤⢤⠅⠀⠤⣿⣷⠄⠎⢻⣤⡦⠄⠀⠤⢵⠄⠠⠤⠬⣾⠏⠁⠀⠥⡤⠄⠠⠬⢦⡤⠀⠠⠵⢤⠠
 ⠚⠒⠒⠒⡶⠚⠒⠒⠒⡰⠓⠒⠒⠒⢲⠓⠒⠒⠒⢻⠿⠀⠀⠚⢿⡷⠐⠒⠒⠚⡆⠒⠒⠒⠚⣖⠒⠒⠒⠚⢶⠒⠒⠒⠚⢶⠂⠐⠒⠛";
 
-/// Figlet-style "horsies" logo with version and tagline placeholders.
+/// Figlet-style "perennial" logo with version and tagline placeholders.
 const LOGO_TEXT: &str = r"
     __                    _
    / /_  ____  __________(_)__  _____
@@ -368,6 +368,8 @@ mod tests {
         use crate::core::config::recovery::RecoveryConfig;
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -382,6 +384,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();
@@ -408,6 +411,8 @@ mod tests {
         use crate::core::config::recovery::RecoveryConfig;
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -422,6 +427,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();
@@ -445,18 +451,20 @@ mod tests {
     fn banner_shows_tasks_sorted() {
         use crate::core::config::broker::PostgresConfig;
         use crate::core::config::recovery::RecoveryConfig;
-        use crate::core::task::Execution;
+        use crate::core::task::ExecutionMode;
 
         let registry = RegisteredClasses::new(
             [
-                ("zeta_task".to_owned(), Execution::Isolated),
-                ("alpha_task".to_owned(), Execution::SharedAsync),
+                ("zeta_task".to_owned(), ExecutionMode::Isolated),
+                ("alpha_task".to_owned(), ExecutionMode::SharedAsync),
             ]
             .into_iter()
             .collect(),
         );
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -471,6 +479,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();

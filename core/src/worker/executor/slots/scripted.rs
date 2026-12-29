@@ -19,31 +19,38 @@ use chrono::{DateTime, TimeZone, Utc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::board::{ChildLayout, PoolBoard, SlotPhase};
-use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskKind};
-use super::pool::{
-    ExitNotSeen, IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit,
-};
+use super::board::{ChildLayout, DrainingChild, PoolBoard, SlotPhase};
+use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow};
+use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::WorkflowRunState;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, BodyEnd, BootDetail,
-    BootErrorName, BootFailedFrame, CancelGraceMs, CancelledBody, CancelledLoop, ChildAfterFrame,
-    ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl,
-    DispatchNumber, ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame,
-    PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText,
-    ResultFrame, RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
-    SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
-    TaskInputText, TaskSendPool, TaskTimeoutMs, ThreadSeats, HEADER_BYTES,
+    BootErrorName, BootFailedFrame, CancelGraceMicros, CancelledBody, CancelledLoop,
+    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
+    ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize,
+    PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ReportedResult, ResultFrame, RssReading,
+    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild,
+    SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText,
+    TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
+use crate::worker::executor::supervisor::{
+    ChildChannel, ChildCommand, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
+};
 use crate::worker::retry::read_stored_options;
-use crate::worker::runner_beats::LiveDispatches;
+
+/// The `max_drain_time` of every scripted shared child: longer than every
+/// wait of the tests of the slot rules, so only a test that names its own
+/// drain time sees the drain kill.
+pub(crate) const SCRIPTED_MAX_DRAIN_TIME_MICROS: u64 = 120_000_000;
 
 /// The worker id of every scripted pool and run frame.
-pub(super) const WORKER_ID: &str = "worker-1";
+pub(super) const WORKER_ID: i32 = 1;
 /// The longest wait of a test for the answer of one task.
 pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(60);
 /// The longest wait of a test for a state of the board.
@@ -73,14 +80,22 @@ pub(super) fn started_at() -> DateTime<Utc> {
 
 /// A claimed task with id `number`. Every id has the same length, so the
 /// run frames of two scripted tasks have the same length.
-pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
+pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(number)),
+        key: crate::broker::terminalization::RunKey::NotRead,
+        operation_chain_root: Uuid::from_u128(number),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scripted".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: claimed_at(),
+        claim_generation: 1,
+        begun_at: started_at(),
+        retention_class_id: 1,
+        origin: 1,
         execution,
-        kind: TaskKind::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -91,13 +106,18 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
     }
 }
 
+/// A claimed task with id `number`, for the tests of other modules.
+pub(crate) fn claimed_task_for_tests(number: u128, execution: ExecutionMode) -> ClaimedTask {
+    task(number, execution)
+}
+
 /// The input of every scripted task.
 pub(super) fn input() -> TaskInputText {
     TaskInputText::new("{}".to_owned())
 }
 
-pub(super) fn timeout_ms(milliseconds: u64) -> TaskTimeoutMs {
-    TaskTimeoutMs::new(milliseconds).unwrap()
+pub(super) fn timeout_micros(milliseconds: u64) -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(milliseconds).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -133,18 +153,23 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
-        process_name: "horsies-scripted-child".to_owned(),
+        database: None,
+        process_name: "perennial-scripted-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind,
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 
 pub(super) fn isolated_init() -> InitFrame {
-    init_of(ChildKind::Isolated(IsolatedChild {
-        pool: child_pool(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
-    }))
+    init_of(ChildKind::Isolated(IsolatedChild { pool: child_pool() }))
 }
 
 pub(super) fn shared_async_init(seats: u64) -> InitFrame {
@@ -152,7 +177,14 @@ pub(super) fn shared_async_init(seats: u64) -> InitFrame {
         seats: AsyncSeats::new(seats).unwrap(),
         pool: child_pool(),
         executor_threads: ExecutorThreads::new(2).unwrap(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+            SCRIPTED_MAX_DRAIN_TIME_MICROS,
+        )
+        .expect("a drain time"),
+        database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
+            0,
+        )
+        .expect("0 is a database step pool size"),
     }))
 }
 
@@ -160,26 +192,81 @@ pub(super) fn shared_thread_init(seats: u64) -> InitFrame {
     init_of(ChildKind::SharedThread(SharedThreadChild {
         seats: ThreadSeats::new(seats).unwrap(),
         pool: child_pool(),
-        task_send_pool: TaskSendPool::new(1).unwrap(),
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+            SCRIPTED_MAX_DRAIN_TIME_MICROS,
+        )
+        .expect("a drain time"),
+        database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
+            0,
+        )
+        .expect("0 is a database step pool size"),
         recycle_above: MemoryLimit::Off,
     }))
 }
 
 /// The run frame that an isolated pool sends for `task`.
 pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
-    ParentFrame::Run(RunFrame {
-        task_id: task.task_id,
-        task_name: task.task_name.clone(),
-        queue_name: crate::events::QueueName::cut(&task.queue_name),
-        attempt: task.retry.attempt(),
-        max_retries: task.retry.max_retries_allowed(),
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at: task.claimed_at,
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        input: input(),
+    ParentFrame::Run {
+        run: RunFrame {
+            task_id: task.task_id,
+            task_name: task.task_name.clone(),
+            queue_name: crate::events::QueueName::cut(&task.queue_name),
+            attempt: task.retry.attempt(),
+            max_retries: task.retry.max_retries_allowed(),
+            worker_id: WORKER_ID,
+            claim_generation: task.claim_generation,
+            begun_at: task.begun_at,
+            retention_class_id: task.retention_class_id,
+            tree_root: task.tree_root.uuid(),
+            operation_chain_root: task.operation_chain_root,
+            lineage: task.lineage.clone(),
+            origin: task.origin,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            input: input(),
+            trace: crate::events::RunTrace::NoCarrier,
+        },
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    }
+}
+
+/// The begun wake-up of the workflow run `run`, of claim generation 3 and a
+/// time limit that no test reaches.
+pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
+    WakeUpFrame {
+        workflow_run_id: Uuid::from_u128(run),
+        retention_class_id: 2,
+        workflow_version_id: 11,
+        pending_version_id: None,
+        workflow_name: "app.flows.order".to_owned(),
+        workflow_version: 1,
+        form: WorkflowForm::DurableFunction,
+        max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
+        run_state: WorkflowRunState::Active,
+        wake_up_placement: 1,
+        wake_up_crash_count: 0,
+        wake_up_suspect_count: 0,
+        deadline: None,
+        end_window_ends_at: None,
+        had_older_running_defect: false,
+        worker_id: 5,
+        claim_generation: 3,
+        began_at: Utc::now(),
+        wake_up_time_limit_micros: 30_000_000,
+        wake_up_time_slice_micros: 10_000_000,
+        wake_up_linger_micros: 2_000_000,
+        cancel_grace_micros: 1_000_000,
+        wake_up_crash_limit: 3,
         trace: crate::events::RunTrace::NoCarrier,
-    })
+        run_trace_id: Uuid::from_u128(0x33),
+        run_span_id: 11,
+        wake_up_span_id: 12,
+    }
 }
 
 /// The run of `task` as a shared pool numbers it.
@@ -192,8 +279,8 @@ pub(super) fn run_ref(task: &ClaimedTask, dispatch: u64) -> RunRef {
 
 /// The result envelope of a task that returned `value`, in the stored form
 /// of a task result (`core/task/result.rs`).
-pub(super) fn ok_envelope(value: u32) -> ResultEnvelopeText {
-    ResultEnvelopeText::new(format!(
+pub(super) fn ok_envelope(value: u32) -> ReportedResult {
+    ReportedResult::of_envelope_text(format!(
         r#"{{"__h_task_result__":true,"ok":{value},"err":null}}"#
     ))
 }
@@ -216,7 +303,7 @@ pub(super) fn result_frame(task: &ClaimedTask, value: u32) -> ChildFrame {
 /// [`shared_result`]: the result, with the start that the frame reports.
 pub(super) fn reported(value: u32) -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ok_envelope(value),
+        result: ok_envelope(value),
         start: crate::events::AttemptStart::Reported {
             started_at: started_at(),
         },
@@ -224,6 +311,83 @@ pub(super) fn reported(value: u32) -> AttemptEnd {
 }
 
 /// The result frame of a shared run that finished.
+/// The seat end of each occupant of `exit` by the classification of the
+/// worker ([`crate::worker::probation::classify_child_exit`]), each
+/// occupant a first attempt of one with no suspect count.
+pub(crate) fn seat_ends_of(
+    exit: &super::child_exit::ChildExitReport,
+) -> std::collections::HashMap<Uuid, crate::catalog::SeatEndCode> {
+    let facts: Vec<crate::worker::probation::ChildOccupantFacts> = exit
+        .occupants
+        .iter()
+        .map(|occupant| crate::worker::probation::ChildOccupantFacts {
+            task_run_id: occupant.task_run_id,
+            task_name_id: 1,
+            task_name: "app.tasks.scripted".to_owned(),
+            attempt: 1,
+            max_attempts: 1,
+            current_suspect_count: 0,
+            stuck: occupant.stuck,
+            is_stop_requested: occupant.is_stop_requested,
+            own_timeout_passed: occupant.own_timeout_passed,
+        })
+        .collect();
+    crate::worker::probation::classify_child_exit(
+        exit.execution_mode,
+        exit.occupants_done,
+        exit.trigger,
+        &facts,
+    )
+    .verdicts
+    .into_iter()
+    .map(|verdict| (verdict.task_run_id, verdict.seat_end))
+    .collect()
+}
+
+/// The seat end of the occupant that `end`, an end with the exit of its
+/// child, names.
+pub(crate) fn own_seat_end(end: &AttemptEnd) -> crate::catalog::SeatEndCode {
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!("expected the exit of a child, got {end:?}");
+    };
+    seat_ends_of(share.exit())[&share.task_run_id()]
+}
+
+/// The seat end of `task` in the exit of its child that `end` names.
+pub(crate) fn seat_end_of(end: &AttemptEnd, task: &ClaimedTask) -> crate::catalog::SeatEndCode {
+    let (exit, _) = exit_of(end, task);
+    seat_ends_of(&exit)[&task.task_id]
+}
+
+/// The exit report of `end`, an end with the exit of its child, and the
+/// occupant of `task` in it.
+///
+/// Panics: `end` is another end, or the report has no occupant of `task`
+/// (a defect of the test or of the slot).
+pub(crate) fn exit_of(
+    end: &AttemptEnd,
+    task: &ClaimedTask,
+) -> (
+    Arc<super::child_exit::ChildExitReport>,
+    super::child_exit::SlotOccupant,
+) {
+    let AttemptEnd::LostWithChild(share) = end else {
+        panic!(
+            "expected the exit of the child of {}, got {end:?}",
+            task.task_id
+        );
+    };
+    assert_eq!(share.task_run_id(), task.task_id);
+    let occupant = share
+        .exit()
+        .occupants
+        .iter()
+        .find(|occupant| occupant.task_run_id == task.task_id)
+        .copied()
+        .unwrap_or_else(|| panic!("the exit names no occupant {}", task.task_id));
+    (Arc::clone(share.exit()), occupant)
+}
+
 pub(super) fn shared_result(run: RunRef, value: u32) -> ChildFrame {
     shared_result_with_rss(run, value, RssReading::Unreadable)
 }
@@ -321,21 +485,21 @@ pub(super) fn leftover_stuck(run: RunRef, value: u32) -> ChildFrame {
 pub(super) fn loop_blocked(culprit: LoopCulprit) -> ChildFrame {
     ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit,
-        blocked_ms: 5_100,
+        blocked_micros: 5_100_000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     })
 }
 
 pub(super) fn async_work(timeout: u64, grace: u64) -> SharedWork {
     SharedWork::AsyncTask {
-        timeout_ms: timeout_ms(timeout),
-        cancel_grace_ms: CancelGraceMs::new(grace).unwrap(),
+        timeout_micros: timeout_micros(timeout),
+        cancel_grace_micros: CancelGraceMicros::new(grace).unwrap(),
     }
 }
 
 pub(super) fn thread_work(timeout: u64) -> SharedWork {
     SharedWork::ThreadTask {
-        timeout_ms: timeout_ms(timeout),
+        timeout_micros: timeout_micros(timeout),
     }
 }
 
@@ -424,6 +588,26 @@ pub(super) fn boot(_template: &InitFrame) -> String {
     format!("{}{}", take_init(), send(&[ready]))
 }
 
+/// A step of a child script: start a process in a session of its own (`perl`,
+/// `POSIX::setsid`) that keeps the child's socket open, so the end of the
+/// child does not end the stream. It is the parent's view of a child whose
+/// helper lives on, and of a child that stays in the kernel. The step ends
+/// once that process runs. The process ends once `free` exists in `dir`, after
+/// 30 s at the latest.
+pub(super) fn keep_socket_open(dir: &TestDir) -> String {
+    let keeper = dir.file("keeper.sh");
+    let keep_until_free = format!(
+        r#"touch "$1"; n=0; while [ ! -e "{free}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n + 1)); done"#,
+        free = dir.file("free"),
+    );
+    std::fs::write(&keeper, keep_until_free).unwrap();
+    format!(
+        r#"kept="{kept}-$$"; ( exec perl -MPOSIX -e 'defined POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' {shell} "{keeper}" "$kept" ) & while [ ! -e "$kept" ]; do sleep 0.05; done; "#,
+        kept = dir.file("kept"),
+        shell = crate::test_support::SCRIPT_SHELL,
+    )
+}
+
 /// Read the stop frame and exit 0.
 pub(super) fn exit_at_stop() -> String {
     format!("{}exit 0", take(&ParentFrame::Stop))
@@ -459,7 +643,11 @@ pub(super) fn answer_runs(answers: &[(&ClaimedTask, Vec<ChildFrame>)], runs: usi
 /// As [`answer_runs`], with a shell action for each task in place of its
 /// frames.
 pub(super) fn act_on_runs(actions: &[(&ClaimedTask, String)], runs: usize) -> String {
-    act_on_runs_then(actions, runs, &format!("{}exit 3", read_frame()))
+    let wait_stop = format!(
+        "while true; do {}case $meta in *worker_draining*) ;; *) break;; esac; done; exit 3",
+        read_frame()
+    );
+    act_on_runs_then(actions, runs, &wait_stop)
 }
 
 /// As [`act_on_runs`], then `tail` in place of the wait for the stop frame.
@@ -504,21 +692,315 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
     ))
 }
 
+/// A child of any kind that appends its pid to `pid_file`, then boots and
+/// serves nothing, as [`idle_child_recording_pid`], while no file
+/// `boot_failure` exists. A child that starts while that file exists reads its
+/// init frame and ends before its ready frame, with the exit code that the
+/// file holds: from the write of the file on, no replacement child boots.
+pub(crate) fn idle_child_until_its_boots_fail(
+    pid_file: &Path,
+    boot_failure: &Path,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; if [ -e '{failure}' ]; then {init}exit \"$(cat '{failure}')\"; fi; \
+         {boot}{next}exit 3",
+        pid = pid_file.display(),
+        failure = boot_failure.display(),
+        init = read_frame(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+    ))
+}
+
+/// The most `run_lease` frames that [`child_holding_its_first_run`] takes
+/// while it holds its run. The worker sends one per covered beat pass, and
+/// its beat passes are at least 1 s apart (the floor of
+/// `runner_heartbeat_interval_micros`), so this bound holds a run for at least
+/// 10 minutes: longer than every wait of the tests that use the child.
+const HELD_RUN_LEASE_FRAMES: usize = 600;
+
+/// The file in which [`child_holding_its_first_run`] with the pid file
+/// `pid_file` writes one line per `run_lease` frame that it takes: the
+/// pid file with the extension `leases`, in the same folder. Pure.
+pub(crate) fn held_run_lease_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("leases")
+}
+
 /// A child of any kind that boots, reads its first run frame, then writes
 /// its pid to `pid_file` and holds the run: it answers nothing. The pid
 /// file appears only once the child has the run frame, through a rename,
-/// so a reader never sees a part of it. It exits 0 at a stop frame, 3 at any
-/// other frame after the run, or when it is killed.
+/// so a reader never sees a part of it.
+///
+/// While it holds the run, the child takes the `run_lease` frames that
+/// renew the run lease of the run: one line in
+/// [`held_run_lease_log`] per frame, and it holds on. It exits 0 at a stop
+/// frame; 3 at any other frame, after [`HELD_RUN_LEASE_FRAMES`] lease
+/// frames, or when it is killed.
 pub(crate) fn child_holding_its_first_run(pid_file: &Path) -> ChildCommand {
     let partial = pid_file.with_extension("part");
+    let lease_log = held_run_lease_log(pid_file);
     shell(&format!(
-        "{}{}echo $$ > '{}'; mv '{}' '{}'; {}exit 3",
-        boot_any_kind(),
-        read_frame(),
-        partial.display(),
-        partial.display(),
-        pid_file.display(),
-        read_frame()
+        "{boot}{run}echo $$ > '{partial}'; mv '{partial}' '{pid}'; \
+         for n in {{1..{HELD_RUN_LEASE_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) echo \"$n\" >> '{lease_log}';; \
+         *'\"cause\":\"worker_draining\"'*) ;; \
+         *) exit 3;; esac; \
+         done; exit 3",
+        boot = boot_any_kind(),
+        run = read_frame(),
+        partial = partial.display(),
+        pid = pid_file.display(),
+        next = read_frame(),
+        lease_log = lease_log.display(),
+    ))
+}
+
+/// The most parent frames that [`child_answering_every_run`] takes: its run
+/// frames and the `run_lease` frames between them. No test sends this many.
+const ANSWERING_CHILD_FRAMES: usize = 600;
+
+/// The text of the task id in the encoded frames of the scripted task 0.
+const PLACEHOLDER_TASK_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// A child of any kind that writes its pid to `pid_file`, boots, then
+/// answers each run frame with the result `value` of the task that the
+/// frame names, and takes each `run_lease` frame: the child of a worker
+/// that claims its tasks from the database, whose task ids a test does not
+/// know before the run. It exits 0 at the stop frame; 3 at any other frame
+/// or after [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn child_answering_every_run(pid_file: &Path, value: u32) -> ChildCommand {
+    child_answering_every_run_after(pid_file, value, 0)
+}
+
+/// [`child_answering_every_run`], whose child holds each run for
+/// `hold_seconds` seconds before it answers (it takes no frame meanwhile).
+pub(crate) fn child_answering_every_run_after(
+    pid_file: &Path,
+    value: u32,
+    hold_seconds: u32,
+) -> ChildCommand {
+    let bytes = encode_child_frame(&result_frame(&task(0, ExecutionMode::Isolated), value))
+        .unwrap()
+        .to_bytes();
+    let at = bytes
+        .windows(PLACEHOLDER_TASK_ID.len())
+        .position(|window| window == PLACEHOLDER_TASK_ID.as_bytes())
+        .expect("the result frame names its task id as text");
+    let format = format!(
+        "{}%s{}",
+        printf_bytes(&bytes[..at]),
+        printf_bytes(&bytes[at + PLACEHOLDER_TASK_ID.len()..])
+    );
+    shell(&format!(
+        "echo $$ > '{pid}'; {boot}for n in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; sleep {hold_seconds}; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+    ))
+}
+
+/// The printf format of the encoded `frame` of the scripted task 0, with
+/// `%s` in place of its task id. Pure.
+///
+/// Panics: the frame does not name the task id of task 0 as text.
+fn frame_format_for_any_task(frame: &ChildFrame) -> String {
+    let bytes = encode_child_frame(frame).unwrap().to_bytes();
+    let at = bytes
+        .windows(PLACEHOLDER_TASK_ID.len())
+        .position(|window| window == PLACEHOLDER_TASK_ID.as_bytes())
+        .expect("the frame names its task id as text");
+    format!(
+        "{}%s{}",
+        printf_bytes(&bytes[..at]),
+        printf_bytes(&bytes[at + PLACEHOLDER_TASK_ID.len()..])
+    )
+}
+
+/// The file in which [`child_ending_its_run_at_a_cancel`] with the pid
+/// file `pid_file` writes the task id of each run frame that it takes, one
+/// line each: the pid file with the extension `runs`. Pure.
+pub(crate) fn taken_runs_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("runs")
+}
+
+/// The file in which [`child_ending_its_run_at_a_cancel`] with the pid
+/// file `pid_file` writes the task id of each `cancel_run` frame that it
+/// answered, one line each: the pid file with the extension `cancels`.
+/// Pure.
+pub(crate) fn answered_cancels_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("cancels")
+}
+
+/// A child of any kind that writes its pid to `pid_file`, boots, then holds
+/// each run frame that it takes (its task id goes to [`taken_runs_log`])
+/// until a `cancel_run` frame comes: it answers that the run was cancelled
+/// after its body ran ([`answered_cancels_log`] gets the task id), as a
+/// body that stopped at its stop request. It takes each `run_lease` frame,
+/// exits 0 at the stop frame, and 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn child_ending_its_run_at_a_cancel(pid_file: &Path) -> ChildCommand {
+    let cancelled = run_cancelled(
+        &task(0, ExecutionMode::Isolated),
+        CancelledBody::Ran,
+        CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop),
+    );
+    let format = frame_format_for_any_task(&cancelled);
+    shell(&format!(
+        "echo $$ > '{pid}'; {boot}for n in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"cancel_run\"'*) echo \"$id\" >> '{cancels}'; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *'\"kind\":\"run\"'*) id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         echo \"$id\" >> '{runs}';; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+        runs = taken_runs_log(pid_file).display(),
+        cancels = answered_cancels_log(pid_file).display(),
+    ))
+}
+
+/// The file in which [`isolated_child_dying_at_its_run`] with the pid file
+/// `pid_file` writes one line `<pid> <task id>` per run frame that a child
+/// takes: the pid file with the extension `runs`. Pure.
+pub(crate) fn runs_by_child_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("runs")
+}
+
+/// An isolated child that appends its pid to `pid_file`, boots, then writes
+/// `<pid> <task id>` to [`runs_by_child_log`] for each run frame that it
+/// takes: it answers each run before its `dying_run`-th with the result 7,
+/// and kills itself with `SIGKILL` at its `dying_run`-th run, while it holds
+/// it. Each child of the command counts its own runs, so with `dying_run` 1
+/// a child dies alone in a fresh child, and with 2 in a reused one. It takes
+/// each `run_lease` frame, and exits 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn isolated_child_dying_at_its_run(pid_file: &Path, dying_run: usize) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {serve}",
+        pid = pid_file.display(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
+/// As [`isolated_child_dying_at_its_run`], and each child from the
+/// `slow_from`-th on (counted by the tickets of `tickets`) never becomes
+/// ready: it becomes `sleep` (the same process, so a kill of the child
+/// leaves no process behind) and exits after `not_ready_for` with no boot.
+pub(crate) fn isolated_child_dying_at_its_run_or_never_ready(
+    pid_file: &Path,
+    dying_run: usize,
+    tickets: &TestDir,
+    slow_from: usize,
+    not_ready_for: Duration,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {ticket}if [ \"$n\" -ge {slow_from} ]; then exec sleep {secs}; fi; {serve}",
+        pid = pid_file.display(),
+        ticket = ticket(tickets),
+        secs = not_ready_for.as_secs(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
+/// As [`isolated_child_dying_at_its_run`], and each child from the
+/// `slow_from`-th on (counted by the tickets of `tickets`) waits `ready_after`
+/// before it boots: it becomes ready late, then serves as any child of the
+/// command. `ready_after` counts whole seconds.
+pub(crate) fn isolated_child_dying_at_its_run_or_slow_to_ready(
+    pid_file: &Path,
+    dying_run: usize,
+    tickets: &TestDir,
+    slow_from: usize,
+    ready_after: Duration,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {ticket}if [ \"$n\" -ge {slow_from} ]; then sleep {secs}; fi; {serve}",
+        pid = pid_file.display(),
+        ticket = ticket(tickets),
+        secs = ready_after.as_secs(),
+        serve = dying_at_run_steps(pid_file, dying_run),
+    ))
+}
+
+/// The steps of a child of [`isolated_child_dying_at_its_run`] after it
+/// recorded its pid: the boot, then the runs.
+fn dying_at_run_steps(pid_file: &Path, dying_run: usize) -> String {
+    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionMode::Isolated), 7));
+    format!(
+        "{boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"run\"'*) n=$((n+1)); id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; \
+         echo \"$$ $id\" >> '{runs}'; \
+         if [ \"$n\" -ge {dying_run} ]; then kill -9 $$; fi; \
+         printf '{format}' \"$id\" >&\"$0\";; \
+         *) exit 3;; esac; done; exit 3",
+        boot = boot_any_kind(),
+        next = read_frame(),
+        runs = runs_by_child_log(pid_file).display(),
+    )
+}
+
+/// A shared child that appends its pid to `pid_file`, boots, takes `runs`
+/// shared run frames (and each `run_lease` frame between them), then kills
+/// itself with `SIGKILL` while it holds them: a shared child that dies
+/// with `runs` occupants. A later child of the same command takes no run
+/// and exits 0 at the stop frame; 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn shared_child_dying_with_its_runs(pid_file: &Path, runs: usize) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"shared_run\"'*) n=$((n+1)); if [ \"$n\" -ge {runs} ]; then kill -9 $$; fi;; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+    ))
+}
+
+/// The file in which [`shared_child_with_a_stuck_run`] with the pid file
+/// `pid_file` writes the task id of the run that it reports stuck: the pid
+/// file with the extension `stuck`. Pure.
+pub(crate) fn stuck_run_log(pid_file: &Path) -> PathBuf {
+    pid_file.with_extension("stuck")
+}
+
+/// A shared async child that appends its pid to `pid_file`, boots, takes
+/// two shared run frames, then reports the first run (dispatch 1) stuck
+/// after its cancel rounds (`deadline_fired`, `second_cancel`, `run_stuck`;
+/// its task id goes to [`stuck_run_log`]) and holds both runs, taking each
+/// `run_lease` frame: a draining child with a stuck run and a neighbour
+/// that has time left. A later child of the same command takes no run and
+/// exits 0 at the stop frame; 3 at any other frame or after
+/// [`ANSWERING_CHILD_FRAMES`] frames.
+pub(crate) fn shared_child_with_a_stuck_run(pid_file: &Path) -> ChildCommand {
+    let run = run_ref(&task(0, ExecutionMode::SharedAsync), 1);
+    let format: String = [
+        ChildFrame::DeadlineFired(run),
+        ChildFrame::SecondCancel(run),
+        run_stuck(run),
+    ]
+    .iter()
+    .map(frame_format_for_any_task)
+    .collect();
+    shell(&format!(
+        "echo $$ >> '{pid}'; {boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
+         *'\"kind\":\"run_lease\"'*) ;; \
+         *'\"kind\":\"shared_run\"'*) n=$((n+1)); \
+         if [ \"$n\" -eq 1 ]; then id=${{meta#*\\\"task_id\\\":\\\"}}; id=${{id%%\\\"*}}; fi; \
+         if [ \"$n\" -eq 2 ]; then echo \"$id\" > '{stuck}'; \
+         printf '{format}' \"$id\" \"$id\" \"$id\" >&\"$0\"; fi;; \
+         *) exit 3;; esac; done; exit 3",
+        pid = pid_file.display(),
+        boot = boot_any_kind(),
+        next = read_frame(),
+        stuck = stuck_run_log(pid_file).display(),
     ))
 }
 
@@ -661,12 +1143,10 @@ pub(super) fn isolated_config(command: ChildCommand) -> IsolatedPoolConfig {
     IsolatedPoolConfig {
         command,
         init: isolated_init(),
-        worker_id: WORKER_ID.to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }
@@ -676,12 +1156,10 @@ pub(super) fn shared_config(command: ChildCommand, init: InitFrame) -> SharedPoo
     SharedPoolConfig {
         command,
         init,
-        worker_id: WORKER_ID.to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
-        tasks_per_seat: TaskLimit::Off,
+        tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }
@@ -751,17 +1229,51 @@ pub(super) fn submit_isolated(
     task: &ClaimedTask,
     deadline: IsolatedDeadline,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(pool.submit(task, input(), IsolatedWork::Run, deadline))
+    queued(
+        pool.submit(
+            task,
+            input(),
+            IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            deadline,
+        ),
+    )
 }
 
-/// Queue `task` on an isolated pool, with the stop of an operator cancel.
+/// Queue `task` on an isolated pool with a grace of 0.2 s: a child whose body
+/// goes on after its deadline is killed soon.
+pub(super) fn submit_isolated_with_a_short_grace(
+    pool: &IsolatedPool,
+    task: &ClaimedTask,
+    deadline: IsolatedDeadline,
+) -> oneshot::Receiver<AttemptEnd> {
+    let grace = crate::worker::executor::protocol::CancelGraceMicros::new(200_000)
+        .expect("a grace inside the bounds");
+    let cancel_stop = IsolatedCancelStop::KillAfterGrace(grace);
+    submit_isolated_with_cancel_stop(pool, task, deadline, cancel_stop)
+}
+
+/// Queue `task` on an isolated pool, with the stop of an operator cancel and
+/// the grace that the route of such a task gives to its run frame.
 pub(super) fn submit_isolated_with_cancel_stop(
     pool: &IsolatedPool,
     task: &ClaimedTask,
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(pool.submit_with_cancel_stop(task, input(), IsolatedWork::Run, deadline, cancel_stop))
+    queued(pool.submit_with_cancel_stop(
+        task,
+        input(),
+        IsolatedWork::Run {
+            cancel_grace_micros: super::isolated::cancel_grace_of(cancel_stop),
+        },
+        deadline,
+        cancel_stop,
+    ))
 }
 
 /// The one answer of a task, within [`ANSWER_WAIT`].
@@ -829,10 +1341,26 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
         let phase = board.phase(index);
         lines.push(format!("  slot {index}: {phase:?}"));
         match phase {
-            SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => {
+            SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => {
                 lines.push(format!("    {}", process_line(pid.as_pid_t())));
             }
-            SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
+            SlotPhase::NoChildNeeded
+            | SlotPhase::Booting
+            | SlotPhase::Retiring
+            | SlotPhase::Down(_) => {}
+        }
+        match board.draining_child(index) {
+            DrainingChild::Closing { pid, runs } => lines.push(format!(
+                "    closing beside it with {runs} runs: {}",
+                process_line(pid.as_pid_t())
+            )),
+            DrainingChild::Draining {
+                pid, runs, stuck, ..
+            } => lines.push(format!(
+                "    draining beside it with {runs} runs and {stuck} stuck: {}",
+                process_line(pid.as_pid_t())
+            )),
+            DrainingChild::NoChild => {}
         }
     }
     lines
@@ -924,8 +1452,11 @@ fn stat_fields(stat: &str) -> String {
 /// The pid of the child that serves slot `index`, if one serves.
 pub(super) fn serving_pid(board: &PoolBoard, index: usize) -> Option<ProcessId> {
     match board.phase(index) {
-        SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => Some(pid),
-        SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
+        SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(pid),
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
     }
 }
 
@@ -942,7 +1473,7 @@ pub(super) async fn serving(board: &PoolBoard, index: usize) -> ProcessId {
 }
 
 /// Whether `pid` names no process, or a zombie that no one reaped yet.
-pub(super) fn process_ended(pid: libc::pid_t) -> bool {
+pub(crate) fn process_ended(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 checks the process and sends nothing.
     let alive = unsafe { libc::kill(pid, 0) } == 0;
     match alive {
@@ -977,7 +1508,8 @@ pub(crate) struct TestDir(PathBuf);
 
 impl TestDir {
     pub(crate) fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("horsies-slots-{}", Uuid::new_v4().simple()));
+        let path =
+            std::env::temp_dir().join(format!("perennial-slots-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -1015,8 +1547,8 @@ fn the_scripted_envelope_reads_as_a_task_result() {
 
     let envelope = ok_envelope(3);
 
-    match read_task_result_text(envelope.as_str()) {
-        Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), "3"),
+    match read_task_result_text(&envelope.to_envelope_text()) {
+        Ok(TaskResultText::Ok(value)) => assert_eq!(value, "3"),
         other => panic!("expected the value 3, got {other:?}"),
     }
 }
@@ -1119,21 +1651,56 @@ async fn children_released_at_once_take_each_ticket_once() {
 }
 
 // ---------------------------------------------------------------------------
+// A child that reads nothing
+// ---------------------------------------------------------------------------
+
+/// The channel of a child that reads nothing and whose socket is full: no
+/// byte of a later frame goes out.
+pub(super) async fn child_with_a_full_socket(spawner: &Spawner) -> ChildChannel {
+    let spawned = spawner
+        .handle()
+        .spawn(shell("exec sleep 60"))
+        .await
+        .expect("the child starts");
+    let mut channel = ChildChannel::attach(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+    )
+    .expect("the socket joins the runtime");
+    fill_socket(&mut channel).await;
+    channel
+}
+
+/// Fills the socket of `channel`, whose child reads nothing: it writes more
+/// bytes than the two ends can hold, and stops when none goes out.
+pub(super) async fn fill_socket(channel: &mut ChildChannel) {
+    let buffer_bytes = usize::try_from(SOCKET_BUFFER_BYTES).expect("a size");
+    let too_many = vec![0_u8; buffer_bytes * 16];
+    let written =
+        tokio::time::timeout(Duration::from_millis(500), channel.send_raw(&too_many)).await;
+    assert!(written.is_err(), "the socket took every byte: {written:?}");
+}
+
+// ---------------------------------------------------------------------------
 // Pools over a source that holds exits back
 // ---------------------------------------------------------------------------
 
 /// An isolated pool of `slots` slots, alone on its board, whose children
 /// come from `source`; its runner beats go to `live`.
-pub(super) fn start_isolated_from(
+pub(super) fn start_isolated_from<S>(
     spawner: &Spawner,
-    source: &Arc<super::held_exits::HeldExits>,
+    source: &Arc<S>,
     slots: usize,
     config: IsolatedPoolConfig,
     live: LiveDispatches,
-) -> (IsolatedPool, Arc<PoolBoard>) {
+) -> (IsolatedPool, Arc<PoolBoard>)
+where
+    S: crate::worker::executor::supervisor::ChildSource + 'static,
+{
     let board = Arc::new(PoolBoard::new(layout(slots, 0, 0)));
-    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> =
-        Arc::<super::held_exits::HeldExits>::clone(source);
+    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> = Arc::<S>::clone(source);
     let pool =
         IsolatedPool::start_from_source(config, Arc::clone(&board), spawner.handle(), source, live);
     (pool, board)

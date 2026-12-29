@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
-use crate::core::error::{HorsiesError, HorsiesErrorCode, ValidationReport};
+use crate::core::error::{EngineErrorCode, PerennialError, ValidationReport};
 
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::input::{
@@ -11,22 +11,22 @@ use crate::core::config::socket::input::{
 use crate::core::config::socket::socket_settings;
 use crate::db::SocketSettings;
 
-/// The persistent connections of the general broker pool of a config that
-/// names no `pool_size`. It is the one source of the default of both
-/// clients: `horsies-codegen` writes it into the Python client
-/// (`horsies._catalog.broker_pool_defaults`).
-pub const BROKER_POOL_SIZE_DEFAULT: u32 = 5;
+/// The most connections of the general broker pool of a config that names no
+/// `pool_size`: the default of `Database.pool_size` in the three clients
+/// ([`crate::client::CLIENT_DEFAULTS`]). It is the number that the pool of the
+/// released version opened with its defaults (5, and 10 more under load).
+pub const BROKER_POOL_SIZE_DEFAULT: u32 = 15;
 
 /// The connections past the pool size that the general broker pool of a
-/// config that names no `max_overflow` opens under load. It is the one
-/// source of the default of both clients, as [`BROKER_POOL_SIZE_DEFAULT`].
-pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 10;
+/// config that names no `max_overflow` opens under load: none, so the pool
+/// size is the most connections of the pool.
+pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 0;
 
 /// PostgreSQL broker configuration.
 ///
 /// `Debug` is implemented manually to redact the password in the connection
 /// URLs so structured logs / panics never leak credentials. Parity with
-/// horsies PR #101 f368965c.
+/// Perennial PR #101 f368965c.
 ///
 /// Deserialization refuses an unknown key, and refuses each pool field that
 /// 0.7.0 removed by name ([`RemovedPoolField`]).
@@ -34,8 +34,8 @@ pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 10;
 pub struct PostgresConfig {
     /// PostgreSQL runtime connection URL.
     ///
-    /// This may point at a PgBouncer transaction-pool endpoint when
-    /// `pgbouncer_transaction_mode` is true.
+    /// This points at a PgBouncer transaction-pool endpoint when
+    /// `session_database` is [`SessionDatabase::Separate`].
     pub database_url: String,
 
     /// Where the session pool connects: schema initialization, partition
@@ -44,20 +44,12 @@ pub struct PostgresConfig {
     ///
     /// PgBouncer transaction pooling cannot preserve session state for
     /// LISTEN/NOTIFY, so pooled runtime deployments must name a direct or
-    /// session-pooled URL here ([`SessionDatabase::Separate`]).
+    /// session-pooled URL here ([`SessionDatabase::Separate`]). A separate
+    /// session database is the PgBouncer transaction mode: the core sends
+    /// unnamed statements only to `database_url`, so the pooler needs no
+    /// prepared statement tracking (`max_prepared_statements = 0` works).
     #[serde(default)]
     pub session_database: SessionDatabase,
-
-    /// Configure the runtime pool for PgBouncer transaction pooling.
-    ///
-    /// SQLx uses protocol-level prepared statements for parameterized
-    /// Postgres queries. The PgBouncer endpoint must therefore have prepared
-    /// statement tracking enabled (`max_prepared_statements > 0`). This flag
-    /// disables SQLx's local statement cache and requires a separate
-    /// `session_database` so schema initialization and LISTEN/NOTIFY continue
-    /// to use a session-capable connection.
-    #[serde(default)]
-    pub pgbouncer_transaction_mode: bool,
 
     /// Whether to pre-ping the connection pool.
     #[serde(default = "default_true")]
@@ -74,11 +66,10 @@ pub struct PostgresConfig {
     #[serde(default)]
     pub worker_pool_pre_ping: bool,
 
-    /// The persistent connections of the general broker pool: the pool of
+    /// The connections of the general broker pool, without `max_overflow`: the pool of
     /// a producer, a web process, a scheduler or an app API. Default
     /// [`BROKER_POOL_SIZE_DEFAULT`]. It does not size the pools of a
-    /// worker: the worker process opens `WorkerProfile.pool`, and task code
-    /// in a worker child opens the `task_send_pool` of its child kind.
+    /// worker: the worker process opens `WorkerProfile.pool`.
     #[serde(default = "default_pool_size")]
     pub pool_size: u32,
 
@@ -91,12 +82,12 @@ pub struct PostgresConfig {
     #[serde(default)]
     pub retain_rerun_input_default: bool,
 
-    /// Timeout in seconds for acquiring a connection from the pool.
-    #[serde(default = "default_pool_timeout_seconds")]
-    pub pool_timeout_seconds: u32,
+    /// Timeout for acquiring a connection from the pool, in whole microseconds.
+    #[serde(rename = "pool_timeout_micros", default = "default_pool_timeout")]
+    pub pool_timeout: crate::manifest::WholeMicroseconds,
 
     /// When a connection is replaced by its age (SQLAlchemy's
-    /// `pool_recycle`): never, or after a number of seconds.
+    /// `pool_recycle`): never, or after a number of microseconds.
     #[serde(default = "default_pool_recycle")]
     pub pool_recycle: crate::manifest::PoolRecycle,
 
@@ -165,10 +156,6 @@ impl std::fmt::Debug for PostgresConfig {
         f.debug_struct("PostgresConfig")
             .field("database_url", &mask_url(&self.database_url))
             .field("session_database", &self.session_database)
-            .field(
-                "pgbouncer_transaction_mode",
-                &self.pgbouncer_transaction_mode,
-            )
             .field("pool_pre_ping", &self.pool_pre_ping)
             .field("worker_pool_pre_ping", &self.worker_pool_pre_ping)
             .field("pool_size", &self.pool_size)
@@ -177,7 +164,7 @@ impl std::fmt::Debug for PostgresConfig {
                 "retain_rerun_input_default",
                 &self.retain_rerun_input_default,
             )
-            .field("pool_timeout_seconds", &self.pool_timeout_seconds)
+            .field("pool_timeout", &self.pool_timeout)
             .field("pool_recycle", &self.pool_recycle)
             .field("echo", &self.echo)
             .field("tcp_keepalives", &self.tcp_keepalives)
@@ -195,8 +182,8 @@ fn default_pool_size() -> u32 {
 fn default_max_overflow() -> u32 {
     BROKER_MAX_OVERFLOW_DEFAULT
 }
-fn default_pool_timeout_seconds() -> u32 {
-    30
+fn default_pool_timeout() -> crate::manifest::WholeMicroseconds {
+    crate::manifest::WholeMicroseconds::from_secs(30)
 }
 fn default_pool_recycle() -> crate::manifest::PoolRecycle {
     crate::manifest::PoolRecycle::after_seconds(1800)
@@ -210,8 +197,6 @@ struct PostgresConfigWire {
     database_url: String,
     #[serde(default)]
     session_database: SessionDatabase,
-    #[serde(default)]
-    pgbouncer_transaction_mode: bool,
     #[serde(default = "default_true")]
     pool_pre_ping: bool,
     #[serde(default)]
@@ -222,8 +207,8 @@ struct PostgresConfigWire {
     max_overflow: u32,
     #[serde(default)]
     retain_rerun_input_default: bool,
-    #[serde(default = "default_pool_timeout_seconds")]
-    pool_timeout_seconds: u32,
+    #[serde(default = "default_pool_timeout")]
+    pool_timeout_micros: crate::manifest::WholeMicroseconds,
     #[serde(default = "default_pool_recycle")]
     pool_recycle: crate::manifest::PoolRecycle,
     #[serde(default)]
@@ -249,13 +234,12 @@ impl<'de> Deserialize<'de> for PostgresConfig {
         Ok(Self {
             database_url: wire.database_url,
             session_database: wire.session_database,
-            pgbouncer_transaction_mode: wire.pgbouncer_transaction_mode,
             pool_pre_ping: wire.pool_pre_ping,
             worker_pool_pre_ping: wire.worker_pool_pre_ping,
             pool_size: wire.pool_size,
             max_overflow: wire.max_overflow,
             retain_rerun_input_default: wire.retain_rerun_input_default,
-            pool_timeout_seconds: wire.pool_timeout_seconds,
+            pool_timeout: wire.pool_timeout_micros,
             pool_recycle: wire.pool_recycle,
             echo: wire.echo,
             tcp_keepalives: wire.tcp_keepalives,
@@ -270,6 +254,10 @@ impl<'de> Deserialize<'de> for PostgresConfig {
 /// with the field that replaces it, never ignored. The refusal reads no
 /// stored data; it refuses input only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant is the name of the pool field that the setting replaced"
+)]
 pub enum RemovedPoolField {
     /// Replaced by `min_size` of the pool of each child kind.
     WorkerChildPoolMinSize,
@@ -308,9 +296,9 @@ impl RemovedPoolField {
 
     /// The refusal of the field, with `CONFIG_INVALID_DATABASE_POOL` and the
     /// text of Python's refusal.
-    pub fn refusal(self) -> HorsiesError {
-        let refusal = HorsiesError::new(format!("{} was removed in 0.7.0", self.key()))
-            .with_code(HorsiesErrorCode::ConfigInvalidDatabasePool);
+    pub fn refusal(self) -> PerennialError {
+        let refusal = PerennialError::new(format!("{} was removed in 0.7.0", self.key()))
+            .with_code(EngineErrorCode::ConfigInvalidDatabasePool);
         match self {
             Self::WorkerChildPoolMinSize => child_pool_refusal(refusal, "min_size=N"),
             Self::WorkerChildPoolMaxSize => {
@@ -333,7 +321,7 @@ impl RemovedPoolField {
 
 /// The note and help of a removed child pool field: the pool argument of
 /// each child kind that replaces it.
-fn child_pool_refusal(refusal: HorsiesError, pool_argument: &str) -> HorsiesError {
+fn child_pool_refusal(refusal: PerennialError, pool_argument: &str) -> PerennialError {
     refusal
         .with_note("each child kind of a worker profile has its own connection pool")
         .with_help(format!(
@@ -346,18 +334,12 @@ fn child_pool_refusal(refusal: HorsiesError, pool_argument: &str) -> HorsiesErro
 
 /// The notes and help of a removed worker pool field: the pool of the
 /// worker process in the worker profile replaces it.
-fn parent_pool_refusal(refusal: HorsiesError, note: &str) -> HorsiesError {
-    refusal
-        .with_note(note)
-        .with_note(
-            "task code in a worker child that sends opens the task_send_pool of its \
-             child kind, not this pool",
-        )
-        .with_help(
-            "set the pool of the worker process in AppConfig.worker_profiles: \
+fn parent_pool_refusal(refusal: PerennialError, note: &str) -> PerennialError {
+    refusal.with_note(note).with_help(
+        "set the pool of the worker process in AppConfig.worker_profiles: \
              WorkerProfile(pool=ParentPool(max_size=PoolSize(connections=N))); the \
              default, PoolSizeFromSeats(), derives it from the seats of the profile",
-        )
+    )
 }
 
 /// Refuse the removed pool fields that `fields` names, every one in one
@@ -366,7 +348,7 @@ fn parent_pool_refusal(refusal: HorsiesError, note: &str) -> HorsiesError {
 /// Any value is refused, `null` included. Pure.
 pub fn removed_pool_field_refusal(
     fields: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), HorsiesError> {
+) -> Result<(), PerennialError> {
     let mut report = ValidationReport::new("database");
     for field in RemovedPoolField::ALL {
         if fields.contains_key(field.key()) {
@@ -400,8 +382,6 @@ pub enum PostgresConfigError {
          write 'postgresql://' instead"
     )]
     InvalidSessionUrlScheme(String),
-    #[error("pgbouncer_transaction_mode=true requires a separate session_database for schema initialization, partition maintenance, and LISTEN/NOTIFY")]
-    MissingSessionDatabase,
     #[error(
         "session_database must not use the transaction-pool URL: partition maintenance \
          and LISTEN require PostgreSQL session affinity; use a direct or session-capable \
@@ -436,13 +416,12 @@ impl PostgresConfig {
         Self {
             database_url: url.into(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: default_true(),
             worker_pool_pre_ping: false,
             pool_size: default_pool_size(),
             max_overflow: default_max_overflow(),
             retain_rerun_input_default: false,
-            pool_timeout_seconds: default_pool_timeout_seconds(),
+            pool_timeout: default_pool_timeout(),
             pool_recycle: default_pool_recycle(),
             echo: false,
             tcp_keepalives: TcpKeepalivesConfig::default(),
@@ -459,8 +438,10 @@ impl PostgresConfig {
     ///
     /// `database_url` should be the transaction-pool endpoint. `session_database_url`
     /// becomes the separate session database: a direct or session-pooled
-    /// endpoint used for schema work, partition maintenance, and LISTEN/NOTIFY. The transaction-pool endpoint must support
-    /// protocol-level prepared statement tracking (`max_prepared_statements > 0`).
+    /// endpoint used for schema work, the registration of a worker, partition
+    /// maintenance, and LISTEN/NOTIFY. The transaction-pool endpoint gets
+    /// unnamed statements only, so it needs no prepared statement tracking
+    /// (`max_prepared_statements = 0` works).
     pub fn from_pgbouncer_urls(
         database_url: impl Into<String>,
         session_database_url: impl Into<String>,
@@ -469,8 +450,13 @@ impl PostgresConfig {
         config.session_database = SessionDatabase::Separate {
             url: session_database_url.into(),
         };
-        config.pgbouncer_transaction_mode = true;
         config
+    }
+
+    /// Whether the pool runs in PgBouncer transaction mode: the config names a
+    /// separate session database.
+    pub fn pgbouncer_transaction_mode(&self) -> bool {
+        matches!(self.session_database, SessionDatabase::Separate { .. })
     }
 
     /// Return the URL used for schema initialization, partition maintenance,
@@ -484,8 +470,7 @@ impl PostgresConfig {
 
     /// A copy whose pool holds up to `connections` connections with no
     /// overflow: `pool_size = connections`, `max_overflow = 0`. Every other
-    /// field is kept, `pool_pre_ping` included. Task code in a worker child
-    /// sends through a pool of this form (the `task_send_pool` of its kind).
+    /// field is kept, `pool_pre_ping` included.
     pub fn with_exact_pool(&self, connections: NonZeroU32) -> Self {
         Self {
             pool_size: connections.get(),
@@ -508,8 +493,8 @@ impl PostgresConfig {
     /// Validate the configuration.
     ///
     /// Accepts only the `postgresql://` and `postgres://` schemes for both
-    /// URLs. In PgBouncer transaction mode, requires a separate session
-    /// database whose URL differs from `database_url`. Then refuses the
+    /// URLs. A separate session database (the PgBouncer transaction mode)
+    /// has a URL that differs from `database_url`. Then refuses the
     /// first TCP keepalive or user timeout value outside its bound
     /// ([`PostgresConfigError::SocketValueOutOfBounds`]).
     pub fn validate(&self) -> Result<(), PostgresConfigError> {
@@ -518,19 +503,14 @@ impl PostgresConfig {
                 &self.database_url,
             )));
         }
-        match (&self.session_database, self.pgbouncer_transaction_mode) {
-            (SessionDatabase::Separate { url }, _) if !is_postgres_url(url) => {
+        if let SessionDatabase::Separate { url } = &self.session_database {
+            if !is_postgres_url(url) {
                 return Err(PostgresConfigError::InvalidSessionUrlScheme(url_scheme(
                     url,
                 )));
             }
-            (SessionDatabase::SameAsDatabaseUrl, true) => {
-                return Err(PostgresConfigError::MissingSessionDatabase);
-            }
-            (SessionDatabase::Separate { url }, true) if *url == self.database_url => {
+            if *url == self.database_url {
                 return Err(PostgresConfigError::SessionUrlIsTransactionPoolUrl);
-            }
-            (SessionDatabase::SameAsDatabaseUrl, false) | (SessionDatabase::Separate { .. }, _) => {
             }
         }
         self.tcp_keepalives
@@ -575,13 +555,12 @@ mod tests {
             session_database: SessionDatabase::Separate {
                 url: "postgresql://user:topsecret@localhost/db".to_owned(),
             },
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
             max_overflow: 10,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -597,13 +576,12 @@ mod tests {
         let config = PostgresConfig {
             database_url: "postgresql://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -617,13 +595,12 @@ mod tests {
         let config = PostgresConfig {
             database_url: "postgres://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -637,13 +614,12 @@ mod tests {
         let config = PostgresConfig {
             database_url: "mysql://user:pass@localhost/db".to_owned(),
             session_database: SessionDatabase::SameAsDatabaseUrl,
-            pgbouncer_transaction_mode: false,
             pool_pre_ping: true,
             worker_pool_pre_ping: false,
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -659,21 +635,21 @@ mod tests {
         assert!(config.pool_pre_ping);
         assert!(!config.echo);
         assert_eq!(config.session_database, SessionDatabase::SameAsDatabaseUrl);
-        assert!(!config.pgbouncer_transaction_mode);
+        assert!(!config.pgbouncer_transaction_mode());
         assert!(!config.retain_rerun_input_default);
     }
 
-    /// A config that names no pool gets the general broker pool of 5
-    /// connections and 10 more under load, by serde and by `from_database_url`.
+    /// A config that names no pool gets the general broker pool of at most 15
+    /// connections, by serde and by `from_database_url`.
     #[test]
-    fn the_general_broker_pool_default_is_5_and_10() {
+    fn the_general_broker_pool_default_is_at_most_15_connections() {
         let parsed: PostgresConfig =
             serde_json::from_str(r#"{"database_url": "postgresql://localhost/db"}"#)
                 .expect("a config with only a URL is valid");
         let built = PostgresConfig::from_database_url("postgresql://localhost/db");
 
-        assert_eq!((parsed.pool_size, parsed.max_overflow), (5, 10));
-        assert_eq!((built.pool_size, built.max_overflow), (5, 10));
+        assert_eq!((parsed.pool_size, parsed.max_overflow), (15, 0));
+        assert_eq!((built.pool_size, built.max_overflow), (15, 0));
     }
 
     #[test]
@@ -688,19 +664,16 @@ mod tests {
             config.effective_session_database_url(),
             "postgresql://user:pass@direct/db",
         );
-        assert!(config.pgbouncer_transaction_mode);
+        assert!(config.pgbouncer_transaction_mode());
         assert!(config.validate().is_ok());
     }
 
     #[test]
-    fn pgbouncer_requires_session_database_url() {
-        let mut config = PostgresConfig::from_database_url("postgresql://user:pass@pooler/db");
-        config.pgbouncer_transaction_mode = true;
+    fn a_config_with_no_separate_session_database_is_not_in_transaction_mode() {
+        let config = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
 
-        assert!(matches!(
-            config.validate(),
-            Err(PostgresConfigError::MissingSessionDatabase),
-        ));
+        assert!(!config.pgbouncer_transaction_mode());
+        assert!(config.validate().is_ok());
     }
 
     /// A TCP keepalive value outside its bound is refused by `validate`,
@@ -719,11 +692,11 @@ mod tests {
         assert_eq!(refused.field, "tcp_keepalives.probes");
 
         config.tcp_keepalives = TcpKeepalivesConfig::Off;
-        config.tcp_user_timeout = TcpUserTimeoutConfig::After { milliseconds: 0 };
+        config.tcp_user_timeout = TcpUserTimeoutConfig::After { microseconds: 0 };
         let Err(PostgresConfigError::SocketValueOutOfBounds(refused)) = config.validate() else {
-            panic!("zero milliseconds are refused");
+            panic!("zero microseconds are refused");
         };
-        assert_eq!(refused.field, "tcp_user_timeout.milliseconds");
+        assert_eq!(refused.field, "tcp_user_timeout.microseconds");
     }
 
     /// The JSON form of a separate session database names its URL, and the
@@ -760,11 +733,8 @@ mod tests {
             Err(PostgresConfigError::SessionUrlIsTransactionPoolUrl),
         ));
 
-        // Outside PgBouncer mode the two roles may share one URL.
-        let mut direct = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
-        direct.session_database = SessionDatabase::Separate {
-            url: "postgresql://user:pass@direct/db".to_owned(),
-        };
+        // With no separate session database the two roles share one URL.
+        let direct = PostgresConfig::from_database_url("postgresql://user:pass@direct/db");
         assert!(direct.validate().is_ok());
     }
 
@@ -782,7 +752,7 @@ mod tests {
     }
 
     /// The first line of each refusal that a collected refusal carries.
-    fn first_lines(refusal: &HorsiesError) -> Vec<&str> {
+    fn first_lines(refusal: &PerennialError) -> Vec<&str> {
         refusal
             .notes
             .iter()
@@ -799,9 +769,9 @@ mod tests {
 
         assert!(!config.worker_pool_pre_ping);
         assert!(config.pool_pre_ping);
-        let task_send = config.with_exact_pool(connections(2));
-        assert!(task_send.pool_pre_ping);
-        assert_eq!((task_send.pool_size, task_send.max_overflow), (2, 0));
+        let exact = config.with_exact_pool(connections(2));
+        assert!(exact.pool_pre_ping);
+        assert_eq!((exact.pool_size, exact.max_overflow), (2, 0));
         let worker = config.worker_process_config(connections(7));
         assert!(!worker.pool_pre_ping);
         assert_eq!((worker.pool_size, worker.max_overflow), (7, 0));
@@ -844,28 +814,21 @@ mod tests {
             ),
         ];
         assert_eq!(
-            HorsiesErrorCode::ConfigInvalidDatabasePool.to_string(),
-            "HRS-213"
+            EngineErrorCode::ConfigInvalidDatabasePool.to_string(),
+            "CONFIG_INVALID_DATABASE_POOL"
         );
-        assert!(HorsiesErrorCode::ConfigInvalidDatabasePool.is_config_error());
+        assert!(EngineErrorCode::ConfigInvalidDatabasePool.is_config_error());
         for (field, note) in cases {
             let refusal = field.refusal();
             assert_eq!(
                 refusal.code,
-                Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+                Some(EngineErrorCode::ConfigInvalidDatabasePool)
             );
             assert_eq!(
                 refusal.message,
                 format!("{} was removed in 0.7.0", field.key())
             );
-            assert_eq!(
-                refusal.notes,
-                [
-                    note,
-                    "task code in a worker child that sends opens the task_send_pool of its \
-                     child kind, not this pool",
-                ],
-            );
+            assert_eq!(refusal.notes, [note],);
             let help = refusal.help_text.unwrap_or_default();
             assert!(
                 help.contains("WorkerProfile(pool=ParentPool(max_size=PoolSize(connections=N)))"),
@@ -882,7 +845,7 @@ mod tests {
                 let text = error.to_string();
                 assert!(
                     text.contains(&format!(
-                        "error[HRS-213]: {} was removed in 0.7.0",
+                        "error[CONFIG_INVALID_DATABASE_POOL]: {} was removed in 0.7.0",
                         field.key()
                     )),
                     "{text}",
@@ -913,7 +876,7 @@ mod tests {
             let refusal = field.refusal();
             assert_eq!(
                 refusal.code,
-                Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+                Some(EngineErrorCode::ConfigInvalidDatabasePool)
             );
             assert_eq!(
                 refusal.message,
@@ -940,7 +903,7 @@ mod tests {
                 .expect_err("a removed pool field is refused");
             assert!(
                 error.to_string().contains(&format!(
-                    "error[HRS-213]: {} was removed in 0.7.0",
+                    "error[CONFIG_INVALID_DATABASE_POOL]: {} was removed in 0.7.0",
                     field.key()
                 )),
                 "{error}",
@@ -964,14 +927,14 @@ mod tests {
 
         assert_eq!(
             refusal.code,
-            Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+            Some(EngineErrorCode::ConfigInvalidDatabasePool)
         );
         assert_eq!(
             first_lines(&refusal),
             [
-                "error[HRS-213]: worker_child_pool_max_size was removed in 0.7.0",
-                "error[HRS-213]: worker_pool_size was removed in 0.7.0",
-                "error[HRS-213]: worker_max_overflow was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_max_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_pool_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_max_overflow was removed in 0.7.0",
             ],
         );
         let error = serde_json::from_value::<PostgresConfig>(config)
@@ -979,7 +942,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("error[HRS-213]: aborting due to 3 previous errors"),
+                .contains("error[CONFIG_INVALID_DATABASE_POOL]: aborting due to 3 previous errors"),
             "{error}",
         );
     }
@@ -1001,9 +964,9 @@ mod tests {
         assert_eq!(
             first_lines(&refusal),
             [
-                "error[HRS-213]: worker_child_pool_min_size was removed in 0.7.0",
-                "error[HRS-213]: worker_child_pool_max_size was removed in 0.7.0",
-                "error[HRS-213]: worker_child_pool_check was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_min_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_max_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_check was removed in 0.7.0",
             ],
         );
     }

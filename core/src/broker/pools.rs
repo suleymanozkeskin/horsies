@@ -9,36 +9,52 @@
 //! - The session URL has its own [`PoolRole::Session`] pool when it differs
 //!   from the main URL; otherwise session work uses the main pool.
 //! - Every pool: `pool_size + max_overflow` connections, `pool_timeout_seconds` as the
-//!   checkout wait, `pool_recycle` as the connection age limit, the 1 s idle
+//!   checkout wait (longer in the pool of the database steps of a child),
+//!   `pool_recycle` as the connection age limit, the 1 s idle
 //!   ping when `pool_pre_ping` is on, and the TCP keepalives and TCP user
 //!   timeout of the config ([`PostgresConfig::socket_settings`]) on each
 //!   connection. The main pool sends unnamed statements only in PgBouncer
 //!   transaction mode; the session pool always keeps its session.
 //! - A child of a worker ([`PoolProfile::Child`]) gets the pool of Python's
-//!   child (`clients/python/horsies/core/worker/child_pool.py:122-136`): its main URL pool
+//!   child (`clients/python/perennial/core/worker/child_pool.py:122-136`): its main URL pool
 //!   keeps `min_size` connections open, and with `check` it pings every
-//!   pooled connection at checkout in place of the 1 s idle ping.
+//!   pooled connection at checkout in place of the 1 s idle ping. A shared
+//!   child can have a second pool on the main URL, which only its database
+//!   steps use ([`CoreHandle::database_step_pool`]).
 //!
 //! Building the pools connects to nothing: a connection opens at the first
 //! checkout. A child's main pool that keeps connections open starts the task
 //! that opens them.
 //!
-//! [`CoreHandle`] holds the pools between `Idle` and `Open`: an operation
-//! opens them when the handle is `Idle`, and [`CoreHandle::close`] returns the
-//! handle to `Idle` after the writes in flight end (bounded by
-//! [`CLOSE_WRITE_BOUND`]).
+//! [`CoreHandle`] is `Idle`, `Open` or `Closed`: an operation opens the pools
+//! when the handle is `Idle`, and [`CoreHandle::close`] closes them after the
+//! writes in flight end (bounded by [`CLOSE_WRITE_BOUND`]) and a final drain
+//! of the owed notices (bounded by [`CLOSE_NOTICE_DRAIN_BOUND`]). A closed
+//! handle opens no pools again.
+//!
+//! The open pools carry the pump of the owed notices
+//! ([`crate::broker::owed_notices`]): each write that owes a notice pokes it.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
+use crate::broker::owed_notices::{
+    drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
+};
+use crate::broker::process_listener::ProcessListener;
+use crate::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
+use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
+use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionAge, ConnectionEnvironment,
-    CorePool, EnvironmentError, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, Reserve, SocketSettings, StatementProtocol, UrlError, DEFAULT_IDLE_PING_AFTER,
-    WORKER_RESERVED_CONNECTIONS,
+    parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
+    OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
+    SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
+    WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
 };
 use crate::manifest::PoolRecycle;
 
@@ -46,10 +62,22 @@ use crate::manifest::PoolRecycle;
 /// (Python's `CLOSE_HANDOFF_TIMEOUT`).
 pub const CLOSE_WRITE_BOUND: Duration = Duration::from_secs(5);
 
+/// The longest [`CoreHandle::close`] drains the owed notices after the
+/// writes in flight ended. Rows left after it wait for the next drain of any
+/// process.
+pub const CLOSE_NOTICE_DRAIN_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest wait for a connection of the pool of the database steps: a step
+/// waits until its wake-up stops ([`WorkDeadline::database_step_wait`]), so the
+/// longest time limit of a wake-up bounds the wait.
+const DATABASE_STEP_CHECKOUT_WAIT: Duration =
+    Duration::from_micros(WAKE_UP_TIME_LIMIT_MAX_MICROS).saturating_add(WORST_END_AFTER_DEADLINE);
+
 /// The process a broker's pools serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolProfile {
-    /// A producer or a monitoring handle: the main URL pool keeps no reserve.
+    /// A producer, or any other library handle, whatever its schema mode:
+    /// the main URL pool keeps no reserve.
     Producer,
     /// A worker parent: the main URL pool is the worker profile pool, which
     /// keeps [`WORKER_RESERVED_CONNECTIONS`] free from batch checkouts.
@@ -61,6 +89,23 @@ pub enum PoolProfile {
     /// `check=ConnectionPool.check_connection`); without `check` it pings
     /// none.
     Child { kept_open: KeptOpen, check: bool },
+    /// The handle of a monitoring command (`perennial web`, `perennial metrics`):
+    /// the pools of a producer, whose connections are
+    /// [`ConnectPurpose::MonitoringReads`]: a URL with no
+    /// `target_session_attrs` connects to the first host that answers. Only
+    /// those commands build it.
+    Monitoring,
+}
+
+impl PoolProfile {
+    /// What the connections of the pools and of the listener of a handle
+    /// of this profile are for. Pure.
+    pub const fn connect_purpose(self) -> ConnectPurpose {
+        match self {
+            Self::Producer | Self::Worker | Self::Child { .. } => ConnectPurpose::Writes,
+            Self::Monitoring => ConnectPurpose::MonitoringReads,
+        }
+    }
 }
 
 /// The pool that session work (schema work, partition maintenance) uses.
@@ -69,12 +114,14 @@ pub(crate) enum SessionPool {
     /// it: session work uses the main pool.
     SameAsMain,
     /// A pool of its own on the URL of a separate session database.
-    Separate { pool: CorePool },
+    Separate { pool: Arc<CorePool> },
 }
 
-/// The core pools of one broker.
+/// The core pools of one broker. Each pool is shared: the worker
+/// coordinator and the outcome writers of a worker hold the same pools as
+/// the connection of its process.
 pub(crate) struct BrokerPools {
-    main: CorePool,
+    main: Arc<CorePool>,
     session: SessionPool,
 }
 
@@ -88,6 +135,12 @@ pub enum PoolSettingsError {
     /// The statement layer refused the URL of a pool.
     #[error("the URL of the {role} pool is refused: {cause}")]
     Url { role: PoolRole, cause: UrlError },
+    /// A libpq variable is set that libpq would apply to the connections of
+    /// the pool, and the core does not apply it. The check of a client reads
+    /// no variable, so only the connect finds this. The cause names the
+    /// variable and what to do.
+    #[error("the {role} pool does not open: {cause}")]
+    LibpqVariable { role: PoolRole, cause: UrlError },
     /// A TLS file, `~/.pgpass` or the process user name could not be read.
     #[error("the connection plan of the {role} pool could not be loaded: {cause}")]
     Plan {
@@ -102,6 +155,17 @@ pub enum PoolSettingsError {
     },
 }
 
+impl PoolSettingsError {
+    /// The refusal `cause` of the parse of the URL of the pool `role`: of a
+    /// set libpq variable, or of the text of the URL. Pure.
+    pub(crate) fn of_url(role: PoolRole, cause: UrlError) -> PoolSettingsError {
+        match cause.names_a_variable() {
+            true => PoolSettingsError::LibpqVariable { role, cause },
+            false => PoolSettingsError::Url { role, cause },
+        }
+    }
+}
+
 impl BrokerPools {
     /// Builds the pools of `config` for `profile` with an environment the
     /// caller read.
@@ -114,13 +178,49 @@ impl BrokerPools {
     /// of `config`.
     ///
     /// Errors: [`PoolSettingsError`]; nothing was built.
+    #[cfg(test)]
     pub(crate) fn open_with_environment(
         config: &PostgresConfig,
         profile: PoolProfile,
         environment: &ConnectionEnvironment,
     ) -> Result<BrokerPools, PoolSettingsError> {
+        BrokerPools::open_with_loops(
+            config,
+            profile,
+            LoopWork::NoLoops,
+            environment,
+            &Arc::new(OversizedEvictions::default()),
+        )
+    }
+
+    /// As [`BrokerPools::open_with_environment`]; every pool of a
+    /// [`PoolProfile::Worker`] carries `loops`, the main pool and a separate
+    /// session pool alike, so the worker parent's units get the same
+    /// deadline on either URL. The pools of the other profiles carry
+    /// [`LoopWork::NoLoops`]. Every pool counts its connections that leave
+    /// it for a payload above the limit in `evictions`.
+    ///
+    /// Errors: [`PoolSettingsError`]; nothing was built.
+    pub(crate) fn open_with_loops(
+        config: &PostgresConfig,
+        profile: PoolProfile,
+        loops: LoopWork,
+        environment: &ConnectionEnvironment,
+        evictions: &Arc<OversizedEvictions>,
+    ) -> Result<BrokerPools, PoolSettingsError> {
         let socket = config.socket_settings();
         let main_shape = main_pool_shape(profile);
+        let loop_work = match profile {
+            PoolProfile::Worker => loops,
+            PoolProfile::Producer | PoolProfile::Child { .. } | PoolProfile::Monitoring => {
+                LoopWork::NoLoops
+            }
+        };
+        let deadlines = PoolDeadlines {
+            caller_unit: caller_unit_bound(config),
+            loop_work,
+        };
+        let purpose = profile.connect_purpose();
         let main = open_pool(
             &config.database_url,
             main_pool_plan(config, profile).map_err(|cause| PoolSettingsError::Sizing {
@@ -129,7 +229,10 @@ impl BrokerPools {
             })?,
             environment,
             &socket,
-        )?;
+            purpose,
+            deadlines,
+        )?
+        .counting_evictions_in(Arc::clone(evictions));
         let session_url = config.effective_session_database_url();
         let session = match session_url == config.database_url {
             true => SessionPool::SameAsMain,
@@ -148,16 +251,40 @@ impl BrokerPools {
                     })?,
                     environment,
                     &socket,
-                )?;
-                SessionPool::Separate { pool }
+                    purpose,
+                    deadlines,
+                )?
+                .counting_evictions_in(Arc::clone(evictions));
+                SessionPool::Separate {
+                    pool: Arc::new(pool),
+                }
             }
         };
-        Ok(BrokerPools { main, session })
+        Ok(BrokerPools {
+            main: Arc::new(main),
+            session,
+        })
     }
 
     /// The pool on `database_url`.
     pub(crate) fn main(&self) -> &CorePool {
         &self.main
+    }
+
+    /// The pool on `database_url`, shared: the worker coordinator and the
+    /// outcome writers of a worker hold it.
+    pub(crate) fn main_shared(&self) -> Arc<CorePool> {
+        Arc::clone(&self.main)
+    }
+
+    /// The pool that session work checks out from
+    /// ([`BrokerPools::session_work`]), shared: the recovery turn of a
+    /// worker runs its partition maintenance on it.
+    pub(crate) fn session_work_shared(&self) -> Arc<CorePool> {
+        match &self.session {
+            SessionPool::SameAsMain => Arc::clone(&self.main),
+            SessionPool::Separate { pool, .. } => Arc::clone(pool),
+        }
     }
 
     /// The pool for session work.
@@ -194,51 +321,106 @@ impl BrokerPools {
     }
 }
 
-/// The pools of an open handle and the writes that run on them.
+/// The pools of an open handle, the writes that run on them, and the pump
+/// that sends the notices that the writes owe.
 pub(crate) struct OpenPools {
     pools: BrokerPools,
     writes: TaskTracker,
+    notices: NoticePump,
 }
 
 impl OpenPools {
+    fn new(pools: BrokerPools) -> OpenPools {
+        OpenPools {
+            pools,
+            writes: TaskTracker::new(),
+            notices: NoticePump::new(),
+        }
+    }
+
     pub(crate) fn pools(&self) -> &BrokerPools {
         &self.pools
+    }
+
+    /// Holds the notice pump (see `NoticePump::hold_for_test`).
+    #[cfg(test)]
+    pub(crate) fn hold_the_pump_for_test(&self) {
+        self.notices.hold_for_test();
     }
 
     pub(crate) fn main(&self) -> &CorePool {
         self.pools.main()
     }
+
+    /// The pump of the owed notices of these pools.
+    pub(crate) fn notices(&self) -> &NoticePump {
+        &self.notices
+    }
 }
 
-/// A write in flight on an open handle. [`CoreHandle::close`] waits for it,
-/// up to [`CLOSE_WRITE_BOUND`]. Dropping it ends the write.
+/// The pump drains and reads on the main pool.
+impl PumpPool for OpenPools {
+    fn pump(&self) -> &NoticePump {
+        &self.notices
+    }
+
+    fn pool(&self) -> &CorePool {
+        self.pools.main()
+    }
+}
+
+/// A write in flight on an open handle, until it is dropped.
+/// [`CoreHandle::close`] waits for it, up to [`CLOSE_WRITE_BOUND`]. It sends
+/// nothing: a write that owes a notice pokes the pump itself.
 pub(crate) struct WriteInFlight {
     _token: TaskTrackerToken,
 }
 
+/// Whether a close waits for the call that asked.
+pub(crate) enum CloseWaitsFor {
+    /// For this write, until the value is dropped.
+    ThisWrite(#[expect(dead_code, reason = "held for its drop")] WriteInFlight),
+    /// Not for this call: it writes nothing, or it runs on pools that its
+    /// handle did not open or that are closed.
+    NotThisCall,
+}
+
 /// The stage of a broker's core pools.
 enum HandleState {
-    /// No pools: none built yet, or closed. The next operation opens them.
+    /// No pools were built yet. The next operation opens them.
     Idle,
     /// Pools built; operations run on them.
     Open(Arc<OpenPools>),
+    /// The pools are closed, or close now. An operation gets them and fails
+    /// with `PoolClosed`; no pools open again.
+    Closed(Arc<OpenPools>),
 }
 
 /// The core pools of one broker and their stage.
 ///
-/// The handle keeps what it needs to open the pools again after a close: the
-/// config, the profile and the environment read at construction.
+/// The handle keeps what it needs to open the pools: the config, the profile
+/// and the environment read at construction.
 pub(crate) struct CoreHandle {
     config: PostgresConfig,
     profile: PoolProfile,
+    loops: LoopWork,
     environment: ConnectionEnvironment,
+    /// The tally of the connections that the pools of the handle took out
+    /// for a payload above the limit: every pool that the handle opens counts
+    /// in it.
+    evictions: Arc<OversizedEvictions>,
+    /// The process listener of the session URL of the config, with the
+    /// connect purpose of the profile. It shares the one listener connection
+    /// of every broker of the process on that URL; it connects at its first
+    /// subscription.
+    listener: ProcessListener,
     state: Mutex<HandleState>,
 }
 
 /// What a close found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseOutcome {
-    /// The handle was `Idle`: nothing to close.
+pub enum CloseOutcome {
+    /// The handle had no open pools: nothing to close.
     AlreadyIdle,
     /// Every write in flight ended within the bound; the pools are closed.
     Closed,
@@ -251,36 +433,109 @@ impl CoreHandle {
     /// Builds the pools at once, so refused settings fail the constructor
     /// before any connection. Reads what
     /// [`BrokerPools::open_with_environment`] reads.
+    #[cfg(test)]
     pub(crate) fn open_with_environment(
         config: &PostgresConfig,
         profile: PoolProfile,
         environment: ConnectionEnvironment,
     ) -> Result<CoreHandle, PoolSettingsError> {
-        let pools = BrokerPools::open_with_environment(config, profile, &environment)?;
+        CoreHandle::open_with_loops(config, profile, LoopWork::NoLoops, environment)
+    }
+
+    /// As [`CoreHandle::open_with_environment`]; the main pool of a
+    /// [`PoolProfile::Worker`] carries `loops`.
+    pub(crate) fn open_with_loops(
+        config: &PostgresConfig,
+        profile: PoolProfile,
+        loops: LoopWork,
+        environment: ConnectionEnvironment,
+    ) -> Result<CoreHandle, PoolSettingsError> {
+        let evictions = Arc::new(OversizedEvictions::default());
+        let pools = BrokerPools::open_with_loops(config, profile, loops, &environment, &evictions)?;
         Ok(CoreHandle {
             config: config.clone(),
             profile,
+            loops,
             environment,
-            state: Mutex::new(HandleState::Open(Arc::new(OpenPools {
-                pools,
-                writes: TaskTracker::new(),
-            }))),
+            evictions,
+            listener: ProcessListener::on_session_url(
+                config.effective_session_database_url(),
+                config.socket_settings(),
+                profile.connect_purpose(),
+            ),
+            state: Mutex::new(HandleState::Open(Arc::new(OpenPools::new(pools)))),
         })
+    }
+
+    /// The process listener of the handle: the one that serves every
+    /// channel read of the process (feed doorbell, task and run waits).
+    pub(crate) fn listener(&self) -> &ProcessListener {
+        &self.listener
     }
 
     /// Builds the pools with the process environment.
     pub(crate) fn open(
         config: &PostgresConfig,
         profile: PoolProfile,
+        loops: LoopWork,
     ) -> Result<CoreHandle, PoolSettingsError> {
         let environment =
             ConnectionEnvironment::capture().map_err(PoolSettingsError::Environment)?;
-        CoreHandle::open_with_environment(config, profile, environment)
+        CoreHandle::open_with_loops(config, profile, loops, environment)
     }
 
-    /// The config that the pools are built from.
-    pub(crate) fn config(&self) -> &PostgresConfig {
-        &self.config
+    /// A pool of `connections` connections on the main URL of the handle,
+    /// which only the database steps of a child use, so an open step never
+    /// holds a connection that a wake-up needs for its own writes. It keeps no
+    /// connection open, and with `check` it pings each one at checkout; its
+    /// other settings are those of the main pool of the child. A step may wait
+    /// for its connection until its wake-up stops
+    /// ([`DATABASE_STEP_CHECKOUT_WAIT`]), and each unit of work after that has
+    /// the bound of [`caller_unit_bound`]. Connects to nothing until the first
+    /// checkout.
+    ///
+    /// Errors: [`PoolSettingsError`]; nothing was built.
+    pub(crate) fn database_step_pool(
+        &self,
+        connections: NonZeroU32,
+        check: bool,
+    ) -> Result<CorePool, PoolSettingsError> {
+        let config = self.config.with_exact_pool(connections);
+        let profile = PoolProfile::Child {
+            kept_open: KeptOpen::NoConnections,
+            check,
+        };
+        let plan = main_pool_plan(&config, profile).map_err(|cause| PoolSettingsError::Sizing {
+            role: main_pool_shape(profile).role,
+            cause,
+        })?;
+        let pool = open_pool(
+            &config.database_url,
+            PoolPlan {
+                checkout_wait: DATABASE_STEP_CHECKOUT_WAIT,
+                ..plan
+            },
+            &self.environment,
+            &config.socket_settings(),
+            profile.connect_purpose(),
+            PoolDeadlines {
+                caller_unit: caller_unit_bound(&config),
+                loop_work: LoopWork::NoLoops,
+            },
+        )?;
+        Ok(pool.counting_evictions_in(Arc::clone(&self.evictions)))
+    }
+
+    /// The connections that the pools of the handle took out for a payload
+    /// above the limit, since the handle was built. Opens nothing.
+    #[cfg(test)]
+    pub(crate) fn oversized_evictions(&self) -> u64 {
+        self.evictions.total()
+    }
+
+    /// The tally that `oversized_evictions` reads, shared with the handle.
+    pub(crate) fn oversized_evictions_tally(&self) -> Arc<OversizedEvictions> {
+        Arc::clone(&self.evictions)
     }
 
     /// The open pools, for a read. An `Idle` handle builds its pools first
@@ -293,64 +548,132 @@ impl CoreHandle {
         self.open_in(&mut state)
     }
 
-    /// The open pools for a write, and the token that keeps the write in
-    /// the close's wait. The token is taken under the state lock, so a close
-    /// that swaps the pools out after it waits for this write. Errors as
-    /// [`CoreHandle::pools`].
-    pub(crate) fn pools_for_write(
-        &self,
-    ) -> Result<(Arc<OpenPools>, WriteInFlight), PoolSettingsError> {
-        let mut state = self.lock_state();
-        let open = self.open_in(&mut state)?;
-        let write = WriteInFlight {
-            _token: open.writes.token(),
-        };
-        Ok((open, write))
+    /// Registers a write that starts now: a close waits for it. It is counted
+    /// under the state lock, so no close ends its wait between the look at the
+    /// state and the count. Opens no pools.
+    pub(crate) fn register_write(&self) -> CloseWaitsFor {
+        match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => CloseWaitsFor::NotThisCall,
+            HandleState::Open(open) => CloseWaitsFor::ThisWrite(WriteInFlight {
+                _token: open.writes.token(),
+            }),
+        }
     }
 
-    /// The pools of an `Open` state; an `Idle` state builds them and becomes
-    /// `Open`.
+    /// Pokes the pump of the owed notices of the open pools: a drain run
+    /// starts, or the running one drains once more. A handle with no open
+    /// pools has no pump: nothing happens, and no pool opens.
+    pub(crate) fn poke_notices(&self) {
+        let open = match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => return,
+            HandleState::Open(open) => Arc::clone(open),
+        };
+        NoticePump::poke(&open);
+    }
+
+    /// Watches the caller's transaction `transaction` on the open pools:
+    /// its commit pokes a drain. An `Idle` handle watches nothing
+    /// ([`WatchStart::HandleIdle`]) and opens no pool.
+    pub(crate) fn watch_commit(&self, transaction: CallerTransactionId) -> WatchStart {
+        let open = match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => return WatchStart::HandleIdle,
+            HandleState::Open(open) => Arc::clone(open),
+        };
+        NoticePump::watch(&open, transaction)
+    }
+
+    /// The pools of an `Open` or a `Closed` state; an `Idle` state builds them
+    /// and becomes `Open`.
     fn open_in(&self, state: &mut HandleState) -> Result<Arc<OpenPools>, PoolSettingsError> {
         match state {
-            HandleState::Open(open) => Ok(Arc::clone(open)),
+            HandleState::Open(open) | HandleState::Closed(open) => Ok(Arc::clone(open)),
             HandleState::Idle => {
-                let pools = BrokerPools::open_with_environment(
+                let pools = BrokerPools::open_with_loops(
                     &self.config,
                     self.profile,
+                    self.loops,
                     &self.environment,
+                    &self.evictions,
                 )?;
-                let open = Arc::new(OpenPools {
-                    pools,
-                    writes: TaskTracker::new(),
-                });
+                let open = Arc::new(OpenPools::new(pools));
                 *state = HandleState::Open(Arc::clone(&open));
                 Ok(open)
             }
         }
     }
 
-    /// Closes the open pools and returns the handle to `Idle`.
+    /// Closes the open pools for good.
     ///
-    /// No new operation takes the old pools: the next one opens new pools.
-    /// Writes in flight run to their end within [`CLOSE_WRITE_BOUND`]; then
-    /// the old pools close, so a read in flight that checks out again fails
-    /// with `PoolClosed`. Connections checked out at that moment end when
-    /// their guards drop.
+    /// Writes in flight run to their end on the open pools, within
+    /// [`CLOSE_WRITE_BOUND`], and the handle becomes `Closed`; then
+    /// the watch of the caller's transactions stops, within
+    /// [`COMMIT_WATCH_SPAN`], before the pools close, so no watch reads or
+    /// logs after the close; then the drain that runs in the background ends, and no
+    /// other one starts; then when a write owed a notice or a commit was
+    /// watched (the pump was poked), one drain run sends the owed
+    /// notices, within [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged;
+    /// the rows left wait for the next drain of any process); then the pools
+    /// close, so a call in flight that checks out again fails with
+    /// `PoolClosed`. Connections checked out at that moment end when their
+    /// guards drop: a write on one of them can still commit.
     pub(crate) async fn close(&self) -> CloseOutcome {
-        let previous = std::mem::replace(&mut *self.lock_state(), HandleState::Idle);
-        let open = match previous {
-            HandleState::Idle => return CloseOutcome::AlreadyIdle,
-            HandleState::Open(open) => open,
+        let open = match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => return CloseOutcome::AlreadyIdle,
+            HandleState::Open(open) => Arc::clone(open),
         };
-        let _closed_now = open.writes.close();
-        let outcome = match tokio::time::timeout(CLOSE_WRITE_BOUND, open.writes.wait()).await {
-            Ok(()) => CloseOutcome::Closed,
-            Err(_elapsed) => CloseOutcome::ClosedWithWritesUnfinished {
-                unfinished: open.writes.len(),
-            },
-        };
+        let outcome = self.end_writes(&open).await;
+        let _watch_stopped =
+            tokio::time::timeout(COMMIT_WATCH_SPAN, open.notices().stop_watch()).await;
+        let drains_end = WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND);
+        // A run that does not end within the bound fails on the closed pool, and says so.
+        let _runs_ended =
+            tokio::time::timeout(CLOSE_NOTICE_DRAIN_BOUND, open.notices().finish_runs()).await;
+        match open.notices().counts().pokes {
+            // No write on these pools owed a notice and no commit was watched:
+            // they owe nothing, and a read-only role could not drain.
+            0 => {}
+            _ => {
+                let drained = drain_run(open.main(), RunDeadline::Shared(drains_end)).await;
+                log_drain_run_end(&drained);
+            }
+        }
         open.pools.close();
         outcome
+    }
+
+    /// Waits until no write runs on `open`, within [`CLOSE_WRITE_BOUND`], and
+    /// makes the handle `Closed`. A write that registers during the wait is
+    /// waited for too.
+    async fn end_writes(&self, open: &Arc<OpenPools>) -> CloseOutcome {
+        // The wait of the tracker ends only when the tracker takes no more tasks.
+        let _closed_now = open.writes.close();
+        let ended = tokio::time::timeout(CLOSE_WRITE_BOUND, async {
+            open.writes.wait().await;
+            while !self.closed_without_writes(open) {
+                open.writes.wait().await;
+            }
+        })
+        .await;
+        match ended {
+            Ok(()) => CloseOutcome::Closed,
+            Err(_elapsed) => {
+                let mut state = self.lock_state();
+                let unfinished = open.writes.len();
+                *state = HandleState::Closed(Arc::clone(open));
+                CloseOutcome::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
+    }
+
+    /// Makes the handle `Closed` when no write runs on `open`, in one step
+    /// under the state lock. `false`: a write runs, and nothing changed.
+    fn closed_without_writes(&self, open: &Arc<OpenPools>) -> bool {
+        let mut state = self.lock_state();
+        let no_write = open.writes.is_empty();
+        if no_write {
+            *state = HandleState::Closed(Arc::clone(open));
+        }
+        no_write
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, HandleState> {
@@ -369,7 +692,7 @@ struct MainPoolShape {
 
 fn main_pool_shape(profile: PoolProfile) -> MainPoolShape {
     match profile {
-        PoolProfile::Producer => MainPoolShape {
+        PoolProfile::Producer | PoolProfile::Monitoring => MainPoolShape {
             role: PoolRole::Main,
             reserve: Reserve::NoReserve,
         },
@@ -389,14 +712,14 @@ fn main_pool_shape(profile: PoolProfile) -> MainPoolShape {
 /// Errors: [`PoolSizingError`] as [`pool_plan`], and
 /// [`PoolSizingError::KeptOpenAboveSize`] for a child that keeps more
 /// connections open than its pool holds.
-fn main_pool_plan(
+pub(crate) fn main_pool_plan(
     config: &PostgresConfig,
     profile: PoolProfile,
 ) -> Result<PoolPlan, PoolSizingError> {
     let shape = main_pool_shape(profile);
     let plan = pool_plan(config, shape.role, shape.reserve, runtime_protocol(config))?;
     match profile {
-        PoolProfile::Producer | PoolProfile::Worker => Ok(plan),
+        PoolProfile::Producer | PoolProfile::Worker | PoolProfile::Monitoring => Ok(plan),
         PoolProfile::Child { kept_open, check } => Ok(PoolPlan {
             sizing: plan.sizing.keeping_open(kept_open)?,
             idle_ping: match check {
@@ -411,7 +734,7 @@ fn main_pool_plan(
 /// The statement protocol of the main URL: unnamed statements only behind
 /// PgBouncer transaction pooling.
 fn runtime_protocol(config: &PostgresConfig) -> StatementProtocol {
-    match config.pgbouncer_transaction_mode {
+    match config.pgbouncer_transaction_mode() {
         true => StatementProtocol::UnnamedOnly,
         false => StatementProtocol::PreparedPerConnection,
     }
@@ -431,7 +754,7 @@ pub(crate) fn pool_plan(
     Ok(PoolPlan {
         role,
         sizing: PoolSizing::new(size, reserve)?,
-        checkout_wait: Duration::from_secs(u64::from(config.pool_timeout_seconds)),
+        checkout_wait: config.pool_timeout.as_duration(),
         idle_ping: match config.pool_pre_ping {
             true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
             false => IdlePing::Off,
@@ -441,31 +764,92 @@ pub(crate) fn pool_plan(
     })
 }
 
+/// The bound of a unit of work for a caller (a send, a read, a page of a list),
+/// its wait for a connection included. The released library gave a unit the
+/// time of the default `pool_timeout_seconds`, and this is the same time. A
+/// caller that sets a short wait for a connection keeps it for the work: the
+/// two answer different questions.
+const CALLER_WORK_BOUND: Duration = Duration::from_secs(30);
+
+/// The bound of a unit of work for a caller on a pool of `config`:
+/// [`CALLER_WORK_BOUND`], or the declared wait for a connection when that is
+/// longer, because the unit holds that wait too. Pure.
+fn caller_unit_bound(config: &PostgresConfig) -> Duration {
+    config.pool_timeout.as_duration().max(CALLER_WORK_BOUND)
+}
+
 /// The age at which a pool replaces a connection: never, or after the
-/// recycle seconds. Pure.
+/// recycle microseconds. Pure.
 fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
     match recycle {
         PoolRecycle::Never => ConnectionAge::Unlimited,
-        PoolRecycle::AfterSeconds { seconds } => {
-            ConnectionAge::ReplaceAfter(Duration::from_secs(u64::from(seconds.get())))
+        PoolRecycle::AfterMicroseconds { microseconds } => {
+            ConnectionAge::ReplaceAfter(microseconds.as_duration())
         }
     }
 }
 
-/// Parses one URL, loads its connection plan with `socket` and builds the
-/// pool.
+/// The relay pool of one separate app database at `url`, for a worker:
+/// [`APP_OUTBOX_RELAY_CONNECTIONS`] connection with no reserve; unnamed
+/// statements only, because the app database may sit behind a transaction
+/// pooler that the worker's config does not describe; the checkout wait, the
+/// idle ping, the recycle age and the socket settings of the worker's
+/// `config` (never its URLs); and the worker's `loops`, so each unit of the
+/// relay has the deadline of the other units of the worker parent. Connects to
+/// nothing until the first checkout.
+///
+/// Errors: [`PoolSettingsError`] for a URL that the statement layer refuses, or
+/// TLS files, a password file or a user name that cannot be read; nothing was
+/// built.
+pub(crate) fn app_outbox_relay_pool(
+    url: &str,
+    config: &PostgresConfig,
+    loops: LoopWork,
+    environment: &ConnectionEnvironment,
+) -> Result<CorePool, PoolSettingsError> {
+    let role = PoolRole::AppOutboxRelay;
+    let plan = PoolPlan {
+        role,
+        sizing: PoolSizing::new(APP_OUTBOX_RELAY_CONNECTIONS, Reserve::NoReserve)
+            .map_err(|cause| PoolSettingsError::Sizing { role, cause })?,
+        checkout_wait: config.pool_timeout.as_duration(),
+        idle_ping: match config.pool_pre_ping {
+            true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
+            false => IdlePing::Off,
+        },
+        max_age: connection_age(config.pool_recycle),
+        protocol: StatementProtocol::UnnamedOnly,
+    };
+    let deadlines = PoolDeadlines {
+        caller_unit: caller_unit_bound(config),
+        loop_work: loops,
+    };
+    open_pool(
+        url,
+        plan,
+        environment,
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+        deadlines,
+    )
+}
+
+/// Parses one URL, loads its connection plan with `socket` for connections
+/// of `purpose` and builds the pool with `deadlines`.
 fn open_pool(
     url: &str,
     plan: PoolPlan,
     environment: &ConnectionEnvironment,
     socket: &SocketSettings,
+    purpose: ConnectPurpose,
+    deadlines: PoolDeadlines,
 ) -> Result<CorePool, PoolSettingsError> {
     let role = plan.role;
     let settings = parse_connection_url(url, environment)
-        .map_err(|cause| PoolSettingsError::Url { role, cause })?;
-    let connect = ConnectPlan::load(&settings, environment, socket)
+        .map_err(|cause| PoolSettingsError::of_url(role, cause))?;
+    let connect = ConnectPlan::load(&settings, environment, socket, purpose)
         .map_err(|cause| PoolSettingsError::Plan { role, cause })?;
-    Ok(CorePool::new(plan, Arc::new(connect)))
+    Ok(CorePool::with_deadlines(plan, Arc::new(connect), deadlines))
 }
 
 /// The core handle (producer pools) on the test database of `url`, for
@@ -479,6 +863,24 @@ pub(crate) fn handle_for_test_url(url: &str) -> CoreHandle {
         ConnectionEnvironment::isolated(),
     )
     .expect("the URL of a test database is accepted by the statement layer")
+}
+
+/// The open pools of the core handle on the test database of `url`: the required pool holder of a
+/// worker part that a test builds.
+#[cfg(test)]
+pub(crate) fn open_pools_for_test_url(url: &str) -> Arc<OpenPools> {
+    handle_for_test_url(url)
+        .pools()
+        .expect("the pools of a test database open")
+}
+
+/// The open pools of the test database of `url`, with a notice pump that never drains: the
+/// required pool holder of code under test that reads the notices it owes from the outbox.
+#[cfg(test)]
+pub(crate) fn open_pools_with_held_pump_for_test_url(url: &str) -> Arc<OpenPools> {
+    let pools = open_pools_for_test_url(url);
+    pools.hold_the_pump_for_test();
+    pools
 }
 
 /// A main core pool on the test database of `url`, for the free lifecycle
@@ -500,6 +902,35 @@ pub(crate) fn core_pool_for_test_url(url: &str) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
+    )
+    .expect("the URL of a test pool is accepted by the statement layer")
+}
+
+/// A core pool of one connection on the test database of `url`, whose checkout
+/// waits at most `checkout_wait_seconds`. Connects to nothing until the
+/// first checkout.
+#[cfg(test)]
+pub(crate) fn core_pool_of_one_for_test_url(url: &str, checkout_wait_seconds: u32) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = 1;
+    config.max_overflow = 0;
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
+    let plan = pool_plan(
+        &config,
+        PoolRole::Main,
+        Reserve::NoReserve,
+        runtime_protocol(&config),
+    )
+    .expect("the size of a test pool is accepted by the statement layer");
+    open_pool(
+        &config.database_url,
+        plan,
+        &ConnectionEnvironment::isolated(),
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -525,6 +956,36 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
+    )
+    .expect("the URL of a test pool is accepted by the statement layer")
+}
+
+/// A main pool of `size` connections on the test database of `url`, as the
+/// main pool of a broker behind PgBouncer in transaction mode: unnamed
+/// statements only, and no setting of the session. So a statement that runs
+/// alone on it has the default isolation level of the database. Connects to
+/// nothing until the first checkout.
+#[cfg(test)]
+pub(crate) fn transaction_mode_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_size = size;
+    config.max_overflow = 0;
+    let plan = pool_plan(
+        &config,
+        PoolRole::Main,
+        Reserve::NoReserve,
+        StatementProtocol::UnnamedOnly,
+    )
+    .expect("a test pool has at least one connection");
+    open_pool(
+        &config.database_url,
+        plan,
+        &ConnectionEnvironment::isolated(),
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -534,7 +995,26 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
 /// of a broker. Connects to nothing until the first checkout.
 #[cfg(test)]
 pub(crate) fn session_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
+    let config = PostgresConfig::from_database_url(url);
+    session_core_pool_for_test_config(config, size)
+}
+
+/// As [`session_core_pool_for_test_url`], with every caller deadline of the
+/// pool `pool_timeout_seconds` long: a test that waits for a silent peer
+/// ends its call at that bound.
+#[cfg(test)]
+pub(crate) fn session_core_pool_for_test_url_with_timeout(
+    url: &str,
+    size: u32,
+    pool_timeout_seconds: u32,
+) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
+    session_core_pool_for_test_config(config, size)
+}
+
+#[cfg(test)]
+fn session_core_pool_for_test_config(mut config: PostgresConfig, size: u32) -> CorePool {
     config.pool_size = size;
     config.max_overflow = 0;
     let plan = pool_plan(
@@ -549,8 +1029,37 @@ pub(crate) fn session_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
+}
+
+/// The main pool of a worker process on the test database of `url`, as
+/// [`BrokerPools::open_with_loops`] builds it for a worker: the worker
+/// profile, `loops`, and the declared `pool_timeout_seconds`; the other
+/// settings are the defaults of the URL. Connects to nothing until the
+/// first checkout.
+#[cfg(test)]
+pub(crate) fn worker_main_pool_for_test_url(
+    url: &str,
+    loops: LoopWork,
+    pool_timeout_seconds: u32,
+) -> CorePool {
+    let mut config = PostgresConfig::from_database_url(url);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
+    let pools = BrokerPools::open_with_loops(
+        &config,
+        PoolProfile::Worker,
+        loops,
+        &ConnectionEnvironment::isolated(),
+        &Arc::new(OversizedEvictions::default()),
+    )
+    .expect("the settings of a test worker pool are accepted by the statement layer");
+    match Arc::try_unwrap(pools.main) {
+        Ok(main) => main,
+        Err(_) => panic!("the main pool of new broker pools has one handle"),
+    }
 }
 
 /// The checkout wait of [`unpinged_single_connection_core_pool_for_url`].
@@ -578,6 +1087,8 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         plan,
         &ConnectionEnvironment::isolated(),
         &crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -589,16 +1100,16 @@ mod tests {
     use super::*;
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
-        TcpUserTimeoutMs,
+        TcpUserTimeoutMicros,
     };
     use crate::db::{CheckoutClass, CheckoutFailure};
 
     fn config() -> PostgresConfig {
         let mut config =
-            PostgresConfig::from_database_url("postgresql://horsies:secret@db.example:5432/app");
+            PostgresConfig::from_database_url("postgresql://perennial:secret@db.example:5432/app");
         config.pool_size = 5;
         config.max_overflow = 3;
-        config.pool_timeout_seconds = 7;
+        config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(7);
         config.pool_recycle = PoolRecycle::after_seconds(1800);
         config.pool_pre_ping = true;
         config
@@ -676,6 +1187,60 @@ mod tests {
         let shape = main_pool_shape(PoolProfile::Producer);
         assert_eq!(shape.role, PoolRole::Main);
         assert_eq!(shape.reserve, Reserve::NoReserve);
+    }
+
+    /// The handle of a monitoring command has the pools of a producer, and
+    /// both of its connection plans (the main pool and a separate session
+    /// pool) are plans of monitoring reads. Every other profile writes.
+    #[test]
+    fn a_monitoring_handle_has_producer_pools_whose_plans_are_monitoring_reads() {
+        let shape = main_pool_shape(PoolProfile::Monitoring);
+        assert_eq!(shape.role, PoolRole::Main);
+        assert_eq!(shape.reserve, Reserve::NoReserve);
+        let mut separate = config();
+        separate.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
+        };
+        let pools = BrokerPools::open_with_environment(
+            &separate,
+            PoolProfile::Monitoring,
+            &ConnectionEnvironment::isolated(),
+        )
+        .expect("pools build without I/O");
+        assert_eq!(
+            pools.main().connect_plan().purpose(),
+            ConnectPurpose::MonitoringReads
+        );
+        assert_eq!(pools.session_work().role(), PoolRole::Session);
+        assert_eq!(
+            pools.session_work().connect_plan().purpose(),
+            ConnectPurpose::MonitoringReads
+        );
+        for profile in [
+            PoolProfile::Producer,
+            PoolProfile::Worker,
+            PoolProfile::Child {
+                kept_open: KeptOpen::NoConnections,
+                check: false,
+            },
+        ] {
+            assert_eq!(
+                profile.connect_purpose(),
+                ConnectPurpose::Writes,
+                "{profile:?}"
+            );
+            let pools = BrokerPools::open_with_environment(
+                &separate,
+                profile,
+                &ConnectionEnvironment::isolated(),
+            )
+            .expect("pools build without I/O");
+            assert_eq!(
+                pools.session_work().connect_plan().purpose(),
+                ConnectPurpose::Writes,
+                "{profile:?}"
+            );
+        }
     }
 
     fn kept(count: u32) -> KeptOpen {
@@ -796,7 +1361,9 @@ mod tests {
             runtime_protocol(&config),
             StatementProtocol::PreparedPerConnection
         );
-        config.pgbouncer_transaction_mode = true;
+        config.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://user@session.example/db".to_owned(),
+        };
         assert_eq!(runtime_protocol(&config), StatementProtocol::UnnamedOnly);
     }
 
@@ -824,7 +1391,7 @@ mod tests {
 
         let mut separate = config();
         separate.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
             &separate,
@@ -835,11 +1402,71 @@ mod tests {
         assert_eq!(pools.session_work().role(), PoolRole::Session);
     }
 
+    /// The declared `pool_timeout_seconds` bounds the wait for a connection
+    /// only: a short one cuts no work after it, and a longer one still fits
+    /// into the unit that holds it.
+    #[test]
+    fn a_short_wait_for_a_connection_cuts_no_unit_of_work() {
+        for (declared, unit) in [(1, CALLER_WORK_BOUND), (90, Duration::from_secs(90))] {
+            let mut config = config();
+            config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(declared);
+            let pools = BrokerPools::open_with_environment(
+                &config,
+                PoolProfile::Producer,
+                &ConnectionEnvironment::isolated(),
+            )
+            .expect("pools build without I/O");
+            let pool = pools.main();
+            assert_eq!(
+                pool.checkout_wait_bound(),
+                Duration::from_secs(u64::from(declared))
+            );
+            assert_eq!(pool.caller_work_deadline().bound(), unit);
+        }
+    }
+
+    /// A worker's session pool carries the loops of the worker parent as its
+    /// main pool does: partition maintenance on the session URL gets the
+    /// same deadline as on the main URL. A producer's session pool has none.
+    #[test]
+    fn a_worker_session_pool_carries_the_worker_loops() {
+        let interval = Duration::from_secs(2);
+        let mut config = config();
+        config.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
+        };
+        let loops = LoopWork::WorkerParent {
+            beat_interval: interval,
+        };
+        for (profile, parent_work) in [
+            (PoolProfile::Worker, interval),
+            (PoolProfile::Producer, CALLER_WORK_BOUND),
+        ] {
+            let pools = BrokerPools::open_with_loops(
+                &config,
+                profile,
+                loops,
+                &ConnectionEnvironment::isolated(),
+                &Arc::new(OversizedEvictions::default()),
+            )
+            .expect("pools build without I/O");
+            assert_eq!(pools.session_work().role(), PoolRole::Session);
+            for pool in main_and_session(&pools) {
+                assert_eq!(
+                    pool.worker_parent_work_deadline().bound(),
+                    parent_work,
+                    "{profile:?} {:?}",
+                    pool.role()
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_distinct_session_url_gets_its_own_pool() {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
             &config,
@@ -854,7 +1481,7 @@ mod tests {
         ));
         assert_eq!(
             pools.session_masked_url().as_str(),
-            "postgresql://horsies:***@direct.example:5432/app"
+            "postgresql://perennial:***@direct.example:5432/app"
         );
     }
 
@@ -862,7 +1489,7 @@ mod tests {
     fn a_url_the_statement_layer_refuses_names_its_pool() {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies@direct.example/app?keepalives=0".to_owned(),
+            url: "postgresql://perennial@direct.example/app?keepalives=0".to_owned(),
         };
         let refused = BrokerPools::open_with_environment(
             &config,
@@ -886,7 +1513,7 @@ mod tests {
     ) -> PostgresConfig {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         config.tcp_keepalives = tcp_keepalives.into();
         config.tcp_user_timeout = tcp_user_timeout.into();
@@ -934,7 +1561,7 @@ mod tests {
                 probes: KeepaliveProbes::try_from(5_u32).expect("in bounds"),
             },
             TcpUserTimeoutConfig::After {
-                milliseconds: TcpUserTimeoutMs::try_from(1500_u32).expect("in bounds"),
+                microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
         );
         for pools in pools_of_each_profile(&config) {
@@ -971,9 +1598,10 @@ mod tests {
         .expect("a handle builds without I/O")
     }
 
-    /// Python's close contract: close, then the next operation opens again.
+    /// After a close an operation gets the closed pools, and a second close
+    /// finds nothing to close.
     #[tokio::test]
-    async fn a_closed_handle_opens_new_pools_at_the_next_operation() {
+    async fn a_closed_handle_opens_no_pools_again() {
         let handle = open_handle();
         let first = handle.pools().expect("open pools");
 
@@ -983,22 +1611,53 @@ mod tests {
             Err(CheckoutFailure::PoolClosed { .. })
         ));
 
-        let second = handle.pools().expect("pools open again");
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert_eq!(handle.close().await, CloseOutcome::Closed);
+        let second = handle.pools().expect("the closed pools");
+        assert!(Arc::ptr_eq(&first, &second), "no pools open after a close");
+        assert!(matches!(
+            handle.register_write(),
+            CloseWaitsFor::NotThisCall
+        ));
         assert_eq!(handle.close().await, CloseOutcome::AlreadyIdle);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_close_waits_for_a_write_in_flight_up_to_the_bound() {
         let handle = open_handle();
-        let (_open, write) = handle.pools_for_write().expect("open pools");
+        let _open = handle.pools().expect("open pools");
+        let write = handle.register_write();
 
         assert_eq!(
             handle.close().await,
             CloseOutcome::ClosedWithWritesUnfinished { unfinished: 1 }
         );
         drop(write);
+    }
+
+    /// A write that runs keeps its pools open, and one that starts while the
+    /// close waits is waited for too.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_waits_for_a_write_that_starts_during_its_wait() {
+        let handle = open_handle();
+        let open = handle.pools().expect("open pools");
+        let first = handle.register_write();
+        let started = tokio::time::Instant::now();
+        let second_ends = Duration::from_secs(2);
+        let writes = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let second = handle.register_write();
+            assert!(matches!(second, CloseWaitsFor::ThisWrite(_)));
+            assert!(Arc::ptr_eq(&open, &handle.pools().expect("open pools")));
+            drop(first);
+            tokio::time::sleep_until(started + second_ends).await;
+            drop(second);
+        };
+        let ((), closed) = tokio::join!(writes, async {
+            let outcome = handle.close().await;
+            (outcome, started.elapsed())
+        });
+
+        assert_eq!(closed.0, CloseOutcome::Closed);
+        assert!(closed.1 >= second_ends, "closed after {:?}", closed.1);
     }
 
     /// Python `test_broker_postgres.py::TestCloseAsyncErrorPaths::test_close_async_attempts_both_on_first_failure`:
@@ -1008,7 +1667,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_close_whose_write_outlives_the_bound_still_closes_the_pools() {
         let handle = open_handle();
-        let (open, write) = handle.pools_for_write().expect("open pools");
+        let open = handle.pools().expect("open pools");
+        let write = handle.register_write();
 
         assert_eq!(
             handle.close().await,
@@ -1024,8 +1684,8 @@ mod tests {
     #[tokio::test]
     async fn a_close_after_the_writes_ended_does_not_wait() {
         let handle = open_handle();
-        let (_open, write) = handle.pools_for_write().expect("open pools");
-        drop(write);
+        let _open = handle.pools().expect("open pools");
+        drop(handle.register_write());
 
         assert_eq!(handle.close().await, CloseOutcome::Closed);
     }
@@ -1033,68 +1693,132 @@ mod tests {
 
 #[cfg(test)]
 mod kept_session_tests {
-    //! The session setting of the core pools on the test server: a connection that
-    //! keeps its session runs `jit = off`, sent once in autocommit when the
-    //! connection opens, so a rollback of a transaction on it keeps the
-    //! setting. In PgBouncer transaction mode the main pool sets nothing (a
+    //! The session settings of the core pools on the test server: a connection
+    //! that keeps its session runs `jit = off`,
+    //! `plan_cache_mode = force_generic_plan`, `enable_seqscan = off`,
+    //! `enable_bitmapscan = off` and `default_transaction_isolation = 'read committed'`,
+    //! sent once in autocommit when the connection opens, so a rollback of a
+    //! transaction on it keeps the settings. In PgBouncer transaction mode the main pool sets nothing (a
     //! session `SET` would reach other clients of the server connection), and
-    //! the session pool still runs `jit = off`.
+    //! the session pool still runs the settings.
     //!
     //! Each read also returns `pg_settings.source`: a `SET` on the connection
-    //! makes it `session`. So the tests hold on a server whose own setting is
-    //! `jit = off`, where the value alone could not tell the two apart.
+    //! makes it `session`. So the tests hold even on a server whose own
+    //! settings already match, where the value alone could not tell the two
+    //! apart.
 
     use std::num::NonZeroU32;
 
     use super::*;
     use crate::db::{
-        CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, StatementBound,
-        TypedStatement,
+        CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, TypedStatement,
     };
-    use crate::test_support::migrated_database_url;
+    use crate::test_support::TestDatabase;
 
-    /// The value of `jit` on the connection and where it comes from.
-    const JIT_SETTING: TypedStatement = TypedStatement::new(
-        "test_jit_setting",
+    /// The value and `pg_settings.source` of each kept setting on the connection.
+    static KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
+        "test_kept_session_settings",
         "SELECT current_setting('jit') AS jit, \
-                (SELECT source FROM pg_settings WHERE name = 'jit') AS source",
+                (SELECT source FROM pg_settings WHERE name = 'jit') AS jit_source, \
+                current_setting('plan_cache_mode') AS plan_cache_mode, \
+                (SELECT source FROM pg_settings WHERE name = 'plan_cache_mode') \
+                    AS plan_cache_mode_source, \
+                current_setting('enable_seqscan') AS enable_seqscan, \
+                (SELECT source FROM pg_settings WHERE name = 'enable_seqscan') \
+                    AS enable_seqscan_source, \
+                current_setting('enable_bitmapscan') AS enable_bitmapscan, \
+                (SELECT source FROM pg_settings WHERE name = 'enable_bitmapscan') \
+                    AS enable_bitmapscan_source, \
+                current_setting('default_transaction_isolation') AS isolation, \
+                (SELECT source FROM pg_settings WHERE name = 'default_transaction_isolation') \
+                    AS isolation_source, \
+                current_setting('search_path') AS search_path, \
+                (SELECT source FROM pg_settings WHERE name = 'search_path') \
+                    AS search_path_source",
         &[],
     );
 
     /// A statement inside the transaction that the test rolls back.
-    const STATEMENT_IN_TRANSACTION: TypedStatement =
+    static STATEMENT_IN_TRANSACTION: TypedStatement =
         TypedStatement::new("test_statement_in_transaction", "SELECT 1", &[]);
 
-    /// `jit` as the connection runs it: its value and its `pg_settings.source`.
+    /// The kept settings as the connection runs them: each value and its
+    /// `pg_settings.source`.
     #[derive(Debug, PartialEq, Eq)]
-    struct JitSetting {
-        value: String,
-        source: String,
+    struct KeptSessionSettings {
+        jit: String,
+        jit_source: String,
+        plan_cache_mode: String,
+        plan_cache_mode_source: String,
+        enable_seqscan: String,
+        enable_seqscan_source: String,
+        enable_bitmapscan: String,
+        enable_bitmapscan_source: String,
+        isolation: String,
+        isolation_source: String,
+        search_path: String,
+        search_path_source: String,
     }
 
-    impl JitSetting {
-        fn set_off_on_the_session() -> JitSetting {
-            JitSetting {
-                value: "off".to_owned(),
-                source: "session".to_owned(),
+    impl KeptSessionSettings {
+        fn set_on_the_session() -> KeptSessionSettings {
+            KeptSessionSettings {
+                jit: "off".to_owned(),
+                jit_source: "session".to_owned(),
+                plan_cache_mode: "force_generic_plan".to_owned(),
+                plan_cache_mode_source: "session".to_owned(),
+                enable_seqscan: "off".to_owned(),
+                enable_seqscan_source: "session".to_owned(),
+                enable_bitmapscan: "off".to_owned(),
+                enable_bitmapscan_source: "session".to_owned(),
+                isolation: "read committed".to_owned(),
+                isolation_source: "session".to_owned(),
+                search_path: crate::db::PERENNIAL_SEARCH_PATH.to_owned(),
+                search_path_source: "session".to_owned(),
             }
         }
     }
 
-    async fn jit_setting(connection: &mut PooledConnection) -> JitSetting {
+    async fn kept_session_settings(connection: &mut PooledConnection) -> KeptSessionSettings {
         let rows = connection
             .query(
-                &JIT_SETTING.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                &KEPT_SESSION_SETTINGS.bind().finish(),
+                crate::test_support::test_deadline(),
             )
             .await
-            .expect("read the jit setting");
+            .expect("read the kept session settings");
         let [row] = rows.as_slice() else {
             panic!("expected one row, got {}", rows.len());
         };
-        JitSetting {
-            value: row.try_get("jit").expect("the jit column"),
-            source: row.try_get("source").expect("the source column"),
+        KeptSessionSettings {
+            jit: row.try_get("jit").expect("the jit column"),
+            jit_source: row.try_get("jit_source").expect("the jit_source column"),
+            plan_cache_mode: row
+                .try_get("plan_cache_mode")
+                .expect("the plan_cache_mode column"),
+            plan_cache_mode_source: row
+                .try_get("plan_cache_mode_source")
+                .expect("the plan_cache_mode_source column"),
+            enable_seqscan: row
+                .try_get("enable_seqscan")
+                .expect("the enable_seqscan column"),
+            enable_seqscan_source: row
+                .try_get("enable_seqscan_source")
+                .expect("the enable_seqscan_source column"),
+            enable_bitmapscan: row
+                .try_get("enable_bitmapscan")
+                .expect("the enable_bitmapscan column"),
+            enable_bitmapscan_source: row
+                .try_get("enable_bitmapscan_source")
+                .expect("the enable_bitmapscan_source column"),
+            isolation: row.try_get("isolation").expect("the isolation column"),
+            isolation_source: row
+                .try_get("isolation_source")
+                .expect("the isolation_source column"),
+            search_path: row.try_get("search_path").expect("the search_path column"),
+            search_path_source: row
+                .try_get("search_path_source")
+                .expect("the search_path_source column"),
         }
     }
 
@@ -1115,13 +1839,14 @@ mod kept_session_tests {
         .expect("the pools of the test database build")
     }
 
-    /// The setting survives a rollback of the first transaction.
-    /// The connection opens at the first checkout, runs the setting, then the
+    /// The settings survive a rollback of the first transaction.
+    /// The connection opens at the first checkout, runs the settings, then the
     /// statement-pooling check; the transaction of the test rolls back after
-    /// both, and the setting stays.
+    /// both, and the settings stay.
     #[tokio::test]
     async fn a_kept_session_runs_without_jit_after_a_transaction_rolls_back() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let pools = open_test_pools(&one_connection_config(&url));
         let mut connection = pools
             .main()
@@ -1129,41 +1854,40 @@ mod kept_session_tests {
             .await
             .expect("check out the only connection");
 
+        let deadline = crate::test_support::test_deadline();
         let mut transaction = connection
-            .begin(IsolationLevel::ServerDefault)
+            .begin(IsolationLevel::ServerDefault, deadline)
             .await
             .expect("begin");
         transaction
-            .query(
-                &STATEMENT_IN_TRANSACTION.bind().finish(),
-                StatementBound::ConnectionTimeouts,
-            )
+            .query(&STATEMENT_IN_TRANSACTION.bind().finish(), deadline)
             .await
             .expect("the statement in the transaction");
-        let rollback = transaction.rollback().await;
-        let setting = jit_setting(&mut connection).await;
+        let rollback = transaction.rollback(deadline).await;
+        let settings = kept_session_settings(&mut connection).await;
         drop(connection);
         pools.close();
+        database.drop().await;
 
         assert!(
             matches!(rollback, RollbackOutcome::RolledBack),
             "{rollback:?}"
         );
-        assert_eq!(setting, JitSetting::set_off_on_the_session());
+        assert_eq!(settings, KeptSessionSettings::set_on_the_session());
     }
 
-    /// The runtime pool in transaction mode keeps the server setting.
+    /// The runtime pool in transaction mode keeps the server settings.
     /// The two URLs reach the same server directly and differ only in
     /// `application_name`, so the session URL gets a pool of its own.
     #[tokio::test]
     async fn in_transaction_mode_only_the_session_pool_turns_jit_off() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let separator = if url.contains('?') { '&' } else { '?' };
         let mut config = one_connection_config(&url);
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: format!("{url}{separator}application_name=horsies_session"),
+            url: format!("{url}{separator}application_name=perennial_session"),
         };
-        config.pgbouncer_transaction_mode = true;
         let pools = open_test_pools(&config);
         let SessionPool::Separate { pool: session, .. } = &pools.session else {
             panic!("a distinct session URL gets a pool of its own");
@@ -1174,18 +1898,23 @@ mod kept_session_tests {
             .checkout(CheckoutClass::Reserved)
             .await
             .expect("check out the main pool");
-        let main_setting = jit_setting(&mut main_connection).await;
+        let main_settings = kept_session_settings(&mut main_connection).await;
         let mut session_connection = session
             .checkout(CheckoutClass::Reserved)
             .await
             .expect("check out the session pool");
-        let session_setting = jit_setting(&mut session_connection).await;
+        let session_settings = kept_session_settings(&mut session_connection).await;
         drop(main_connection);
         drop(session_connection);
         pools.close();
+        database.drop().await;
 
-        assert_ne!(main_setting.source, "session", "{main_setting:?}");
-        assert_eq!(session_setting, JitSetting::set_off_on_the_session());
+        assert_ne!(main_settings.jit_source, "session", "{main_settings:?}");
+        assert_ne!(
+            main_settings.plan_cache_mode_source, "session",
+            "{main_settings:?}"
+        );
+        assert_eq!(session_settings, KeptSessionSettings::set_on_the_session());
     }
 
     /// The most checks of the open count while a child pool opens its kept
@@ -1197,7 +1926,8 @@ mod kept_session_tests {
     /// without a checkout, and the pool keeps no more than `min_size`.
     #[tokio::test]
     async fn a_child_pool_opens_its_kept_connections_without_a_checkout() {
-        let url = migrated_database_url().await;
+        let database = TestDatabase::create_empty().await;
+        let url = database.url().to_owned();
         let mut config = PostgresConfig::from_database_url(&url);
         config.pool_size = 3;
         config.max_overflow = 0;
@@ -1219,6 +1949,7 @@ mod kept_session_tests {
             status = pools.main().status();
         }
         pools.close();
+        database.drop().await;
 
         assert_eq!(status.open, 2, "{status:?}");
         assert_eq!(status.idle, 2, "{status:?}");

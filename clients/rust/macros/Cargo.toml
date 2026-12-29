@@ -1,22 +1,19 @@
 [package]
-name = "horsies-macros"
-version = "0.8.2"
-edition = "2021"
-description = "Task and workflow macros of the horsies Rust client"
+name = "perennial-derive"
+version.workspace = true
+edition = "2024"
+description = "#[derive(PerennialError)] for the closed error enum of a task or a durable function"
 license = "MIT"
-repository = "https://github.com/suleymanozkeskin/horsies"
+repository = "https://github.com/suleymanozkeskin/perennial"
 readme = "README.md"
 
 [lib]
 proc-macro = true
 
 [dependencies]
-syn = { version = "2", features = ["full", "extra-traits"] }
-quote = "1"
 proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", default-features = false, features = ["clone-impls", "derive", "parsing", "printing", "proc-macro"] }
 
-[dev-dependencies]
-horsies = { path = "../horsies" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-trybuild = "1"
+[lints]
+workspace = true

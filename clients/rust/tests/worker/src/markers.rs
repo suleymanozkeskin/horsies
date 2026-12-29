@@ -1,6 +1,5 @@
 //! Marker files: how a task in a worker child and the test that sent it
-//! coordinate across processes (Python `crossclient/parity/snapshot/apps/whole_run_app.py`,
-//! `_first_call`, `_wait_for_marker`).
+//! coordinate across processes.
 //!
 //! The test creates the directory and gives its path to the worker in
 //! [`MARKER_DIR_ENV`]; every child inherits it. A marker is a file in that
@@ -16,7 +15,7 @@ use uuid::Uuid;
 
 /// The variable that names the marker directory of a worker and its
 /// children.
-pub const MARKER_DIR_ENV: &str = "HORSIES_RUST_E2E_MARKER_DIR";
+pub const MARKER_DIR_ENV: &str = "PERENNIAL_RUST_E2E_MARKER_DIR";
 
 /// The most attempts that [`next_attempt`] counts: a task has at most 20
 /// retries, so 21 runs.
@@ -133,7 +132,8 @@ impl MarkerDir {
     /// Create a new empty directory under the system temporary directory.
     /// Panics when the create fails.
     pub fn create() -> MarkerDir {
-        let path = std::env::temp_dir().join(format!("horsies-rs-e2e-{}", Uuid::new_v4().simple()));
+        let path =
+            std::env::temp_dir().join(format!("perennial-rs-e2e-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap_or_else(|error| {
             panic!("create the marker directory {}: {error}", path.display())
         });

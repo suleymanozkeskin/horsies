@@ -3,22 +3,23 @@
 //!
 //! The snapshot loop (`crate::worker::worker_state::write_snapshot`) reads
 //! the slot board, the process and the rows of the worker once per
-//! snapshot, writes the values to its row of `horsies_worker_states`, and
+//! snapshot, writes the values to its row of `perennial_worker_states`, and
 //! gives the same values to these points. A gauge and its column have one
 //! source, and a gauge changes once per snapshot interval
 //! (`recovery.worker_state_snapshot_interval_ms`), not at a scrape.
 //!
 //! | Point | Metrics | Columns of the same snapshot |
 //! |---|---|---|
-//! | [`WorkerTelemetry::slots_read`] | `horsies.worker.seats{execution}`, `horsies.worker.slots.down{kind}` | `class_capacity`, `slots_down` |
-//! | [`WorkerTelemetry::parent_rss_read`] | `horsies.worker.memory.rss{process="parent"}` | `memory_usage_mb` |
-//! | [`WorkerTelemetry::children_rss_read`] | `horsies.worker.memory.rss{process="children"}` | `children_memory_mb`; the unreadable children in `telemetry` (`children_rss`) |
-//! | [`WorkerTelemetry::held_rows_read`] | `horsies.worker.seats.in_use{execution}` | `class_capacity`; one statement with `tasks_running`, `tasks_claimed` |
+//! | [`WorkerTelemetry::slots_read`] | `perennial.worker.seats{execution}`, `perennial.worker.slots.down{kind}` | `class_capacity`, `slots_down` |
+//! | [`WorkerTelemetry::parent_rss_read`] | `perennial.worker.memory.rss{process="parent"}` | `memory_usage_mb` |
+//! | [`WorkerTelemetry::children_rss_read`] | `perennial.worker.memory.rss{process="children"}` | `children_memory_mb`; the unreadable children in `telemetry` (`children_rss`) |
+//! | [`WorkerTelemetry::held_rows_read`] | `perennial.worker.seats.in_use{execution}` | `class_capacity`; one statement with `tasks_running`, `tasks_claimed` |
+//! | [`WorkerTelemetry::pool_evictions_read`] | `perennial.db.pool.oversized_evictions` | none: the tally of the broker's pools, read before the statements |
 //!
 //! - The seats, the down slots and the seats in use have one series per
 //!   class, 0 included.
 //! - A count of the held rows that failed leaves
-//!   `horsies.worker.seats.in_use` with no series until a snapshot counts
+//!   `perennial.worker.seats.in_use` with no series until a snapshot counts
 //!   again: never the value of an earlier snapshot.
 //! - An RSS that the process table does not give leaves the last `parent`
 //!   value: the metric also holds the `handler_child` series, which the
@@ -30,13 +31,18 @@
 //!   its size leaves the last `children` value, as for the parent.
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::telemetry::labels::MemoryProcess;
-use crate::worker::worker_state::{ChildrenRss, ClassCounts, ParentRss, SeatsInUse};
+use crate::worker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
 
-/// The bytes of one MiB: the children report their RSS in MiB, the gauge
-/// holds bytes.
-const BYTES_PER_MIB: f64 = 1_048_576.0;
+/// The seats that the held rows of the worker occupy, by class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeatsInUse {
+    /// The count of the held rows succeeded.
+    Counted(ClassCounts),
+    /// The count failed; no value of an earlier snapshot stands for it.
+    NotCounted,
+}
 
 impl WorkerTelemetry {
     /// A snapshot read the slots: `seats` are the seats in service of each
@@ -71,11 +77,23 @@ impl WorkerTelemetry {
             Self::On(on) => on.held_rows_read(in_use),
         }
     }
+
+    /// A snapshot read the tally of the broker's pools: `since_last` more
+    /// connections left their pool for a payload above the limit since the
+    /// last snapshot.
+    pub(crate) fn pool_evictions_read(&self, since_last: u64) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.pool_oversized_evictions.add((), since_last);
+            }
+        }
+    }
 }
 
 /// One series per class of `counts`, 0 included.
-fn class_series(counts: ClassCounts) -> impl Iterator<Item = ((Execution,), f64)> {
-    Execution::ALL
+fn class_series(counts: ClassCounts) -> impl Iterator<Item = ((ExecutionMode,), f64)> {
+    ExecutionMode::ALL
         .into_iter()
         .map(move |class| ((class,), f64::from(counts.of(class))))
 }
@@ -101,11 +119,12 @@ impl TelemetryOn {
 
     fn children_rss_read(&self, children: &ChildrenRss) {
         match children {
-            ChildrenRss::Summed { mib, .. } => {
+            ChildrenRss::Summed { bytes, .. } => {
+                // A gauge holds an `f64`: exact up to 2^53 bytes.
                 let _recorded = self
                     .metrics
                     .memory_rss
-                    .set((MemoryProcess::Children,), mib * BYTES_PER_MIB);
+                    .set((MemoryProcess::Children,), *bytes as f64);
             }
             ChildrenRss::NoReadableChild { .. } => {}
         }
@@ -240,8 +259,8 @@ mod tests {
         );
     }
 
-    /// The sum of the children's readings, in MiB, is the `children`
-    /// series in bytes; the parent's series stays. A snapshot in which no
+    /// The sum of the children's readings, in bytes, is the `children`
+    /// series; the parent's series stays. A snapshot in which no
     /// child read its size leaves the last value.
     #[test]
     fn a_children_sum_sets_the_children_series_and_no_readable_child_keeps_it() {
@@ -251,11 +270,11 @@ mod tests {
             .parent_rss_read(ParentRss::Bytes(2_097_152));
 
         watched.telemetry.children_rss_read(&ChildrenRss::Summed {
-            mib: 170.75,
+            bytes: 179_044_352,
             unreadable: Vec::new(),
         });
         let expected = vec![
-            (vec!["children".to_owned()], 170.75 * 1_048_576.0),
+            (vec!["children".to_owned()], 179_044_352.0),
             (vec!["parent".to_owned()], 2_097_152.0),
         ];
         assert_eq!(gauges(&watched, MetricId::MemoryRss), expected);

@@ -2,17 +2,21 @@
 
 use std::time::Duration;
 
+use perennial::Client;
+
 use super::{
-    bullet, heading, load_catalog, next_order, register_runtime, reserve_order_id, say,
-    send_standalone, start_order, store_order, web_base_url, ScenarioResult,
+    bullet, heading, load_catalog, next_order, prepare_database, register_runtime,
+    reserve_order_id, run_url, say, send_standalone, send_task, start_order, start_return,
+    start_workflow, store_order, web_base_url, ScenarioResult,
 };
-use crate::domain::{CatalogEntry, Order, ReturnCase};
+use crate::domain::{CatalogEntry, Order};
 use crate::store::Store;
-use crate::tasks::promotions::{apply_promotions, compute_loyalty_points};
-use crate::tasks::AcmeTasks;
-use crate::workflows::returns_review::ReturnsParams;
-use crate::workflows::RegisteredWorkflows;
+use crate::tasks::promotions::{
+    ApplyPromotions, ApplyPromotionsInput, ComputeLoyaltyPoints, ComputeLoyaltyPointsInput,
+};
+use crate::workflows::restock::Restock;
 use crate::{simulate, tuning};
+use perennial::{Graph, Task};
 
 pub fn start_fulfillment_hint(order: &Order) {
     say(format!(
@@ -24,122 +28,54 @@ pub fn start_fulfillment_hint(order: &Order) {
 }
 
 async fn place_and_start(
+    app: &Client,
     store: &Store,
     catalog: &[CatalogEntry],
-    tasks: &AcmeTasks,
-    workflows: &RegisteredWorkflows,
 ) -> ScenarioResult<Order> {
     let order = next_order(store, catalog).await?;
     start_fulfillment_hint(&order);
-    let handle = start_order(workflows, order.clone()).await?;
-    say(format!(
-        "  workflow: {}/workflows?run={}",
-        web_base_url(),
-        handle.workflow_id()
-    ));
-    send_standalone(tasks, &order).await?;
+    let workflow_id = start_order(app, order.clone()).await?;
+    say(format!("  workflow: {}", run_url(&workflow_id)));
+    send_standalone(app, &order).await?;
     Ok(order)
 }
 
-async fn spawn_return(
-    store: &Store,
-    workflows: &RegisteredWorkflows,
-    order: &Order,
-) -> ScenarioResult<()> {
+async fn spawn_return(app: &Client, store: &Store, order: &Order) -> ScenarioResult<()> {
     let line = order
         .lines
         .first()
         .ok_or_else(|| format!("order {} has no returnable line", order.order_id))?;
-    let return_number = store
-        .next_return_number()
-        .await
-        .map_err(|error| error.to_string())?;
-    let return_id = format!("RET-{return_number:05}");
-    store
-        .open_return(&ReturnCase {
-            return_id: return_id.clone(),
-            order_id: order.order_id.clone(),
-            sku: line.sku.clone(),
-            quantity: line.quantity,
-            status: "opened".to_owned(),
-            condition: None,
-            created_at: chrono::Utc::now(),
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    let handle = workflows
-        .returns_review
-        .start(ReturnsParams {
-            return_id: return_id.clone(),
-            order_id: order.order_id.clone(),
-            sku: line.sku.clone(),
-            quantity: line.quantity,
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+    let started = start_return(
+        app,
+        store,
+        order.order_id.clone(),
+        line.sku.clone(),
+        line.quantity,
+    )
+    .await?;
     say(format!(
-        "  return {return_id}  ->  {}/workflows?run={}",
-        web_base_url(),
-        handle.workflow_id()
+        "  return {}  ->  {}",
+        started.return_id,
+        run_url(&started.run_id)
     ));
     Ok(())
 }
 
-async fn spawn_restock(workflows: &RegisteredWorkflows) -> ScenarioResult<()> {
-    let handle = workflows
-        .restock
-        .start()
-        .await
-        .map_err(|error| error.to_string())?;
-    say(format!(
-        "  restock  ->  {}/workflows?run={}",
-        web_base_url(),
-        handle.workflow_id()
-    ));
+async fn spawn_restock(app: &Client) -> ScenarioResult<()> {
+    let workflow_id = start_workflow(app, Restock::call(())).await?;
+    say(format!("  restock  ->  {}", run_url(&workflow_id)));
     Ok(())
 }
 
 fn what_to_watch() {
     heading("what to watch");
-    bullet(format!(
-        "{}/workflows              every run, live",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?retried=true          authorizations that survived a PSP outage",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=CARD_DECLINED       declines — retry one, it declines again",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=INSUFFICIENT_STOCK  the skip cascade in the graph view",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=UNHANDLED_EXCEPTION  the bundle-pricing crash, as data",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=DATA_CORRUPTION      the size-code failure",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=LOYALTY_ENGINE_BUG   the task-local panic code",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=TASK_TIMEOUT          a stalled invoice render",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/workers                CPU and memory",
-        web_base_url()
-    ));
+    bullet("PSP_UNAVAILABLE: a payment task that is retried");
+    bullet("CARD_DECLINED and INSUFFICIENT_STOCK: an order that fails and releases its stock");
+    bullet("UNHANDLED_EXCEPTION: the panic of the bundle pricing, kept as data");
+    bullet("DATA_CORRUPTION and LOYALTY_ENGINE_BUG: errors that a task declares");
+    bullet("DAMAGED_ITEM: a return that waits for a person, see decide-returns");
     say("");
-    bullet("pause a RUNNING workflow from its run page, then resume it");
-    bullet("Ctrl-C stops placing orders; orders already running finish");
+    bullet("Ctrl-C stops placing orders; the orders that started go on");
 }
 
 fn id_for_draw(rate: f64, label: &str, predicate: impl Fn(&str) -> bool) -> Option<String> {
@@ -149,39 +85,38 @@ fn id_for_draw(rate: f64, label: &str, predicate: impl Fn(&str) -> bool) -> Opti
 }
 
 async fn cover_failure_table(
+    app: &Client,
     store: &Store,
     catalog: &[CatalogEntry],
-    tasks: &AcmeTasks,
-    workflows: &RegisteredWorkflows,
 ) -> ScenarioResult<()> {
     let bundle = id_for_draw(tuning::PROMOTION_BUNDLE_BUG_RATE, "bundle-bug", |_| true)
         .ok_or_else(|| "could not find a bundle-bug identity".to_owned())?;
-    let _bundle = tasks
-        .apply_promotions
-        .send(apply_promotions::Input { order_id: bundle })
-        .await
-        .map_err(|error| error.to_string())?;
+    let _bundle = send_task(
+        app,
+        ApplyPromotions::call(ApplyPromotionsInput { order_id: bundle }),
+    )
+    .await?;
 
     let size = id_for_draw(tuning::PROMOTION_SIZE_CODE_BUG_RATE, "size-code", |id| {
         !simulate::draw(tuning::PROMOTION_BUNDLE_BUG_RATE, &[id, "bundle-bug"])
     })
     .ok_or_else(|| "could not find a size-code identity".to_owned())?;
-    let _size = tasks
-        .apply_promotions
-        .send(apply_promotions::Input { order_id: size })
-        .await
-        .map_err(|error| error.to_string())?;
+    let _size = send_task(
+        app,
+        ApplyPromotions::call(ApplyPromotionsInput { order_id: size }),
+    )
+    .await?;
 
     let loyalty = id_for_draw(tuning::LOYALTY_ENGINE_BUG_RATE, "lifetime-bug", |_| true)
         .ok_or_else(|| "could not find a loyalty identity".to_owned())?;
-    let _loyalty = tasks
-        .compute_loyalty_points
-        .send(compute_loyalty_points::Input {
+    let _loyalty = send_task(
+        app,
+        ComputeLoyaltyPoints::call(ComputeLoyaltyPointsInput {
             customer_id: loyalty,
             order_id: "S4-LOYALTY".to_owned(),
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+        }),
+    )
+    .await?;
 
     let card_id = reserve_order_id(store, |id| {
         simulate::draw(tuning::CARD_DECLINE_RATE, &[id, "card"])
@@ -190,7 +125,7 @@ async fn cover_failure_table(
     .await?
     .ok_or_else(|| "could not find a card-decline identity".to_owned())?;
     let card_order = store_order(store, &card_id, catalog).await?;
-    let _card = start_order(workflows, card_order)
+    let _card = start_order(app, card_order)
         .await
         .map_err(|error| format!("card-decline workflow: {error}"))?;
 
@@ -200,7 +135,7 @@ async fn cover_failure_table(
     .await?
     .ok_or_else(|| "could not find a stock-shortfall identity".to_owned())?;
     let stock_order = store_order(store, &stock_id, catalog).await?;
-    let _stock = start_order(workflows, stock_order).await?;
+    let _stock = start_order(app, stock_order).await?;
 
     let psp_id = reserve_order_id(store, |id| {
         simulate::draw(tuning::PSP_UNAVAILABLE_RATE, &[id, "psp"])
@@ -210,7 +145,7 @@ async fn cover_failure_table(
     .await?
     .ok_or_else(|| "could not find a PSP-unavailable identity".to_owned())?;
     let psp_order = store_order(store, &psp_id, catalog).await?;
-    let _psp = start_order(workflows, psp_order).await?;
+    let _psp = start_order(app, psp_order).await?;
 
     let courier_id = reserve_order_id(store, |id| {
         simulate::draw(tuning::COURIER_FLAKE_RATE, &[id, "courier"])
@@ -220,20 +155,17 @@ async fn cover_failure_table(
     .await?
     .ok_or_else(|| "could not find a courier-flake identity".to_owned())?;
     let courier_order = store_order(store, &courier_id, catalog).await?;
-    let _courier = start_order(workflows, courier_order).await?;
+    let _courier = start_order(app, courier_order).await?;
     Ok(())
 }
 
 pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> ScenarioResult<()> {
     heading("Acme Clothing — steady");
-    let (settings, store) = super::prepare_database().await?;
+    let (settings, store) = prepare_database().await?;
     let catalog = load_catalog(&store).await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
-    say(format!(
-        "database: {} (resolved from {})",
-        settings.database_name, settings.source
-    ));
-    bullet(format!("live dashboard: {}", web_base_url()));
+    let app = register_runtime(settings.sqlx_url())?;
+    say(format!("database: {}", settings.database_name));
+    bullet(format!("the links name a web UI at {}", web_base_url()));
     bullet(format!(
         "placing {}",
         max_orders
@@ -242,7 +174,7 @@ pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> Sc
     ));
     what_to_watch();
     if cover_errors {
-        cover_failure_table(&store, &catalog, &showcase.tasks, &showcase.workflows).await?;
+        cover_failure_table(&app, &store, &catalog).await?;
     }
 
     let mut placed = 0usize;
@@ -251,13 +183,13 @@ pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> Sc
         if max_orders.is_some_and(|limit| placed >= limit) {
             break;
         }
-        let order = place_and_start(&store, &catalog, &showcase.tasks, &showcase.workflows).await?;
+        let order = place_and_start(&app, &store, &catalog).await?;
         placed += 1;
         if placed.is_multiple_of(tuning::RETURN_SPAWN_EVERY) {
-            spawn_return(&store, &showcase.workflows, &order).await?;
+            spawn_return(&app, &store, &order).await?;
         }
         if placed.is_multiple_of(tuning::RESTOCK_SPAWN_EVERY) {
-            spawn_restock(&showcase.workflows).await?;
+            spawn_restock(&app).await?;
         }
         if max_orders.is_none() {
             let delay = simulate::integer(
@@ -292,5 +224,6 @@ pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> Sc
         say(format!("placed {placed} orders"));
     }
     store.close().await;
+    app.close().await;
     Ok(())
 }

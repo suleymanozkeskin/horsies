@@ -1,192 +1,140 @@
 ---
 title: Scheduler Overview
 section: shared
-summary: How the scheduler process enqueues tasks on a schedule.
-related: [schedule-config, schedule-patterns, ../concepts/task-lifecycle]
-tags: [scheduling, scheduler, process]
+summary: How a schedule makes one run for each fire time, which process fires it, and what happens after downtime, a pause, a change and a refusal.
+related: [schedule-config, schedule-patterns, ../concepts/task-lifecycle, ../monitoring/health-reads]
+tags: [scheduling, scheduler, fire time, catch up, pause]
 ---
 
-## Architecture
+# Scheduler Overview
 
-<!-- todo:diagram-needed - Scheduler architecture -->
+A schedule makes a run of a task, a durable function or a graph at each fire time of a pattern. The run is a normal run. It has a normal task row or workflow row, the retry rules and the timeouts of its target, and its own origin.
 
-```text
-┌─────────────────────────────┐
-│  Scheduler Process          │
-│  - Checks schedules         │
-│  - Calculates next run      │
-│  - Fires due slots          │
-└──────────────┬──────────────┘
-               │ horsies_fire_schedule()
-               ▼
-┌─────────────────────────────┐
-│  PostgreSQL                 │
-│  - tasks table              │
-│  - schedule_state table     │
-└──────────────┬──────────────┘
-               │ NOTIFY
-               ▼
-┌─────────────────────────────┐
-│  Workers                    │
-│  - Execute scheduled tasks  │
-└─────────────────────────────┘
-```
+## The Parts
 
-The scheduler:
+| Part | What it is |
+|------|------------|
+| Schedule | A name, a target, one input value, a [pattern](/perennial/scheduling/schedule-patterns/), a time zone and a `catch_up` count. |
+| Fire time | One moment that the pattern gives in the time zone of the schedule. |
+| Scheduler | The loop in a worker process that makes the runs of the fire times that are due. |
+| Fire record | One row for a fire time that the scheduler made a run for, or refused to make a run for. |
 
-1. Runs as a separate process/dyno from workers
-2. Checks configured schedules at regular intervals
-3. Enqueues tasks when schedules are due
-4. Tracks state in database to prevent duplicates
+There is no separate scheduler process and no `perennial scheduler` command. A worker whose app has a `Scheduler` runs the loop beside its child processes. It is the only switch: a worker that lists schedules and has no `Scheduler` fires none of them, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER`. See [Schedule Config](/perennial/scheduling/schedule-config/) for the code.
 
-## Configuration
+## Two Owners
 
-The app config holds the schedule config: whether the scheduler is enabled, the check interval, and the list of schedules. Each schedule names itself, the task it sends, its pattern, its keyword arguments, an optional queue, its timezone and its catch-up rule.
+| Owner | Made by | Changed by |
+|-------|---------|------------|
+| Code | `Definitions(schedules=ScheduleSet(name, ...))` | A deploy of new definitions. |
+| Data | `app.schedules.create` | `app.schedules.change` and `app.schedules.remove`, without a deploy. |
 
-The API is on the client pages: [Schedule Config](/horsies/scheduling/schedule-config/) and [Schedule Patterns](/horsies/scheduling/schedule-patterns/) (Python), and [Schedule Config](/horsies/rust/scheduling/schedule-config/) (Rust), and [Schedule Config](/horsies/typescript/scheduling/schedule-config/) (TypeScript).
+A schedule has one owner for its whole life. The name of a schedule is unique across both owners.
 
-## Running the Scheduler
+- A data call that changes or removes a code schedule gives `ScheduleOwnedByCode`.
+- A worker that starts with a code schedule whose name a data schedule has already gives `SCHEDULE_NAME_OWNED_BY_DATA` and does not start. The same worker gives `SCHEDULE_NAME_OWNED_BY_OTHER_SET` for a name that another schedule set has.
+- `pause` and `resume` work on both owners, because a pause is an operator fact and not a definition.
+- A code schedule that a deploy removes and a later deploy adds again keeps its pause. The fire times between the two deploys do not fire.
 
-Run the scheduler as its own process, separate from the workers. One scheduler per cluster is sufficient. The Python command is `horsies scheduler`: see the [CLI Reference](/horsies/cli/#horsies-scheduler).
+### One Schedule Set for Each Service
 
-## Key Concepts
+The code schedules of an app are a `ScheduleSet`: a name and a list of schedules. The name says which service owns them. Give all workers of one service the same set, and give each service on the database a set name of its own.
 
-### Schedule Name
+A worker that starts writes the schedules of its set. It deletes each schedule of the same set that its list does not name. It never writes or deletes a schedule of another set, and never a data schedule. A worker does this with or without a `Scheduler`, so every worker of a service lists every schedule of its set, also a worker that fires none.
 
-Each schedule has a name. The name is unique across the schedules, and the state row of the schedule is keyed by it.
+| `Definitions` of the worker | What its start deletes |
+|-----------------------------|------------------------|
+| No `schedules` | Nothing. |
+| `ScheduleSet("billing", (a, b))` | The schedules of the set `billing` other than `a` and `b`. |
+| `ScheduleSet("billing", ())` | Every schedule of the set `billing`. |
 
-### Task Name
+- **To remove all code schedules of a service:** deploy its set with an empty list. When you remove the `schedules` argument instead, the schedules stay in the database and go on firing.
+- **To move a schedule to another set, or to rename a set:** first deploy the old set without the schedule, then deploy the new set. A schedule name belongs to one set at a time.
+- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule, because both builds have the same set. The list of the worker that started last counts while that worker lives. When it stops, a live worker of the new build writes its own list again, with no restart. The schedule comes back with its pause and its counts.
+- **Another set takes a name while a worker of the old set runs:** a live worker that writes its set again is refused for the whole set. It logs a warning with the name and the two sets each 10 seconds, and still writes its tasks, queues and `Cluster` settings. When the name is free again, the worker writes the set.
+- **Two live workers of one set with different lists:** `perennial check --live` compares the list of its build with the list that a live worker registered. It reports a difference as the finding `WORKERS_DISAGREE_ON_SCHEDULES`.
+- **A deleted schedule keeps its pause and its counts.** They come back when a later deploy lists the name again.
 
-The task name of a schedule must be the name of a registered task.
+## One Run for Each Fire Time
 
-### Check Interval
+The run id of a fire is a UUIDv7 that the schedule name and the fire time decide. The same fire time of the same schedule always has the same run id. The consequences:
 
-The check interval is how often the scheduler checks for due schedules. Range: 1-60 seconds. Lower values provide better precision but more database queries.
+- Two schedulers on two workers cannot make two runs for one fire time. The second fire finds the run of the first and writes nothing.
+- A scheduler that crashes during a fire and starts again does not make a second run.
+- A fire by hand with `app.schedules.fire` for a fire time that the scheduler already fired gives `AlreadyFired` with the run of the first fire.
+- A schedule that is removed and made again under the same name finds the run of an earlier fire time of the same name. The result is `AlreadyFired`, not a second run.
 
-## State Tracking
+The origin of the run is `ScheduledFire(schedule, fire_time)`. A task reads it with `attempt.origin` (Python and TypeScript) or `attempt.origin()` (Rust). A durable function reads it with `ctx.origin()`. A graph builder reads it with `g.origin()`.
 
-The `schedule_state` table tracks:
+## The Tick
 
-| Field | Purpose |
-| ----- | ------- |
-| `schedule_name` | Schedule identifier |
-| `last_run_at` | When schedule last executed |
-| `next_run_at` | When schedule should run next |
-| `last_task_id` | ID of most recent enqueued task |
-| `run_count` | Total execution count |
-| `config_hash` | Detects configuration changes |
+The scheduler wakes at each `check_interval` and reads the schedules whose next fire time is not after the database time.
 
-This prevents duplicate executions when:
+| Setting | Value |
+|---------|-------|
+| `check_interval` | 1 to 60 seconds. The default is 1 second. |
+| Schedules read in one tick | At most 500. |
+| Fire times that one schedule fires in one transaction | At most 32. A larger backlog drains over several transactions. |
 
-- Scheduler restarts
-- Multiple schedulers run (the fire locks the state row)
-- Network issues cause delays
+The scheduler goes through the due schedules from the oldest next fire time to the newest. When more schedules are due than one tick reads, the next tick goes on after them. Each due schedule has one turn before any schedule has a second one, so a schedule that cannot fire and a schedule with a long backlog do not hold back the others.
 
-### One fire, one statement
+The clock is the database clock. A worker host whose clock is ahead or behind does not move a fire time. A fire time fires at the first tick after it is due. The delay is at most `check_interval` plus the time of the statement.
 
-Each due schedule fires in one statement, `horsies_fire_schedule`: it locks the state row, checks that
-`next_run_at` is still the value of the tick's due read, writes the task row of each slot, and moves the row,
-in one transaction. A committed slot therefore always has a moved row, and it never fires again, also after its
-task finished. A second scheduler that fires the same slot waits for that statement, then finds the row moved and
-writes nothing.
+Each fire is one transaction. It locks the state row of the schedule, plans the due fire times, writes the runs and moves the next fire time. A committed fire time never fires again.
 
-- A connection failure during the fire: the slots stay due unless the statement committed; the next tick's due
-  read shows which one happened, and a repeat of a committed slot writes no second task.
-- The database refuses the fire (for example a CHECK violation of the task row): nothing is written, and a second
-  statement moves the row past the refused slot and records no run, so a refusal that repeats does not stop the
-  schedule.
-- The state row is gone (deleted after the due read): the scheduler creates it again, with its first run after
-  the database time of the tick.
+## After Downtime: `catch_up`
 
-### Clock
+When more fire times are due than one tick expects, the scheduler fires the newest `catch_up` of them, oldest first. It counts the older ones as skipped and moves on. `skipped_before` in the fire record holds that count.
 
-The scheduler takes its time from the database, not from the host it runs on. Each tick reads the due rows
-and the database time (`statement_timestamp()`) in one statement; the slots of that tick come from that time,
-and `last_run_at` is the database time of the fire. The start and the self-healing check compute
-`next_run_at` from the database time too. A host clock that is ahead of or behind the database does not make
-a slot fire early or late.
+| Fire times missed | `catch_up` | Fired | Skipped |
+|-------------------|-----------|-------|---------|
+| 5 | 1 | the newest 1 | 4 |
+| 5 | 3 | the newest 3 | 2 |
+| 2 | 3 | 2 | 0 |
 
-### A slot that already has a task
+`catch_up` is at least 1 and has no named upper bound below 2,147,483,647. A value of 1 makes the schedule fire at most the newest missed fire time after a long stop. A schedule that must not lose a fire time sets a count above the most that it can miss.
 
-This check covers a slot whose task id holds a live task. It does not cover a slot whose task already moved to history: the moved state row is what stops that slot from firing again. If the state row is deleted, the scheduler creates it again and fires no slot that was due before: this holds also with `catch_up_missed=True`.
+Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/perennial/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A missed fire time of such a day opens the day again for its run, and a day that no worker opened gets its storage then. A day that retention already deletes stays closed. A missed fire time of that day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
 
-Each slot has a deterministic task id: a UUIDv7 whose time is the slot time (in milliseconds) and whose other bits come from a hash of the schedule name and the slot time (in microseconds). The row stores a fingerprint of the command. When the slot's task id already holds a live task, the fire compares the stored command: the same command is the slot's own task; a different command is `PAYLOAD_MISMATCH`. The command is different when an earlier horsies version wrote the task, or when the schedule's kwargs or the task's options changed.
+Example: a schedule fires each day at 20:00 UTC. It is paused at 19:00 and resumed at 08:00 of the next day. A worker closed the day at night. The fire time of 20:00 fires at the resume, in the day of its fire time.
 
-Either way the slot already has its task, so the scheduler counts the slot as fired:
+## Pause and Resume
 
-1. On `PAYLOAD_MISMATCH` it logs one warning that names the schedule, the slot and the task id.
-2. It records the run with that task id and moves to the next slot.
-3. The existing task keeps the command that it was enqueued with.
+`app.schedules.pause(name, reason=...)` stops the fires. A paused schedule makes no run. The fire times that pass during the pause are due fire times like any other. `app.schedules.resume(name, reason=...)` ends the pause, and `catch_up` then decides which of the missed fire times fire and which are skipped. A missed fire time of a day that is over fires too, as [after downtime](#after-downtime-catch_up).
 
-### Self-healing state rows
+`fire` by hand works on a paused schedule. It is an explicit command for one fire time.
 
-State rows are created at scheduler startup. If a schedule's row
-creation fails there (for example a transient database error during
-`start()`), the schedule is logged as failed and the **tick loop
-recreates the missing row on a later tick** — each tick checks for
-enabled schedules without a state row and re-runs their initialization.
-The same check recovers a row deleted externally. The recreated row's
-`next_run_at` is computed from the database time of the tick, so no
-missed-slot backlog is replayed.
+## Change of a Definition
 
-## Configuration Changes
+The core stores a digest of the pattern and the time zone of each schedule.
 
-The state row stores a hash of the schedule config (`config_hash`). When the config of a schedule changes:
+- A change of the pattern or of the time zone, by a deploy of a code schedule or by `schedules.change` of a data schedule, computes the next fire time again from the database time. The fire times between the old next fire time and now do not fire.
+- A change of the target, the input or the `catch_up` count does not move the next fire time. The next fire uses the new values.
 
-1. At startup, the scheduler detects the change through `config_hash`.
-2. It computes `next_run_at` again from the database time; `run_count`, `last_run_at` and `last_task_id` stay.
-3. It logs a warning about the configuration change.
+## Refused Fire Times
 
-This prevents issues when the pattern changes (for example hourly to daily), the timezone changes, or a time within the pattern changes.
+A due fire time can produce no run. The fire record then holds the cause.
 
-The hash covers the pattern and the timezone. A change of the queue, the kwargs or the catch-up settings does not change it.
+| Cause | Meaning |
+|-------|---------|
+| `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it: the scheduler reached the fire time too late. See [After Downtime](#after-downtime-catch_up). |
+| `RUN_LIMIT_FULL` | The target task has a run limit that refuses when it is full, and the limit has no free place. |
+| `QUEUE_NOT_SERVED_FOR_TASK_MODE` | A worker that serves the queue of the task has no seat for the mode of the task. |
+| `VALUE_OVER_REGISTERED_LIMIT` | The stored input is larger than the limit that the cluster registered. |
+| `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. |
+| `LIMIT_KEY_INVALID` | The stored input lacks the run limit key field of the target, or holds a key text that is not in its canonical form. |
+| `STORED_INPUT_UNREADABLE` | The stored input cannot be read. |
+| `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. A schedule can fire only a queued task or a workflow. |
 
-### The hash after an upgrade from 0.8
+A worker opens each day ahead of time. A fire time of a day that is not over and not open yet is deferred, for example at the first start of a worker: no refused row is written, the worker logs one warning, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
 
-The hash text keeps one fixed form for each pattern. It does not follow the names of the pattern fields:
+- `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`. Its `code` is a `FireRefusalCode`: one of the causes above.
+- The feed gets a `ScheduleFireRefusedEvent`.
+- The metric `perennial_schedule_fires_refused_total` counts it by schedule and cause.
 
-- The pattern tag `kind` (was `type`), the schedule `queue` (was `queue_name`), `WeeklySchedule.weekdays` (was `days`) and `MonthlySchedule.day_of_month` (was `day`) keep the stored hash.
-- The hash text holds the length of an interval in four parts, the largest unit first: days, hours, minutes and seconds, with no zero part. An interval of 90 seconds is 1 minute and 30 seconds.
+## Start-up Checks
 
-An interval whose 0.8 config gave another split of the same length gets a new hash: for example `seconds=90` (now `PT1M30S`) or `seconds=60` (now `PT1M`). At the first start after the upgrade, the scheduler resets `next_run_at` of that schedule one time, to the next slot after the database time. `run_count`, `last_run_at` and `last_task_id` stay. The slots between the old `next_run_at` and the start do not fire, also with `catch_up_missed`.
+`perennial check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and the create call of the app refuses the definitions (Python: `AsyncPerennial.create`; Rust: `Client::create`). See [CLI Reference](/perennial/cli/).
 
-## Catch-Up Logic
+## Stop
 
-When catch-up is on (`catch_up_missed`), missed runs are executed. If the scheduler was down for 3 hours on an hourly schedule, it enqueues 3 tasks on restart (bounded by `max_catch_up_runs`). The due slots of one tick fire in one statement: all of them or none, and the fire counts as one run.
-
-When catch-up is off (the default), missed runs are dropped: after
-downtime the scheduler fires at most one run — the most recent due slot —
-logs how many older slots were skipped, and resumes at the next future
-slot. Slot alignment is preserved, so task ids stay deterministic.
-
-## Timezone Support
-
-Each schedule has its own timezone, an IANA name such as `America/New_York`. The default is `UTC`.
-
-## Validation
-
-Schedules are validated at startup:
-
-- Task must be registered
-- Queue must be valid (CUSTOM mode)
-- Required arguments must be provided
-- Kwargs must encode against the task's types and fit `payload.reject_bytes`
-
-The scheduler encodes the kwargs of each schedule once at startup and sends that text for every slot until the next start. A value that the encoding computes, such as a default that reads the clock, is computed once per start, not once per fire. If the worker refuses the stored value later, the task is enqueued and fails at the worker with `WORKER_SERIALIZATION_ERROR`.
-
-## Task Options
-
-A scheduled run stores the options of its task, as a plain send of the task does. The worker reads `timeout_ms`, `retry_policy`, `execution` and `cancel_grace_ms` from the row, so a scheduled run gets the same timeout, retries and execution class as a sent one. A schedule has no options of its own: set them on the task definition.
-
-The scheduler takes the encoded options of each task at startup and sends that text for every slot until the next start. A task whose options do not encode is not registered, so the scheduler refuses to start. The Python messages are in [Task Options](/horsies/scheduling/schedule-config/#task-options).
-
-## Graceful Shutdown
-
-The scheduler handles SIGTERM/SIGINT for clean shutdown:
-
-```bash
-# Sends SIGTERM
-kill <scheduler_pid>
-```
-
-Current schedule check completes, then scheduler exits.
+A worker that gets `SIGTERM` or `SIGINT` stops its scheduler loop with the rest of the worker. A fire is one transaction. A fire that did not commit leaves its fire time due, and the next scheduler fires it.

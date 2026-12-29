@@ -387,3 +387,30 @@ class TestPublicCallCounts:
         )
         (report,) = _control_disagreements(result)
         assert 'client statements 200 vs 201' in report
+
+    def test_public_call_allows_nested_statement_drift_when_client_counts_match(
+        self,
+    ) -> None:
+        """``perennial_owe_notice`` checks outbox depth once every 1,024 notices
+        and workflow start takes a shorter path with a caller trace id, so
+        nested counts can differ while client statements and transactions match."""
+        blocks = BlockReadings(
+            blocks=(
+                BlockReading(calls=100, producer_s=0.05, postgres=CpuSeconds(0.02)),
+            )
+        )
+        result = _result(
+            _PUBLIC_CALL,
+            TelemetryLevel.TRACING,
+            Measurement(
+                samples_ms=[1.0],
+                counts=dataclasses.replace(_COUNTS, nested_statements=2001, nested_rows=1800),
+                readings=blocks,
+            ),
+            Measurement(
+                samples_ms=[1.0],
+                counts=dataclasses.replace(_COUNTS, nested_statements=1800, nested_rows=1600),
+                readings=blocks,
+            ),
+        )
+        assert _control_disagreements(result) == []

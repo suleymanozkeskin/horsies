@@ -1,8 +1,8 @@
 // `npm pack` of one package folder, and the facts of the tarball that it writes.
 
-import { isArray, isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import type { Result } from "../../horsies/src/wire/result.ts";
-import type { ParsedJson } from "../public-api/package.ts";
+import { isArray, isPlainObject, isString } from "./json.ts";
+import type { Result } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
 import { commandFailedText, runCommand } from "./command.ts";
 
 /** A packed tarball: its package, its file in the destination folder, its digests and the paths it holds. */

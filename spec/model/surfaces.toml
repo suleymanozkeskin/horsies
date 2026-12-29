@@ -1,0 +1,146 @@
+# Perennial API v10: the surfaces (the objects a call is made on), with the name of each in the language projections.
+# `blocking` names the blocking twin of an async surface (Python, Rust). TypeScript has async surfaces only.
+# TypeScript and Rust surface names are in forms-typescript.toml and forms-rust.toml.
+
+[surface.app]
+meaning = "The app: sends, starts, signals, reads, waits, commands, repeats, caller transactions, sub-surfaces, serve."
+python = { async = "AsyncPerennial", blocking = "Perennial" }
+inherits = "no_wait_app"
+
+[surface.no_wait_app]
+meaning = "The calls that do not wait for another run: attempt.app in a task body. The app has every one of them."
+python = { async = "AsyncNoWaitApp", blocking = "NoWaitApp" }
+
+[surface.caller_transaction]
+meaning = "An open caller transaction on the Perennial database: its connection and its two objects of calls. It has no verb of its own."
+python = { async = "AsyncCallerTransaction", blocking = "CallerTransaction" }
+
+[surface.calls_now]
+meaning = "The calls that are written in the caller transaction: the run exists if and only if the transaction commits."
+python = { async = "AsyncCallsNow", blocking = "CallsNow" }
+
+[surface.calls_after_commit]
+meaning = "The held calls of a caller transaction on the Perennial database: Perennial applies each one after the commit."
+python = { async = "AsyncCallsAfterCommit", blocking = "CallsAfterCommit" }
+
+[surface.outbox_transaction]
+meaning = "An open caller transaction on a separate app database: its connection and its object of held calls."
+python = { async = "AsyncOutboxTransaction", blocking = "OutboxTransaction" }
+
+[surface.outbox_calls_after_commit]
+meaning = "The calls of a caller transaction on a separate app database: each one is held in the outbox, and Perennial applies it after the commit."
+python = { async = "AsyncOutboxCallsAfterCommit", blocking = "OutboxCallsAfterCommit" }
+
+[surface.schedules]
+python = { async = "AsyncSchedules", blocking = "Schedules" }
+
+[surface.queues]
+python = { async = "AsyncQueues", blocking = "Queues" }
+
+[surface.limits]
+python = { async = "AsyncLimits", blocking = "Limits" }
+
+[surface.feed]
+python = { async = "AsyncFeed", blocking = "Feed" }
+
+[surface.ops]
+python = { async = "AsyncOps", blocking = "Ops" }
+
+[surface.attempt]
+meaning = "One attempt of a task run, as its body sees it."
+python = { async = "AsyncAttempt", blocking = "Attempt" }
+
+[surface.output_writer]
+python = { async = "AsyncOutputWriter", blocking = "OutputWriter" }
+
+[surface.workflow_context]
+meaning = "The context of a durable body. Every call is recorded and replayed."
+python = { async = "AsyncWorkflowContext", blocking = "WorkflowContext" }
+
+[surface.change_of]
+meaning = "Wait members that observe another run inside ctx.wait_first and ctx.wait_all."
+python = { plain = "ChangeOf" }
+
+[surface.graph_builder]
+python = { plain = "GraphBuilder" }
+
+[surface.test_runtime]
+python = { plain = "TestRuntime" }
+
+[surface.test_clock]
+python = { plain = "TestClock" }
+
+[surface.module]
+meaning = "Functions of the package."
+python = { plain = "perennial" }
+
+[surface.task_run_id]
+python = { plain = "TaskRunId" }
+
+[surface.workflow_run_id]
+python = { plain = "WorkflowRunId" }
+
+[surface.quarantine_id]
+python = { plain = "QuarantineId" }
+
+[surface.worker_id]
+python = { plain = "WorkerId" }
+
+[surface.child_process_incident_id]
+python = { plain = "ChildProcessIncidentId" }
+
+[surface.feed_position]
+python = { plain = "FeedPosition" }
+
+[surface.change_token]
+python = { plain = "ChangeToken" }
+
+[surface.page_cursor]
+python = { plain = "PageCursor" }
+
+[surface.trace_link]
+meaning = "The template of the link of a trace id in the web UI."
+python = { plain = "TraceLink" }
+
+[surface.held_call]
+python = { plain = "HeldCall" }
+
+[surface.task]
+meaning = "A task definition value."
+python = { plain = "Task" }
+
+[surface.durable_function]
+python = { plain = "DurableFunction" }
+
+[surface.graph]
+python = { plain = "Graph" }
+
+[surface.schedule_pattern]
+python = { plain = "SchedulePattern" }
+
+[surface.lost_call]
+meaning = "The Maybe outcomes of a repeatable write: their stored text."
+python = { plain = "MaybeSent MaybeStarted MaybeSignaled MaybeSignaledOrStarted MaybeRerun MaybeKeyedSent MaybeKeyedStarted MaybeKeyedSignaled MaybeKeyedRerun" }
+
+[surface.work_node]
+meaning = "A graph node that runs a task or a child workflow."
+python = { plain = "WorkNode" }
+
+[surface.graph_child_node]
+meaning = "A graph node that runs a child graph."
+python = { plain = "GraphChildNode" }
+
+[surface.task_run_ref]
+meaning = "A typed ref to a task run (data only)."
+python = { plain = "TaskRunRef" }
+
+[surface.durable_run_ref]
+meaning = "A typed ref to a durable-function run (data only)."
+python = { plain = "DurableRunRef" }
+
+[surface.graph_run_ref]
+meaning = "A typed ref to a graph run (data only)."
+python = { plain = "GraphRunRef" }
+
+[surface.cli]
+meaning = "The Rust host command-line entry module (Python and TypeScript expose the same commands as package executables)."

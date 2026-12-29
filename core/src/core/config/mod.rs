@@ -1,11 +1,12 @@
 pub mod app;
+pub mod app_databases;
 pub mod bounded;
 pub mod broker;
+pub mod byte_size;
 pub mod child_sizing;
 pub mod payload;
 pub mod queue;
 pub mod recovery;
-pub mod resilience;
 pub mod retention;
 pub mod schedule;
 pub mod socket;
@@ -13,13 +14,13 @@ pub mod worker_profile;
 
 pub use app::{mask_database_url, AppConfig, AppConfigError, ClusterCapSetting};
 pub use broker::{PostgresConfig, PostgresConfigError, SessionDatabase};
+pub use byte_size::ByteSize;
 pub use payload::PayloadPolicy;
-pub use queue::{CustomQueueConfig, CustomQueueConfigError, QueueMode};
+pub use queue::{Cap, CapError, CustomQueueConfig, CustomQueueConfigError, QueueMode};
 pub use recovery::{RecoveryConfig, RecoveryConfigError};
-pub use resilience::{ResilienceConfigError, WorkerResilienceConfig};
 pub use retention::{
-    EnqueueRetention, PausedAgeRefused, PausedWorkflowAge, RetentionChoice,
-    RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
+    EnqueueRetention, RetentionChoice, RetentionClassKeyRefused, RetentionConfig,
+    RetentionConfigError,
 };
 pub use schedule::{
     CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, DailySchedule, DaySelector,

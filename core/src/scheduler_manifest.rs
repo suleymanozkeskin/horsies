@@ -101,8 +101,8 @@ impl ManifestValue for CheckIntervalSeconds {
     });
 }
 
-/// The most slots that one fire of a catch-up schedule sends: 1 to 10,000
-/// (Python `TaskSchedule.max_catch_up_runs`, `Field(ge=1, le=10000)`).
+/// The most slots that one fire of a catch-up schedule sends (`>= 1`, up to
+/// PostgreSQL `integer` storage ceiling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct CatchUpRuns(pub BoundedU32<MAX_CATCH_UP_RUNS_MIN, MAX_CATCH_UP_RUNS_MAX>);
@@ -182,13 +182,14 @@ impl ManifestValue for RetentionClassKey {
 }
 
 /// The options of the task that each slot sends.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, perennial_core_derive::ManifestSchema)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ScheduleTaskOptions {
     /// The options text that the client encoded when the task was defined:
     /// the text that a plain send of the task stores.
     Encoded { json: String },
     /// The task has no options.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     NoOptions,
 }
 
@@ -203,7 +204,7 @@ impl ScheduleTaskOptions {
 }
 
 /// What each slot of an enabled schedule sends.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, perennial_core_derive::ManifestSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleSendManifest {
     /// The task that each slot sends.
@@ -223,7 +224,7 @@ pub struct ScheduleSendManifest {
 }
 
 /// Whether a schedule fires.
-#[derive(Debug, Clone, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, Deserialize, perennial_core_derive::ManifestSchema)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ScheduleActivation {
     /// The schedule fires.
@@ -239,11 +240,12 @@ pub enum ScheduleActivation {
         send: ScheduleSendManifest,
     },
     /// The schedule does not fire.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     Disabled,
 }
 
 /// One configured schedule.
-#[derive(Debug, Clone, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, Deserialize, perennial_core_derive::ManifestSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleManifest {
     /// The name of the schedule, unique in the manifest: the key of its
@@ -253,7 +255,7 @@ pub struct ScheduleManifest {
 }
 
 /// The manifest of a scheduler process.
-#[derive(Debug, Clone, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, Deserialize, perennial_core_derive::ManifestSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulerManifest {
     /// Always `SCHEDULER_MANIFEST_VERSION`, the one version this core reads.

@@ -27,9 +27,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use crate::call::guard::{guard, CallKind};
+use perennial_core::operations::wire::{AppCall, WireCall};
+
+use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
-use crate::process_core::panic_rule::take_panic_cause;
 use crate::process_core::runtime::{core_for_call, Core};
 
 /// Most core operations in flight per process. Only the main thread of a
@@ -84,14 +85,58 @@ where
     Build: FnOnce(&'static Core) -> Operation,
     Operation: Future<Output = T> + Send + 'static,
 {
+    spawn_operation_prepared(env, subject, || (kind, build))
+}
+
+/// [`spawn_operation`] for a wire call: the kind is the one of the operation
+/// that `call` names. The core reads the metadata here and not again when it
+/// runs the call. A metadata that is not a call of the app is the defect
+/// `CallShapeRefused`, which resolves the Promise with `CORE_PANIC`.
+pub fn spawn_wire_operation<'env, T, Build, Operation>(
+    env: &'env Env,
+    subject: &'static str,
+    call: WireCall,
+    build: Build,
+) -> napi::Result<Object<'env>>
+where
+    T: ToNapiValue + Send + 'static,
+    Build: FnOnce(&'static Core, AppCall) -> Operation,
+    Operation: Future<Output = T> + Send + 'static,
+{
+    spawn_operation_prepared(env, subject, move || {
+        let call = AppCall::read(call);
+        let kind = CallKind::from(call.kind());
+        (kind, move |core| build(core, call))
+    })
+}
+
+/// [`spawn_operation`] where `prepare` gives the kind and the build on the
+/// JavaScript thread, inside the same panic guard as the start.
+fn spawn_operation_prepared<'env, T, Build, Operation>(
+    env: &'env Env,
+    subject: &'static str,
+    prepare: impl FnOnce() -> (CallKind, Build),
+) -> napi::Result<Object<'env>>
+where
+    T: ToNapiValue + Send + 'static,
+    Build: FnOnce(&'static Core) -> Operation,
+    Operation: Future<Output = T> + Send + 'static,
+{
     let (deferred, promise) = env.create_deferred::<Envelope<T>, EnvelopeResolver<T>>()?;
-    match guarded_start(subject, || start_operation(subject, build)) {
+    let started = guarded_start(subject, || {
+        let (kind, build) = prepare();
+        start_operation(subject, build).map(|started| (kind, started))
+    });
+    match started {
         Err(thrown) => resolve(deferred, Envelope::Thrown(thrown)),
-        Ok(Started {
-            core,
-            slot,
-            operation,
-        }) => {
+        Ok((
+            kind,
+            Started {
+                core,
+                slot,
+                operation,
+            },
+        )) => {
             let _detached = core.runtime_handle().spawn(async move {
                 let guarded = guard(core, subject, operation).await;
                 drop(slot);
@@ -137,10 +182,10 @@ pub fn guarded_start<Value>(
 ) -> Result<Value, NativeThrown> {
     match std::panic::catch_unwind(AssertUnwindSafe(start)) {
         Ok(started) => started,
-        Err(payload) => Err(NativeThrown::CorePanic {
-            subject: subject.to_owned(),
-            cause: take_panic_cause(payload.as_ref()),
-        }),
+        Err(payload) => {
+            let (subject, cause) = panic_subject_and_cause(subject, payload.as_ref());
+            Err(NativeThrown::CorePanic { subject, cause })
+        }
     }
 }
 
@@ -195,7 +240,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// count of slots is per process and other tests reserve slots too, so
     /// the tests that count it from a known start run alone in a child.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_OPERATION_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_OPERATION_CHILD_TEST";
 
     fn in_child(test: &str) -> bool {
         std::env::var(CHILD_TEST_ENV).is_ok_and(|name| name == test)

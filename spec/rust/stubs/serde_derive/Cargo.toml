@@ -1,0 +1,9 @@
+[package]
+name = "serde_derive"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Stand-in for serde_derive: the derives write the marker impls and check the field types. No crates.io."
+
+[lib]
+proc-macro = true

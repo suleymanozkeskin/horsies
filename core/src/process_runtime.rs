@@ -2,9 +2,11 @@
 //! the process and checks the process id at each use.
 //!
 //! The pools and the listener open and drive their connections on this
-//! runtime. A tokio-postgres connection lives only while the task that
-//! drives it lives, so a connection opened on the runtime of a caller would
-//! end with that runtime. On the process runtime, the connections of an app
+//! runtime; the one exception is the pool of the runner heartbeats, whose
+//! connection runs on the runtime of its writer's own thread. A
+//! tokio-postgres connection lives only while the task that drives it
+//! lives, so a connection opened on the runtime of a caller would end with
+//! that runtime. On the process runtime, the connections of an app
 //! serve every runtime and every thread of the process: a second
 //! `#[tokio::main]`, a test runtime, a blocking call.
 //!
@@ -41,7 +43,46 @@ pub const PRODUCER_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(
 };
 
 /// Name of the threads of a producer runtime.
-pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
+pub const PRODUCER_THREAD_NAME: &str = "perennial-core";
+
+/// Stack of each thread of the process runtime (the worker threads and the
+/// blocking threads): 8 MiB, the default stack of a Linux main thread
+/// (`ulimit -s`).
+///
+/// A stack that is too small is a crash, not a slow run: the thread overruns
+/// its guard page and the OS ends the process with a signal. So this is a
+/// correctness bound. Tokio's default of 2 MiB is too small: in a debug
+/// build each `async` frame keeps a slot for every future that it builds
+/// inline, and the deepest paths of an engine hold 100 to 200 KB in one frame.
+///
+/// Measured need, debug build, Linux x86_64, smallest size that passes:
+/// - the wake-up of a graph with three levels of nested joins, run by the
+///   test runtime: 2,048 KiB overflows, 2,112 KiB passes, measured with
+///   the large futures of the core inline;
+/// - the apply of a held signal-or-start, from the relay down to the first
+///   statement, with the large futures of the relay and the held call boxed:
+///   640 KiB overflows, 704 KiB passes (with those futures inline: 896 KiB and
+///   960 KiB; margin 11.6 times at 8 MiB);
+/// - the whole chain of a worker for a held signal-or-start, from its serve
+///   to the first statement: 2,108,928 bytes with the futures inline (read from
+///   the frame prologues of the debug build); `run_services`, `boot_worker`, and
+///   the relay/held-call/wake-up boundaries are boxed and guarded by
+///   `deny(clippy::large_futures)` (`future-size-threshold = 16384`);
+/// - the TypeScript graph integration test with nested joins
+///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,
+///   inside the nested-joins test), 2,112 KiB passes (8/8, confirmed across
+///   three runs; margin 3.9 times at 8 MiB; not re-measured on perennial-build
+///   because `clients/typescript/node_modules` is absent).
+///
+/// Margin: 8 MiB is at least 3.8 times the deepest measured need (2.1 MiB),
+/// so the 8 MiB value stays. The
+/// tests `a_graph_with_nested_joins_completes_on_threads_of_half_the_runtime_stack`
+/// and `a_held_signal_or_start_is_applied_on_threads_of_half_the_runtime_stack`
+/// run the two deepest paths on threads of half of this size, so a change
+/// that doubles the stack use of either path fails a test before it crashes
+/// a worker. A larger stack reserves more address space for each thread and
+/// touches only the pages that a call uses.
+pub(crate) const RUNTIME_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// What each thread of the runtime runs when it starts.
 #[derive(Clone)]
@@ -212,7 +253,7 @@ fn start() -> Result<&'static ProcessRuntime, ProcessRuntimeRefusal> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .unwrap_or_else(RuntimeShape::producer);
-    let runtime = build(&shape)?;
+    let runtime = build_runtime(&shape)?;
     // The start lock is held and the cell is empty, so this stores `runtime`.
     Ok(RUNTIME.get_or_init(|| ProcessRuntime {
         pid: std::process::id(),
@@ -220,12 +261,17 @@ fn start() -> Result<&'static ProcessRuntime, ProcessRuntimeRefusal> {
     }))
 }
 
-fn build(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
+/// Builds a runtime of `shape`: the one of the process, or the one of a task
+/// child that lives in the process of its parent.
+///
+/// Errors: [`ProcessRuntimeRefusal::StartFailed`]; no runtime runs then.
+pub(crate) fn build_runtime(shape: &RuntimeShape) -> Result<Runtime, ProcessRuntimeRefusal> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     let _configured = builder
         .worker_threads(shape.worker_threads.get())
         .max_blocking_threads(shape.max_blocking_threads.get())
         .thread_name(shape.thread_name)
+        .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
         .enable_all();
     match &shape.on_thread_start {
         ThreadStart::Nothing => {}

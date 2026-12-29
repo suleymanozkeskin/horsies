@@ -1,0 +1,174 @@
+# Prometheus alert rules for Perennial.
+#
+# The series come from two scrape jobs: the metrics endpoint of each worker
+# (on `localhost`, at the metrics port of the Telemetry setting of its
+# Worker) and the `/metrics` route of the web handler, which serves the
+# fleet gauges. Each metric name and label is in
+# core/src/telemetry/catalog_snapshot.txt.
+#
+# A worker writes each counter series whose labels all take values fixed in
+# the core at 0 from its start, so `increase()` counts the first event of
+# that series. A counter series with a task, queue, workflow or schedule
+# label starts at its first sample, with no 0 before it, and `increase()`
+# does not count a first sample. The fleet collector writes every state of
+# perennial_fleet_workers at each read, 0 for a state with no live worker.
+#
+# The fleet series are aggregated with `max`, so two web processes give
+# one alert. The worker series are added up with `sum` over the workers.
+#
+# The thresholds are starting points. Change them for your queues; see
+# README.md for a threshold per queue.
+
+groups:
+  - name: perennial
+    rules:
+      # The backlog alert. The queue depth stops at 100,000 per queue and
+      # execution class (perennial_queue_waiting_more_than holds the rest), so
+      # the backlog is the age of the oldest due WAITING task.
+      - alert: PerennialOldestWaitingTaskTooOld
+        expr: max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The oldest waiting task of queue {{ $labels.queue }} ({{ $labels.execution }}) waits {{ $value | humanizeDuration }}."
+          description: "A task of this queue and execution class is due and not claimed for more than 5 minutes. Check the workers that serve the class, their seats in use, and PerennialUnservedClass."
+
+      - alert: PerennialTaskFailureRatioHigh
+        expr: |
+          (
+            sum by (task) (rate(perennial_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}[10m]))
+            /
+            sum by (task) (rate(perennial_task_attempts_total[10m]))
+          ) > 0.1
+          and
+          sum by (task) (increase(perennial_task_attempts_total[10m])) >= 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the attempts of task {{ $labels.task }} failed in the last 10 minutes."
+          description: "More than 10% of at least 10 attempts ended FAILED or WORKER_FAILURE; a CANCELLED attempt is not counted. perennial_task_attempts_total{outcome=~\"FAILED|WORKER_FAILURE\"} by error_code shows the causes."
+
+      - alert: PerennialNoLiveWorker
+        expr: sum(max by (state) (perennial_fleet_workers)) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No live worker: no worker row is alive."
+          description: "No task is claimed until a worker starts. The fleet collector still answers, so the database is reachable."
+
+      - alert: PerennialUnservedClass
+        expr: max by (queue, execution) (perennial_fleet_unserved_classes) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Queue {{ $labels.queue }} has waiting {{ $labels.execution }} tasks or wake-ups, and no live worker serves this queue and class."
+          description: "These tasks and wake-ups stay WAITING until a worker that serves the queue with this execution class starts."
+
+      - alert: PerennialEventsDropped
+        expr: increase(perennial_telemetry_events_dropped_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A worker dropped notices in the last 10 minutes (cause {{ $labels.cause }})."
+          description: "queue_full: the handler child reads slower than the worker sends. child_down: the handler child is not running. Task outcomes do not change; the on_notice handlers miss these notices."
+
+      - alert: PerennialTelemetryDown
+        expr: max(perennial_fleet_workers_telemetry_down) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} live workers have their metrics endpoint down."
+          description: "The metrics endpoint of the worker does not serve. The workers still run their tasks."
+
+      - alert: PerennialFleetQueryFailed
+        expr: perennial_fleet_query_failed == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The fleet collector query {{ $labels.query }} failed or passed its time limit at its last run."
+          description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of the web process has the cause."
+
+      - alert: PerennialWorkflowRunQuarantined
+        expr: sum by (reason) (increase(perennial_workflow_quarantines_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A workflow run was quarantined in the last 10 minutes (reason {{ $labels.reason }})."
+          description: "A quarantined run waits for an operator. The history of the run names the reason."
+
+      - alert: PerennialScheduleFireRefused
+        expr: sum by (schedule, cause) (increase(perennial_schedule_fires_refused_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The scheduler refused a fire time of schedule {{ $labels.schedule }} (cause {{ $labels.cause }})."
+          description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
+
+      # A held call is refused at its apply, after the caller committed. The
+      # codes in the matcher are the results of a normal race. Each other code,
+      # also one that a later version adds, is a mistake of a call or a deploy.
+      - alert: PerennialHeldCallRefused
+        expr: |
+          sum by (call, code) (
+            increase(perennial_held_calls_refused_total{code!~"KEY_CONFLICT|RUN_LIMIT_FULL|VALUE_ERASED|RERUN_REFUSED_SOURCE_COMPLETED|RERUN_REFUSED_SOURCE_NOT_ENDED|RERUN_SOURCE_IS_CHILD|RUN_NOT_FOUND|RUN_DROPPED_BY_RETENTION|RUN_NOT_FOUND_MAY_STILL_COMMIT|RUN_ALREADY_ENDED|SIGNAL_REFUSED_WORKFLOW_RUN_ENDING|SIGNAL_BUFFER_FULL|SIGNAL_DEDUP_KEY_CONFLICT|KEY_RUN_ENDING|KEY_RUN_ENDED_INSIDE_WINDOW|KEY_RUN_ENDED_KEY_KEPT_FOREVER"}[10m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A held {{ $labels.call }} was refused at its apply (code {{ $labels.code }})."
+          description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a run that ended) gives no alert."
+
+      - alert: PerennialHeldEndsRefused
+        expr: sum(increase(perennial_end_path_held_ends_refused_total[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A worker refused to hold an end at its byte bound, and stops."
+          description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
+
+      - alert: PerennialReaperPassFailing
+        expr: sum by (step) (increase(perennial_recovery_pass_failures_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A reaper pass stopped at a failure in {{ $labels.step }}."
+          description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
+
+      - alert: PerennialFeedSequencerStalled
+        expr: max(perennial_feed_sequencer_stalled_for_seconds) > 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The oldest pending feed group has waited {{ $value | humanizeDuration }} to be sequenced."
+          description: "No worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers; the feed sequencer lines of the worker log have the cause."
+
+      - alert: PerennialSeriesDropped
+        expr: sum by (metric) (increase(perennial_telemetry_series_dropped_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The metric {{ $labels.metric }} holds its greatest number of series."
+          description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."
+
+      - alert: PerennialWorkerBeatsFailing
+        expr: sum by (instance) (increase(perennial_worker_beats_failed_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Beats of worker {{ $labels.instance }} failed in the last 5 minutes."
+          description: "The worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker."
+
+      - alert: PerennialListenerStopped
+        expr: sum by (instance) (increase(perennial_worker_listener_events_total{event="stopped"}[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The notice listener of worker {{ $labels.instance }} stopped."
+          description: "The worker stops with its claim wake listener. Check the database connection of the worker."

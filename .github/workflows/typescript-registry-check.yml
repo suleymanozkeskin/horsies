@@ -3,7 +3,7 @@ name: TypeScript Registry Check
 # A clean install of the published npm packages from the public registry
 # (https://registry.npmjs.org), per platform image and installer: npm on
 # Node 26 and Bun 1.4, for each row of .github/release-platforms.json whose
-# release is publish. Each cell installs horsies@<version> in a new folder
+# release is publish. Each cell installs perennial-engine@<version> in a new folder
 # (no lockfile, no cache), checks that exactly the platform package of the row
 # was installed, loads the addon and pings PostgreSQL through the consumer
 # program of the install checks (tests/packages/consumer-check.ts). A run is
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version of the published packages, such as 0.8.2
+        description: The version of the published packages, such as 0.9.0
         required: true
         type: string
 
@@ -102,19 +102,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          docker run --detach --name horsies-postgres \
+          docker run --detach --name perennial-postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
-            postgres:18
+            ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           for attempt in $(seq 1 30); do
-            if docker exec horsies-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
+            if docker exec perennial-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
               echo "PostgreSQL accepts connections (attempt $attempt)"
               exit 0
             fi
             sleep 2
           done
           echo "::error::PostgreSQL did not accept connections within 60 seconds"
-          docker logs horsies-postgres
+          docker logs perennial-postgres
           exit 1
 
       - name: Start PostgreSQL on the runner
@@ -139,7 +139,7 @@ jobs:
         run: |
           docker run --rm --network host \
             --volume "$GITHUB_WORKSPACE/clients/typescript:/ts:ro" \
-            --env HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+            --env PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             "$IMAGE" \
             "$RUNTIME" /ts/tests/packages/consumer-check.ts \
               --installer "$INSTALLER" \
@@ -158,7 +158,7 @@ jobs:
           BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
         working-directory: clients/typescript
         run: |
-          HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+          PERENNIAL_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
             "$RUNTIME" tests/packages/consumer-check.ts \
               --installer "$INSTALLER" \
               --registry "$PUBLIC_REGISTRY" \

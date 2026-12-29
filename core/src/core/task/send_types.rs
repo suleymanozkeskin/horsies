@@ -1,26 +1,162 @@
 /// Typed error types for task send operations.
 ///
-/// Mirrors Python's `clients/python/horsies/core/models/task_send_types.py`: one variant per
-/// code, and the core maps every enqueue error to its variant once
-/// ([`send_error_from_enqueue`]).
+/// Mirrors Python's `clients/python/perennial/core/models/task_send_types.py`: one variant per
+/// code.
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::{BrokerError, BrokerRefusalCause};
+use crate::catalog::InvalidCallCode;
 use crate::core::config::EnqueueRetention;
+use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
 use crate::error_catalog::{
     ErrorEnum, ExceptionCause, ExceptionValue, RecordFieldValue, RecordValue,
 };
+use crate::refusal::TextHasNul;
 use crate::FailureCause;
+
+/// When a task run's deadline applies (`perennial_task_runs.deadline_scope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeadlineScope {
+    /// Scope 1: deadline applies only before attempt 1 begins; beginning attempt
+    /// 1 clears the queue entry's deadline for retries.
+    BeforeFirstAttempt,
+    /// Scope 2: deadline applies before every attempt (including retries).
+    BeforeEveryAttempt,
+}
+
+impl DeadlineScope {
+    pub const ALL: [Self; 2] = [Self::BeforeFirstAttempt, Self::BeforeEveryAttempt];
+
+    pub const fn to_db_code(self) -> i16 {
+        match self {
+            Self::BeforeFirstAttempt => 1,
+            Self::BeforeEveryAttempt => 2,
+        }
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::BeforeFirstAttempt),
+            2 => Some(Self::BeforeEveryAttempt),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeFirstAttempt => "BEFORE_FIRST_ATTEMPT",
+            Self::BeforeEveryAttempt => "BEFORE_EVERY_ATTEMPT",
+        }
+    }
+}
+
+/// Idempotency specification for a keyed send.
+///
+/// - `keep_micros: Some(us)` keeps the key active for `us` microseconds after
+///   the run ends (`us >= 0`, up to `i64::MAX` microseconds; zero is permitted).
+/// - `keep_micros: None` ([`SendOnce::forever`]) keeps the key indefinitely
+///   (`perennial_idempotency_keys.keep IS NULL`, closing with
+///   `expires_at = 'infinity'`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SendOnce {
+    pub key: String,
+    pub keep_micros: Option<u64>,
+}
+
+/// Validation failure constructing [`SendOnce`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendOnceError {
+    #[error("idempotency key must be 1..=255 UTF-8 bytes, got {actual} bytes")]
+    KeyLengthOutOfRange { actual: usize },
+    #[error("the idempotency key: {0}")]
+    KeyHasNul(TextHasNul),
+    #[error("send-once keep window of {actual} overflows 64-bit microsecond interval")]
+    KeepOverflow { actual: u64 },
+}
+
+impl SendOnceError {
+    /// The `InvalidCall` code of the refusal. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::KeyLengthOutOfRange { .. } => InvalidCallCode::TextSizeOutOfRange,
+            Self::KeyHasNul(refused) => refused.invalid_call(),
+            Self::KeepOverflow { .. } => InvalidCallCode::DurationOutOfRange,
+        }
+    }
+}
+
+/// Checks the text of an idempotency key: 1 to 255 bytes, with no NUL
+/// character. Pure.
+///
+/// Errors: [`SendOnceError::KeyLengthOutOfRange`]; [`SendOnceError::KeyHasNul`].
+fn check_key(key: &str) -> Result<(), SendOnceError> {
+    match key.len() {
+        1..=crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM => {
+            TextHasNul::check(key).map_err(SendOnceError::KeyHasNul)
+        }
+        actual => Err(SendOnceError::KeyLengthOutOfRange { actual }),
+    }
+}
+
+impl SendOnce {
+    /// Validate and build a finite [`SendOnce`] idempotency key specification
+    /// from whole microseconds.
+    ///
+    /// `keep_micros == 0` is allowed: the key prevents duplicates while the run
+    /// is open and immediately expires upon run end. Any finite duration up to
+    /// `i64::MAX` microseconds is accepted.
+    pub fn from_micros(key: impl Into<String>, keep_micros: u64) -> Result<Self, SendOnceError> {
+        let key = key.into();
+        check_key(&key)?;
+        if keep_micros > i64::MAX as u64 {
+            return Err(SendOnceError::KeepOverflow {
+                actual: keep_micros,
+            });
+        }
+        Ok(Self {
+            key,
+            keep_micros: Some(keep_micros),
+        })
+    }
+
+    /// Validate and build a finite [`SendOnce`] idempotency key specification
+    /// from whole seconds.
+    pub fn new(key: impl Into<String>, keep_secs: u64) -> Result<Self, SendOnceError> {
+        let keep_micros = keep_secs
+            .checked_mul(1_000_000)
+            .filter(|micros| *micros <= i64::MAX as u64)
+            .ok_or(SendOnceError::KeepOverflow { actual: keep_secs })?;
+        Self::from_micros(key, keep_micros)
+    }
+
+    /// Validate and build a forever [`SendOnce`] idempotency key specification:
+    /// keeps the key indefinitely (`keep IS NULL`, closing with
+    /// `expires_at = 'infinity'`).
+    pub fn forever(key: impl Into<String>) -> Result<Self, SendOnceError> {
+        let key = key.into();
+        check_key(&key)?;
+        Ok(Self {
+            key,
+            keep_micros: None,
+        })
+    }
+
+    /// Whether this idempotency key is kept forever (`keep IS NULL`).
+    pub const fn is_forever(&self) -> bool {
+        self.keep_micros.is_none()
+    }
+}
 
 /// Categorized task send failure codes.
 ///
 /// [`TaskSendError`] has one variant per member.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "task_send", values = "equal_text")]
 pub enum TaskSendErrorCode {
     /// Send called while suppression is active (worker/scheduler import phase,
-    /// `check()`, or `HORSIES_SUPPRESS_SENDS=1`). Non-retryable.
+    /// `check()`, or `PERENNIAL_SUPPRESS_SENDS=1`). Non-retryable.
     SendSuppressed,
     /// A sync or blocking send or resend was called
     /// on a thread that runs an event loop or a tokio runtime;
@@ -77,12 +213,33 @@ pub struct TaskSendPayload {
     pub good_until: Option<DateTime<Utc>>,
     pub enqueue_delay_seconds: Option<i64>,
     pub task_options: Option<String>,
-    pub idempotency_key: Option<String>,
+    /// The idempotency key of the send and its resolved horizon, or `None`
+    /// for an unkeyed send. A resend claims with the same key and horizon.
+    pub idempotency_key: Option<SentKey>,
     /// The retention of the send: the default class, forever or a period.
     pub retention: crate::core::config::EnqueueRetention,
 }
 
+/// The idempotency key of a sent task and the horizon that its send
+/// resolved (the key's, else the task's, else the app's). Frozen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentKey {
+    pub key: String,
+    pub horizon: KeyHorizon,
+}
+
 impl TaskSendPayload {
+    /// The key of the send, as [`crate::CheckedSend::check`] takes it.
+    pub fn send_key(&self) -> SendKey<'_> {
+        match &self.idempotency_key {
+            None => SendKey::Unkeyed,
+            Some(sent) => SendKey::Keyed {
+                key: &sent.key,
+                horizon: sent.horizon,
+            },
+        }
+    }
+
     /// The fields of the Python record `TaskSendPayload`
     /// (`error_catalog::TASK_SEND_PAYLOAD`), by name, in the record's order.
     /// The input is its text (Python's `None` stores the same `{}`), and
@@ -117,7 +274,17 @@ impl TaskSendPayload {
             ),
             field(
                 "idempotency_key",
-                RecordValue::OptionalStr(self.idempotency_key.as_deref()),
+                RecordValue::OptionalStr(
+                    self.idempotency_key.as_ref().map(|sent| sent.key.as_str()),
+                ),
+            ),
+            field(
+                "idempotency_key_horizon_micros",
+                RecordValue::OptionalInt(
+                    self.idempotency_key
+                        .as_ref()
+                        .map(|sent| sent.horizon.micros_as_i64()),
+                ),
             ),
             field(
                 "retention_class_key",
@@ -130,13 +297,13 @@ impl TaskSendPayload {
 /// Error from task send operations: one variant per
 /// [`TaskSendErrorCode`] that the core or a client's blocking form
 /// produces, each with only the facts of its state (Python
-/// `clients/python/horsies/core/models/task_send_types.py`).
+/// `clients/python/perennial/core/models/task_send_types.py`).
 ///
 /// The `///` lines of each variant are the docstring of its generated
-/// Python class (`horsies._catalog.task_send_errors`); Rust notes are `//`
+/// Python class (`perennial._catalog.task_send_errors`); Rust notes are `//`
 /// comments.
 #[derive(
-    Debug, Clone, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues,
+    Debug, Clone, perennial_core_derive::ErrorCatalog, perennial_core_derive::ErrorClassValues,
 )]
 #[error_catalog(
     module = "task_send_errors",
@@ -148,7 +315,7 @@ pub enum TaskSendError {
     /// Sends are suppressed in this process. Nothing was serialized or written.
     ///
     /// Suppression is active during the worker and scheduler import phase,
-    /// during ``check()``, and under ``HORSIES_SUPPRESS_SENDS=1``. The resend
+    /// during ``check()``, and under ``PERENNIAL_SUPPRESS_SENDS=1``. The resend
     /// methods refuse this error.
     #[error_class(class = "TaskSendSuppressed", code = "SendSuppressed")]
     Suppressed {
@@ -338,11 +505,11 @@ impl TaskSendError {
 
     /// The task id and payload when the resend methods accept this error,
     /// else `None`. Python's accepted set (`TaskSendResendable`,
-    /// `clients/python/horsies/core/models/task_send_types.py`): an async context
-    /// and an enqueue failure. A refusal is never replayed, because the same
-    /// input meets the same refusal. A key conflict is a refusal: a repeat of
-    /// the same send meets the same conflict, or starts a second task under
-    /// the key once the reservation ends.
+    /// `clients/python/perennial/core/models/task_send_types.py`): an async
+    /// context and an enqueue failure. A refusal is never replayed, because
+    /// the same input meets the same refusal. A key conflict is a refusal: a
+    /// repeat of the same send meets the same conflict, or starts a second
+    /// task under the key once the reservation ends.
     pub fn resend_target(&self) -> Option<ResendTarget<'_>> {
         match self {
             Self::AsyncContext {
@@ -387,7 +554,7 @@ impl std::error::Error for TaskSendError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnqueueFailureCause {
     /// An error of the enqueue: the core's class of what it met, with the
-    /// error's own text and retry rule. [`send_error_from_enqueue`] sets
+    /// error's own text and retry rule. The clients set
     /// `text` to the `message` of the send error and `retryable` to its
     /// `retryable`.
     Error {
@@ -437,91 +604,6 @@ impl ExceptionCause for EnqueueFailureCause {
             },
             Self::Check => ExceptionValue::NoCause,
         }
-    }
-}
-
-/// The send error for a failed enqueue, by Python's rule
-/// (`clients/python/horsies/core/task_decorator.py:1248-1310`):
-/// - a refusal of the input, the options or the call (`EnqueueContract`,
-///   `Serialization`, `InvalidIdempotencyReservationWindow`) is
-///   `VALIDATION_FAILED`, not retryable;
-/// - a task id that exists with another command or key is
-///   `PAYLOAD_MISMATCH`;
-/// - a key reserved by another task is `IDEMPOTENCY_KEY_CONFLICT`, naming
-///   the owner;
-/// - every other error is `ENQUEUE_FAILED` with the error's own retryable
-///   flag; a conflict whose row vanished before the compare and a retention
-///   class key that no class derives are not retryable.
-///
-/// `cause` of `VALIDATION_FAILED` is the form of Python's `exception`
-/// ([`BrokerRefusalCause`]); `cause` of `ENQUEUE_FAILED` is
-/// [`EnqueueFailureCause`]. A payload mismatch and a key conflict have no
-/// `cause`.
-pub fn send_error_from_enqueue(
-    task_id: Uuid,
-    payload: TaskSendPayload,
-    error: &BrokerError,
-) -> TaskSendError {
-    let message = error.to_string();
-    match error {
-        BrokerError::EnqueueContract(refusal) => TaskSendError::ValidationFailed {
-            message,
-            cause: BrokerRefusalCause::of_enqueue_refusal(&refusal.cause),
-        },
-        BrokerError::Serialization(_) | BrokerError::InvalidIdempotencyReservationWindow(_) => {
-            TaskSendError::ValidationFailed {
-                message,
-                cause: BrokerRefusalCause::Check,
-            }
-        }
-        BrokerError::EnqueueConflictUnverifiable { .. } => TaskSendError::EnqueueFailed {
-            task_id,
-            payload: Box::new(payload),
-            message,
-            retryable: error.is_retryable(),
-            cause: Box::new(EnqueueFailureCause::Check),
-        },
-        BrokerError::PayloadMismatch { .. } => TaskSendError::PayloadMismatch {
-            task_id,
-            payload: Box::new(payload),
-            message,
-        },
-        BrokerError::IdempotencyKeyConflict {
-            task_id: owner_task_id,
-            ..
-        } => TaskSendError::IdempotencyKeyConflict {
-            task_id,
-            payload: Box::new(payload),
-            message,
-            owner_task_id: *owner_task_id,
-        },
-        BrokerError::SchemaRefused(_)
-        | BrokerError::InvalidWorkflowNodeStatus
-        | BrokerError::IncompleteTaskHistoryCutover
-        | BrokerError::InvalidStatus(_)
-        | BrokerError::InvalidExecutionClass(_)
-        | BrokerError::ConnectionFailed(_)
-        | BrokerError::InvalidConnectionSettings(_)
-        | BrokerError::RetentionClassKey(_)
-        | BrokerError::ListenerClosed
-        | BrokerError::InstallLock(_)
-        | BrokerError::InstallCoverage(_)
-        | BrokerError::ClientFamilyMismatch { .. }
-        | BrokerError::UnknownStoredFamily(_)
-        | BrokerError::TerminalizationContract(_)
-        | BrokerError::HistoryReadContract(_)
-        | BrokerError::InvalidClaimArgument(_)
-        | BrokerError::ClaimContract(_)
-        | BrokerError::Statement(_)
-        | BrokerError::PoolSettings(_)
-        | BrokerError::ProcessRuntime(_)
-        | BrokerError::RowDecode(_) => TaskSendError::EnqueueFailed {
-            task_id,
-            payload: Box::new(payload),
-            message,
-            retryable: error.is_retryable(),
-            cause: Box::new(EnqueueFailureCause::of_error(error)),
-        },
     }
 }
 
@@ -591,294 +673,6 @@ mod tests {
         );
     }
 
-    /// A key conflict names the owner, is not retryable and is refused for a
-    /// resend. Reverting `Self::IdempotencyKeyConflict { .. } => false` in
-    /// `retryable()` fails the `retryable` assertion; reverting the `None` arm
-    /// in `resend_target()` fails the `resend_target` assertion.
-    #[test]
-    fn a_key_conflict_names_the_owner_is_not_retryable_and_is_refused_for_a_resend() {
-        let task_id = Uuid::from_u128(1);
-        let owner = Uuid::from_u128(2);
-        let error = send_error_from_enqueue(
-            task_id,
-            sample_payload(),
-            &BrokerError::IdempotencyKeyConflict {
-                task_name: "my_task".to_owned(),
-                task_id: owner,
-            },
-        );
-
-        assert_eq!(error.code(), TaskSendErrorCode::IdempotencyKeyConflict);
-        assert!(matches!(
-            error,
-            TaskSendError::IdempotencyKeyConflict { owner_task_id, .. } if owner_task_id == owner
-        ));
-        assert!(error.resend_target().is_none());
-        assert!(!error.retryable());
-    }
-
-    /// The fixed `retryable` of a class in the catalog is the value of
-    /// `retryable()` for a value of that class: the key conflict and the
-    /// async context are the only classes with a fixed value, and neither
-    /// clears.
-    #[test]
-    fn the_fixed_retry_slot_of_a_class_is_the_retry_rule_of_its_value() {
-        use crate::error_catalog::ErrorSlot;
-
-        let conflict = TaskSendError::IdempotencyKeyConflict {
-            task_id: Uuid::from_u128(1),
-            payload: Box::new(sample_payload()),
-            message: "the key is held".to_owned(),
-            owner_task_id: Uuid::from_u128(2),
-        };
-        let async_context = TaskSendError::AsyncContext {
-            task_id: Uuid::from_u128(3),
-            payload: Box::new(sample_payload()),
-            message: "blocking send on a runtime thread".to_owned(),
-        };
-        let fixed: Vec<(&str, &ErrorSlot)> = TaskSendError::ERROR_CATALOG
-            .classes
-            .iter()
-            .flat_map(|class| {
-                class
-                    .slots
-                    .iter()
-                    .filter(|slot| match slot {
-                        ErrorSlot::NeverRetryable | ErrorSlot::AlwaysRetryable => true,
-                        ErrorSlot::CodeMember { .. }
-                        | ErrorSlot::CodeSubset { .. }
-                        | ErrorSlot::Field { .. }
-                        | ErrorSlot::Exception { .. } => false,
-                    })
-                    .map(|slot| (class.type_name, slot))
-            })
-            .collect();
-
-        assert_eq!(
-            fixed,
-            [
-                (async_context.type_name(), &ErrorSlot::NeverRetryable),
-                (conflict.type_name(), &ErrorSlot::NeverRetryable),
-            ]
-        );
-        assert!(!conflict.retryable());
-        assert!(!async_context.retryable());
-    }
-
-    /// A refused input is never replayed: the same input meets the same
-    /// refusal (Python `test_send_idempotency_conflict.py`, refusal rows).
-    /// A rule of the version-1 command (an empty retention class key) and a
-    /// rule of the scoped key (an empty key) are refusals of the same kind:
-    /// Python passes their `ValueError`, the Rust client its precondition
-    /// cause.
-    #[test]
-    fn a_refusal_is_validation_failed_and_refused_for_a_resend() {
-        use crate::core::history::enqueue::EnqueuePreparationError;
-        use crate::core::history::identity::keys::IdempotencyKeyError;
-
-        for refusal in [
-            BrokerError::EnqueueContract(crate::broker::EnqueueRefusal::by_rule(
-                crate::core::history::enqueue::SendPart::TaskOptions,
-                "bad options".to_owned(),
-            )),
-            BrokerError::EnqueueContract(crate::broker::EnqueueRefusal::empty_retention_class_key()),
-            BrokerError::EnqueueContract(crate::broker::EnqueueRefusal::from(
-                EnqueuePreparationError::Idempotency(IdempotencyKeyError::Empty {
-                    label: "idempotency key",
-                }),
-            )),
-            BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
-        ] {
-            let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &refusal);
-            assert_eq!(
-                error.code(),
-                TaskSendErrorCode::ValidationFailed,
-                "{refusal}"
-            );
-            assert!(!error.retryable(), "{refusal}");
-            assert!(error.resend_target().is_none(), "{refusal}");
-            assert_eq!(error.failure_cause(), refusal.failure_cause(), "{refusal}");
-            assert_eq!(
-                error.failure_cause(),
-                FailureCause::PreconditionFailed,
-                "{refusal}"
-            );
-        }
-    }
-
-    /// Python `TaskSendResendable` holds `TaskSendAsyncContext`: a blocking
-    /// send on a runtime thread keeps its prepared task id and payload, and
-    /// an async resend sends them.
-    #[test]
-    fn an_async_context_keeps_its_payload_and_is_accepted_for_a_resend() {
-        let task_id = Uuid::from_u128(3);
-        let payload = sample_payload();
-        let sent_at = payload.sent_at;
-        let error = TaskSendError::AsyncContext {
-            task_id,
-            payload: Box::new(payload),
-            message: "blocking send on a runtime thread".to_owned(),
-        };
-
-        assert_eq!(error.code(), TaskSendErrorCode::AsyncContext);
-        assert_eq!(error.code().to_string(), "ASYNC_CONTEXT");
-        assert!(!error.retryable());
-        assert_eq!(error.task_id(), Some(task_id));
-        assert_eq!(error.message(), "blocking send on a runtime thread");
-        let target = error.resend_target().expect("an async context is accepted");
-        assert_eq!(target.task_id, task_id);
-        assert_eq!(target.payload.sent_at, sent_at);
-        assert!(!format!("{error}").contains("sensitive data"));
-    }
-
-    #[test]
-    fn a_payload_mismatch_is_refused_for_a_resend() {
-        let task_id = Uuid::from_u128(1);
-        let error = send_error_from_enqueue(
-            task_id,
-            sample_payload(),
-            &BrokerError::PayloadMismatch { task_id },
-        );
-
-        assert_eq!(error.code(), TaskSendErrorCode::PayloadMismatch);
-        assert!(!error.retryable());
-        assert!(error.resend_target().is_none());
-    }
-
-    /// A failed enqueue statement that did not reach the server.
-    fn not_sent(cause: crate::db::NotSentCause) -> BrokerError {
-        BrokerError::Statement(crate::db::StatementFailure::NotSent {
-            statement: "enqueue_task",
-            cause,
-        })
-    }
-
-    /// Python `test_task_decorator.py::test_resend_reuses_task_id_and_payload`:
-    /// a resend carries the first send's task id and payload.
-    #[test]
-    fn a_database_failure_keeps_its_flag_and_is_accepted_for_a_resend() {
-        let task_id = Uuid::from_u128(7);
-        let payload = sample_payload();
-        let sent_at = payload.sent_at;
-        let error = send_error_from_enqueue(
-            task_id,
-            payload,
-            &not_sent(crate::db::NotSentCause::Checkout(
-                crate::db::CheckoutFailure::TimedOut {
-                    role: crate::db::PoolRole::Main,
-                    waited: std::time::Duration::from_secs(30),
-                },
-            )),
-        );
-
-        assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed);
-        assert!(error.retryable());
-        assert_eq!(error.failure_cause(), FailureCause::Connection);
-        let target = error
-            .resend_target()
-            .expect("an enqueue failure is accepted");
-        assert_eq!(target.task_id, task_id);
-        assert_eq!(target.payload.sent_at, sent_at);
-    }
-
-    /// A statement-pooled `database_url` is refused at the first checkout of
-    /// the core pool; the send reports it as `ENQUEUE_FAILED`, not retryable.
-    #[test]
-    fn a_statement_pooled_url_is_an_enqueue_failure_that_is_not_retryable() {
-        let error = send_error_from_enqueue(
-            Uuid::from_u128(1),
-            sample_payload(),
-            &BrokerError::Statement(crate::db::StatementFailure::NotSent {
-                statement: "enqueue",
-                cause: crate::db::NotSentCause::Checkout(
-                    crate::db::CheckoutFailure::StatementPooledUrl {
-                        masked_url: crate::db::MaskedUrl::for_tests(
-                            "postgresql://horsies:***@pgbouncer:6432/app",
-                        ),
-                    },
-                ),
-            }),
-        );
-
-        assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed);
-        assert!(!error.retryable());
-    }
-
-    /// Python `test_broker_postgres.py::TestEnqueueCatch::test_schema_init_operator_state_stays_enqueue_failed`:
-    /// a schema state that an operator must repair (a newer schema, a cutover
-    /// that is not complete, a lost install lock) fails the send as
-    /// `ENQUEUE_FAILED`, not retryable, and never as a refusal of the input.
-    #[test]
-    fn a_schema_state_for_the_operator_is_an_enqueue_failure_that_is_not_retryable() {
-        for state in [
-            BrokerError::SchemaRefused(crate::broker::migrations::SchemaRefusal::SchemaNewer {
-                stored: 1099,
-                own: 1000,
-            }),
-            BrokerError::IncompleteTaskHistoryCutover,
-            BrokerError::InstallLock(crate::broker::error::InstallLockFailure::OwnershipLost),
-        ] {
-            let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &state);
-
-            assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed, "{state}");
-            assert!(!error.retryable(), "{state}");
-            assert_eq!(error.message(), state.to_string());
-        }
-    }
-
-    /// Python `test_broker_postgres.py::TestEnqueueCatch::test_write_error_keeps_its_classification`:
-    /// a failed write is `ENQUEUE_FAILED` with the retry flag of its own
-    /// cause, in both directions.
-    #[test]
-    fn a_failed_write_keeps_the_retry_flag_of_its_cause() {
-        for (failure, retryable) in [
-            (
-                not_sent(crate::db::NotSentCause::Checkout(
-                    crate::db::CheckoutFailure::TimedOut {
-                        role: crate::db::PoolRole::Main,
-                        waited: std::time::Duration::from_secs(30),
-                    },
-                )),
-                true,
-            ),
-            (not_sent(crate::db::NotSentCause::ConnectionClosed), true),
-            (
-                not_sent(crate::db::NotSentCause::Checkout(
-                    crate::db::CheckoutFailure::PoolClosed {
-                        role: crate::db::PoolRole::Main,
-                    },
-                )),
-                false,
-            ),
-            (
-                BrokerError::RowDecode(crate::broker::RowDecodeError::NoRow {
-                    statement: "enqueue_task",
-                }),
-                false,
-            ),
-        ] {
-            let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &failure);
-
-            assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed, "{failure}");
-            assert_eq!(error.retryable(), retryable, "{failure}");
-        }
-    }
-
-    #[test]
-    fn a_vanished_conflict_row_is_an_enqueue_failure_that_is_not_retryable() {
-        let error = send_error_from_enqueue(
-            Uuid::from_u128(1),
-            sample_payload(),
-            &BrokerError::EnqueueConflictUnverifiable {
-                task_id: Uuid::from_u128(1),
-                task_name: "my_task".to_owned(),
-            },
-        );
-
-        assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed);
-        assert!(!error.retryable());
-    }
-
     /// The instance slot names of the class `class` in the catalog, in
     /// order. The class values (`code` of one member, the fixed
     /// `retryable` of a class) are not instance slots.
@@ -915,35 +709,6 @@ mod tests {
         let names: Vec<&'static str> = named.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, catalog_slot_names(error.type_name()));
         named
-    }
-
-    /// The `cause` slot of `error`.
-    fn exception_of(error: &TaskSendError) -> ExceptionValue {
-        let slot = error
-            .slot_values()
-            .into_iter()
-            .find(|slot| slot.name == "cause")
-            .expect("the class has a cause slot");
-        let SlotData::Exception(exception) = slot.value else {
-            panic!("the cause slot holds {:?}", slot.value);
-        };
-        exception
-    }
-
-    /// The `exception` that Python stores for the failed enqueue of
-    /// `error`: the broker's class of the failure
-    /// (`DatabaseOperationError::enqueue_error`), whose `exception`
-    /// `_map_broker_err` copies into the send error.
-    fn python_exception(error: BrokerError) -> ExceptionValue {
-        let broker = crate::DatabaseOperationError::enqueue_error("my_task", error);
-        let slot = crate::error_catalog::ErrorClassValues::slot_values(&broker)
-            .into_iter()
-            .find(|slot| slot.name == "cause")
-            .expect("the broker class has a cause slot");
-        let SlotData::Exception(exception) = slot.value else {
-            panic!("the cause slot holds {:?}", slot.value);
-        };
-        exception
     }
 
     /// A server error: the cause that no broker error of these tests gives.
@@ -1020,355 +785,6 @@ mod tests {
                 "{cause:?}"
             );
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
-        }
-    }
-
-    /// The exception of a validation failure that the core makes of a broker
-    /// error is Python's form for the same error.
-    #[test]
-    fn a_validation_failure_of_a_broker_error_has_pythons_exception() {
-        use crate::broker::{EnqueueRefusal, EnqueueRefusalCause};
-        use crate::core::history::enqueue::{EnqueuePreparationError, SendPart};
-        use crate::core::history::identity::keys::IdempotencyKeyError;
-
-        let errors: [fn() -> BrokerError; 6] = [
-            || BrokerError::Serialization(serde_json::from_str::<u8>("x").expect_err("not JSON")),
-            || BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
-            || {
-                BrokerError::EnqueueContract(EnqueueRefusal::by_rule(
-                    SendPart::TaskOptions,
-                    "bad options".to_owned(),
-                ))
-            },
-            || BrokerError::EnqueueContract(EnqueueRefusal::empty_retention_class_key()),
-            || {
-                BrokerError::EnqueueContract(EnqueueRefusal::from(
-                    EnqueuePreparationError::Idempotency(IdempotencyKeyError::Empty {
-                        label: "idempotency key",
-                    }),
-                ))
-            },
-            || {
-                BrokerError::EnqueueContract(EnqueueRefusal {
-                    part: SendPart::Input,
-                    message: "the input does not read".to_owned(),
-                    cause: EnqueueRefusalCause::JsonUnreadable("EOF at 1".to_owned()),
-                })
-            },
-        ];
-        for broker_error in errors {
-            let error =
-                send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &broker_error());
-            assert_eq!(error.code(), TaskSendErrorCode::ValidationFailed);
-            assert_eq!(exception_of(&error), python_exception(broker_error()));
-        }
-    }
-
-    /// An error of the enqueue is the core's class of what it met, with the
-    /// cause's text and retry rule; a check is `NoCause()`.
-    #[test]
-    fn an_enqueue_failure_has_the_exception_of_its_cause() {
-        let payload = sample_payload();
-        for (cause, exception, failure_cause) in [
-            (
-                EnqueueFailureCause::Error {
-                    text: "the write failed".to_owned(),
-                    retryable: true,
-                    failure: server_cause(),
-                },
-                ExceptionValue::CoreFailure {
-                    text: "the write failed".to_owned(),
-                    retryable: true,
-                    cause: server_cause(),
-                },
-                server_cause(),
-            ),
-            (
-                EnqueueFailureCause::Error {
-                    text: "the row is wrong".to_owned(),
-                    retryable: false,
-                    failure: FailureCause::ContractViolation,
-                },
-                ExceptionValue::CoreFailure {
-                    text: "the row is wrong".to_owned(),
-                    retryable: false,
-                    cause: FailureCause::ContractViolation,
-                },
-                FailureCause::ContractViolation,
-            ),
-            (
-                EnqueueFailureCause::Check,
-                ExceptionValue::NoCause,
-                FailureCause::PreconditionFailed,
-            ),
-        ] {
-            let error = TaskSendError::EnqueueFailed {
-                task_id: Uuid::from_u128(4),
-                payload: Box::new(payload.clone()),
-                message: "the write failed".to_owned(),
-                retryable: true,
-                cause: Box::new(cause.clone()),
-            };
-            assert_eq!(
-                named_slots(&error),
-                [
-                    ("task_id", SlotData::Uuid(Uuid::from_u128(4))),
-                    ("payload", SlotData::TaskSendPayload(&payload)),
-                    ("message", SlotData::Str("the write failed")),
-                    ("retryable", SlotData::Bool(true)),
-                    ("cause", SlotData::Exception(exception)),
-                ],
-                "{cause:?}"
-            );
-            assert_eq!(error.failure_cause(), failure_cause, "{cause:?}");
-        }
-    }
-
-    /// The exception of an enqueue failure that the core makes of a broker
-    /// error is Python's form for the same error, the conflict whose row was
-    /// gone included.
-    #[test]
-    fn an_enqueue_failure_of_a_broker_error_has_pythons_exception() {
-        let errors: [fn() -> BrokerError; 5] = [
-            || not_sent(crate::db::NotSentCause::ConnectionClosed),
-            || BrokerError::ConnectionFailed("connection refused".to_owned()),
-            || BrokerError::InvalidStatus("BOGUS".to_owned()),
-            || BrokerError::InvalidWorkflowNodeStatus,
-            || BrokerError::EnqueueConflictUnverifiable {
-                task_id: Uuid::from_u128(1),
-                task_name: "my_task".to_owned(),
-            },
-        ];
-        for broker_error in errors {
-            let error =
-                send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &broker_error());
-            assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed);
-            assert_eq!(exception_of(&error), python_exception(broker_error()));
-        }
-    }
-
-    #[test]
-    fn a_payload_mismatch_has_its_task_id_payload_and_message() {
-        let payload = sample_payload();
-        let error = TaskSendError::PayloadMismatch {
-            task_id: Uuid::from_u128(5),
-            payload: Box::new(payload.clone()),
-            message: "another command".to_owned(),
-        };
-
-        assert_eq!(
-            named_slots(&error),
-            [
-                ("task_id", SlotData::Uuid(Uuid::from_u128(5))),
-                ("payload", SlotData::TaskSendPayload(&payload)),
-                ("message", SlotData::Str("another command")),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_payload_too_large_has_its_two_byte_counts() {
-        let error = TaskSendError::PayloadTooLarge {
-            message: "too large".to_owned(),
-            size_bytes: u64::MAX,
-            limit_bytes: 100,
-        };
-
-        assert_eq!(
-            named_slots(&error),
-            [
-                ("message", SlotData::Str("too large")),
-                ("size_bytes", SlotData::Int(i128::from(u64::MAX))),
-                ("limit_bytes", SlotData::Int(100)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_key_conflict_has_its_task_id_payload_message_and_owner() {
-        let payload = sample_payload();
-        let error = TaskSendError::IdempotencyKeyConflict {
-            task_id: Uuid::from_u128(6),
-            payload: Box::new(payload.clone()),
-            message: "the key is held".to_owned(),
-            owner_task_id: Uuid::from_u128(7),
-        };
-
-        assert_eq!(
-            named_slots(&error),
-            [
-                ("task_id", SlotData::Uuid(Uuid::from_u128(6))),
-                ("payload", SlotData::TaskSendPayload(&payload)),
-                ("message", SlotData::Str("the key is held")),
-                ("owner_task_id", SlotData::Uuid(Uuid::from_u128(7))),
-            ]
-        );
-    }
-
-    /// A refusal of the core before any statement, of the input part.
-    fn input_refusal(cause: crate::broker::EnqueueRefusalCause) -> BrokerError {
-        BrokerError::EnqueueContract(crate::broker::EnqueueRefusal {
-            part: crate::core::history::enqueue::SendPart::Input,
-            message: "the input is refused".to_owned(),
-            cause,
-        })
-    }
-
-    /// The exception of the send error that [`send_error_from_enqueue`] makes
-    /// of `error`, after a check that it is Python's form for the same error.
-    fn exact_exception(error: fn() -> BrokerError) -> ExceptionValue {
-        let send_error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error());
-        let exception = exception_of(&send_error);
-        assert_eq!(exception, python_exception(error()));
-        exception
-    }
-
-    /// Python: `EnqueueCommandV1` raises the rule as a `ValueError`.
-    #[test]
-    fn a_command_rule_refusal_is_a_value_error_with_the_rule() {
-        let error = || {
-            input_refusal(crate::broker::EnqueueRefusalCause::CommandRuleRefused(
-                "retention_class_key must be non-empty".to_owned(),
-            ))
-        };
-
-        assert_eq!(
-            send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-            TaskSendErrorCode::ValidationFailed
-        );
-        assert_eq!(
-            exact_exception(error),
-            ExceptionValue::ClientClass {
-                class: crate::error_catalog::ClientExceptionClass::ValueError,
-                text: "retention_class_key must be non-empty".to_owned(),
-            }
-        );
-    }
-
-    /// Python: `ScopedIdempotencyKey` raises the rule as a `ValueError`.
-    #[test]
-    fn a_key_rule_refusal_is_a_value_error_with_the_rule() {
-        let error = || {
-            input_refusal(crate::broker::EnqueueRefusalCause::KeyRuleRefused(
-                "idempotency key must be non-empty".to_owned(),
-            ))
-        };
-
-        assert_eq!(
-            send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-            TaskSendErrorCode::ValidationFailed
-        );
-        assert_eq!(
-            exact_exception(error),
-            ExceptionValue::ClientClass {
-                class: crate::error_catalog::ClientExceptionClass::ValueError,
-                text: "idempotency key must be non-empty".to_owned(),
-            }
-        );
-    }
-
-    /// Python: the JSON reader's `SerializationError` with its text.
-    #[test]
-    fn an_unreadable_json_text_is_a_serialization_error_with_the_reader_text() {
-        let error = || {
-            input_refusal(crate::broker::EnqueueRefusalCause::JsonUnreadable(
-                "EOF while parsing a value at line 1 column 0".to_owned(),
-            ))
-        };
-
-        assert_eq!(
-            send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-            TaskSendErrorCode::ValidationFailed
-        );
-        assert_eq!(
-            exact_exception(error),
-            ExceptionValue::ClientClass {
-                class: crate::error_catalog::ClientExceptionClass::SerializationError,
-                text: "EOF while parsing a value at line 1 column 0".to_owned(),
-            }
-        );
-    }
-
-    /// Python: `NoCause()` for a check of the core: a rule that refused a
-    /// value that reads, a value that does not serialize, a reservation
-    /// window out of range.
-    #[test]
-    fn a_check_of_the_core_is_no_cause() {
-        let checks: [fn() -> BrokerError; 3] = [
-            || {
-                BrokerError::EnqueueContract(crate::broker::EnqueueRefusal::by_rule(
-                    crate::core::history::enqueue::SendPart::TaskOptions,
-                    "bad options".to_owned(),
-                ))
-            },
-            || BrokerError::Serialization(serde_json::from_str::<u8>("x").expect_err("not JSON")),
-            || BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
-        ];
-        for error in checks {
-            assert_eq!(
-                send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-                TaskSendErrorCode::ValidationFailed
-            );
-            assert_eq!(exact_exception(error), ExceptionValue::NoCause);
-        }
-    }
-
-    /// Python: `NoCause()`; the broker found the gone row by a data check.
-    #[test]
-    fn an_unverifiable_conflict_is_no_cause() {
-        let error = || BrokerError::EnqueueConflictUnverifiable {
-            task_id: Uuid::from_u128(1),
-            task_name: "my_task".to_owned(),
-        };
-
-        assert_eq!(
-            send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-            TaskSendErrorCode::EnqueueFailed
-        );
-        assert_eq!(exact_exception(error), ExceptionValue::NoCause);
-    }
-
-    /// Python: the core's class of the error, with its text and its retry
-    /// rule.
-    #[test]
-    fn a_connection_failure_is_the_core_class_of_the_error() {
-        let error = || BrokerError::ConnectionFailed("connection refused".to_owned());
-
-        assert_eq!(
-            send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error()).code(),
-            TaskSendErrorCode::EnqueueFailed
-        );
-        assert_eq!(
-            exact_exception(error),
-            ExceptionValue::CoreFailure {
-                text: "connection failed: connection refused".to_owned(),
-                retryable: true,
-                cause: FailureCause::Connection,
-            }
-        );
-    }
-
-    /// The classes of a task id with another command and of a key that
-    /// another task holds have no `cause` slot.
-    #[test]
-    fn a_payload_mismatch_and_a_key_conflict_have_no_exception_slot() {
-        for error in [
-            BrokerError::PayloadMismatch {
-                task_id: Uuid::from_u128(1),
-            },
-            BrokerError::IdempotencyKeyConflict {
-                task_name: "my_task".to_owned(),
-                task_id: Uuid::from_u128(2),
-            },
-        ] {
-            let send_error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &error);
-            assert!(
-                send_error
-                    .slot_values()
-                    .iter()
-                    .all(|slot| slot.name != "cause"),
-                "{error}"
-            );
         }
     }
 }

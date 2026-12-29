@@ -132,8 +132,8 @@ pub enum TaskChildCoreRead {
 pub fn probe_read_task_child_core() -> Envelope<TaskChildCoreRead> {
     sync_call("probe_read_task_child_core", || {
         Envelope::Value(match task_child_core_state() {
-            horsies_core::HostCoreState::Running => TaskChildCoreRead::Running,
-            horsies_core::HostCoreState::Stopped(_) => TaskChildCoreRead::Stopped,
+            perennial_core::host::HostCoreState::Running => TaskChildCoreRead::Running,
+            perennial_core::host::HostCoreState::Stopped(_) => TaskChildCoreRead::Stopped,
         })
     })
 }
@@ -152,7 +152,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// panic rule, the core and the log bridge are per process, so the tests
     /// that start them run in a child process of the test binary.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_FORWARDER_PROBE_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_FORWARDER_PROBE_CHILD_TEST";
 
     /// The abort signal number on Linux and macOS.
     const SIGABRT: i32 = 6;

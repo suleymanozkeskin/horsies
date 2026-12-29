@@ -1,0 +1,29 @@
+[package]
+name = "perennial-ended-spans-tests"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "A worker with an OTLP trace endpoint sends a span for an attempt that it ended (attempts that the worker or its child ended, and the nodes of a graph)"
+
+[workspace]
+
+[lib]
+name = "perennial_ended_spans_tests"
+path = "src/lib.rs"
+
+[[bin]]
+name = "span-worker"
+path = "src/bin/span_worker.rs"
+
+[dependencies]
+perennial-engine = { path = "../../perennial", features = ["tokio-postgres"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+perennial-program-test-support = { path = "../program-support" }
+
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

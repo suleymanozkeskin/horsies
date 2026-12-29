@@ -1,79 +1,235 @@
-//! The router of the monitoring handler and its state: the routes, the
-//! access guards, `/api/meta`, `/metrics` and the page.
+//! The router of the web handler and its state: the read routes, the access
+//! guards, `/api/meta`, the schema gate and the page.
 
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{NestedPath, OriginalUri, Request, State};
+use axum::extract::{NestedPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::broker::PostgresBroker;
-use crate::telemetry::endpoint::metrics_response;
-use crate::workflow_engine::child_spec::ChildSpecSource;
+use crate::broker::ops::health_facts::FeedSequencerWatch;
+use crate::broker::pools::OpenPools;
+use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
+use crate::operations::commands::refusal_sets::SERVICE_CODES;
+use crate::operations::{CallCopy, CallName, CoreOperation};
+use crate::refusal::{Refusal, SubjectTarget};
 
 use super::auth::{
-    MonitoringAuthorizationPolicy, MonitoringRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
+    WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
 };
-use super::common::{ApiError, CodeBody, DetailBody, InvalidInputRefused, INVALID_INPUT};
-use super::events::EventBroadcaster;
-use super::fleet_metrics::WebFleetMetrics;
+use super::child_exits;
+use super::commands;
+use super::common::{ApiCode, ApiError};
+use super::due_history::DueHistory;
+use super::feed_stream;
+use super::fleet_now;
+use super::fleet_route::{fleet_metrics, FleetReads};
 use super::handler::Actions;
+use super::limit_keys;
+use super::limit_load;
+use super::name_list;
+use super::ops_routes;
+use super::recent_tasks;
+use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
-use super::schema::{
-    SchemaIncompatible, SchemaProbe, SchemaState, SCHEMA_INCOMPATIBLE, SCHEMA_UNKNOWN,
-};
+use super::run_history;
+use super::schedule_fires;
+use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
-    inject, normalize_base_path, safe_asset_path, AssetStore, MonitoringUiConfig,
-    ASSETS_MISSING_DETAIL,
+    inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
 };
-use super::task_stats_cache::{ReadCache, TaskStatsCache};
+use super::step_timing;
 
 /// The body of `/api/meta`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct MetaResponse {
-    pub horsies_version: String,
+    pub perennial_version: String,
     pub base_path: String,
-    /// The deployment's own switch with schema compatibility: `Enabled`
+    /// The deployment's switch together with the schema verdict: `ENABLED`
     /// only when both allow the actions.
     pub actions: Actions,
     pub can_act: bool,
-    pub schema_version: Option<i64>,
-    pub expected_schema_version: i64,
-    pub schema_compatible: bool,
-    /// The probe's verdict itself, so a client never derives it from the
-    /// version numbers (Python `clients/python/horsies/web/app.py:64-99`).
-    pub schema_state: SchemaState,
-    pub actions_disabled_reason: Option<String>,
-    /// The template of the trace link of a task detail, with one
+    pub schema: SchemaStatus,
+    /// Why the actions are `DISABLED`; `None` when they are enabled.
+    pub actions_disabled_reason: Option<ActionsDisabledReason>,
+    /// The template of the trace link of a run detail, with one
     /// `{trace_id}`; `None` when the page shows the trace id as text.
     pub trace_link_template: Option<String>,
+    /// The commands that the handler serves.
+    pub commands: &'static [&'static str],
+}
+
+/// Why `/api/meta` reports the actions as disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum ActionsDisabledReason {
+    /// The deployment turned the actions off.
+    DeploymentSwitch,
+    /// The schema of the database is not the one of this build; the
+    /// schema state of `/api/meta` names the cause.
+    SchemaIncompatible,
 }
 
 #[derive(Clone)]
 pub(crate) struct WebState {
-    pub broker: Arc<PostgresBroker>,
-    pub authorization_policy: Arc<dyn MonitoringAuthorizationPolicy>,
-    pub schema_probe: Arc<SchemaProbe>,
-    pub task_stats_cache: Arc<TaskStatsCache>,
-    pub task_facets_cache: Arc<ReadCache<crate::monitoring::Facets>>,
-    pub task_breakdown_cache: Arc<ReadCache<crate::monitoring::Breakdown>>,
-    pub events: Arc<EventBroadcaster>,
+    /// The connected client that every read and command of the app goes
+    /// through. It connects at the first request.
+    pub client: Arc<ClientCore>,
+    pub authorization_policy: Arc<dyn WebAuthorizationPolicy>,
     pub actions: Actions,
-    pub ui_config: MonitoringUiConfig,
+    pub ui_config: WebUiConfig,
     pub assets: Arc<dyn AssetStore>,
-    /// Where the resume route gets the children that a resume owes.
-    pub children: Arc<dyn ChildSpecSource>,
-    pub heartbeat: std::time::Duration,
     /// The version that `/api/meta` reports: the package version of the
     /// client that serves the app.
     pub client_version: String,
-    /// The fleet collector of `/metrics`.
-    pub fleet_metrics: Arc<WebFleetMetrics>,
+    /// The seats of the event windows that wait (one seat per request).
+    pub stream_windows: Arc<tokio::sync::Semaphore>,
+    pub stream_limits: feed_stream::StreamLimits,
+    /// The declared step limit of each durable function version: the web route
+    /// has no app code, so the client that mounts it supplies the limits.
+    pub segment_limits: Arc<BTreeMap<(String, i16), u32>>,
+    /// The first-seen times of the pending feed groups, kept across health reads.
+    pub sequencer_watch: Arc<FeedSequencerWatch>,
+    /// The kept reads of the fleet, for `/metrics` and `/api/fleet`.
+    pub fleet: Arc<FleetReads>,
+    /// The due work of the last 15 minutes. It counts from the first request on.
+    pub due_history: Arc<DueHistory>,
+}
+
+/// The call whose refusals are the refusals of a connect (`DeployError |
+/// TransientError`): the gate of a web read that no v9 call serves names it.
+const GATE_CALL: CallName = CallName::Health;
+
+impl WebState {
+    /// The connected client, or the refusal of its connect. The first request
+    /// connects; a refused connect is not kept, so the next request asks
+    /// again. This is the schema gate: the connect admits the schema chain
+    /// of this build or refuses it with one deploy code per cause.
+    ///
+    /// A defect of the connect unwinds, except a ledger row that does not
+    /// read back, which is [`Err`] with the answer for it.
+    pub(crate) async fn connect_refusal(&self) -> Result<Arc<Connected>, GateRefusal> {
+        let client = Arc::clone(&self.client);
+        let joined = tokio::spawn(async move {
+            client
+                .connected_for_wire(
+                    GATE_CALL,
+                    SubjectTarget::NoTarget,
+                    SERVICE_CODES,
+                    CallForm::Async,
+                    ConnectWait::ForConnectBound,
+                )
+                .await
+        })
+        .await;
+        match joined {
+            Ok(Ok(connected)) => Ok(connected),
+            Ok(Err(refusal)) => Err(GateRefusal::Refused(refusal)),
+            Err(failed) => Err(GateRefusal::Defect(gate_failure(failed))),
+        }
+    }
+
+    /// The connected client, or the answer for the refusal of its connect.
+    pub(crate) async fn connect(&self) -> Result<Arc<Connected>, ApiError> {
+        self.connect_refusal().await.map_err(GateRefusal::answer)
+    }
+
+    /// The open pools of a read or a command, after the schema gate. It starts
+    /// the counts of the due work, unless they run.
+    ///
+    /// Errors, one code per cause (see [`api_error_of_refusal`]): 409 for a
+    /// schema that is not of this build, 503 `DATABASE_UNAVAILABLE` when the
+    /// connect failed in a way that may clear or the pools cannot open, 500
+    /// `READ_FAILED` when it stays. No answer is kept: the next request asks
+    /// again.
+    pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
+        let connected = self.connect().await?;
+        let pools = open_pools_of(&connected)?;
+        self.due_history.start(&pools);
+        Ok(pools)
+    }
+
+    /// Runs the operation `op` through the client and answers its refusal
+    /// with one status and one code. The call runs to its end when the host
+    /// leaves.
+    pub(crate) async fn run<O>(&self, op: O) -> Result<O::Answer, ApiError>
+    where
+        O: CoreOperation + Send + 'static,
+        O::Answer: Send + 'static,
+    {
+        self.run_copy(op, CallCopy::First).await
+    }
+
+    /// [`WebState::run`] for the copy `copy` of a call: a command whose
+    /// request gave its id runs as a repeat ([`ClientCore::run_copy`]).
+    pub(crate) async fn run_copy<O>(&self, op: O, copy: CallCopy) -> Result<O::Answer, ApiError>
+    where
+        O: CoreOperation + Send + 'static,
+        O::Answer: Send + 'static,
+    {
+        let client = Arc::clone(&self.client);
+        let joined =
+            tokio::spawn(async move { client.run_copy(op, CallForm::Async, copy).await }).await;
+        match joined {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(refusal)) => Err(api_error_of_refusal(&refusal)),
+            Err(failed) => Err(panic_answer(failed, DefectSite::Call)),
+        }
+    }
+}
+
+/// The open pools of `connected`, or 503 `DATABASE_UNAVAILABLE` when they
+/// cannot open.
+pub(crate) fn open_pools_of(connected: &Connected) -> Result<Arc<OpenPools>, ApiError> {
+    connected
+        .open_pools()
+        .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
+}
+
+/// Why the connect gate gave no connected client.
+pub(crate) enum GateRefusal {
+    /// The connect was refused: the refusal says why.
+    Refused(Refusal),
+    /// The connect met a defect that the web answers.
+    Defect(ApiError),
+}
+
+impl GateRefusal {
+    /// The answer for the refusal.
+    pub(crate) fn answer(self) -> ApiError {
+        match self {
+            GateRefusal::Refused(refusal) => api_error_of_refusal(&refusal),
+            GateRefusal::Defect(answer) => answer,
+        }
+    }
+}
+
+/// The answer for a spawned call that did not finish: a panic that the web
+/// answers, or a call that the runtime cancelled. Any other panic unwinds.
+fn panic_answer(failed: tokio::task::JoinError, site: DefectSite) -> ApiError {
+    match failed.try_into_panic() {
+        Ok(payload) => answer_of_panic(payload, site),
+        Err(_cancelled) => ApiError::unavailable("the call was cancelled: the runtime is stopping"),
+    }
+}
+
+fn gate_failure(failed: tokio::task::JoinError) -> ApiError {
+    panic_answer(failed, DefectSite::Gate)
 }
 
 /// The mount path of a request that the framework-neutral handler serves:
@@ -84,23 +240,25 @@ pub(crate) struct MountPath(pub(crate) String);
 
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
+        .merge(ops_routes::ops_router())
+        .merge(name_list::router())
+        .merge(child_exits::router())
+        .merge(schedule_fires::router())
+        .merge(step_timing::router())
+        .merge(run_history::router())
+        .merge(fleet_now::router())
+        .merge(recent_tasks::router())
+        .merge(limit_keys::router())
+        .merge(limit_load::router())
         .route("/meta", get(read_meta))
+        .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
-    let action_routes = routes::action_router()
+    let action_routes = commands::action_router()
         .route_layer(middleware::from_fn_with_state(state.clone(), action_guard));
-
-    let api = read_routes
-        .merge(action_routes)
-        .fallback(api_not_found)
-        .layer(middleware::from_fn(log_invalid_input));
-    // The guard wraps the GET route only (`MethodRouter::route_layer`):
-    // another method answers 405 without a view verdict, as `route_access`
-    // marks it public. `Router::route_layer` would wrap the 405 too.
-    let metrics = Router::new().route(
-        "/metrics",
-        get(read_fleet_metrics)
-            .route_layer(middleware::from_fn_with_state(state.clone(), view_guard)),
-    );
+    let api = read_routes.merge(action_routes).fallback(api_not_found);
+    let metrics = Router::new()
+        .route("/metrics", get(fleet_metrics))
+        .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));
     Router::new()
         .nest("/api", api)
         .merge(metrics)
@@ -110,106 +268,47 @@ pub(crate) fn build_router(state: WebState) -> Router {
 }
 
 async fn api_not_found() -> Response {
-    ApiError::detail(StatusCode::NOT_FOUND, "Not found.").into_response()
-}
-
-/// The path of a request as the client sent it: the mount path of the
-/// framework-neutral handler, then the path that the router got; or the
-/// path before any nesting. For the log lines.
-fn request_path(request: &Request<Body>) -> String {
-    let path = request
-        .extensions()
-        .get::<OriginalUri>()
-        .map_or_else(|| request.uri().path(), |original| original.0.path())
-        .to_owned();
-    match request.extensions().get::<MountPath>() {
-        Some(MountPath(mount)) => format!("{}{path}", mount.trim_end_matches('/')),
-        None => path,
-    }
-}
-
-/// Log each request that a route refused as `INVALID_INPUT` (Python's
-/// `monitoring request refused path=... http=400 result=INVALID_INPUT`, at
-/// INFO on `horsies.web`).
-async fn log_invalid_input(request: Request, next: Next) -> Response {
-    let path = request_path(&request);
-    let response = next.run(request).await;
-    if response.extensions().get::<InvalidInputRefused>().is_some() {
-        tracing::info!(
-            "monitoring request refused path={path} http={} result={INVALID_INPUT}",
-            response.status().as_u16(),
-        );
-    }
-    response
+    ApiError::not_found(ApiCode::RouteNotFound, "no API route serves this path").into_response()
 }
 
 async fn view_guard(State(state): State<WebState>, request: Request, next: Next) -> Response {
-    if !state
+    let allowed = state
         .authorization_policy
-        .can_view(MonitoringRequest::from_request(&request))
-        .await
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(DetailBody {
-                detail: NOT_AUTHORIZED.to_owned(),
-            }),
-        )
-            .into_response();
+        .can_view(WebRequest::from_request(&request))
+        .await;
+    match allowed {
+        true => next.run(request).await,
+        false => ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response(),
     }
-    next.run(request).await
 }
 
+/// The guard of an action route, in order: the view verdict, the act verdict
+/// (refused while the deployment turned actions off), the intent header. The
+/// schema gate follows in the route (the connect of the client).
 async fn action_guard(State(state): State<WebState>, request: Request, next: Next) -> Response {
-    let facts = MonitoringRequest::from_request(&request);
-    if !state.authorization_policy.can_view(facts).await {
-        return forbidden(NOT_AUTHORIZED);
+    let policy = &state.authorization_policy;
+    if !policy.can_view(WebRequest::from_request(&request)).await {
+        return ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response();
     }
-    let facts = MonitoringRequest::from_request(&request);
     let acts = match state.actions {
-        Actions::Enabled => state.authorization_policy.can_act(facts).await,
+        Actions::Enabled => policy.can_act(WebRequest::from_request(&request)).await,
         Actions::Disabled => false,
     };
     if !acts {
-        return forbidden(NOT_AUTHORIZED);
+        return ApiError::forbidden(ApiCode::NotAuthorized, NOT_AUTHORIZED).into_response();
     }
-    if request
+    let intent = request
         .headers()
         .get(INTENT_HEADER)
-        .and_then(|value| value.to_str().ok())
-        != Some(INTENT_VALUE)
-    {
-        return forbidden(&format!("Missing {INTENT_HEADER}: {INTENT_VALUE} header."));
-    }
-
-    let status = state.schema_probe.status().await;
-    if !status.compatible() {
-        let incompatible = SchemaIncompatible::from_status(status);
-        tracing::warn!(
-            "monitoring action refused path={} http=409 result={}",
-            request_path(&request),
-            incompatible.code,
-        );
-        return (
-            StatusCode::CONFLICT,
-            Json(CodeBody {
-                code: incompatible.code,
-                detail: incompatible.detail,
-            }),
+        .and_then(|value| value.to_str().ok());
+    if intent != Some(INTENT_VALUE) {
+        return ApiError::forbidden(
+            ApiCode::IntentHeaderMissing,
+            format!("missing the header {INTENT_HEADER}: {INTENT_VALUE}"),
         )
-            .into_response();
+        .into_response();
     }
     next.run(request).await
-}
-
-fn forbidden(detail: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(DetailBody {
-            detail: detail.to_owned(),
-        }),
-    )
-        .into_response()
 }
 
 fn base_path(request: &Request<Body>, api_route: bool) -> String {
@@ -221,63 +320,70 @@ fn base_path(request: &Request<Body>, api_route: bool) -> String {
         .get::<NestedPath>()
         .map(NestedPath::as_str)
         .unwrap_or_default();
-    let mount = if api_route {
-        nested.strip_suffix("/api").unwrap_or(nested)
-    } else {
-        nested
+    let mount = match api_route {
+        true => nested.strip_suffix("/api").unwrap_or(nested),
+        false => nested,
     };
     normalize_base_path(mount)
+}
+
+fn disabled_reason(actions: Actions, schema: SchemaStatus) -> Option<ActionsDisabledReason> {
+    match (actions, schema.state) {
+        (Actions::Disabled, _) => Some(ActionsDisabledReason::DeploymentSwitch),
+        (Actions::Enabled, SchemaState::Match) => None,
+        (
+            Actions::Enabled,
+            SchemaState::Absent
+            | SchemaState::LedgerEmpty
+            | SchemaState::Newer
+            | SchemaState::Older,
+        ) => Some(ActionsDisabledReason::SchemaIncompatible),
+    }
 }
 
 async fn read_meta(State(state): State<WebState>, request: Request) -> Response {
     let can_act = state
         .authorization_policy
-        .can_act(MonitoringRequest::from_request(&request))
+        .can_act(WebRequest::from_request(&request))
         .await;
-    let base_path = base_path(&request, true);
-    let schema = state.schema_probe.status().await;
-    let disabled_reason = match schema.state {
-        SchemaState::Match => None,
-        SchemaState::Unknown => Some(SCHEMA_UNKNOWN.to_owned()),
-        SchemaState::Mismatch | SchemaState::Absent | SchemaState::ZeroX => {
-            Some(SCHEMA_INCOMPATIBLE.to_owned())
-        }
+    let schema = match state.connect_refusal().await {
+        Ok(_connected) => SchemaStatus::matching(),
+        Err(GateRefusal::Refused(refusal)) => match SchemaStatus::of_refusal(&refusal) {
+            Some(schema) => schema,
+            None => return api_error_of_refusal(&refusal).into_response(),
+        },
+        Err(GateRefusal::Defect(answer)) => return answer.into_response(),
     };
+    let reason = disabled_reason(state.actions, schema);
     Json(MetaResponse {
-        horsies_version: state.client_version.clone(),
-        base_path,
-        actions: match (state.actions, schema.compatible()) {
-            (Actions::Enabled, true) => Actions::Enabled,
-            (Actions::Enabled, false) | (Actions::Disabled, _) => Actions::Disabled,
+        perennial_version: state.client_version.clone(),
+        base_path: base_path(&request, true),
+        actions: match reason {
+            None => Actions::Enabled,
+            Some(_) => Actions::Disabled,
         },
         can_act,
-        schema_version: schema.version,
-        expected_schema_version: schema.expected_version,
-        schema_compatible: schema.compatible(),
-        schema_state: schema.state,
-        actions_disabled_reason: disabled_reason,
+        schema,
+        actions_disabled_reason: reason,
         trace_link_template: state
             .ui_config
             .trace_link
             .template_text()
             .map(str::to_owned),
+        commands: match state.actions {
+            Actions::Enabled => commands::SERVED_COMMANDS,
+            Actions::Disabled => &[],
+        },
     })
     .into_response()
-}
-
-/// `GET /metrics`: the Prometheus text of the fleet collector, after a read
-/// of the fleet state when one is due ([`WebFleetMetrics::render`]).
-async fn read_fleet_metrics(State(state): State<WebState>) -> Response {
-    metrics_response(state.fleet_metrics.render().await)
 }
 
 async fn serve_spa(State(state): State<WebState>, request: Request) -> Response {
     let path = request.uri().path();
     let inner_path = path.trim_start_matches('/');
     if inner_path == "api" || inner_path.starts_with("api/") {
-        return ApiError::detail(StatusCode::NOT_FOUND, "Not found.").into_response();
+        return api_not_found().await;
     }
-
     if let Some(asset_path) = safe_asset_path(path) {
         if let Some(asset) = state.assets.get(&asset_path) {
             return (
@@ -287,12 +393,11 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
                 .into_response();
         }
     }
-
     let Some(index) = state.assets.get("index.html") else {
-        return ApiError::unavailable(ASSETS_MISSING_DETAIL).into_response();
+        return assets_missing(ASSETS_MISSING_DETAIL);
     };
     let Ok(index_html) = std::str::from_utf8(index.bytes.as_ref()) else {
-        return ApiError::unavailable("horsies web UI index is not valid UTF-8").into_response();
+        return assets_missing("the page index is not valid UTF-8");
     };
     let page = inject(
         index_html,
@@ -300,4 +405,13 @@ async fn serve_spa(State(state): State<WebState>, request: Request) -> Response 
         state.ui_config.custom_css_url.as_deref(),
     );
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+}
+
+fn assets_missing(detail: &str) -> Response {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ApiCode::AssetsMissing,
+        detail,
+    )
+    .into_response()
 }

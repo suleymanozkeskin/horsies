@@ -1,6 +1,10 @@
 # Rust build output of the root Cargo workspace
 /target/
 
+# Build output of the specification's own Rust crate and TypeScript typecheck dependencies
+spec/rust/target/
+spec/typescript/node_modules/
+
 # Python-generated files
 __pycache__/
 *.py[oc]
@@ -22,7 +26,7 @@ wheels/
 .mypy_cache
 .ruff_cache
 
-pyrightconfig.json
+/pyrightconfig.json
 
 # logs
 /logs/
@@ -48,7 +52,9 @@ clients/python/tests/test_results
 ignored-content/
 
 
-/docs/
+# Local documents; the pictures of the README are tracked.
+/docs/*
+!/docs/assets/
 
 # Root scratch folder only; clients/rust/examples/ is a tracked crate.
 /examples/
@@ -58,13 +64,13 @@ ignored-content/
 
 
 
-# horsies._core as a local maturin build places it next to the sources
-clients/python/horsies/_core.*.so
+# perennial._core as a local maturin build places it next to the sources
+clients/python/perennial/_core.*.so
 
 # Raw measurement samples: large, unreadable, uploaded as CI artifacts instead.
 crossclient/perf/results/raw/
 
-# Carried over from horsies-rust (its .gitignore applied to its whole tree)
+# Files of Rust tools and editors, in the whole tree
 .idea/
 *.swp
 *.swo

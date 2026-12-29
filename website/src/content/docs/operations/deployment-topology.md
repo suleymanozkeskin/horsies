@@ -1,125 +1,61 @@
 ---
 title: Deployment Topology
 section: shared
-summary: Where to run the horsies database - a dedicated PostgreSQL instance and why, the transaction boundary with the application, the connections of each URL, and what a failover under asynchronous replication can lose.
-related: [atomic-enqueue-and-topology, ../configuration/remote-postgres, ../troubleshooting/pgbouncer, ../workers/heartbeats-recovery, ../configuration/retention-config, ../tasks/retry-policy]
-tags: [operations, topology, deployment, postgres, dedicated instance, failover, replication, synchronous_commit, synchronous_standby_names]
+summary: Where to run the Perennial database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability.
+related: [send-in-your-transaction, deploying-code-changes, ../configuration/remote-postgres, ../configuration/broker-config, ../troubleshooting/pgbouncer]
+tags: [operations, topology, deployment, postgres, failover, replication]
 ---
 
 # Deployment Topology
 
-PostgreSQL holds the correctness contract of horsies. A claim takes a new claim generation, and each later write of the attempt is fenced on it. The end of a task is one transaction. Recovery reads rows and timestamps. One task state exists only in a process: a result between the return of the task body and the commit of its end. A worker stop in that span, or a database that stays unreachable for more than about 3.5 s when the task ends, loses the result, and the task ends `WORKER_CRASHED` or is retried by policy. Run horsies on a dedicated PostgreSQL instance, and give that instance replication settings that keep each committed transaction.
+The Perennial database holds the queues and the records of runs. Your application holds its own data. The two can share one PostgreSQL database or live apart. The choice decides what is atomic.
 
-## Why and When
+## Client Forms
 
-Read this page before the first production deployment of horsies. Read it again before a change to the replication or failover settings of the horsies database.
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Transaction on the Perennial database | `app.transaction(conn)` | `app.inTransaction(conn, body)` (Perennial sends `BEGIN` and `COMMIT`) | `app.transaction(&mut conn)` |
+| Transaction on a separate database | `app.transaction(conn, database="name")` | `app.inTransaction(conn, { database: "name" }, body)` | `app.transaction_in(&mut conn, "name")` |
+| Send with a key | `app.send_keyed(task, input, key=Once(key, keep=timedelta(days=7)))` | `app.sendKeyed(task, input, { key: Once(key, { keep }) })` | `app.send_keyed(call, Once::keep(key, length))` |
+| Repair a send that answers `MaybeSent` | `app.repeat(maybe)` | `app.repeat(maybe)` | `app.repeat(maybe)` |
+| Direct URL behind a pooler | `Database(pooler_session_url=)` | `database: { poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
+| Read the server settings | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
+| Time before a worker stops itself | `Worker(self_stop_after=)` | `worker: { selfStopAfter }` | `Worker::new(name).self_stop_after(..)` |
 
-## Use a Dedicated Instance
+The text and the code of this page name the Python forms.
 
-Run horsies on its own PostgreSQL instance, apart from the instance of the application database. Each row of the table is one reason:
+## The Topologies
 
-| Resource | What horsies uses | On a dedicated instance |
-| -------- | ----------------- | ----------------------- |
-| Connections | A worker with 8 isolated children holds 16 connections at the defaults. One of them is the session of its liveness lock. A producer holds a pool of up to `pool_size + max_overflow` connections | The connections count against the `max_connections` of the horsies instance only |
-| Writes and vacuum | Each task writes and deletes rows in tables with a high rate of change: the claim, the heartbeats, the attempt, the move to history. Partition maintenance creates and drops partitions every `partition_maintenance_interval_seconds` | The WAL, the autovacuum workers and the table settings of [Autovacuum Tuning](/horsies/operations/autovacuum-tuning/) serve horsies only |
-| Commit durability | Each claim pass, attempt start and task end is a commit | The settings of [Settings That Lose No Commit](#settings-that-lose-no-commit) apply to horsies only. They add no standby round trip to the commits of the application |
-| Access | Write access to `horsies_tasks` is the privilege to run tasks | The roles of the instance limit who can write the horsies tables. See [Trust Boundary](/horsies/internals/database-schema/#trust-boundary) |
+| Topology | Application write plus a send |
+|----------|-------------------------------|
+| The Perennial schema in the application database | One transaction: `app.transaction(conn)`. `tx.now` writes a new run with no key (a send, a start, a batch of each, a rerun) in your transaction. `tx.after_commit` holds every other call in the same database, and Perennial applies it after your commit. |
+| A separate Perennial database, and an application database with an outbox | One transaction on the application database: `app.transaction(conn, database="name")`. It has only `tx.after_commit`: every call is held in the outbox and relayed by a worker after your commit. |
+| A separate Perennial database, and no caller transaction | Two transactions on two databases. The application commits, and then the code sends. |
 
-A send never joins the transaction of its caller, so a dedicated instance changes no send guarantee. See [The Transaction Boundary](#the-transaction-boundary).
+See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/) for the first two.
 
-## The Transaction Boundary
+## Send After Commit
 
-A send and a workflow start take a connection from the broker pool and commit alone. The application write and the enqueue are two transactions on every topology. On a dedicated instance, they are also on two servers.
+With no caller transaction, the send comes after the commit. If the process dies between them, the application row exists and the run does not. Close that gap with a key and a repeat:
 
-Use the pattern of [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/):
-
-1. Commit the application write. Then send. See [Send After Commit](/horsies/operations/atomic-enqueue-and-topology/#send-after-commit).
-2. Set `resend_on_transient_error`. A retryable enqueue failure is then sent again inside the send call. See [Resend Transient Failures](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
-3. Pass an idempotency key that you derive from the application write. A repeat of the send then returns the first task. See [Make the Send Repeatable](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
+- Send with a key that you derive from the application write: `app.send_keyed(task, input, key=Once(f"order-{order_id}", keep=timedelta(days=7)))`. A second send with the same key and the same input gives the existing run (`AlreadySent`).
+- A send that answers `MaybeSent` (`MaybeKeyedSent` with a key) may have committed. Repeat it with `app.repeat(maybe)`, or with the same call when it had a key. `maybe.reason.retry` names the repair.
+- A job that scans the application table for rows without a run, and sends them with their key, repairs a lost send after a crash.
 
 ## Connections
 
-Each URL of the broker config serves a different set of connections:
+The core of Perennial opens the connections of a process. The settings are on [Database Config](/perennial/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/perennial/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/perennial/configuration/broker-config/#rights-of-the-database-role).
 
-| URL | Connections | Pooler mode |
-| --- | ----------- | ----------- |
-| `database_url` | The pool of the worker process, the runner heartbeat connection, the pools of the children, and the pool of a producer | Direct, session mode, or transaction mode with `pgbouncer_transaction_mode=True` |
-| The URL of a separate `session_database`, else `database_url` | The listener (`LISTEN`), the worker liveness lock, and the session work: the schema install and partition maintenance | Direct or session mode. Never transaction mode: these connections keep session state |
+Each connection that keeps its session holds prepared statements in its server process: up to 8 MB for one connection. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/perennial/internals/performance/#prepared-statements-of-a-connection).
 
-A session-mode pooler holds one server connection for each client connection. It does not decrease the number of server connections.
+## Dedicated Instance and Durability
 
-The sizes and the rules are on these pages:
+- Run the Perennial database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/)).
+- With asynchronous replication, a failover can lose the commits that the standby had not received. `perennial check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby.
+- Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a Perennial transaction. `perennial check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
+- A worker that loses its database connection beats late and stops itself after `self_stop_after`. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
-- The connections of one worker and of one producer: [Connection Budget](/horsies/configuration/remote-postgres/#connection-budget).
-- The pool sizes of a worker profile: [Connections](/horsies/workers/worker-profiles/#connections).
-- The liveness lock: [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock).
-- Several workers through a transaction pooler: [Multiple Workers: Transaction Pooling](/horsies/configuration/remote-postgres/#multiple-workers-transaction-pooling) and [Pool Size](/horsies/troubleshooting/pgbouncer/#pool-size).
+## Next Steps
 
-## Failover
-
-A failover promotes a standby to primary. Under asynchronous replication, the standby can lack the last transactions that the old primary committed and acknowledged. After the failover, these transactions do not exist. Horsies cannot detect the loss, because the new primary is its only record.
-
-A commit whose reply did not arrive is a different case. The write fails with a retryable connection error, and it is sent again on a new connection:
-
-- The worker sends a failed write of a task end again, up to the retry bound of its stage.
-- A send returns a retryable error. `resend_on_transient_error`, or the resend method of the client, sends it again with the same task id.
-
-The repeat applies the write once. A write that reached the new primary is not applied a second time. The worker repeats a task end only within its retry bound, about 3.5 s. After that, the result is dropped: see the lost task end row of the table below.
-
-### Settings That Lose No Commit
-
-- Name the standby that the failover promotes in `synchronous_standby_names` on the primary.
-- Keep `synchronous_commit` at `on` (the PostgreSQL default), or set it to `remote_apply`. A commit then returns only after the standby has the commit in durable storage.
-- Let the failover manager promote only a synchronous standby. On a managed service, use a high-availability mode that the provider states loses no committed transaction at failover.
-- Fence the old primary at failover. A process that still reaches the old primary writes there, and the new primary does not get these writes.
-
-Horsies does not set `synchronous_commit`. The value of the server, the database or the role applies to each horsies connection.
-
-With synchronous replication, each commit waits for one round trip to the standby. Each claim pass, attempt start and task end is a commit, so each of them takes this round trip. Put the standby near the primary. While no synchronous standby is connected, each commit waits.
-
-### What an Asynchronous Failover Can Lose
-
-Each row is one transaction that the old primary committed and the standby did not receive.
-
-| Lost transaction | State on the new primary | What follows |
-| ---------------- | ------------------------ | ------------ |
-| A send. The task row and the key reservation of its idempotency key are one statement | No row holds the task id or the key | A repeat of the send with the same key is a first send: it enqueues a new task. If a worker ran the first task before the failover, the task body runs again. Without a repeat, no task exists for the send |
-| A workflow start | No row holds the workflow id | A start with the same workflow id starts a new workflow. Tasks of the first run that ran before the failover run again |
-| A claim, or the start of an attempt | The row is `PENDING`, or `CLAIMED` by the same worker | The row is claimed again: a `PENDING` row at once, a `CLAIMED` row when its claim lease ends or when recovery returns it to `PENDING`. A second run can start while the first run still runs. The end of the first run fails its fence (`RUNNING`, owner, claim generation) and writes nothing |
-| The end of a task: the attempt, the history record and the delete of the live row, in one transaction | The row is `RUNNING` again, owned by the worker that ran it. When earlier writes were lost too, the row is in an earlier state | No heartbeat covers the row, because the worker no longer holds the task. With `fail_stale_running=True`, recovery ends the attempt with `WORKER_CRASHED`: after `running_stale_threshold_ms`, or after `finalizing_stale_threshold_ms` when the finalizing mark of the row was kept. See the next list |
-| The workflow progress of a finished task: its node, the enqueue of its dependents, the completion check | The task is in history. Its node is not finished, and its phase-2 record is still pending | Phase-2 recovery runs the progress again after its grace window. It enqueues the dependents again, so a dependent that ran before the failover runs again |
-
-After a lost task end, recovery applies the retry policy of the task:
-
-- With `WORKER_CRASHED` in `retry_for` and retries remaining, the task is retried. Its body runs again.
-- Otherwise the task ends `FAILED` with `WORKER_CRASHED`, although its body ran and returned.
-- A workflow task that ends `FAILED` applies the `on_error` policy of its workflow.
-- With `fail_stale_running=False`, the row stays `RUNNING` until a [manual recovery](/horsies/workers/heartbeats-recovery/#manual-recovery).
-
-### The Worker Liveness Lock
-
-The liveness lock is session state on the primary, not a row, so it does not replicate. After a failover, no session on the new primary holds the lock of a worker.
-
-- Each worker opens a new connection to the session URL and takes its lock again, with a new generation. A reaper judges a worker gone only when it finds the lock free at one generation for 75 seconds. A worker that takes its lock again before that is not judged gone.
-- With `fail_stale_running=True` (the default), a worker that holds a task and has no confirmed lock for 60 seconds kills each child that holds a task and exits with code 79. A supervisor restarts it.
-- The tasks of that worker are recovered as after a worker crash. A `RUNNING` row ends its attempt with `WORKER_CRASHED`, with a retry when its retry policy allows it. A `CLAIMED` row goes back to `PENDING`.
-- The worker confirms its lock every 5 seconds. After a lost connection, it tries a new connection at least every 5 seconds. A failover that keeps a worker from its lock for 60 seconds after its last confirmation ends the running tasks of that worker.
-
-The rules of the lock are on [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock).
-
-### Design for Asynchronous Replication
-
-When the horsies instance uses asynchronous replication, design for a task body that runs two times:
-
-- Make each effect outside horsies idempotent. Key the effect by a value of the task input. A send that is repeated after a lost send can carry a new task id.
-- Put `WORKER_CRASHED` in `retry_for` of a task that must run again, not end `FAILED`, after a lost task end. See [Retry Policy](/horsies/tasks/retry-policy/).
-- Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the reservation window: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
-- Start each workflow with a deterministic workflow id. After a failover, repeat the starts of the period before it with the same ids.
-
-## Things to Avoid
-
-**Don't run horsies in the instance of the application database.** The connections, the write load and the replication settings of horsies then share the limits of the application.
-
-**Don't key an external effect by the task id alone.** After a lost send, a repeat of the send can carry a new task id, and the effect then occurs two times.
-
-**Don't let a failover promote an asynchronous standby without a plan for the lost transactions.** Use [Settings That Lose No Commit](#settings-that-lose-no-commit), or design each task body for a second run.
+- [Send in Your Transaction](/perennial/operations/send-in-your-transaction/)
+- [Remote PostgreSQL](/perennial/configuration/remote-postgres/)

@@ -271,3 +271,33 @@ async fn the_stop_closes_a_connection_that_sent_nothing_at_once() {
         ClientEnd::ClosedWithNoAnswer
     );
 }
+
+#[tokio::test]
+async fn another_method_answers_405_and_another_path_404() {
+    let (port, stop, server) = start_server(bounds(4, Duration::from_secs(30))).await;
+
+    for (request, expected_status) in [
+        (
+            "POST /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 405 ",
+        ),
+        (
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 ",
+        ),
+        (
+            "GET /metrics/extra HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 ",
+        ),
+    ] {
+        match exchange(port, request.as_bytes()).await {
+            ClientEnd::Answered(text) => {
+                assert!(text.starts_with(expected_status), "{request:?} -> {text}");
+            }
+            ClientEnd::ClosedWithNoAnswer => {
+                panic!("{request:?} should answer {expected_status}")
+            }
+        }
+    }
+    stop_server(stop, server).await;
+}

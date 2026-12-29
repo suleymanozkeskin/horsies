@@ -1,12 +1,12 @@
 //! The retry rule and the stored run limits of a claimed task.
 //!
 //! One rule serves the worker and the reaper. Python reference for the
-//! stored timeout: `clients/python/horsies/core/worker/stored_timeout.py`.
+//! stored timeout: `clients/python/perennial/core/worker/stored_timeout.py`.
 //!
 //! The stored `task_options` text is read once, when the task is dispatched,
 //! into [`StoredOptions`]. A value that does not fit the rule that wrote it is
 //! not replaced by a default: the task fails before user code runs, with
-//! `WORKER_SERIALIZATION_ERROR` (see `StoredOptions::run_permit`). The text
+//! `TASK_RUN_RECORD_UNREADABLE` (see `StoredOptions::run_permit`). The text
 //! is read by Python's `loads_json` rule (`core::codec::python_loads`): an
 //! int of up to 4300 digits reads, and an object that repeats a key does not.
 //! The `retry_policy` is read by Python's `RetryPolicy` rule
@@ -14,39 +14,52 @@
 //!
 //! Layout of the stored options (Python's): a JSON object whose
 //! `retry_policy` key holds the policy, with `retry_for` inside it, and
-//! whose `timeout_ms` key holds the timeout. Other keys of the object are not
+//! whose `timeout_micros` key holds the timeout. Other keys of the object are not
 //! read here.
 //!
 //! Does no I/O and logs nothing.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use rand::RngExt;
-use serde_json::value::RawValue;
 
 mod stored_policy;
 
+use crate::catalog::BuiltInCode;
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
+use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
+use crate::core::task::{OutputLimit, OUTPUT_LIMIT_MAXIMUM_BYTES, UNLIMITED_OUTPUT_TEXT};
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 
-/// The smallest stored `timeout_ms` (Python `MIN_TASK_TIMEOUT_MS`).
-pub const MIN_TASK_TIMEOUT_MS: u64 = 1_000;
-/// The largest stored `timeout_ms`, about 49.7 days (Python `MAX_TASK_TIMEOUT_MS`).
-pub const MAX_TASK_TIMEOUT_MS: u64 = 4_294_967_295;
-/// The smallest stored `cancel_grace_ms` (Python `MIN_CANCEL_GRACE_MS`).
-pub const MIN_CANCEL_GRACE_MS: u64 = 100;
-/// The largest stored `cancel_grace_ms` (Python `MAX_CANCEL_GRACE_MS`).
-pub const MAX_CANCEL_GRACE_MS: u64 = 10_000;
+/// The smallest stored `timeout_micros`: one second.
+pub const MIN_TASK_TIMEOUT_MICROS: u64 = 1_000_000;
+/// The largest stored `timeout_micros`: 4,294,967,295 ms, about 49.7 days.
+pub const MAX_TASK_TIMEOUT_MICROS: u64 = 4_294_967_295_000;
+/// The smallest stored `cancel_grace_micros`: one microsecond (the bound of
+/// the task options, in this unsigned form).
+pub const MIN_CANCEL_GRACE_MICROS: u64 =
+    crate::core::task::execution::MIN_CANCEL_GRACE_MICROS.unsigned_abs();
+/// The largest stored `cancel_grace_micros` (64-bit signed microsecond width;
+/// the bound of the task options, in this unsigned form).
+pub const MAX_CANCEL_GRACE_MICROS: u64 =
+    crate::core::task::execution::MAX_CANCEL_GRACE_MICROS.unsigned_abs();
 /// The most retries one task can have (Python `MAX_RETRY_ATTEMPTS`).
-pub const MAX_RETRY_ATTEMPTS: u32 = 20;
-/// The largest retry interval in seconds (Python `RetryPolicy.intervals_seconds`).
-pub const MAX_RETRY_INTERVAL_SECONDS: u32 = 86_400;
-/// The smallest retry delay in seconds; jitter is added above it.
-const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
-/// The jitter adds up to this fraction of the base delay.
-const JITTER_FRACTION: f64 = 0.25;
-/// The start of every refusal text of a stored retry policy (Python
-/// `read_claimed_options`).
+pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
+/// The smallest retry interval in microseconds (1 second).
+pub const MIN_RETRY_INTERVAL_MICROS: u64 = crate::core::task::options::MIN_RETRY_INTERVAL_MICROS;
+/// The largest retry duration in microseconds (`i64::MAX`).
+pub const MAX_RETRY_DURATION_MICROS: u64 = crate::core::task::options::MAX_RETRY_DURATION_MICROS;
+/// The largest symmetric jitter percentage (`100`).
+pub const MAX_JITTER_PERCENT: u8 = crate::core::task::options::MAX_JITTER_PERCENT;
+/// The least wait before a row that went back to its queue is claimed
+/// again. It is the floor of a charged retry's delay (applied after cap and
+/// jitter), the wait after the release of an unstarted attempt
+/// (`crate::worker::unstarted_reclaim`), and the floor of the wait after
+/// the return of an unregistered claim (`crate::broker::claims`): a turn
+/// that charges no attempt never comes back sooner than a charged retry.
+pub(crate) const RECLAIM_FLOOR: Duration = Duration::from_secs(1);
+/// The start of every refusal text of a stored retry policy.
 const RETRY_POLICY_REFUSAL_PREFIX: &str = "stored retry_policy does not validate: ";
 
 // ---------------------------------------------------------------------------
@@ -61,8 +74,10 @@ pub enum StoredOptions {
         timeout: StoredTimeout,
         cancel_grace: StoredCancelGrace,
         retry: StoredRetry,
+        output_limit: OutputLimit,
     },
-    /// The text does not parse, or is not a JSON object. The retry policy is
+    /// The text does not parse, is not a JSON object, or holds an output limit that no
+    /// declaration can have. The retry policy is
     /// in the options, so such a task cannot retry.
     Unreadable { reason: String },
 }
@@ -70,15 +85,15 @@ pub enum StoredOptions {
 /// The timeout a readable row stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredTimeout {
-    /// No `timeout_ms` key, or `null`.
+    /// No `timeout_micros` key, or `null`.
     NoTimeout,
-    /// A `timeout_ms` from [`MIN_TASK_TIMEOUT_MS`] to [`MAX_TASK_TIMEOUT_MS`].
+    /// A `timeout_micros` from [`MIN_TASK_TIMEOUT_MICROS`] to [`MAX_TASK_TIMEOUT_MICROS`].
     Limit(Duration),
-    /// A `timeout_ms` that is not an int inside the bounds.
+    /// A `timeout_micros` that is not an int inside the bounds.
     Invalid(TimeoutRefusal),
 }
 
-/// Why a stored `timeout_ms` cannot be used (Python `_timeout_value`).
+/// Why a stored `timeout_micros` cannot be used (Python `_timeout_value`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutRefusal {
     /// The value is of this Python type, not an int.
@@ -95,16 +110,16 @@ pub enum TimeoutRefusal {
 /// operator cancel; the route refuses a grace outside the bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredCancelGrace {
-    /// No `cancel_grace_ms` key, or `null`.
+    /// No `cancel_grace_micros` key, or `null`.
     NotStored,
-    /// A `cancel_grace_ms` from [`MIN_CANCEL_GRACE_MS`] to
-    /// [`MAX_CANCEL_GRACE_MS`].
+    /// A `cancel_grace_micros` from [`MIN_CANCEL_GRACE_MICROS`] to
+    /// [`MAX_CANCEL_GRACE_MICROS`].
     Grace(Duration),
-    /// A `cancel_grace_ms` that is not an int inside the bounds.
+    /// A `cancel_grace_micros` that is not an int inside the bounds.
     Invalid(GraceRefusal),
 }
 
-/// Why a stored `cancel_grace_ms` cannot be used (Python
+/// Why a stored `cancel_grace_micros` cannot be used (Python
 /// `shared_async_grace_error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraceRefusal {
@@ -154,40 +169,38 @@ pub enum StoredRetry {
 /// The backoff of a retry rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backoff {
-    /// Attempt `n` waits `intervals_seconds[min(n, len) - 1]`.
+    /// Attempt `n` waits `intervals_micros[min(n, len) - 1]`.
     Fixed,
-    /// Attempt `n` waits `intervals_seconds[0] * 2^(n - 1)`.
+    /// Attempt `n` waits `intervals_micros[0] * 2^(n - 1)`.
     Exponential,
 }
 
-/// The upper bound of a retry delay. Python's `max_delay_seconds` is a
-/// `PositiveInt` with no upper bound.
+/// The upper bound of a retry delay. The delay with its jitter is never above it;
+/// only the 1-second floor is stronger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelayCap {
     Uncapped,
-    /// At most this many seconds, after backoff and jitter.
+    /// At most this many microseconds, with the jitter.
     AtMost(u64),
-    /// More than `u64::MAX` seconds. The largest delay of a rule is
-    /// 86,400 × 2^19 × 1.25 s (about 5.7 × 10^10 s: retry 20 of an
-    /// exponential rule with the largest interval and full jitter), so this
-    /// cap shortens no delay.
-    AboveU64Seconds,
+    /// More than `u64::MAX` microseconds; treated as uncapped because any finite
+    /// retry delay below `u64::MAX` microseconds stays below this threshold.
+    AboveU64Micros,
 }
 
 /// A stored retry policy that fits the rule that wrote it.
 ///
 /// Constructed only by [`read_stored_options`]: `max_retries` from 1 to
-/// [`MAX_RETRY_ATTEMPTS`], 1 to [`MAX_RETRY_ATTEMPTS`] intervals of 1 to
-/// [`MAX_RETRY_INTERVAL_SECONDS`] seconds (exactly one for exponential
-/// backoff, one per retry for fixed backoff) and at least one code in
-/// `retry_for`, each an `UPPER_SNAKE_CASE` code text that is not a
-/// reserved name and does not look like an exception class name.
-#[derive(Debug, Clone, PartialEq)]
+/// [`MAX_RETRY_ATTEMPTS`], 1 to [`MAX_RETRY_ATTEMPTS`] intervals of at least
+/// [`MIN_RETRY_INTERVAL_MICROS`] microseconds (one base interval for
+/// exponential backoff; one constant interval or one per retry for fixed
+/// backoff), `jitter_percent` from `0` to `100`, optional `max_delay_micros`,
+/// and at least one code in `retry_for`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryRule {
     max_retries: u32,
-    intervals_seconds: Vec<u32>,
+    intervals_micros: Vec<u64>,
     backoff: Backoff,
-    jitter: bool,
+    jitter_percent: u8,
     delay_cap: DelayCap,
     retry_for: Vec<String>,
 }
@@ -200,7 +213,7 @@ pub enum RunPermit {
     RunWithoutTimeout,
     /// Run, and end the attempt as `TASK_TIMEOUT` after this time.
     RunWithTimeout(Duration),
-    /// Fail the task before user code runs, with `WORKER_SERIALIZATION_ERROR`
+    /// Fail the task before user code runs, with `TASK_RUN_RECORD_UNREADABLE`
     /// and this message.
     Refuse(String),
 }
@@ -219,15 +232,21 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
             timeout: StoredTimeout::NoTimeout,
             cancel_grace: StoredCancelGrace::NotStored,
             retry: StoredRetry::NoPolicy,
+            output_limit: OutputLimit::OF_NO_DECLARATION,
         };
     };
-    match options_members(text) {
+    let options = match options_members(text) {
+        Err(reason) => return StoredOptions::Unreadable { reason },
+        Ok(options) => options,
+    };
+    match read_output_limit(options.get("output_limit")) {
         Err(reason) => StoredOptions::Unreadable { reason },
-        Ok(options) => StoredOptions::Readable {
-            timeout: read_timeout(options.get("timeout_ms")),
-            cancel_grace: read_cancel_grace(options.get("cancel_grace_ms")),
+        Ok(output_limit) => StoredOptions::Readable {
+            timeout: read_timeout(options.get("timeout_micros")),
+            cancel_grace: read_cancel_grace(options.get("cancel_grace_micros")),
             // The text reads as a JSON object: the precondition of the read.
             retry: stored_retry(stored_policy::read_retry_policy(text)),
+            output_limit,
         },
     }
 }
@@ -241,8 +260,13 @@ fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
         Err(refusal) => Err(format!(
             "stored task_options do not parse: JSON parse failed: {refusal}"
         )),
-        Ok(PythonType::Dict) => Ok(serde_json::from_str(text)
-            .expect("a text that reads as a JSON object parses with its members kept raw")),
+        Ok(PythonType::Dict) => {
+            let members = RawMembers::parse(text).map_err(|refusal| {
+                format!("stored task_options do not parse: JSON parse failed: {refusal}")
+            })?;
+            refuse_millisecond_keys(&members)?;
+            Ok(members)
+        }
         Ok(
             other @ (PythonType::NoneType
             | PythonType::Bool
@@ -257,6 +281,20 @@ fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
     }
 }
 
+/// Refuse a stored options text that holds a key of a length in whole
+/// milliseconds ([`MILLISECOND_OPTION_KEYS`]): options store lengths in whole
+/// microseconds, and a text of the old key is not read as microseconds.
+fn refuse_millisecond_keys(members: &RawMembers<'_>) -> Result<(), String> {
+    for (old_key, new_key) in MILLISECOND_OPTION_KEYS {
+        if members.get(old_key).is_some() {
+            return Err(format!(
+                "stored task_options hold {old_key}: lengths are whole microseconds, use {new_key}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A stored member that the rule wants as an int, as Python's `json.loads`
 /// gives it.
 enum StoredInt {
@@ -268,7 +306,7 @@ enum StoredInt {
     NotAnInt(NotAnInt),
 }
 
-fn stored_int(raw: Option<&RawValue>) -> StoredInt {
+fn stored_int(raw: Option<&str>) -> StoredInt {
     let Some(raw) = raw else {
         return StoredInt::Absent;
     };
@@ -283,45 +321,80 @@ fn stored_int(raw: Option<&RawValue>) -> StoredInt {
     }
 }
 
-/// Check the stored `timeout_ms` against the rule that wrote it (Python
+/// Check the stored `timeout_micros` against the rule that wrote it (Python
 /// `_timeout_value`). An int of any size is compared with the bounds.
-fn read_timeout(raw: Option<&RawValue>) -> StoredTimeout {
+fn read_timeout(raw: Option<&str>) -> StoredTimeout {
     match stored_int(raw) {
         StoredInt::Absent => StoredTimeout::NoTimeout,
         StoredInt::NotAnInt(found) => {
             StoredTimeout::Invalid(TimeoutRefusal::NotAnInteger { found })
         }
         StoredInt::Int(JsonInt::Negative) => StoredTimeout::Invalid(TimeoutRefusal::BelowMinimum),
-        StoredInt::Int(JsonInt::Natural(ms)) if ms < MIN_TASK_TIMEOUT_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros < MIN_TASK_TIMEOUT_MICROS => {
             StoredTimeout::Invalid(TimeoutRefusal::BelowMinimum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) if ms > MAX_TASK_TIMEOUT_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros > MAX_TASK_TIMEOUT_MICROS => {
             StoredTimeout::Invalid(TimeoutRefusal::AboveMaximum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) => StoredTimeout::Limit(Duration::from_millis(ms)),
+        StoredInt::Int(JsonInt::Natural(micros)) => {
+            StoredTimeout::Limit(Duration::from_micros(micros))
+        }
         StoredInt::Int(JsonInt::AboveU64) => StoredTimeout::Invalid(TimeoutRefusal::AboveMaximum),
     }
 }
 
-/// Check the stored `cancel_grace_ms` against the enqueue rule of a
+/// Check the stored `cancel_grace_micros` against the enqueue rule of a
 /// `SHARED_ASYNC` or an `ISOLATED` row (Python `shared_async_grace_error`).
 /// An int of any size is compared with the bounds.
-fn read_cancel_grace(raw: Option<&RawValue>) -> StoredCancelGrace {
+fn read_cancel_grace(raw: Option<&str>) -> StoredCancelGrace {
     match stored_int(raw) {
         StoredInt::Absent => StoredCancelGrace::NotStored,
         StoredInt::NotAnInt(found) => {
             StoredCancelGrace::Invalid(GraceRefusal::NotAnInteger { found })
         }
         StoredInt::Int(JsonInt::Negative) => StoredCancelGrace::Invalid(GraceRefusal::BelowMinimum),
-        StoredInt::Int(JsonInt::Natural(ms)) if ms < MIN_CANCEL_GRACE_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros < MIN_CANCEL_GRACE_MICROS => {
             StoredCancelGrace::Invalid(GraceRefusal::BelowMinimum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) if ms > MAX_CANCEL_GRACE_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros > MAX_CANCEL_GRACE_MICROS => {
             StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) => StoredCancelGrace::Grace(Duration::from_millis(ms)),
+        StoredInt::Int(JsonInt::Natural(micros)) => {
+            StoredCancelGrace::Grace(Duration::from_micros(micros))
+        }
         StoredInt::Int(JsonInt::AboveU64) => StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum),
     }
+}
+
+/// The stored `output_limit`: none is the limit of a task that declares none, a number is a limit
+/// in bytes, and [`UNLIMITED_OUTPUT_TEXT`] is a declared "no limit". Pure.
+///
+/// Errors: the reason, for a value that no declaration stores.
+fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
+    let Some(raw) = raw else {
+        return Ok(OutputLimit::OF_NO_DECLARATION);
+    };
+    let bytes = match python_value(raw) {
+        PythonValue::None => return Ok(OutputLimit::OF_NO_DECLARATION),
+        PythonValue::Str(text) if text == UNLIMITED_OUTPUT_TEXT => {
+            return Ok(OutputLimit::Unlimited)
+        }
+        PythonValue::Int(JsonInt::Natural(bytes)) if bytes <= OUTPUT_LIMIT_MAXIMUM_BYTES => {
+            NonZeroU64::new(bytes)
+        }
+        PythonValue::Str(_)
+        | PythonValue::Int(_)
+        | PythonValue::Bool(_)
+        | PythonValue::Float
+        | PythonValue::List(_)
+        | PythonValue::Dict => None,
+    };
+    bytes.map(OutputLimit::AtMost).ok_or_else(|| {
+        format!(
+            "stored output_limit is neither {UNLIMITED_OUTPUT_TEXT} nor a number of bytes from 1 to \
+             {OUTPUT_LIMIT_MAXIMUM_BYTES}"
+        )
+    })
 }
 
 /// The text of a cancel grace refusal, as Python words it.
@@ -329,18 +402,18 @@ pub fn grace_refusal_message(refusal: GraceRefusal) -> String {
     match refusal {
         GraceRefusal::NotAnInteger {
             found: NotAnInt::Bool,
-        } => "stored cancel_grace_ms is a bool, not an int".to_owned(),
+        } => "stored cancel_grace_micros is a bool, not an int".to_owned(),
         GraceRefusal::NotAnInteger {
             found: found @ (NotAnInt::Float | NotAnInt::Str | NotAnInt::List | NotAnInt::Dict),
         } => format!(
-            "stored cancel_grace_ms is a JSON {}, not an int",
+            "stored cancel_grace_micros is a JSON {}, not an int",
             found.python_name()
         ),
         GraceRefusal::BelowMinimum => {
-            format!("stored cancel_grace_ms is below {MIN_CANCEL_GRACE_MS} ms")
+            format!("stored cancel_grace_micros is below {MIN_CANCEL_GRACE_MICROS} microseconds")
         }
         GraceRefusal::AboveMaximum => {
-            format!("stored cancel_grace_ms is above {MAX_CANCEL_GRACE_MS} ms")
+            format!("stored cancel_grace_micros is above {MAX_CANCEL_GRACE_MICROS} microseconds")
         }
     }
 }
@@ -371,7 +444,7 @@ pub enum RetryLimitRefused {
 }
 
 /// The `max_retries` column of a row whose `task_options` are this text
-/// (Python `stored_max_retries`, `clients/python/horsies/core/codec/task_options.py`).
+/// (Python `stored_max_retries`, `clients/python/perennial/core/codec/task_options.py`).
 ///
 /// - No options (`None`), no `retry_policy` key or a `null` policy: 0.
 /// - A policy that fits the rule of [`read_stored_options`]: its
@@ -397,14 +470,14 @@ pub fn stored_max_retries(task_options: Option<&str>) -> Result<i32, RetryLimitR
         PolicyRead::Absent => Ok(0),
         PolicyRead::Refused { detail } => Err(RetryLimitRefused::InvalidPolicy { detail }),
         PolicyRead::Valid(rule) => Ok(i32::try_from(rule.max_retries())
-            .expect("a stored retry policy holds at most MAX_RETRY_ATTEMPTS (20) retries")),
+            .expect("a stored retry policy holds at most MAX_RETRY_ATTEMPTS retries")),
     }
 }
 
-/// Judge the `timeout_ms` of the options text of a new send with the rule
+/// Judge the `timeout_micros` of the options text of a new send with the rule
 /// of the dispatch ([`read_stored_options`] reads it with the same
-/// function): no options, no `timeout_ms` and `null` pass; an int from
-/// [`MIN_TASK_TIMEOUT_MS`] to [`MAX_TASK_TIMEOUT_MS`] passes; any other
+/// function): no options, no `timeout_micros` and `null` pass; an int from
+/// [`MIN_TASK_TIMEOUT_MICROS`] to [`MAX_TASK_TIMEOUT_MICROS`] passes; any other
 /// value is the refusal that the dispatch gives.
 ///
 /// A text that is not a JSON object passes here: the send refuses it
@@ -419,7 +492,7 @@ pub fn check_stored_timeout(task_options: Option<&str>) -> Result<(), TimeoutRef
     let Ok(members) = options_members(text) else {
         return Ok(());
     };
-    match read_timeout(members.get("timeout_ms")) {
+    match read_timeout(members.get("timeout_micros")) {
         StoredTimeout::Invalid(refusal) => Err(refusal),
         StoredTimeout::NoTimeout | StoredTimeout::Limit(_) => Ok(()),
     }
@@ -462,6 +535,15 @@ impl StoredOptions {
         }
     }
 
+    /// The output limit the options hold. The route refuses unreadable options, so their run
+    /// writes no output.
+    pub fn output_limit(&self) -> OutputLimit {
+        match self {
+            Self::Readable { output_limit, .. } => *output_limit,
+            Self::Unreadable { .. } => OutputLimit::OF_NO_DECLARATION,
+        }
+    }
+
     /// The retry policy the options hold, when one fits its rule.
     pub fn retry(&self) -> &StoredRetry {
         match self {
@@ -475,13 +557,13 @@ impl StoredOptions {
 pub fn timeout_refusal_message(refusal: TimeoutRefusal) -> String {
     match refusal {
         TimeoutRefusal::NotAnInteger { found } => {
-            format!("stored timeout_ms is a {}, not an int", found.python_name())
+            format!("stored timeout_micros is a {}, not an int", found.python_name())
         }
         TimeoutRefusal::BelowMinimum => {
-            format!("stored timeout_ms is below {MIN_TASK_TIMEOUT_MS} ms")
+            format!("stored timeout_micros is below {MIN_TASK_TIMEOUT_MICROS} microseconds")
         }
         TimeoutRefusal::AboveMaximum => format!(
-            "stored timeout_ms is above the limit of {MAX_TASK_TIMEOUT_MS} ms (about 49.7 days)"
+            "stored timeout_micros is above the limit of {MAX_TASK_TIMEOUT_MICROS} microseconds (about 49.7 days)"
         ),
     }
 }
@@ -489,6 +571,15 @@ pub fn timeout_refusal_message(refusal: TimeoutRefusal) -> String {
 // ---------------------------------------------------------------------------
 // Admission and delay
 // ---------------------------------------------------------------------------
+
+/// The retry policy of the stored task options `stored_options`: none when
+/// the options are not UTF-8 text, are unreadable, or hold no policy. Pure.
+pub fn stored_retry_of(stored_options: &[u8]) -> StoredRetry {
+    match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
+        Ok(StoredOptions::Readable { retry, .. }) => retry,
+        Ok(StoredOptions::Unreadable { .. }) | Err(_) => StoredRetry::NoPolicy,
+    }
+}
 
 /// The answer of [`admit_retry`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -509,7 +600,7 @@ pub enum RetryAdmission<'a> {
 /// database clock.
 ///
 /// `error_code` is the code text: a built-in code is compared by its value
-/// (`"WORKER_CRASHED"`), as Python compares `BuiltInTaskCode.value`.
+/// (`"TASK_TIMEOUT"`), as Python compares `BuiltInTaskCode.value`.
 pub fn admit_retry<'a>(
     retry_count: i32,
     max_retries: i32,
@@ -524,9 +615,7 @@ pub fn admit_retry<'a>(
         StoredRetry::NoPolicy | StoredRetry::Invalid { .. } => return RetryAdmission::NoPolicy,
     };
     match error_code {
-        Some(code) if !code.is_empty() && rule.retry_for.iter().any(|entry| entry == code) => {
-            RetryAdmission::Admitted(rule)
-        }
+        Some(code) if rule.names_code(code) => RetryAdmission::Admitted(rule),
         Some(_) | None => RetryAdmission::CodeNotListed,
     }
 }
@@ -537,32 +626,497 @@ impl RetryRule {
         self.max_retries
     }
 
-    /// The delay in seconds before retry attempt `retry_attempt` (1-based:
-    /// `retry_count + 1`), as Python `calculate_retry_delay` computes it for a
-    /// valid policy: the backoff, a floor of 1 s, jitter upward by up to 25 %,
-    /// then the cap.
-    pub fn delay_seconds(&self, retry_attempt: u32) -> f64 {
-        let base = match self.backoff {
-            Backoff::Exponential => {
-                let exponent = i32::try_from(retry_attempt.saturating_sub(1)).unwrap_or(i32::MAX);
-                f64::from(self.intervals_seconds[0]) * 2.0_f64.powi(exponent)
-            }
+    /// Total attempts allowed by the policy (`max_retries + 1`, at most 32,767).
+    pub fn max_attempts(&self) -> i16 {
+        i16::try_from(self.max_retries.saturating_add(1)).unwrap_or(MAX_TASK_ATTEMPTS)
+    }
+
+    /// The delay before retry attempt `retry_attempt` (1-based: `retry_count + 1`,
+    /// i.e. `n - 1` before attempt `n`): `min(base, max_delay)`, moved by up to
+    /// `jitter_percent` percent and never above `max_delay`, then the 1-second
+    /// floor ([`RECLAIM_FLOOR`]).
+    /// The one delay form of every retry (a queued task, recovery, and an inline
+    /// or database step of a durable function). Pure but for the jitter.
+    pub fn retry_delay(&self, retry_attempt: u32) -> Duration {
+        let jitter_fraction: f64 = rand::rng().random_range(0.0..=1.0);
+        self.retry_delay_with_jitter(retry_attempt, jitter_fraction)
+    }
+
+    /// Deterministic variant of [`RetryRule::retry_delay`] accepting an explicit
+    /// `jitter_fraction` in `[0.0, 1.0]`: the place in the range of the delay, from
+    /// `-jitter_percent%` to the smaller of `+jitter_percent%` and `max_delay`
+    /// ([`jittered_within`]).
+    pub fn retry_delay_with_jitter(&self, retry_attempt: u32, jitter_fraction: f64) -> Duration {
+        let k = retry_attempt.max(1);
+        let ceiling_us = UNBOUNDED_RETRY_DELAY_CEILING.as_micros();
+        let (base_us, overflowed) = match self.backoff {
             Backoff::Fixed => {
-                let index = (retry_attempt.saturating_sub(1) as usize)
-                    .min(self.intervals_seconds.len() - 1);
-                f64::from(self.intervals_seconds[index])
+                let index = (k.saturating_sub(1) as usize).min(self.intervals_micros.len() - 1);
+                (u128::from(self.intervals_micros[index]), false)
+            }
+            Backoff::Exponential => {
+                let exponent = k.saturating_sub(1);
+                let base0 = u128::from(self.intervals_micros[0]);
+                if exponent >= 64 {
+                    (u128::MAX, true)
+                } else {
+                    let prod = base0.saturating_mul(1_u128 << exponent);
+                    (prod, prod > ceiling_us)
+                }
             }
         };
-        let floored = base.max(MIN_RETRY_DELAY_SECONDS);
-        let jittered = match self.jitter {
-            true => floored + rand::rng().random_range(0.0..=floored * JITTER_FRACTION),
-            false => floored,
+
+        // The most that the delay may be. The jitter stays below it too.
+        let limit_us = match self.delay_cap {
+            DelayCap::AtMost(cap) => u128::from(cap.min(MAX_RETRY_DURATION_MICROS)),
+            DelayCap::Uncapped | DelayCap::AboveU64Micros if overflowed => ceiling_us,
+            DelayCap::Uncapped | DelayCap::AboveU64Micros => u128::from(MAX_RETRY_DURATION_MICROS),
         };
-        match self.delay_cap {
-            DelayCap::Uncapped | DelayCap::AboveU64Seconds => jittered,
-            // A cap above 2^53 s rounds to a nearby f64, far above any delay.
-            DelayCap::AtMost(seconds) => jittered.min(seconds as f64),
+        let jittered_us = jittered_within(
+            base_us.min(limit_us),
+            self.jitter_percent,
+            limit_us,
+            jitter_fraction,
+        );
+        let final_us = jittered_us.max(RECLAIM_FLOOR.as_micros());
+        Duration::from_micros(u64::try_from(final_us).unwrap_or(MAX_RETRY_DURATION_MICROS))
+    }
+
+    /// Whether the policy retries an end with the error code `error_code`: it
+    /// names the code, and the code is not a built-in code that no policy
+    /// retries ([`BuiltInCode::is_retryable_by_policy`]). `create` refuses such a
+    /// code, and a stored policy can still name it.
+    pub fn names_code(&self, error_code: &str) -> bool {
+        !error_code.is_empty()
+            && self.retry_for.iter().any(|entry| entry == error_code)
+            && BuiltInCode::from_str_code(error_code)
+                .is_none_or(BuiltInCode::is_retryable_by_policy)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified retry evaluation (1..=32,767 attempts, 1 s floor, overflow-safe)
+// ---------------------------------------------------------------------------
+
+use chrono::{DateTime, Utc};
+
+use crate::catalog::{RetryCondition, SeatEndCode};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+
+/// The delay `base_us` with its jitter: the value at `fraction` (0.0 to 1.0) of
+/// the range from `base_us - percent%` to `base_us + percent%`, where the range
+/// ends at `limit_us`. So the delay is never above the limit, and the delays at
+/// the limit still spread over the range below it. A fraction that is not finite
+/// acts as 0.5. Pure.
+fn jittered_within(base_us: u128, percent: u8, limit_us: u128, fraction: f64) -> u128 {
+    let delta_us = base_us.saturating_mul(u128::from(percent)) / 100;
+    let lowest_us = base_us.saturating_sub(delta_us);
+    let highest_us = base_us.saturating_add(delta_us).min(limit_us);
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let above_lowest_us = ((highest_us.saturating_sub(lowest_us)) as f64 * fraction).round();
+    // The product rounds to a double: the last `min` keeps the end of the range.
+    lowest_us
+        .saturating_add(above_lowest_us as u128)
+        .min(highest_us)
+}
+
+/// Upper safety ceiling on an uncapped exponential retry delay when the
+/// exponent overflows (365 days), guaranteeing microsecond conversion to
+/// PostgreSQL `interval` never overflows even at `attempt = 32,766`.
+pub const UNBOUNDED_RETRY_DELAY_CEILING: Duration = Duration::from_secs(365 * 86_400);
+
+/// Why a failed attempt is not admitted for retry under a [`StoredRetry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryRejection {
+    /// Task has no valid retry policy or `max_attempts <= 1`.
+    NoPolicy,
+    /// `attempt >= min(max_attempts, policy.max_attempts())`: retry budget exhausted.
+    AttemptsExhausted,
+    /// The seat end code is unconditionally non-retryable (`StoppedAtStopRequest`
+    /// or `StoredInputUnreadable`).
+    NonRetryableSeatEnd(SeatEndCode),
+    /// The error code is empty or not listed in the policy's `retry_for`.
+    CodeNotListed,
+    /// The next attempt would become due at or after the task's `deadline`.
+    WouldMissDeadline,
+}
+
+/// Decision produced by [`evaluate_retry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryDecision {
+    /// Admit a retry to `next_attempt` after `delay` (`>= 1 s`).
+    Retry { next_attempt: i16, delay: Duration },
+    /// Do not retry; end the task run terminally.
+    Terminal(RetryRejection),
+}
+
+/// Evaluates whether a failed attempt under a [`StoredRetry`] should retry or
+/// end terminally, drawing uniform jitter in `[0.0, 1.0]`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_retry(
+    retry: &StoredRetry,
+    attempt: i16,
+    max_attempts: i16,
+    seat_end: SeatEndCode,
+    error_code: &str,
+    retry_after: Option<Duration>,
+    ended_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+) -> RetryDecision {
+    let jitter_fraction: f64 = rand::rng().random_range(0.0..=1.0);
+    evaluate_retry_with_jitter(
+        retry,
+        attempt,
+        max_attempts,
+        seat_end,
+        error_code,
+        retry_after,
+        ended_at,
+        deadline,
+        jitter_fraction,
+    )
+}
+
+/// Deterministic variant of [`evaluate_retry`] accepting an explicit
+/// `jitter_fraction` ([`RetryRule::retry_delay_with_jitter`]).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_retry_with_jitter(
+    retry: &StoredRetry,
+    attempt: i16,
+    max_attempts: i16,
+    seat_end: SeatEndCode,
+    error_code: &str,
+    retry_after: Option<Duration>,
+    ended_at: DateTime<Utc>,
+    deadline: Option<DateTime<Utc>>,
+    jitter_fraction: f64,
+) -> RetryDecision {
+    // A seat end that a retry cannot change ends the run; every other seat
+    // end leaves the decision to the stored retry policy. A new seat end
+    // names its class here.
+    match seat_end {
+        SeatEndCode::StoppedAtStopRequest | SeatEndCode::StoredInputUnreadable => {
+            return RetryDecision::Terminal(RetryRejection::NonRetryableSeatEnd(seat_end));
         }
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::LostWithSharedChildProcess
+        | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+        | SeatEndCode::BlockedSharedEventLoop
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::LostInReusedChildProcess
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => {}
+    }
+
+    let rule = match retry {
+        StoredRetry::Policy(rule) => rule,
+        StoredRetry::NoPolicy | StoredRetry::Invalid { .. } => {
+            return RetryDecision::Terminal(RetryRejection::NoPolicy);
+        }
+    };
+
+    let ceiling = max_attempts.min(rule.max_attempts());
+    if attempt < 1 || ceiling <= 1 || attempt >= ceiling {
+        return RetryDecision::Terminal(RetryRejection::AttemptsExhausted);
+    }
+
+    if !rule.names_code(error_code) {
+        return RetryDecision::Terminal(RetryRejection::CodeNotListed);
+    }
+
+    // `attempt >= 1` here: its absolute value is the attempt.
+    let retry_attempt = u32::from(attempt.unsigned_abs());
+    let computed = rule.retry_delay_with_jitter(retry_attempt, jitter_fraction);
+    let delay = match retry_after {
+        Some(hint) => computed
+            .max(hint)
+            .min(Duration::from_micros(MAX_RETRY_DURATION_MICROS)),
+        None => computed,
+    }
+    .max(RECLAIM_FLOOR);
+
+    if let Some(dl) = deadline {
+        let delay_chrono = chrono::Duration::from_std(delay).unwrap_or(chrono::Duration::MAX);
+        if ended_at
+            .checked_add_signed(delay_chrono)
+            .is_none_or(|due| due >= dl)
+        {
+            return RetryDecision::Terminal(RetryRejection::WouldMissDeadline);
+        }
+    }
+
+    RetryDecision::Retry {
+        next_attempt: attempt.saturating_add(1),
+        delay,
+    }
+}
+
+/// Whether a [`RetryCondition`] permits repeating the same call without
+/// modifying arguments or waiting for a deployment change.
+pub const fn retry_condition_is_transient(condition: RetryCondition) -> bool {
+    matches!(
+        condition,
+        RetryCondition::Later
+            | RetryCondition::SameCallAgain
+            | RetryCondition::SameCallReadsTheState
+            | RetryCondition::AfterCallerTransactionRestart
+    )
+}
+
+#[cfg(test)]
+mod retry_rule_eval_tests {
+    use chrono::Duration as ChronoDuration;
+
+    use super::*;
+
+    fn stored_policy(policy_json: &str) -> StoredRetry {
+        let text = format!(r#"{{"retry_policy": {policy_json}}}"#);
+        read_stored_options(Some(&text)).retry().clone()
+    }
+
+    #[test]
+    fn retry_rule_supports_up_to_32767_attempts_and_overflow_safe_exponential() {
+        let retry = stored_policy(
+            r#"{"max_retries": 32766, "intervals_micros": [2000000], "backoff_strategy": "exponential", "jitter_percent": 25, "max_delay_micros": 300000000, "retry_for": ["TEMP_ERR"]}"#,
+        );
+        let now = Utc::now();
+
+        // Attempt 32,766 -> retries to 32,767: the cap of 300 s ends the range of ±25% jitter.
+        let at_mid = evaluate_retry_with_jitter(
+            &retry,
+            MAX_TASK_ATTEMPTS - 1,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            0.5,
+        );
+        assert_eq!(
+            at_mid,
+            RetryDecision::Retry {
+                next_attempt: MAX_TASK_ATTEMPTS,
+                delay: Duration::from_micros(262_500_000),
+            }
+        );
+        let at_low = evaluate_retry_with_jitter(
+            &retry,
+            MAX_TASK_ATTEMPTS - 1,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            0.0,
+        );
+        assert_eq!(
+            at_low,
+            RetryDecision::Retry {
+                next_attempt: MAX_TASK_ATTEMPTS,
+                delay: Duration::from_secs(225),
+            }
+        );
+        let at_high = evaluate_retry_with_jitter(
+            &retry,
+            MAX_TASK_ATTEMPTS - 1,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            1.0,
+        );
+        assert_eq!(
+            at_high,
+            RetryDecision::Retry {
+                next_attempt: MAX_TASK_ATTEMPTS,
+                delay: Duration::from_secs(300),
+            }
+        );
+
+        // Attempt 32,767 -> exhausted.
+        let exhausted = evaluate_retry_with_jitter(
+            &retry,
+            MAX_TASK_ATTEMPTS,
+            MAX_TASK_ATTEMPTS,
+            SeatEndCode::BodyEnded,
+            "TEMP_ERR",
+            None,
+            now,
+            None,
+            0.5,
+        );
+        assert_eq!(
+            exhausted,
+            RetryDecision::Terminal(RetryRejection::AttemptsExhausted)
+        );
+
+        // Uncapped huge exponent clamps safely to UNBOUNDED_RETRY_DELAY_CEILING.
+        let uncapped = match stored_policy(
+            r#"{"max_retries": 32766, "intervals_micros": [2000000], "backoff_strategy": "exponential", "jitter_percent": 25, "retry_for": ["TEMP_ERR"]}"#,
+        ) {
+            StoredRetry::Policy(rule) => rule,
+            other => panic!("expected Policy, got {other:?}"),
+        };
+        let huge = uncapped.retry_delay_with_jitter(30_000, 1.0);
+        assert_eq!(huge, UNBOUNDED_RETRY_DELAY_CEILING);
+    }
+
+    #[test]
+    fn fixed_policy_defaults_to_zero_jitter_and_respects_floor_and_retry_after() {
+        let retry = stored_policy(
+            r#"{"max_retries": 3, "intervals_micros": [1000000, 5000000, 10000000], "backoff_strategy": "fixed", "retry_for": ["RATE_LIMITED"]}"#,
+        );
+        let rule = match &retry {
+            StoredRetry::Policy(rule) => rule,
+            other => panic!("expected Policy, got {other:?}"),
+        };
+        assert_eq!(rule.jitter_percent, 0);
+
+        // Deterministic even with jitter_fraction = 1.0 or 0.0.
+        assert_eq!(rule.retry_delay_with_jitter(1, 1.0), Duration::from_secs(1));
+        assert_eq!(rule.retry_delay_with_jitter(2, 0.0), Duration::from_secs(5));
+
+        let now = Utc::now();
+        assert_eq!(
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                4,
+                SeatEndCode::BodyEnded,
+                "RATE_LIMITED",
+                Some(Duration::from_secs(12)),
+                now,
+                None,
+                0.0,
+            ),
+            RetryDecision::Retry {
+                next_attempt: 2,
+                delay: Duration::from_secs(12),
+            }
+        );
+        assert_eq!(
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                4,
+                SeatEndCode::BodyEnded,
+                "RATE_LIMITED",
+                Some(Duration::from_millis(50)),
+                now,
+                None,
+                0.0,
+            ),
+            RetryDecision::Retry {
+                next_attempt: 2,
+                delay: Duration::from_secs(1),
+            }
+        );
+    }
+
+    #[test]
+    fn non_retryable_seat_ends_codes_and_deadline_reject_retry() {
+        let retry = stored_policy(
+            r#"{"max_retries": 4, "intervals_micros": [5000000], "backoff_strategy": "exponential", "jitter_percent": 20, "max_delay_micros": 60000000, "retry_for": ["TEMP_ERR"]}"#,
+        );
+        let now = Utc::now();
+
+        for seat_end in [
+            SeatEndCode::StoppedAtStopRequest,
+            SeatEndCode::StoredInputUnreadable,
+        ] {
+            assert_eq!(
+                evaluate_retry_with_jitter(
+                    &retry, 1, 5, seat_end, "TEMP_ERR", None, now, None, 0.5,
+                ),
+                RetryDecision::Terminal(RetryRejection::NonRetryableSeatEnd(seat_end))
+            );
+        }
+
+        assert_eq!(
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "UNLISTED_ERR",
+                None,
+                now,
+                None,
+                0.5,
+            ),
+            RetryDecision::Terminal(RetryRejection::CodeNotListed)
+        );
+
+        // Delay is 5s (at frac=0.5); deadline 5s away -> would miss deadline (due >= deadline).
+        assert_eq!(
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "TEMP_ERR",
+                None,
+                now,
+                Some(now + ChronoDuration::seconds(5)),
+                0.5,
+            ),
+            RetryDecision::Terminal(RetryRejection::WouldMissDeadline)
+        );
+
+        // Deadline 6s away -> admitted with 5s delay.
+        assert_eq!(
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                5,
+                SeatEndCode::BodyEnded,
+                "TEMP_ERR",
+                None,
+                now,
+                Some(now + ChronoDuration::seconds(6)),
+                0.5,
+            ),
+            RetryDecision::Retry {
+                next_attempt: 2,
+                delay: Duration::from_secs(5),
+            }
+        );
+
+        assert!(retry_condition_is_transient(RetryCondition::Later));
+        assert!(retry_condition_is_transient(RetryCondition::SameCallAgain));
+        assert!(retry_condition_is_transient(
+            RetryCondition::SameCallReadsTheState
+        ));
+        assert!(!retry_condition_is_transient(RetryCondition::OnlyAsRepeat));
+        assert!(!retry_condition_is_transient(RetryCondition::Never));
     }
 }
 

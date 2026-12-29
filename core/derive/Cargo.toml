@@ -1,10 +1,10 @@
 [package]
-name = "horsies-core-derive"
-version = "0.8.2"
+name = "perennial-core-derive"
+version.workspace = true
 edition = "2021"
-description = "Derives of horsies-core for its code catalogs and manifest types"
+description = "Derives of perennial-core for its code catalogs and manifest types"
 license = "MIT"
-repository = "https://github.com/suleymanozkeskin/horsies"
+repository = "https://github.com/suleymanozkeskin/perennial"
 readme = "README.md"
 
 [lib]

@@ -1,102 +1,288 @@
 ---
 title: Retry Policy
-section: shared
-summary: When a failed task retries, how the retry delay is computed, the limits of a policy, and how a retry differs from a rerun.
-related: [defining-tasks, ../rust/tasks/defining-tasks, ../concepts/task-lifecycle, ../concepts/fencing-token, ../monitoring/action-semantics]
-tags: [tasks, retry, backoff]
+section: python
+summary: Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe.
+related: [defining-tasks, error-handling, ../concepts/fencing-token, retrieving-results]
+tags: [tasks, retry, attempts, process loss, idempotency]
 ---
 
-A retry policy makes a failed task run again on the same task row. The policy is part of the task options: a send stores it with the task row, and the worker reads it from the row.
+# Retry Policy
 
-The API is on the client pages: [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries) (Python) and [Retry Policy](/horsies/rust/tasks/defining-tasks/#retry-policy) (Rust), and [Retry Policy](/horsies/typescript/tasks/defining-tasks/#retry-policy) (TypeScript).
+A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run. A policy is part of the definition: `@perennial.task(..., retry=...)`.
 
-## Policy Fields
+## A Complete Example
 
-| Field | Meaning | Rule |
-|-------|---------|------|
-| `max_retries` | The number of retries. The first run is not a retry | 1 to 20 |
-| `intervals_seconds` | The delays, in seconds | Each value is 1 to 86,400 |
-| `backoff_strategy` | `fixed` or `exponential` | `fixed`: one interval for each retry. `exponential`: exactly one interval, the base |
-| `jitter` | Adds a random part to each delay | |
-| `max_delay_seconds` | A cap on each delay, or no cap | Greater than 0 when set |
-| `retry_for` | The error codes that start a retry | At least one code |
+`tasks.py`:
 
-A client refuses a policy that breaks a rule when the policy is built.
+```python title="tasks.py"
+from datetime import timedelta
 
-## Retry Delay
+import perennial
+from perennial import (
+    PROCESS_LOSS_CODES,
+    AsyncAttempt,
+    BuiltInCode,
+    Definitions,
+    Err,
+    Execution,
+    Ok,
+    Retry,
+    TaskResult,
+)
 
-The delay before retry `n` (`n` is 1 for the first retry) is computed in four steps:
 
-1. Backoff. `fixed` takes interval `n`. `exponential` takes `base * 2^(n-1)`.
-2. Floor. A delay under 1 second becomes 1 second.
-3. Jitter. When `jitter` is on, a random part of 0% to 25% of the delay is added. The delay only increases: a 60-second delay becomes 60 to 75 seconds. Jitter spreads out the retries of many tasks that failed at the same time.
-4. Cap. When `max_delay_seconds` is set, a longer delay becomes `max_delay_seconds`. The cap applies last, after the jitter.
+class Unavailable(perennial.Error, code="UNAVAILABLE"):
+    attempt_number: int
 
-Without a cap, exponential backoff has no upper bound: a base of 30 seconds with 10 retries waits 15,360 seconds (about 4.3 hours) before the last retry.
 
-| Policy | Delays without jitter |
-|--------|-----------------------|
-| `fixed`, intervals 60, 300, 900 | 60 s, 300 s, 900 s |
-| `exponential`, base 30, 5 retries | 30 s, 60 s, 120 s, 240 s, 480 s |
-| `exponential`, base 30, 10 retries, cap 600 | 30 s, 60 s, 120 s, 240 s, 480 s, then 600 s for retries 6 to 10 |
+@perennial.task(
+    "flaky",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(Unavailable,)),
+)
+async def flaky(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    if attempt.number < 3:
+        return Err(Unavailable(attempt_number=attempt.number))
+    return Ok(f"{input} on attempt {attempt.number}")
 
-## When a Retry Starts
 
-The computed delay is the earliest time a retry can start, not the exact time. When the delay ends, the retry joins its queue in the same order as a task sent at that moment: tasks that became ready earlier are claimed first.
+@perennial.task(
+    "hopeless",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.exponential(
+        max_attempts=3,
+        base=timedelta(seconds=1),
+        max_delay=timedelta(seconds=4),
+        jitter_pct=10,
+        on=(Unavailable, *PROCESS_LOSS_CODES),
+    ),
+)
+async def hopeless(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    return Err(Unavailable(attempt_number=attempt.number))
 
-A retry cannot start at or after the task's `good_until` deadline. See [Task Expiry](/horsies/concepts/task-lifecycle/#task-expiry).
 
-## Auto-Retry Triggers
+@perennial.task(
+    "crashy",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=15),
+    retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.UNHANDLED_EXCEPTION,)),
+)
+async def crashy(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    if attempt.number < 2:
+        raise RuntimeError("first attempt fails")
+    return Ok(f"{input} on attempt {attempt.number}")
 
-A failure starts a retry only when its error code is in `retry_for` and retries remain. A failure with another code is terminal.
 
-`retry_for` accepts:
+@perennial.task("no_retry", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def no_retry(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
+    return Err(Unavailable(attempt_number=attempt.number))
 
-- Codes that the task declares, for example `RATE_LIMITED` and `SERVICE_UNAVAILABLE`. In Python, these are members of the `Enum` class of `error_codes=`. In Rust, these are the codes of the task's code type.
-- Built-in codes, for example `UNHANDLED_EXCEPTION`, `WORKER_CRASHED` and `TASK_TIMEOUT`. The built-in codes are on the [Errors Reference](/horsies/tasks/errors/).
 
-A client refuses any other entry when the task is defined: the Python client at registration, with `TASK_INVALID_OPTIONS`, and the Rust client at compile time. A misspelled code never registers. The stored policy holds the text of each code.
+DEFINITIONS = Definitions(tasks=(flaky, hopeless, crashy, no_retry))
+```
 
-`WORKFLOW_STOPPED` is reserved and is not a task code, so no task declares it and `retry_for` cannot name it.
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
 
-## How Retries Work
+```python title="app.py"
+import os
+from datetime import timedelta
 
-1. A task attempt fails with a code in `retry_for`.
-2. The worker checks `retry_count < max_retries`.
-3. If retries remain, the task status goes back to `PENDING`.
-4. `next_retry_at` is set from the retry policy.
-5. The task cannot be claimed until `next_retry_at` passes.
-6. The worker sends a delayed notification to start the claim.
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-Each attempt writes an immutable attempt row to `horsies_task_attempts`. A failed attempt that retries has `will_retry=True` and `outcome='FAILED'`. The final attempt (success or terminal failure) has `will_retry=False`. During retries, `horsies_tasks.error_code` stays `NULL`: it is set only when the task reaches its final terminal state.
+from tasks import DEFINITIONS
 
-A task info read returns the attempts. See [Retrieving Results](/horsies/tasks/retrieving-results/#task-metadata-and-attempt-history) (Python) and [Task Info](/horsies/rust/tasks/retrieving-results/#task-info) (Rust).
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
 
-## Retry Count Tracking
 
-The task row holds the retry counters:
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-| Field | Description |
-|-------|-------------|
-| `retry_count` | The number of retries so far |
-| `max_retries` | The number of retries the policy allows |
-| `next_retry_at` | When the task can be claimed again |
 
-Each retry runs the body with a greater [fencing token](/horsies/concepts/fencing-token/): the token of an attempt is the task id and a value that rises with each attempt.
+app = build_app()
+```
 
-## Retry vs Rerun
+`producer.py`:
 
-A retry policy controls the **automatic retry of the same request**: the task row stays live, `retry_count` increases, and each attempt is recorded against one task id.
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-**A rerun is a different operation.** A task that has reached a terminal status has left the live table for the immutable history archive. There is no row to reset, and a terminal task cannot be retried in place. To run that work again is a **new request**: a rerun creates a new task with a new id and records the lineage back to the source.
+from perennial import (
+    AnyTaskRunRef,
+    AsyncPerennial,
+    Completed,
+    Database,
+    Err,
+    Found,
+    NotCompleted,
+    Ok,
+    Sent,
+    BuiltInFailure,
+)
 
-| | Retry | Rerun |
-|---|---|---|
-| Applies to | A live task that failed an attempt | A terminal task record |
-| Task id | Unchanged | New, with recorded lineage |
-| Started by | `retry_for` matches the error code | An explicit call |
-| Attempt history | Added to the same task | Belongs to the new task |
-| Requires | A retry policy with retries remaining | A retained enqueue input |
-| Fencing token | Same task id, a greater value | New task id, the value starts again at 1 |
+from tasks import DEFINITIONS, Unavailable, crashy, flaky, hopeless, no_retry
 
-Whether a task can be rerun is decided at enqueue by `retain_rerun_input_default` (with a per-task override), not at rerun time. See [Action Semantics](/horsies/monitoring/action-semantics/#task-rerun).
+
+async def attempts_of(app: AsyncPerennial, run: AnyTaskRunRef) -> int:
+    match await app.attempts(run):
+        case Found(attempts):
+            return len(attempts)
+        case other:
+            raise SystemExit(f"attempts: {other}")
+
+
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+    wait = timedelta(seconds=60)
+    async with app:
+        match await app.send(flaky, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Completed(value):
+                        print("flaky:", value, "| attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"flaky: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        match await app.send(hopeless, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Unavailable(attempt_number=number):
+                        print("hopeless: UNAVAILABLE from attempt", number, "| attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"hopeless: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        match await app.send(crashy, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Completed(value):
+                        print("crashy:", value, "| attempts:", await attempts_of(app, run))
+                    case NotCompleted(BuiltInFailure(code=code)):
+                        raise SystemExit(f"crashy failed: {code}")
+                    case other:
+                        raise SystemExit(f"crashy: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+        match await app.send(no_retry, "job"):
+            case Sent(run):
+                match await app.wait(run, max_wait=wait):
+                    case Unavailable():
+                        print("no_retry: ended on the first error | attempts:", await attempts_of(app, run))
+                    case other:
+                        raise SystemExit(f"no_retry: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+
+asyncio.run(main())
+```
+
+```bash
+perennial check app:app
+perennial worker app:app
+python producer.py
+```
+
+```text
+check passed: 4 definitions, 0 builders
+[DEFAULT] queue (task flaky): default (priority 50)
+[DEFAULT] retention (task flaky): 7 days
+[DEFAULT] cancel_grace (task flaky): 5 s
+[DEFAULT] output_limit (task flaky): 1 GiB
+[DEFAULT] queue (task hopeless): default (priority 50)
+[DEFAULT] retention (task hopeless): 7 days
+[DEFAULT] cancel_grace (task hopeless): 5 s
+[DEFAULT] output_limit (task hopeless): 1 GiB
+[DEFAULT] queue (task crashy): default (priority 50)
+[DEFAULT] retention (task crashy): 7 days
+[DEFAULT] cancel_grace (task crashy): 5 s
+[DEFAULT] output_limit (task crashy): 1 GiB
+[DEFAULT] queue (task no_retry): default (priority 50)
+[DEFAULT] retry (task no_retry): none (at most one attempt)
+[DEFAULT] retention (task no_retry): 7 days
+[DEFAULT] cancel_grace (task no_retry): 5 s
+[DEFAULT] output_limit (task no_retry): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+flaky: job on attempt 3 | attempts: 3
+hopeless: UNAVAILABLE from attempt 3 | attempts: 3
+crashy: job on attempt 2 | attempts: 2
+no_retry: ended on the first error | attempts: 1
+```
+
+## The Policy
+
+| Policy | Delay before attempt n |
+|--------|------------------------|
+| `Retry.none()` | No retry. This is the default. |
+| `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | `delay` each time. |
+| `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | `min(base * 2^(n-2), max_delay)`. |
+
+- `max_attempts` counts every attempt, the first one too. It is from 2 to 32,767.
+- A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `max_delay`, with its jitter too.
+- `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
+- A start bound for every attempt (`start_by=EveryAttempt(...)`) bounds the retries too. When the delay would end at or after the bound, no new attempt follows: the run ends with the failure of its last attempt.
+- A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncPerennial.create` and `perennial check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
+
+## What `on` Can Name
+
+| Entry | Matches |
+|-------|---------|
+| a class that extends `perennial.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
+| `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that Perennial code. |
+| `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
+| `*TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
+
+A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
+
+A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
+
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
+
+`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+
+`AsyncPerennial.create` and `perennial check` also refuse these policies:
+
+- A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+
+## A Retried Body Must Be Safe to Run Again
+
+A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
+
+- `attempt.operation_key` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key: the system then does one effect for the run and all its reruns.
+- `attempt.fencing_token` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/perennial/concepts/fencing-token/).
+
+A task with process-loss codes in `on` is only correct when its outside effects use these two facts.
+
+## Reading the Attempts
+
+`app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order. A run that ended after a retry has one entry per attempt. An attempt that a drain released (`AttemptReleasedAtDrain`) keeps its number, and the next claim shows the same number again. A retried run keeps one run id.
+
+## Next Steps
+
+- [Error Handling](/perennial/tasks/error-handling/)
+- [Fencing Token](/perennial/concepts/fencing-token/)
+- [Heartbeats and Recovery](/perennial/workers/heartbeats-recovery/)

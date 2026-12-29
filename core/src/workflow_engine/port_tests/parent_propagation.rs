@@ -1,267 +1,450 @@
-//! The advance of a parent from its finished child: from a child that is
-//! already COMPLETED, in a recovery pass where one parent's write fails, and
-//! in a phase 2 whose parent write fails once with a connection error.
-//!
-//! The core advances the parent after the commit that ends the child, one
-//! transaction per level (`horsies_workflow_child_finish`, from phase 2 and
-//! from recovery case 1.6).
+//! Live PostgreSQL tests for parent -> child -> grandchild command & failure
+//! propagation: pause/resume tree cascades, cancel tree drain waiting for
+//! grandchild tasks, and parent failure ending-drain cancelling open children.
 
-use uuid::Uuid;
+use serde_json::json;
 
-use super::support::{
-    advance_parent_of, execute, finish_phase1, node, ok, seed_node, seed_node_task, seed_workflow,
-    shared_pool, stored_result, workflow_status, IsolatedDatabase, LiveStatus, NodeSeed,
-    ParentLink, WorkflowSeed,
+use crate::broker::core_rows::StatementLog;
+use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
+use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
+use crate::core::history::reads::DecodedValue;
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::broker::PostgresBroker;
-use crate::core::TaskResult;
-use crate::test_support::child_specs::TestChildSpecs;
-use crate::test_support::sql::{self, TestPool};
-use crate::worker::execution::{run_phase2, Phase2Work, PhaseTwoForm};
-use crate::workflow_engine::recovery::recover_stuck_workflows_observed_with;
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
-/// The definition key that the parent nodes name (the tests resolve no child).
-const CHILD_KEY: &str = "tests.port.denest_child.v1";
-
-/// `workflow_recovery_failure_limit` of a recovery pass.
-const RECOVERY_FAILURE_LIMIT: u32 = 3;
-
-/// The output value of every child (Python's `_CHILD_RESULT_ENVELOPE`).
-fn child_result() -> String {
-    serde_json::to_string(&ok(serde_json::json!(7))).expect("encode the child result")
-}
-
-/// A RUNNING parent whose node 0 is a RUNNING sub-workflow node of a child
-/// that is COMPLETED with [`child_result`] as its output. Returns the parent
-/// and the child.
-async fn seed_parent_of_a_completed_child(pool: &TestPool) -> (Uuid, Uuid) {
-    let parent = seed_workflow(pool, &WorkflowSeed::running()).await;
-    let child = seed_workflow(
-        pool,
-        &WorkflowSeed::child(ParentLink::of_root(parent, 0))
-            .status("COMPLETED")
-            .output(0)
-            .result(child_result()),
-    )
-    .await;
-    seed_node(
-        pool,
-        &NodeSeed::sub_workflow(parent, 0, "RUNNING", CHILD_KEY, Some(child)),
-    )
-    .await;
-    (parent, child)
-}
-
-/// (status of node 0, status of the workflow) of `workflow_id`.
-async fn statuses(pool: &TestPool, workflow_id: Uuid) -> (String, String) {
-    (
-        node(pool, workflow_id, 0).await.status,
-        workflow_status(pool, workflow_id).await,
-    )
-}
-
-fn completed_twice() -> (String, String) {
-    ("COMPLETED".to_owned(), "COMPLETED".to_owned())
-}
-
-/// `test_driver_advances_parent_from_already_terminal_child`: the child is
-/// already COMPLETED; its completion call alone advances the parent node
-/// with the child's output and completes the parent.
 #[tokio::test]
-async fn a_completed_child_advances_and_completes_its_parent() {
-    let pool = shared_pool().await;
-    let (parent, child) = seed_parent_of_a_completed_child(&pool).await;
+async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("leaf_done")));
 
-    advance_parent_of(&pool, child, &TestChildSpecs::empty()).await;
-
-    assert_eq!(statuses(&pool, parent).await, completed_twice());
-    let parent_node = node(&pool, parent, 0).await;
-    match stored_result(
-        &parent_node
-            .result
-            .expect("the node stores the child output"),
-    ) {
-        TaskResult::Ok(value) => assert_eq!(value, serde_json::json!(7)),
-        TaskResult::Err(error) => panic!("the parent node failed: {error:?}"),
-    }
-}
-
-/// `test_chain_drives_every_ancestor_level`: grandparent <- parent <- child,
-/// with the child already COMPLETED. Its completion call advances the parent
-/// node and completes the parent; the advance that this completion owes
-/// then advances the grandparent node and completes the grandparent, each
-/// level in its own transaction.
-#[tokio::test]
-async fn a_completed_child_advances_every_ancestor_level() {
-    let pool = shared_pool().await;
-    let grandparent = seed_workflow(&pool, &WorkflowSeed::running()).await;
-    let parent = seed_workflow(
-        &pool,
-        &WorkflowSeed::child(ParentLink::of_root(grandparent, 0)).output(0),
-    )
-    .await;
-    let child = seed_workflow(
-        &pool,
-        &WorkflowSeed::child(ParentLink {
-            workflow_id: parent,
-            task_index: 0,
-            root_workflow_id: grandparent,
-            depth: 2,
+    h.register_builder("wf.grandchild", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "gc_t",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
-        .status("COMPLETED")
-        .output(0)
-        .result(child_result()),
-    )
-    .await;
-    seed_node(
-        &pool,
-        &NodeSeed::sub_workflow(grandparent, 0, "RUNNING", CHILD_KEY, Some(parent)),
-    )
-    .await;
-    seed_node(
-        &pool,
-        &NodeSeed::sub_workflow(parent, 0, "RUNNING", CHILD_KEY, Some(child)),
-    )
-    .await;
+    });
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "gc",
+                GraphChildNodeSpec::new("wf.grandchild"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
 
-    advance_parent_of(&pool, child, &TestChildSpecs::empty()).await;
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    // Pump 3 wake-ups (root -> child -> grandchild) without claiming grandchild's task!
+    for _ in 0..3 {
+        let _ = h.pump_one_wake_up(None).await.expect("tree build wake-up");
+    }
 
-    assert_eq!(statuses(&pool, parent).await, completed_twice());
-    assert_eq!(statuses(&pool, grandparent).await, completed_twice());
-}
+    let ch_id = match h
+        .read_step(root_id, &StepSelector::ByNodeId("ch".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.unwrap(),
+        other => panic!("expected ch step, got {other:?}"),
+    };
+    let gc_id = match h
+        .read_step(ch_id, &StepSelector::ByNodeId("gc".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.unwrap(),
+        other => panic!("expected gc step, got {other:?}"),
+    };
 
-/// `test_recovery_isolates_poison_child_and_continues`: two parents of
-/// COMPLETED children wait for recovery case 1.6. The node write of the
-/// first parent is refused; that candidate fails alone, and the pass
-/// advances and completes the second parent.
-#[tokio::test]
-async fn recovery_contains_a_failing_parent_advance_and_completes_the_next_parent() {
-    let db = IsolatedDatabase::create().await;
-    let (poison_parent, _poison_child) = seed_parent_of_a_completed_child(&db.pool).await;
-    let (ok_parent, _ok_child) = seed_parent_of_a_completed_child(&db.pool).await;
-    execute(
-        &db.pool,
-        &format!(
-            "CREATE FUNCTION port_test_refuse_parent_write() RETURNS trigger
-             LANGUAGE plpgsql AS $body$
-             BEGIN
-                 IF NEW.workflow_id = '{poison_parent}'::uuid THEN
-                     RAISE EXCEPTION 'parent node write refused by the test';
-                 END IF;
-                 RETURN NEW;
-             END
-             $body$"
-        ),
-    )
-    .await;
-    execute(
-        &db.pool,
-        "CREATE TRIGGER port_test_refuse_parent_write BEFORE UPDATE ON horsies_workflow_tasks
-         FOR EACH ROW EXECUTE FUNCTION port_test_refuse_parent_write()",
-    )
-    .await;
+    // Pause root -> pump wake-ups to cascade pause to child and grandchild!
+    h.command_applies(root_id, WorkflowRunCommandAction::Pause)
+        .await;
+    while h.pump_one_wake_up(None).await.is_some() {}
 
-    let report = recover_stuck_workflows_observed_with(
-        &crate::broker::PostgresBroker::from_test_url(db.pool.url(), crate::ClientFamily::Rust),
-        &TestChildSpecs::empty(),
-        RECOVERY_FAILURE_LIMIT,
-    )
-    .await
-    .expect("the recovery pass returns its report");
-
-    assert_eq!(report.case1_6_subworkflow_completed, 1, "{report:?}");
-    assert_eq!(report.errors, 1, "{report:?}");
     assert_eq!(
-        statuses(&db.pool, poison_parent).await,
-        ("RUNNING".to_owned(), "RUNNING".to_owned())
+        h.read_run(root_id, None).await.run.state,
+        WorkflowRunState::Paused
     );
-    assert_eq!(statuses(&db.pool, ok_parent).await, completed_twice());
-    db.drop().await;
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+    assert_eq!(
+        h.read_run(gc_id, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+
+    // Grandchild's task must be parked and unclaimable!
+    assert!(
+        h.claim_and_begin_one_task().await.is_none(),
+        "grandchild task must be parked while tree is paused"
+    );
+
+    // Resume root -> full tree unparks and completes!
+    h.command_applies(root_id, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 80).await;
+
+    let root_end = h.read_run(root_id, None).await;
+    assert_eq!(root_end.run.state, WorkflowRunState::Completed);
+    assert_eq!(
+        root_end.result_or_error,
+        Some(DecodedValue::Decoded(br#""leaf_done""#.to_vec()))
+    );
+
+    h.teardown().await;
 }
 
-/// `test_transient_failure_retries_via_parent_stage_and_completes`: the last
-/// task of a child finishes; its phase 2 ends the child and writes the
-/// parent node, and that write fails once with SQLSTATE `08006` (a
-/// connection failure). Phase 2 is retryable, and its retry ends the child,
-/// advances the parent node and completes the parent.
 #[tokio::test]
-async fn a_transient_failure_of_the_parent_advance_is_retried_and_completes_the_parent() {
-    let db = IsolatedDatabase::create().await;
-    let parent = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
-    let child = seed_workflow(
-        &db.pool,
-        &WorkflowSeed::child(ParentLink::of_root(parent, 0)).output(0),
-    )
-    .await;
-    seed_node(
-        &db.pool,
-        &NodeSeed::sub_workflow(parent, 0, "RUNNING", CHILD_KEY, Some(child)),
-    )
-    .await;
-    let child_task = Uuid::new_v4();
-    let _claimed_at = seed_node_task(&db.pool, child_task, LiveStatus::Running).await;
-    seed_node(
-        &db.pool,
-        &NodeSeed::task(child, 0, "RUNNING").task_id(child_task),
-    )
-    .await;
-    let _stored = finish_phase1(&db.pool, child_task, &ok(serde_json::json!(7))).await;
-    // A sequence counts the parent node writes: its value is not rolled back
-    // with the refused transaction.
-    execute(&db.pool, "CREATE SEQUENCE port_test_parent_writes").await;
-    execute(
-        &db.pool,
-        &format!(
-            "CREATE FUNCTION port_test_refuse_first_parent_write() RETURNS trigger
-             LANGUAGE plpgsql AS $body$
-             BEGIN
-                 IF NEW.workflow_id = '{parent}'::uuid THEN
-                     IF nextval('port_test_parent_writes') = 1 THEN
-                         RAISE EXCEPTION 'connection dropped by the test'
-                             USING ERRCODE = '08006';
-                     END IF;
-                 END IF;
-                 RETURN NEW;
-             END
-             $body$"
-        ),
-    )
-    .await;
-    execute(
-        &db.pool,
-        "CREATE TRIGGER port_test_refuse_first_parent_write BEFORE UPDATE ON horsies_workflow_tasks
-         FOR EACH ROW EXECUTE FUNCTION port_test_refuse_first_parent_write()",
-    )
-    .await;
+async fn parent_cancel_drains_running_child_task_before_child_and_parent_reach_cancelled() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
 
-    run_phase2(
-        &PostgresBroker::from_test_url(db.pool.url(), crate::ClientFamily::Rust),
-        &TestChildSpecs::empty(),
-        Phase2Work {
-            task_id: child_task,
-            log: crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
-            queue_name: "default".to_owned(),
-            is_workflow_task: true,
-            capacity_notified: false,
-            phase_two: PhaseTwoForm::NotKnown,
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "child_work",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let rep = h.drive_until_quiescent(None, 40).await;
+    assert_eq!(rep.running_attempts.len(), 1);
+
+    let ch_id = match h
+        .read_step(root_id, &StepSelector::ByNodeId("ch".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.unwrap(),
+        other => panic!("expected ch step, got {other:?}"),
+    };
+
+    // Cancel root with IncludeRunning -> both root and child enter ENDING while child's task is running!
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
+        },
+    )
+    .await;
+    while h.pump_one_wake_up(None).await.is_some() {}
+
+    assert_eq!(
+        h.read_run(root_id, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+
+    // Finish child's running task -> child finishes drain -> Cancelled -> wakes parent -> parent Cancelled!
+    h.finish_running_attempt(
+        &rep.running_attempts[0],
+        TaskHandlerOutcome::ok_json(&json!("stopped")),
+        None,
+    )
+    .await;
+    let _ = h.drive_until_quiescent(None, 50).await;
+
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    assert_eq!(
+        h.read_run(root_id, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn parent_failure_ending_drain_cancels_open_child_and_waits_before_parent_fails() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.fail", |_| {
+        TaskHandlerOutcome::fail("BOOM", "sibling failed")
+    });
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "slow_t",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::child(2, "open_ch", GraphChildNodeSpec::new("wf.child"), vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let rep = h.drive_until_quiescent(None, 60).await;
+    assert_eq!(rep.running_attempts.len(), 1);
+
+    let ch_id = match h
+        .read_step(root_id, &StepSelector::ByNodeId("open_ch".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.unwrap(),
+        other => panic!("expected open_ch, got {other:?}"),
+    };
+
+    // Parent failed branch triggered ENDING drain which cascaded cancel to child!
+    assert_eq!(
+        h.read_run(root_id, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+    assert_eq!(
+        h.read_run(root_id, None).await.run.intended_end,
+        Some(WorkflowRunState::Failed)
+    );
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+
+    // Finish child's task -> child cancels -> wakes parent -> parent reaches Failed with NO output!
+    h.finish_running_attempt(
+        &rep.running_attempts[0],
+        TaskHandlerOutcome::ok_json(&json!("done")),
+        None,
+    )
+    .await;
+    let _ = h.drive_until_quiescent(None, 60).await;
+
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    let root_end = h.read_run(root_id, None).await;
+    assert_eq!(root_end.run.state, WorkflowRunState::Failed);
+    assert!(root_end.result_or_error.is_none());
+
+    h.teardown().await;
+}
+
+/// Runs the next due wake-up of a run of `workflow`.
+async fn run_next_wake_up_of(h: &GraphTestHarness, workflow: &str) -> GraphWakeUpOutcome {
+    let begun = h.begin_next_wake_up_of(workflow).await;
+    Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ))
+    .await
+    .expect("the graph wake-up")
+}
+
+/// The build stage and the ending task policy of run `run_id` as stored.
+async fn stage_and_policy(h: &GraphTestHarness, run_id: uuid::Uuid) -> (Option<i16>, Option<i16>) {
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT build_stage, ending_task_policy FROM perennial.perennial_workflow_runs \
+             WHERE id = $1",
+                &[&run_id],
+            )
+            .await
+            .expect("the run row");
+    (row.get("build_stage"), row.get("ending_task_policy"))
+}
+
+/// A parent's cancel that reaches a child before the child's graph is built
+/// ends the child with the task policy of the parent's cancel. The engine once
+/// wrote `IncludeRunning` (2) for every such child, whatever the cancel gave.
+#[tokio::test]
+async fn an_unbuilt_child_that_a_parent_cancel_ends_takes_the_policy_of_the_cancel() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("done")));
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "child_work",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    // The root's first wake-up builds the root and starts the child, whose own
+    // first wake-up has not run: its graph is not built.
+    let _built = run_next_wake_up_of(&h, "wf.main").await;
+    let ch_id = match h
+        .read_step(root_id, &StepSelector::ByNodeId("ch".to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(s) => s.child_workflow_run_id.expect("the child run"),
+        other => panic!("expected ch step, got {other:?}"),
+    };
+    assert_eq!(stage_and_policy(&h, ch_id).await, (Some(2), None));
+
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        },
+    )
+    .await;
+    // The root's ending sends the cascade cancel, with its policy, to the child.
+    let _ending = run_next_wake_up_of(&h, "wf.main").await;
+    // The child's first wake-up finds the cancel before its build.
+    let child_end = run_next_wake_up_of(&h, "wf.child").await;
+    assert!(
+        matches!(child_end, GraphWakeUpOutcome::Cancelled { .. }),
+        "got {child_end:?}"
+    );
+
+    assert_eq!(
+        h.read_run(ch_id, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    let (_, policy) = stage_and_policy(&h, ch_id).await;
+    assert_eq!(
+        policy,
+        Some(EndingTaskPolicy::WaitingOrClaimedOnly.to_db_code())
+    );
+
+    h.teardown().await;
+}
+
+/// A started child step whose row names no child run (a defect: the start
+/// of a child step writes its child run with its state) is a row shape error
+/// of the step read when the parent's ending meets it, never a step that the
+/// ending skips: the ending once skipped it, so no cancel reached the child
+/// and the parent's open step never closed (its ending waited forever).
+#[tokio::test]
+async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "child_work",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "ch",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+    let erased =
+        h.db.client()
+            .execute(
+                "UPDATE perennial.perennial_workflow_run_steps SET child_workflow_run_id = NULL \
+             WHERE workflow_run_id = $1 AND kind = 4 AND state = 3",
+                &[&root_id],
+            )
+            .await
+            .expect("erase the child of the started child step");
+    assert_eq!(erased, 1, "the child step of the root is started");
+    h.command_applies(
+        root_id,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
         },
     )
     .await;
 
-    assert_eq!(workflow_status(&db.pool, child).await, "COMPLETED");
-    assert_eq!(statuses(&db.pool, parent).await, completed_twice());
-    let parent_writes: i64 = sql::query_scalar("SELECT last_value FROM port_test_parent_writes")
-        .fetch_one(&db.pool)
-        .await
-        .expect("read the parent write count");
-    assert_eq!(parent_writes, 2, "the refused write and its retry");
-    let records: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies_workflow_phase2_pending WHERE task_id = $1",
-    )
-    .bind(child_task)
-    .fetch_one(&db.pool)
-    .await
-    .expect("count the phase-2 records");
-    assert_eq!(records, 0, "the retry consumed the phase-2 record");
-    db.drop().await;
+    let begun = h.begin_next_wake_up_of("wf.main").await;
+    let turn = Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ))
+    .await;
+
+    assert!(
+        matches!(
+            &turn,
+            Err(crate::broker::error::BrokerError::RowDecode(
+                crate::broker::core_rows::RowDecodeError::Shape {
+                    statement: "graph_steps_load_all_steps",
+                    ..
+                }
+            ))
+        ),
+        "{turn:?}"
+    );
+    h.teardown().await;
 }

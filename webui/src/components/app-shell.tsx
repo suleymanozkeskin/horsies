@@ -1,10 +1,10 @@
 // Application chrome and the boot-time gates.
 //
-// Five conditions stop the UI before any surface renders: the viewer is not
-// authorized, /api/meta is unreachable, the database has no horsies schema, it
-// holds a horsies 0.x schema, or its schema state could not be determined at
-// all. A schema mismatch is not a stop — it degrades the whole UI to read-only
-// with a persistent banner.
+// Conditions that stop the UI before any surface renders: the viewer is not
+// authorized, /api/meta answers a failure (its code and detail are shown),
+// or the schema of the database is not the one of this build. Each schema
+// state has its own screen: no schema, a ledger with no version, a newer
+// schema, an older schema.
 //
 // Layout: a static backdrop fills the viewport. The top bar sits on it as
 // glass capsules (brand, page switch, status). Every page renders in one
@@ -13,34 +13,104 @@
 
 import type { ReactNode } from 'react';
 
-import { AlertTriangle, Database, DatabaseZap, ShieldOff } from 'lucide-react';
+import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
-import { CapabilityProvider } from '@/actions/capability';
-import logoUrl from '@/assets/horsies-logo.svg';
-import { ErrorState } from '@/components/monitoring/states';
+import markSvg from '@/assets/perennial-mark.svg?raw';
+import wordmarkSvg from '@/assets/perennial-wordmark.svg?raw';
+import { ErrorState } from '@/components/views/error-state';
+import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
-import { useLiveMode } from '@/events/live-provider';
+import { Hint } from '@/components/ui/hint';
+import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
 import { useMeta } from '@/hooks/use-meta';
+import { useFleet } from '@/hooks/use-fleet';
+import { useQuarantines } from '@/hooks/use-quarantines';
+import { queueLoads } from '@/lib/queue-load';
 import { ApiError } from '@/lib/http';
 import {
+  LEDGER_EMPTY_MESSAGE,
   NO_SCHEMA_MESSAGE,
-  SCHEMA_UNREACHABLE_MESSAGE,
-  ZERO_X_SCHEMA_MESSAGE,
-  schemaBannerMessage,
-  schemaState,
-  type BannerSchemaState,
+  shellGate,
+  versionMessage,
 } from '@/lib/schema-state';
-import type { MonitoringMeta } from '@/types/meta';
+import type { Meta } from '@/types/api';
 
 const NAV = [
-  { to: '/', label: 'Tasks' },
+  { to: '/tasks', label: 'Tasks' },
   { to: '/workflows', label: 'Workflows' },
   { to: '/workers', label: 'Workers' },
+  { to: '/run-limits', label: 'Limits' },
+  { to: '/schedules', label: 'Schedules' },
+  { to: '/health', label: 'Health' },
 ] as const;
 
-/** The static backdrop behind every screen: mesh, grid floor and grain. */
+/** A number on a tab: things on its page that wait for an operator. */
+function TabCount({ count, color, title, label }: { count: string; color: string; title: string; label: string }): ReactNode {
+  return (
+    <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-hairline-strong px-1.5 text-xs" title={title}>
+      <span className="size-1.5 rounded-full" style={{ background: color }} aria-hidden />
+      <span className="tabular-nums">{count}</span>
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+/** The quarantined runs. Nothing shows while there is none. */
+function QuarantineCount(): ReactNode {
+  const { entries, hasMore } = useQuarantines(null);
+  const count = `${entries.length}${hasMore ? '+' : ''}`;
+  return entries.length === 0 ? null : (
+    <TabCount count={count} color="var(--error-dark)" title={`${count} runs are quarantined and wait for an operator.`} label="quarantined" />
+  );
+}
+
+/** The queues with work that no worker takes. Nothing shows while there is
+ * none, or while the reading failed: the Workers page says that. */
+export function UnservedCount(): ReactNode {
+  const { data } = useFleet();
+  const count = data === undefined ? 0 : queueLoads(data).filter(queue => queue.gaps.length > 0).length;
+  return count === 0 ? null : (
+    <TabCount count={String(count)} color="var(--error)" title={`No worker takes the work of ${count} ${count === 1 ? 'queue' : 'queues'}.`} label="unserved queues" />
+  );
+}
+
+/** How the page follows the feed: the dot, its color and its words. */
+export const STREAM_MARKS: Record<StreamState, { color: string; label: string; hint: string }> = {
+  starting: {
+    color: 'var(--muted-foreground)',
+    label: 'starting',
+    hint: 'The page is asking the feed for its first position.',
+  },
+  following: {
+    color: 'var(--success)',
+    label: 'live',
+    hint: 'The page follows the feed: a new event refreshes the lists at once.',
+  },
+  retrying: {
+    color: 'var(--warning)',
+    label: 'retrying',
+    hint: 'The feed did not answer. The lists still refresh every ten seconds.',
+  },
+};
+
+function LiveMark(): ReactNode {
+  const mark = STREAM_MARKS[useFeedStream(true)];
+  return (
+    <Hint text={mark.hint} className="inline-flex items-center gap-1.5 px-1 text-xs font-medium">
+      <span
+        role="img"
+        aria-label={`feed ${mark.label}`}
+        className="inline-block size-2.5 rounded-full"
+        style={{ background: mark.color }}
+      />
+      <span className="max-sm:sr-only">{mark.label}</span>
+    </Hint>
+  );
+}
+
+/** The static backdrop behind every screen. Light: mesh, grid floor and grain; dark: one flat color. */
 function Backdrop(): ReactNode {
   return (
     <div className="app-backdrop" aria-hidden>
@@ -72,56 +142,10 @@ function FullScreen({
   );
 }
 
-/** Read-only banner shown for the whole session while the schema mismatches. */
-function SchemaBanner({
-  meta,
-  state,
-}: {
-  meta: MonitoringMeta;
-  state: BannerSchemaState;
-}): ReactNode {
-  return (
-    <div
-      role="status"
-      className="flex shrink-0 items-center gap-2 border-b px-(--shell-pad-inline) py-2 text-sm"
-      style={{
-        borderColor: 'var(--warning-dark)',
-        background: 'var(--warning-bg)',
-      }}
-    >
-      <AlertTriangle
-        className="size-4 shrink-0"
-        style={{ color: 'var(--warning-dark)' }}
-        aria-hidden
-      />
-      <span>{schemaBannerMessage(meta, state)}</span>
-    </div>
-  );
-}
-
-function LiveIndicator(): ReactNode {
-  const mode = useLiveMode();
-  return (
-    <span
-      className="flex items-center gap-1.5 px-2 text-xs font-medium"
-      title={
-        mode === 'events'
-          ? 'Live updates are streaming from the server.'
-          : 'The event stream is disconnected; falling back to interval polling.'
-      }
-    >
-      <span
-        className="size-2 shrink-0 rounded-full"
-        style={{
-          background: mode === 'events' ? 'var(--success)' : 'var(--warning-dark)',
-        }}
-        aria-hidden
-      />
-      <span className="max-sm:sr-only">
-        {mode === 'events' ? 'live' : 'polling'}
-      </span>
-    </span>
-  );
+/** A picture of the mark, from an SVG file of `assets/`. It stands inline, so
+ * that its cells (`currentColor`) take the color `--mark` of the theme. */
+function MarkPicture({ svg, className }: { svg: string; className: string }): ReactNode {
+  return <span aria-hidden className={`text-mark ${className}`} dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 /** The top bar: three capsules on the backdrop. */
@@ -130,12 +154,11 @@ function TopBar({ version }: { version: string }): ReactNode {
     <header className="fixed inset-x-(--shell-gap) top-0 z-40 flex h-(--shell-header) items-center gap-2.5 max-sm:gap-1.5 max-sm:overflow-x-auto max-sm:[scrollbar-width:none]">
       <Link
         to="/"
-        className="liquid-glass inline-flex h-(--capsule-height) shrink-0 items-center gap-2 rounded-full py-1 pr-4 pl-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:pr-1"
+        aria-label="Perennial"
+        className="liquid-glass inline-flex h-(--capsule-height) shrink-0 items-center rounded-full px-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:px-1"
       >
-        <img src={logoUrl} alt="" className="size-8" />
-        <span className="font-mono text-sm font-semibold max-sm:sr-only">
-          horsies
-        </span>
+        <MarkPicture svg={wordmarkSvg} className="max-sm:hidden" />
+        <MarkPicture svg={markSvg} className="sm:hidden" />
       </Link>
       <nav aria-label="Pages">
         <Capsule>
@@ -148,15 +171,16 @@ function TopBar({ version }: { version: string }): ReactNode {
                 className: 'bg-nav-on font-semibold shadow-(--segment-on-shadow)',
               }}
               inactiveProps={{ className: 'hover:bg-surface-hover' }}
-              activeOptions={{ exact: item.to === '/' }}
             >
               {item.label}
+              {item.to === '/workflows' && <QuarantineCount />}
+              {item.to === '/workers' && <UnservedCount />}
             </Link>
           ))}
         </Capsule>
       </nav>
       <Capsule className="ml-auto pl-2">
-        <LiveIndicator />
+        <LiveMark />
         <CapsuleSeparator className="max-sm:hidden" />
         <span className="px-1 font-mono text-xs font-medium max-sm:hidden">
           v{version}
@@ -167,6 +191,38 @@ function TopBar({ version }: { version: string }): ReactNode {
   );
 }
 
+/** The boot screens: the verdict that stops the UI, or `null` when it opens. */
+function gateScreen(meta: Meta): ReactNode {
+  switch (shellGate(meta)) {
+    case 'open':
+      return null;
+    case 'absent':
+      return (
+        <FullScreen icon={Database} title="No Perennial schema">
+          <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
+        </FullScreen>
+      );
+    case 'ledger-empty':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema has no version">
+          <p className="text-sm text-muted-foreground">{LEDGER_EMPTY_MESSAGE}</p>
+        </FullScreen>
+      );
+    case 'newer':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema is newer than this build">
+          <p className="text-sm text-muted-foreground">{versionMessage(meta)}</p>
+        </FullScreen>
+      );
+    case 'older':
+      return (
+        <FullScreen icon={AlertTriangle} title="Schema is older than this build">
+          <p className="text-sm text-muted-foreground">{versionMessage(meta)}</p>
+        </FullScreen>
+      );
+  }
+}
+
 export function AppShell(): ReactNode {
   const { meta, isLoading, error, refetch } = useMeta();
 
@@ -174,7 +230,7 @@ export function AppShell(): ReactNode {
     return (
       <FullScreen icon={ShieldOff} title="Not authorized">
         <p className="text-sm text-muted-foreground">
-          This deployment did not authorize you to view monitoring data.
+          This deployment did not authorize you to view this data.
         </p>
       </FullScreen>
     );
@@ -182,13 +238,9 @@ export function AppShell(): ReactNode {
 
   if (error !== null && error !== undefined) {
     return (
-      <FullScreen icon={AlertTriangle} title="Could not reach the monitoring API">
+      <FullScreen icon={AlertTriangle} title="Could not reach the web API">
         <ErrorState
-          message={
-            error instanceof ApiError
-              ? (error.detail ?? `HTTP ${error.status}`)
-              : 'The request could not be sent.'
-          }
+          message={errorText(error)}
           onRetry={refetch}
         />
       </FullScreen>
@@ -199,51 +251,27 @@ export function AppShell(): ReactNode {
     return (
       <FullScreen icon={Database} title="Loading">
         <p className="text-sm text-muted-foreground">
-          {isLoading ? 'Contacting the monitoring API…' : 'No data.'}
+          {isLoading ? 'Contacting the web API…' : 'No data.'}
         </p>
       </FullScreen>
     );
   }
 
-  // Checked before `absent`: an unreachable database must never be reported as
-  // an uninitialized one, which would tell an operator to initialize a database
-  // that is merely down.
-  if (schemaState(meta) === 'unknown') {
-    return (
-      <FullScreen icon={DatabaseZap} title="Database unreachable">
-        <p className="text-sm text-muted-foreground">
-          {SCHEMA_UNREACHABLE_MESSAGE}
-        </p>
-      </FullScreen>
-    );
+  const gate = gateScreen(meta);
+  if (gate !== null) {
+    return gate;
   }
 
-  if (schemaState(meta) === 'absent') {
-    return (
-      <FullScreen icon={Database} title="No horsies schema">
-        <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
-      </FullScreen>
-    );
-  }
-
-  if (schemaState(meta) === 'zero_x') {
-    return (
-      <FullScreen icon={Database} title="horsies 0.x schema">
-        <p className="text-sm text-muted-foreground">{ZERO_X_SCHEMA_MESSAGE}</p>
-      </FullScreen>
-    );
-  }
-
-  const state = schemaState(meta);
   return (
-    <CapabilityProvider meta={meta}>
+    <>
       <Backdrop />
-      <TopBar version={meta.horsies_version} />
+      <TopBar version={meta.perennial_version} />
       <div className="window-surface fixed inset-x-(--shell-gap) top-(--shell-header) bottom-(--shell-gap) flex flex-col overflow-hidden rounded-2xl">
-        {state === 'mismatch' && <SchemaBanner meta={meta} state={state} />}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--shell-pad-inline) py-(--shell-pad-block)">
-            <Outlet />
+            <div className="mx-auto max-w-(--shell-content-max)">
+              <Outlet />
+            </div>
           </main>
           {/* Content that scrolls past the top padding fades out at the
               window edge. A sticky element stops below this band. */}
@@ -253,6 +281,6 @@ export function AppShell(): ReactNode {
           />
         </div>
       </div>
-    </CapabilityProvider>
+    </>
   );
 }

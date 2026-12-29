@@ -1,318 +1,387 @@
 ---
 title: Error Handling
 section: python
-summary: Patterns for handling task errors and read errors with explicit control flow.
-related: [errors, retrieving-results, retry-policy]
-tags: [tasks, errors, Result, TaskOutcome, ReadError, patterns]
+summary: The ways a task run ends without a value (declared error, Perennial failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run.
+related: [defining-tasks, retry-policy, retrieving-results, ../concepts/result-handling, errors]
+tags: [tasks, errors, declared errors, cancel, rerun, outcomes, stop request]
 ---
 
 # Error Handling
 
-Handle errors explicitly through dedicated handlers or explicit returns. Avoid raising exceptions - they break control flow and obscure error paths.
+A task run ends in one of six ways. Each way has its own type, so a `match` over the answer of `app.wait` names each one.
 
-For exhaustive error code reference, see [errors](/horsies/tasks/errors/).
+| End | Answer of `app.wait` | Who decides |
+|-----|----------------------|-------------|
+| Completed | `Completed(value)` | The body returned `Ok(value)`. |
+| Declared error | The error instance itself | The body returned `Err(error)`. |
+| Failed | `NotCompleted(BuiltInFailure(code=...))` | perennial: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
+| Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
+| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
+| Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The start bound (`start_by`) passed before an attempt could begin. |
 
-This document means to be a pattern guide rather than definitive way to handle your errors.
-Adjust to your needs.
+The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/perennial/observability/logs/#a-body-that-raises).
 
-## Why and When
+A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
 
-### Error Categories
+## A Complete Example
 
-| Category | Source | Examples | Auto-Retry? |
-| -------- | ------ | -------- | ----------- |
-| Read errors | `handle.get()` gave no outcome | `ReadWaitTimeout`, `ReadDatabaseError` | No |
-| Execution errors | Task raised an exception, or its worker process died | `UNHANDLED_EXCEPTION`, `TASK_EXCEPTION`, `WORKER_CRASHED` | If in `retry_for` |
-| Domain errors | User returned error | `"RATE_LIMITED"`, `"VALIDATION_FAILED"` | If in `retry_for` |
+`tasks.py`:
 
-A read gives an execution error or a domain error as `Ok(Failed(task_error))`. It gives a read error as `Err(read_error)`. The read errors are on [ReadError](/horsies/concepts/result-handling/#readerror).
+```python title="tasks.py"
+import asyncio
+from datetime import timedelta
 
-### When to Handle Errors
-
-Handle errors when:
-
-- The error is a **read error** (task may still complete)
-- The error is **not in `retry_for`** (won't be retried)
-- The task has **exhausted retries** (final failure)
-
-## How To
-
-### Configure Automatic Retries
-
-The library handles retries automatically when `retry_for` matches the error. The entries are code members: built-in members, and members of the `Enum` class that the task declares with `error_codes=`:
-
-```python
-from enum import Enum
-
-from horsies import OperationalCode, RetryPolicy, Result, TaskError, JsonValue
-
-
-class FetchCode(str, Enum):
-    RATE_LIMITED = "RATE_LIMITED"
-    TIMEOUT = "TIMEOUT"
-
-
-@app.task(
-    "fetch_api_data",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=3,
-        retry_for=[OperationalCode.UNHANDLED_EXCEPTION, FetchCode.RATE_LIMITED],
-    ),
-)
-def fetch_api_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
-    # If this returns a RATE_LIMITED error or raises an unhandled exception,
-    # the worker automatically retries up to 3 times
-    ...
-```
-
-To avoid try/except boilerplate for mapping exceptions to error codes, use `exception_mapper`:
-
-> **Exact-class matching.** The mapper looks up `type(exc)` exactly —
-> subclasses do **not** inherit a parent's mapping. Mapping
-> `ConnectionError` will not catch `ConnectionResetError`; map each
-> concrete class you expect (this matters when retry policies key on
-> the mapped error code).
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-@app.task(
-    "fetch_api_data",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=3,
-        retry_for=[FetchCode.RATE_LIMITED, FetchCode.TIMEOUT],
-    ),
-    exception_mapper={
-        RateLimitError: "RATE_LIMITED",
-        TimeoutError: "TIMEOUT",
-    },
-)
-def fetch_api_data(*, url: str) -> Result[dict[str, JsonValue], TaskError]:
-    # Unhandled RateLimitError/TimeoutError automatically mapped and retried
-    ...
-```
-
-The `RetryPolicy` API is in [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries). The retry rules are on [Retry Policy](/horsies/tasks/retry-policy/).
-
-### Handling Upstream Failures in Chained Tasks
-
-Tasks wired with `args_from` receive the upstream `TaskOutcome`: `Succeeded(value)` or `Failed(task_error)`, not just the raw success value. Use this workflow example as the canonical guard pattern:
-
-```python
-from pydantic import SecretStr
-from dataclasses import dataclass
-
-from horsies import (
-    Horsies,
-    AppConfig,
-    PostgresConfig,
-    Result,
-    TaskError,
-    TaskNode,
-    TaskOutcome,
-    Succeeded,
-    Failed,
-    OnError,
+import perennial
+from perennial import (
+    AlreadySent,
+    AsyncAttempt,
+    Definitions,
+    Execution,
+    KeyConflict,
+    NoStopRequest,
     Ok,
+    Once,
+    Sent,
+    TaskResult,
+    ignore,
+)
+
+
+@perennial.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    return Ok(input)
+
+
+@perennial.task("careless", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def careless(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    # priority 0 is refused: the outcome is NotSent. The body never looks at it.
+    await attempt.app.send(echo, input, priority=0)
+    return Ok("not reached as completed")
+
+
+@perennial.task("forwarding", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def forwarding(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    key = Once(f"echo-{attempt.operation_key}", keep=timedelta(hours=1))
+    match await attempt.app.send_keyed(echo, input, key=key, priority=0):
+        case Sent() | AlreadySent() | KeyConflict():
+            return Ok("sent")
+        case failed:
+            return failed  # a Not... outcome may be returned: the attempt fails with FAILED_OUTCOME_RETURNED
+
+
+@perennial.task("deliberate", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def deliberate(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    ignore(await attempt.app.send(echo, input, priority=0))  # the one written discard
+    return Ok("completed")
+
+
+@perennial.task("slow", execution=Execution.SHARED, timeout=timedelta(seconds=1))
+async def slow(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    await asyncio.sleep(30)
+    return Ok(input)
+
+
+@perennial.task("until_stopped", execution=Execution.SHARED, timeout=timedelta(minutes=1))
+async def until_stopped(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    while True:
+        match attempt.stop_request():
+            case NoStopRequest():
+                await asyncio.sleep(0.1)
+            case stop:
+                return stop  # ends the run cleanly, with the cause of the request
+
+
+DEFINITIONS = Definitions(tasks=(echo, careless, forwarding, deliberate, slow, until_stopped))
+```
+
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
+
+
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py`:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+from typing import Never
+
+from perennial import (
+    Applied,
+    AsyncPerennial,
+    Cancelled,
+    CancelScope,
+    Completed,
+    Database,
+    DeadlinePassed,
     Err,
+    FailedOutcomeReturned,
+    NotCompleted,
+    Ok,
+    Sent,
+    StillOpen,
+    BuiltInFailure,
+    TaskRunRef,
 )
 
-config = AppConfig(
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
-    ),
-)
-app = Horsies(config)
+from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_stopped
+
+WAIT = timedelta(seconds=30)
 
 
-@dataclass
-class ProductRecord:
-    product_id: str
-    name: str
-    price_cents: int
+async def describe(app: AsyncPerennial, label: str, run: TaskRunRef[str, str, Never]) -> None:
+    match await app.wait(run, max_wait=WAIT):
+        case Completed(value):
+            print(f"{label}: completed {value!r}")
+        case NotCompleted(FailedOutcomeReturned(code=code)):
+            print(f"{label}: failed with {code.value}")
+        case NotCompleted(BuiltInFailure(code=code)):
+            print(f"{label}: failed with {code.value}")
+        case NotCompleted(Cancelled(code=code)):
+            print(f"{label}: cancelled with {code.value}")
+        case NotCompleted(DeadlinePassed(code=code)):
+            print(f"{label}: deadline passed with {code.value}")
+        case StillOpen():
+            raise SystemExit(f"{label}: still open")
+        case other:
+            raise SystemExit(f"{label}: {other}")
 
 
-@app.task("fetch_product_page")
-def fetch_product_page(*, url: str) -> Result[str, TaskError]:
-    if "missing" in url:
-        return Err(TaskError(
-            code="FETCH_FAILED",
-            message=f"Could not fetch {url}",
-        ))
-    return Ok("<html>...</html>")
-
-
-@app.task("parse_product_page")
-def parse_product_page(
-    *,
-    page_result: TaskOutcome[str, TaskError],
-) -> Result[ProductRecord, TaskError]:
-    match page_result:
-        case Failed():
-            return Err(TaskError(
-                code="UPSTREAM_FAILED",
-                message="Cannot parse product page: fetch failed",
-            ))
-        case Succeeded():
-            return Ok(ProductRecord(
-                product_id="product-123",
-                name="Widget Pro",
-                price_cents=1999,
-            ))
-
-
-@app.task("save_product_record")
-def save_product_record(
-    *,
-    product_result: TaskOutcome[ProductRecord, TaskError],
-) -> Result[None, TaskError]:
-    match product_result:
-        case Failed():
-            return Err(TaskError(
-                code="UPSTREAM_FAILED",
-                message="Cannot save product: parse failed",
-            ))
-        case Succeeded(product):
-            _ = product  # persist to storage
-            return Ok(None)
-
-
-fetch: TaskNode[str] = TaskNode(
-    function=fetch_product_page,
-    kwargs={'url': "https://example.com/missing"},
-    node_id="fetch_product_page",
-)
-parse: TaskNode[ProductRecord] = TaskNode(
-    function=parse_product_page,
-    waits_for=[fetch],
-    args_from={"page_result": fetch},
-    allow_failed_dependencies=True,
-    node_id="parse_product_page",
-)
-save: TaskNode[None] = TaskNode(
-    function=save_product_record,
-    waits_for=[parse],
-    args_from={"product_result": parse},
-    allow_failed_dependencies=True,
-    node_id="save_product_record",
-)
-
-spec = app.workflow(
-    name="product_ingest",
-    nodes=[fetch, parse, save],
-    output=save,
-    on_error=OnError.FAIL,
-    definition_key="myapp.product_ingest.v1",
-)
-match spec.start():
-    case Ok(handle):
-        handle.get(wait_ms=30000)
-    case Err(start_err):
-        raise RuntimeError(f"Start failed: {start_err.code}")
-```
-
-This pattern only runs when the downstream task actually executes. With `join="all"` and `allow_failed_dependencies=False` (default), any failed or skipped dependency causes the task to be SKIPPED, so this guard code never runs. With `join="any"` or `join="quorum"`, the task can still run if the success threshold is met. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/) for default join rules and failure propagation.
-
-### Handle Errors with Explicit Returns
-
-Prefer explicit returns over raising exceptions:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Err, Failed, Ok, ReadTaskNotFound, ReadWaitTimeout, Succeeded
-from instance import my_task
-
-def process_task() -> str | None:
-    match my_task.send(x=10, y=20):
-        case Err(send_err):
-            print(f"Send failed: {send_err.code} - {send_err.message}")
-            return None
-        case Ok(handle):
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
             pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-    match handle.get(wait_ms=5000):
-        case Ok(Succeeded(value)):
-            return value
-        case Ok(Failed(task_error)):
-            # Pass to centralized handler
-            handle_error(task_error)
-            return None
-        case Err(ReadWaitTimeout()):
-            # Task may still be running
-            # check status again using task id if you need absolute decisions
-            return None
-        case Err(ReadTaskNotFound()):
-            return None
-        case Err(read_error):
-            # Pass to centralized handler
-            handle_read_error(read_error)
-            return None
+    async with app:
+        for task, label in ((careless, "careless"), (forwarding, "forwarding"), (deliberate, "deliberate"), (slow, "slow")):
+            match await app.send(task, "x"):
+                case Sent(run):
+                    await describe(app, label, run)
+                case other:
+                    raise SystemExit(f"send refused: {other}")
+
+        match await app.send(until_stopped, "x"):
+            case Sent(run):
+                await asyncio.sleep(1)
+                match await app.cancel(run, scope=CancelScope.STOP_IF_RUNNING, reason="docs example"):
+                    case Applied():
+                        await describe(app, "until_stopped", run)
+                    case other:
+                        raise SystemExit(f"cancel: {other}")
+            case other:
+                raise SystemExit(f"send refused: {other}")
+
+
+asyncio.run(main())
 ```
 
-### Centralized Error Handler
+```bash
+perennial check app:app
+perennial worker app:app
+python producer.py
+```
 
-Create a handler that **returns actions**, not just logs.
+```text
+check passed: 6 definitions, 0 builders
+[DEFAULT] queue (task echo): default (priority 50)
+[DEFAULT] retry (task echo): none (at most one attempt)
+[DEFAULT] retention (task echo): 7 days
+[DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
+[DEFAULT] queue (task careless): default (priority 50)
+[DEFAULT] retry (task careless): none (at most one attempt)
+[DEFAULT] retention (task careless): 7 days
+[DEFAULT] cancel_grace (task careless): 5 s
+[DEFAULT] output_limit (task careless): 1 GiB
+[DEFAULT] queue (task forwarding): default (priority 50)
+[DEFAULT] retry (task forwarding): none (at most one attempt)
+[DEFAULT] retention (task forwarding): 7 days
+[DEFAULT] cancel_grace (task forwarding): 5 s
+[DEFAULT] output_limit (task forwarding): 1 GiB
+[DEFAULT] queue (task deliberate): default (priority 50)
+[DEFAULT] retry (task deliberate): none (at most one attempt)
+[DEFAULT] retention (task deliberate): 7 days
+[DEFAULT] cancel_grace (task deliberate): 5 s
+[DEFAULT] output_limit (task deliberate): 1 GiB
+[DEFAULT] queue (task slow): default (priority 50)
+[DEFAULT] retry (task slow): none (at most one attempt)
+[DEFAULT] retention (task slow): 7 days
+[DEFAULT] cancel_grace (task slow): 5 s
+[DEFAULT] output_limit (task slow): 1 GiB
+[DEFAULT] queue (task until_stopped): default (priority 50)
+[DEFAULT] retry (task until_stopped): none (at most one attempt)
+[DEFAULT] retention (task until_stopped): 7 days
+[DEFAULT] cancel_grace (task until_stopped): 5 s
+[DEFAULT] output_limit (task until_stopped): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+careless: failed with UNHANDLED_FAILED_OUTCOME
+forwarding: failed with FAILED_OUTCOME_RETURNED
+deliberate: completed 'completed'
+slow: failed with TASK_TIMEOUT
+until_stopped: cancelled with TASK_RUN_CANCELLED_BY_OPERATOR
+```
 
-## Things to Avoid
+## Declared Errors
 
-**Don't raise exceptions for flow control.**
+A declared error is a class that extends `perennial.Error` and names its code: `class OutOfStock(perennial.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass. Two errors of one definition have two codes (`ERROR_CODE_REPEATED`); two definitions can each have an error with the same code.
 
-<!-- check: skip elided -- shows a wrong form next to the right one -->
+- The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
+- The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
+- `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` or `passed_up` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
+- The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED` when the app is built.
+- A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/perennial/tasks/retry-policy/).
+- Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.
+
+## Failures That Perennial Writes
+
+A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause=...)` when the body returned a failed outcome. The codes that a task run can end with:
+
+| Code | Cause |
+|------|-------|
+| `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
+| `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
+| `RESULT_DOES_NOT_READ_BACK` | The returned value reads back from its stored form as another value. |
+| `RETURN_VALUE_NOT_STORABLE` | The body returned a value of the declared type that has no stored form, such as a float that is not finite. |
+| `RESULT_TOO_LARGE`, `STORED_INPUT_UNREADABLE` | A stored value is over its size limit, or cannot be decoded. |
+| `RETURN_TEXT_NOT_JSON` | The body ran, but the text that the client writer gave for the returned value is not valid JSON. |
+| `RESULT_REFUSED_BY_VALUE_CODEC` | The body ran, but the app's value codec refused, raised, or panicked on its result. |
+| `RESULT_REFUSED_BY_DATABASE` | The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). |
+| `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read or used (at claim/begin no attempt begins; for unusable stored options in the child, the attempt fails before task code runs). See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
+| `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
+| `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
+| `TASK_STUCK_AFTER_RETURN` | The body returned, and the encode and the send of its result made no progress. |
+| `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
+| `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
+| `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
+| `VALUE_TOO_LARGE_TO_RECORD` | The value of a durable step is over the size limit of a stored value. |
+| `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
+| `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because a database call of its wake-up failed. |
+| `STEP_TRANSACTION_ABORTED` | The body of a database step went on after a refused call or a failed statement of its transaction. |
+
+A step of a workflow run can also end with no task run: `RUN_LIMIT_FULL` for a full run limit with `WhenFull.REFUSE`, and `STEP_INPUT_REFUSED` for an input that cannot be stored.
+
+[Errors Reference](/perennial/tasks/errors/) lists every code and its meaning.
+
+## Outcomes of the Calls in a Body
+
+A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call gives an outcome value, as in a producer. The body must look at it:
+
+- A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
+- A look is a class pattern or an `isinstance` that matches the outcome, a read of one of its fields (`outcome.reason`, `maybe.run`, the data of a declared error), a return of it, or `ignore(outcome)`. So a body can ask for the good case first and use `end.reason` of the rest. `case _:` is no look, and neither is a log line, a text or a comparison of the outcome.
+- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)).
+- `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `perennial check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
+
+## Stop Requests
+
+`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. An inline step gets these requests too, on the seat of its wake-up. The cause decides the end:
+
+| `StopCause` | Who asks | End |
+|-------------|----------|-----|
+| `TASK_RUN_CANCEL` | An operator cancelled the task run. | Cancelled, `TASK_RUN_CANCELLED_BY_OPERATOR` |
+| `TASK_RUN_CANCEL_BY_RUN` | Another run cancelled the task run. | Cancelled, `CANCELLED_BY_RUN` |
+| `WORKFLOW_RUN_ENDING` | The workflow run that owns the step is ending. | Cancelled, `CANCELLED_BY_WORKFLOW_ENDING` |
+| `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. | Cancelled, `STOPPED_BY_WORKFLOW_CODE` |
+| `TIMEOUT_PASSED` | The attempt passed its `timeout`. | Failed, `TASK_TIMEOUT` |
+| `WAKE_UP_TIME_LIMIT` | The wake-up that runs the inline step passed its time limit. | Failed, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` |
+| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. An inline step runs again in the next wake-up of its run |
+| `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
+
+- After a cancel of the task run, a timeout or a lost claim, Perennial drops every value that the body returns.
+- A step of a workflow run gets its stop request in the next wake-up after the run is `ENDING`. A body that returns before that keeps its value, and its step ends `COMPLETED`.
+- At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
+
+After a cancel or a timeout, a body has `cancel_grace` to end, and then Perennial stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/perennial/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
+
+### Wait for a Stop Request
+
+`attempt.stop_request()` is a read, and a request does not interrupt an `await` or a `time.sleep`. An `async def` body waits for a request with `await attempt.wait_stop_request()`. The wait ends with `StopRequested` when a request reaches the attempt, and at once when one reached it before. Run the wait beside the work. A body that sleeps, for example for the time of a `Retry-After` header, then wakes at the request:
+
+<!-- check: alone -->
 ```python
-# Wrong - exceptions break control flow
-match handle.get():
-    case Ok(Failed(task_error)):
-        raise RuntimeError(f"Task failed: {task_error.code}")
-    case _:
-        ...  # the other arms
+import asyncio
+from datetime import timedelta
 
-# Correct - explicit return and handling
-match handle.get():
-    case Ok(Failed(task_error)):
-        handle_error(task_error)
-        return None
-    case _:
-        ...  # the other arms
+from perennial import AsyncAttempt, NoStopRequest, StopRequested
+
+
+async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequested | NoStopRequest:
+    try:
+        return await asyncio.wait_for(attempt.wait_stop_request(), length.total_seconds())
+    except TimeoutError:  # the full length passed with no stop request
+        return NoStopRequest()
 ```
 
-**Don't ignore errors after logging.**
+- The body returns the `StopRequested` value that it gets. Without the wait, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+- With no stop request, the wait ends with the body: Perennial cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
+- A `def` body has no such wait. It sleeps in short parts, and it calls `attempt.stop_request()` between them.
 
-<!-- check: skip elided -- shows a wrong form next to the right one -->
+## Cancel a Task Run
+
+`app.cancel(run, scope=, reason=)` cancels a task run. `scope` says what happens to a run whose body runs:
+
+| `scope` | A run that waits | A run whose body runs |
+|---------|------------------|-----------------------|
+| `CancelScope.ONLY_IF_NOT_RUNNING` | Ends cancelled: `Applied`. | `NotApplied(CancelRefusedTaskRunning)`. Nothing changes. |
+| `CancelScope.STOP_IF_RUNNING` | Ends cancelled: `Applied`. | Gets a stop request: `Applied`. The run ends cancelled when the attempt stops. |
+
+A cancel undoes no work of the body, and a cancelled attempt is not retried. The task run of a workflow step is refused with `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`: command the workflow run instead.
+
+## Rerun a Run
+
+`app.rerun(run, reason=)` makes a new run from the input of a run that failed, was cancelled or passed its deadline. The source run does not change. The new run has the origin `RerunOf`.
+
+<!-- check: alone -->
 ```python
-# Wrong - logs but continues as if nothing happened
-match handle.get():
-    case Ok(Failed(task_error)):
-        print(task_error.message)
-    case _:
-        pass
-# Code continues...
+from perennial import AnyTaskRunRef, AsyncPerennial, MaybeRerun, NotRerun, Rerun
 
-# Correct - handle and return explicitly
-match handle.get():
-    case Ok(Failed(task_error)):
-        handle_error(task_error)
-        return task_error.code
-    case _:
-        ...  # the other arms
+
+async def rerun_task(app: AsyncPerennial, run: AnyTaskRunRef) -> str:
+    match await app.rerun(run, reason="the source file arrived"):
+        case Rerun(new_run):
+            return f"new run {new_run.id.to_text()}"
+        case NotRerun(reason):
+            return f"no new run: {reason.code}"
+        case MaybeRerun(reason):
+            return f"the reply was lost, repair with app.repeat: {reason.code}"
 ```
 
-**Don't manually retry errors that should be auto-retried.**
+- A run that completed is refused with `RERUN_REFUSED_SOURCE_COMPLETED`, and a run that has not ended with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
+- The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/perennial/concepts/fencing-token/).
+- A rerun of a workflow run starts the version of its source. A child workflow run is refused with `RERUN_SOURCE_IS_CHILD`: rerun its root, `reason.root`.
+- `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key: `Rerun(run)`. `AlreadyRerun(run)` names the run that an earlier, equal rerun made.
+- `tx.now.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
 
-<!-- check: skip elided -- shows a wrong form next to the right one -->
-```python
-# Wrong - duplicates library retry logic
-if error.code == "RATE_LIMITED":
-    manually_schedule_retry(task_id)
+## Next Steps
 
-# Correct - configure retry_for on the retry policy
-@app.task(
-    "my_task",
-    error_codes=FetchCode,
-    retry_policy=RetryPolicy.fixed([60, 120, 300], retry_for=[FetchCode.RATE_LIMITED]),
-)
-def my_task() -> Result[str, TaskError]:
-    ...
-```
+- [Errors Reference](/perennial/tasks/errors/)
+- [Outcomes](/perennial/concepts/result-handling/)
+- [Retry Policy](/perennial/tasks/retry-policy/)

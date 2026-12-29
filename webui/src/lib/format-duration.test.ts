@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   formatAxisTick,
   formatDuration,
   formatInstant,
   formatMilliseconds,
+  formatTime,
 } from '@/lib/format-duration';
 import { instantMs } from '@/lib/time-text';
 
@@ -130,5 +131,19 @@ describe('instantMs', () => {
 
   it('throws on a text that is not a time, naming the text', () => {
     expect(() => instantMs('yesterday')).toThrow('time text does not parse: "yesterday"');
+  });
+});
+
+describe('formatTime', () => {
+  const at = (day: number, hour: number): string => new Date(2026, 11, day, hour, 3, 35).toISOString();
+
+  it('is the 24-hour clock today, and has its date on another day', () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 23, 12) });
+
+    expect(formatTime(at(23, 2))).toBe('02:03:35');
+    expect(formatTime(at(22, 14))).toBe('2026-12-22 14:03:35');
+    expect(formatTime(null)).toBe('—');
+    expect(formatTime('no time')).toBe('no time');
+    vi.useRealTimers();
   });
 });

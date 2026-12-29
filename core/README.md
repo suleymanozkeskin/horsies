@@ -1,8 +1,8 @@
-# horsies-core
+# perennial-core
 
-The shared core of [horsies](https://github.com/suleymanozkeskin/horsies), a PostgreSQL-backed task queue and workflow engine. The Python client (the `horsies` package on PyPI), the Rust client (the `horsies` crate) and the TypeScript client (the `horsies` package on npm) run on this crate.
+The shared core of [perennial](https://github.com/suleymanozkeskin/perennial), a PostgreSQL-backed task queue and workflow engine. The Python client (the `perennial-engine` package on PyPI), the Rust client (the `perennial-engine` crate) and the TypeScript client (the `perennial-engine` package on npm) run on this crate.
 
-Do not depend on this crate in an application. Use a client: [`horsies`](https://crates.io/crates/horsies) for Rust, [`horsies`](https://pypi.org/project/horsies/) for Python, or [`horsies`](https://www.npmjs.com/package/horsies) for TypeScript. A client holds the typed task and workflow API, the configuration of an app and its registries. The public items of this crate are the interface between the core and its clients, not an API for applications.
+Do not depend on this crate in an application. Use a client: [`perennial-engine`](https://crates.io/crates/perennial-engine) for Rust, [`perennial-engine`](https://pypi.org/project/perennial-engine/) for Python, or [`perennial-engine`](https://www.npmjs.com/package/perennial-engine) for TypeScript. A client holds the typed task and workflow API, the configuration of an app and its registries. The public items of this crate are the interface between the core and its clients, not an API for applications.
 
 The core holds the parts that every client shares:
 
@@ -15,6 +15,6 @@ The core holds the parts that every client shares:
 
 From 0.8.0, this crate, the Rust client, the Python package and the TypeScript package carry one version number.
 
-Documentation: <https://suleymanozkeskin.github.io/horsies/>
+Documentation: <https://suleymanozkeskin.github.io/perennial/>
 
 License: MIT.

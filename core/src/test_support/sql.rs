@@ -42,7 +42,8 @@ use uuid::Uuid;
 
 use crate::db::{
     open_connection, parse_connection_url, ConnectError, ConnectPlan, ConnectPlanError,
-    ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError, DEFAULT_SOCKET_SETTINGS,
+    ConnectPurpose, ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError,
+    DEFAULT_SOCKET_SETTINGS,
 };
 
 /// The sessions of a pool when the test names no bound (sqlx's default,
@@ -697,7 +698,12 @@ pub(crate) fn with_endpoint(url: &str, host: &str, port: u16) -> String {
 async fn open_session(url: &str) -> Result<(Client, DriverConnection), Error> {
     let environment = ConnectionEnvironment::capture()?;
     let settings = parse_connection_url(url, &environment)?;
-    let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)?;
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )?;
     Ok(open_connection(&plan).await?)
 }
 
@@ -759,7 +765,7 @@ impl TestConnection {
         }
         let statement = match self.depth {
             0 => "BEGIN".to_owned(),
-            depth => format!("SAVEPOINT horsies_test_savepoint_{depth}"),
+            depth => format!("SAVEPOINT perennial_test_savepoint_{depth}"),
         };
         self.client.batch_execute(&statement).await?;
         self.depth += 1;
@@ -774,10 +780,10 @@ impl TestConnection {
             (TransactionClose::Commit, 1) => "COMMIT".to_owned(),
             (TransactionClose::Rollback, 1) => "ROLLBACK".to_owned(),
             (TransactionClose::Commit, _) => {
-                format!("RELEASE SAVEPOINT horsies_test_savepoint_{savepoint}")
+                format!("RELEASE SAVEPOINT perennial_test_savepoint_{savepoint}")
             }
             (TransactionClose::Rollback, _) => {
-                format!("ROLLBACK TO SAVEPOINT horsies_test_savepoint_{savepoint}")
+                format!("ROLLBACK TO SAVEPOINT perennial_test_savepoint_{savepoint}")
             }
         }
     }

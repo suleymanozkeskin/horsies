@@ -1,0 +1,6 @@
+[package]
+name = "tokio-postgres"
+version = "0.7.0"
+edition = "2024"
+publish = false
+description = "Stand-in for tokio-postgres: the client, a transaction, the error and ToSql. No crates.io."

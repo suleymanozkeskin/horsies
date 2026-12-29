@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::CodeCatalog,
+    perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(
     module = "status",
@@ -60,10 +60,10 @@ impl TaskStatus {
 
     /// Whether this status represents a final state (no further transitions).
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
-        )
+        match self {
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired => true,
+            Self::Pending | Self::Claimed | Self::Running => false,
+        }
     }
 }
 
@@ -114,7 +114,7 @@ impl std::str::FromStr for TaskStatus {
 
 /// Outcome of a single task execution attempt.
 ///
-/// Recorded in `horsies_task_attempts.outcome`.
+/// Recorded in `perennial_task_attempts.outcome`.
 #[derive(
     Debug,
     Clone,
@@ -124,7 +124,7 @@ impl std::str::FromStr for TaskStatus {
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::CodeCatalog,
+    perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "status", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

@@ -1,85 +1,63 @@
-// The docs check end to end on the fixture page (`fixture/page.md`): the package is built, and each compiler of the
-// two lanes compiles the blocks of the page. The page shows a passing block, a must-fail block, a fragment and a
-// failing block; the check reports the failing block only, at its page line, in each compiler.
-
 import { describe, expect, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 
-import { checkPages, extractPages } from "./check.ts";
-import { readRoot } from "./pages.ts";
+import { checkPages, COMPILERS, problemsOf } from "./check.ts";
+import type { Page } from "./pages.ts";
+import { programFiles } from "./program.ts";
 
-const REPOSITORY_DIR: string = fileURLToPath(new URL("../../../../", import.meta.url));
+const PAGE = "docs/typescript/page.md";
 
-const FIXTURE_ROOT = "clients/typescript/tests/docs-check/fixture";
+function page(path: string, text: string): Page {
+  return { path, kind: "md", text };
+}
 
-/** The bound of a test that builds the package and runs the three compilers. */
-const COMPILE_TEST_TIMEOUT_MS = 120_000;
+describe("problemsOf", () => {
+  test("a compiler line in a block file is a diagnostic at its page line; a line elsewhere is outside the blocks", () => {
+    const files = programFiles(0, PAGE, [{ fenceLine: 5, mode: { kind: "chained" }, title: { kind: "untitled" }, code: ["const a: number = 'x';"] }]);
+    const [file] = files;
 
-describe("checkPages", () => {
-  test(
-    "the fixture page: the failing block is reported with its page and line in each compiler; the others pass",
-    () => {
-      const root = readRoot(REPOSITORY_DIR, FIXTURE_ROOT);
-      const pages = root.ok && root.value.state === "read" ? root.value.pages : [];
-      const report = checkPages(pages);
+    const output = [
+      `blocks/${file?.name}(2,7): error TS2322: Type 'string' is not assignable to type 'number'.`,
+      "../elsewhere/source.ts(4,1): error TS2304: Cannot find name 'x'.",
+    ].join("\n");
 
-      expect(pages.map((page) => page.path)).toEqual([`${FIXTURE_ROOT}/page.md`]);
-      expect(report.ok && report.value.state === "compiled" && report.value.extracted.skipped).toEqual([
-        { page: `${FIXTURE_ROOT}/page.md`, fenceLine: 34, skip: "partial", reason: "`app` is defined on the app config page" },
-      ]);
-      expect(
-        report.ok &&
-          report.value.state === "compiled" &&
-          report.value.runs.map((run) => [run.compiler.name, run.state === "compiled" ? run.problems : run.failure]),
-      ).toEqual([
-        ["tsc 7", [{ kind: "Diagnostic", page: `${FIXTURE_ROOT}/page.md`, line: 44, code: "TS2322" }]],
-        ["bun check", [{ kind: "Diagnostic", page: `${FIXTURE_ROOT}/page.md`, line: 44, code: "TS2322" }]],
-        ["tsc 6.0", [{ kind: "Diagnostic", page: `${FIXTURE_ROOT}/page.md`, line: 44, code: "TS2322" }]],
-      ]);
-    },
-    COMPILE_TEST_TIMEOUT_MS,
-  );
-
-  test("nothingToCompile: pages whose blocks are all skipped compile nothing", () => {
-    const report = checkPages([{ path: "skipped.md", kind: "md", text: "<!-- ts-check: skip elided -- a signature -->\n```ts\nf();\n```\n" }]);
-
-    expect(report.ok && report.value.state).toBe("nothingToCompile");
-  });
-
-  test("PagesRefused: the errors of every page, not only of the first", () => {
-    const report = checkPages([
-      { path: "a.md", kind: "md", text: "```ts\n" },
-      { path: "b.md", kind: "md", text: "Text.\n\n```ts\nconst a = 1;\n```\n" },
-      { path: "c.mdx", kind: "mdx", text: "{/* ts-check: skip */}\n```ts\n```\n" },
+    expect(problemsOf(output, "/work/blocks", files)).toEqual([
+      { kind: "Diagnostic", page: PAGE, line: 6, code: "TS2322", message: "Type 'string' is not assignable to type 'number'." },
+      { kind: "OutsideBlocks", file: "../elsewhere/source.ts", line: 4, code: "TS2304", message: "Cannot find name 'x'." },
     ]);
-
-    expect(report).toEqual({
-      ok: false,
-      error: {
-        kind: "PagesRefused",
-        errors: [
-          { page: "a.md", error: { kind: "UnclosedFence", line: 1 } },
-          { page: "c.mdx", error: { kind: "SkipWithoutKind", line: 1 } },
-        ],
-      },
-    });
   });
 });
 
-describe("extractPages", () => {
-  test("the counts of compiled blocks, and each skipped block with its page", () => {
-    const extracted = extractPages([
-      {
-        path: "a.md",
-        kind: "md",
-        text:
-          "```ts\nconst a = 1;\n```\n\n<!-- ts-check: alone -->\n```ts\nconst b = 2;\n```\n\n" +
-          "<!-- ts-check: expect TS2322 at 1 -->\n```ts\nconst c: number = '';\n```\n\n" +
-          "<!-- ts-check: skip defect -- the option was renamed -->\n```ts\nold();\n```\n",
-      },
-    ]);
+describe("checkPages: a live compile with each compiler", () => {
+  const [floorless] = COMPILERS;
 
-    expect(extracted.ok && [extracted.value.checkedBlocks, extracted.value.mustFailBlocks, extracted.value.files.length]).toEqual([2, 1, 3]);
-    expect(extracted.ok && extracted.value.skipped).toEqual([{ page: "a.md", fenceLine: 16, skip: "defect", reason: "the option was renamed" }]);
+  test("a correct block passes; a block with a wrong type is reported at its page line", () => {
+    const good = page("docs/typescript/good.md", "```ts\nconst a: number = 1;\nexport { a };\n```\n");
+    const bad = page("docs/typescript/bad.md", "Text.\n\n```ts\nconst a: number = 'x';\n```\n");
+    const report = checkPages([good, bad], floorless === undefined ? [] : [floorless]);
+
+    expect(report.ok).toBe(true);
+
+    if (!report.ok || report.value.state !== "compiled") {
+      throw new Error("the check did not compile");
+    }
+
+    const [run] = report.value.runs;
+
+    expect(run?.state === "compiled" && run.problems.map((problem) => (problem.kind === "Diagnostic" ? [problem.page, problem.line, problem.code] : []))).toEqual([
+      ["docs/typescript/bad.md", 4, "TS2322"],
+    ]);
+  }, 120_000);
+
+  test("a block of the client's API compiles against the client's source", () => {
+    const text = '```ts\nimport { Definitions } from "perennial-engine";\nexport const definitions = Definitions;\n```\n';
+    const report = checkPages([page("docs/typescript/api.md", text)], floorless === undefined ? [] : [floorless]);
+
+    expect(report.ok && report.value.state === "compiled" && report.value.runs.map((run) => run.state === "compiled" && run.problems)).toEqual([[]]);
+  }, 120_000);
+
+  test("a page that does not read stops the check before any compile", () => {
+    const report = checkPages([page("docs/typescript/broken.md", "<!-- ts-check: skip -->\n```ts\n```\n")], []);
+
+    expect(report).toEqual({ ok: false, error: { kind: "PagesRefused", errors: [{ page: "docs/typescript/broken.md", error: { kind: "SkipWithoutKind", line: 1 } }] } });
   });
 });

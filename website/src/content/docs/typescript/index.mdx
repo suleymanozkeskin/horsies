@@ -1,66 +1,72 @@
 ---
 title: Overview
-description: The API of the horsies npm package, the TypeScript client of the horsies core, for Node and Bun.
-summary: The horsies npm package is the TypeScript client of the core that the Python client and the Rust client also run on. This section states its API.
+description: The API of the Perennial npm package, the TypeScript client of the Perennial core, for Node and Bun.
+summary: The Perennial npm package is the TypeScript client of the core that the Python client and the Rust client also run on. This section states its API.
 related: [installation, quick-start/getting-started, ../concepts/architecture, ../tasks/errors]
 tags: [typescript, overview, npm, node, bun]
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun. The package loads the core as a prebuilt native addon. This section states the API of the package.
+The `perennial` npm package is the TypeScript client of the Perennial core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task bodies on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). On a `SHARED_ASYNC` seat, a body that does not end before `cancelGrace` passes goes on (JavaScript cannot cancel a running promise). It keeps its seat until it settles or the worker kills its child process, after a cancel and after a timeout, so a retry never runs beside it. The package loads the core as a prebuilt native addon. This section states the API of the package.
 
 A database belongs to one client: the core refuses a database that another client installed.
 
+Every call that can fail returns an outcome with a `kind`, for example `SENT`, `NOT_SENT` and `MAYBE_SENT`. A call that fails for an expected cause does not throw.
+
 <CardGrid>
-  <LinkCard title="Installation" href="/horsies/typescript/installation/" description="Runtimes, platforms, the native addon, the TypeScript setting" />
-  <LinkCard title="Getting Started" href="/horsies/typescript/quick-start/getting-started/" description="Define a task, run a worker, send the task, read the result" />
-  <LinkCard title="Wire Types" href="/horsies/typescript/tasks/wire-types/" description="The h.* kinds, the zod adapter, the stored form of each kind" />
-  <LinkCard title="Defining Tasks" href="/horsies/typescript/tasks/defining-tasks/" description="defineTask, app.implement, execution classes, retries, TaskRuntime" />
-  <LinkCard title="Task Errors" href="/horsies/typescript/tasks/errors/" description="Declared codes, the two-level code, the exception mapper" />
-  <LinkCard title="Sending Tasks" href="/horsies/typescript/tasks/sending-tasks/" description="app.send, send options, the send errors, resend" />
-  <LinkCard title="Retrieving Results" href="/horsies/typescript/tasks/retrieving-results/" description="handle.get, the outcome, the read errors, task info" />
-  <LinkCard title="Cancellation" href="/horsies/typescript/tasks/cancellation/" description="runtime.signal, cancelState, spawn, the cancel grace" />
-  <LinkCard title="Workflow API" href="/horsies/typescript/concepts/workflows/workflow-api/" description="defineWorkflow, nodes, joins, check cases, app.start, the handle" />
-  <LinkCard title="Subworkflows" href="/horsies/typescript/concepts/workflows/subworkflows/" description="w.subWorkflow, children built from results" />
-  <LinkCard title="App Config" href="/horsies/typescript/configuration/app-config/" description="Horsies.create and its refusals, the database, queues, schedules, profiles" />
-  <LinkCard title="Schedule Config" href="/horsies/typescript/scheduling/schedule-config/" description="taskSchedule, the typed patterns, defaults and bounds, the scheduler command" />
-  <LinkCard title="Worker Setup" href="/horsies/typescript/workers/worker-setup/" description="cli.run, worker profiles, child start hooks, app.provide" />
-  <LinkCard title="Thread Seats" href="/horsies/typescript/workers/thread-seats/" description="SHARED_THREAD tasks, the sharedThread profile, seats, the seat relay and its bounds" />
-  <LinkCard title="Event Handlers" href="/horsies/typescript/monitoring/event-handlers/" description="app.onEvent, app.onHandlerChildStart, the handler child" />
-  <LinkCard title="Tracing Setup" href="/horsies/typescript/observability/tracing-setup/" description="The tracing field, parentage, attempt spans, currentTask(), the flush at exit" />
-  <LinkCard title="Health Reads" href="/horsies/typescript/monitoring/health-reads/" description="pingDatabase, pingWorkers" />
-  <LinkCard title="Monitoring Queries" href="/horsies/typescript/monitoring/monitoring-queries/" description="app.monitoring reads, task cancel, workflow actions" />
-  <LinkCard title="Web UI Mount" href="/horsies/typescript/monitoring/web-ui-mount/" description="createMonitoringHandler, access policies, mounts" />
-  <LinkCard title="Rerun" href="/horsies/typescript/operations/rerun/" description="app.rerunTask, app.rerunTaskIn, the pg and postgres adapters" />
-  <LinkCard title="Frameworks" href="/horsies/typescript/guides/frameworks/" description="Sends and reads from an API server" />
-  <LinkCard title="Testing" href="/horsies/typescript/operations/testing/" description="TaskRuntime.forTest, implementation.run" />
-  <LinkCard title="CLI Reference" href="/horsies/typescript/cli/" description="cli.run: worker, check, scheduler, web, metrics; the horsies bin" />
+  <LinkCard title="Installation" href="/perennial/typescript/installation/" description="Runtimes, platforms, the native addon" />
+  <LinkCard title="Getting Started" href="/perennial/typescript/quick-start/getting-started/" description="Define a task, run a worker, send the task, read the result" />
+  <LinkCard title="First Graph" href="/perennial/typescript/quick-start/first-graph/" description="Three tasks wired into a graph, started and read" />
+  <LinkCard title="First Durable Function" href="/perennial/typescript/quick-start/first-durable-function/" description="A function that runs a task, waits for a signal, and runs a second task" />
+  <LinkCard title="Running a Worker" href="/perennial/typescript/quick-start/running-a-worker/" description="Child process groups, execution kinds, the Perennial worker command, the stop" />
+  <LinkCard title="CLI Reference" href="/perennial/typescript/cli/" description="perennial check, perennial check --live, perennial worker, get-docs, skills install; exit codes" />
+  <LinkCard title="Wire Types" href="/perennial/typescript/tasks/wire-types/" description="The h.* kinds and the stored form of each kind" />
+  <LinkCard title="Defining Tasks" href="/perennial/typescript/tasks/defining-tasks/" description="defineTask, implement, execution kinds, retries" />
+  <LinkCard title="Task Errors" href="/perennial/typescript/tasks/errors/" description="Declared errors and the codes of the core" />
+  <LinkCard title="Sending Tasks" href="/perennial/typescript/tasks/sending-tasks/" description="app.send, send options, the send outcomes" />
+  <LinkCard title="Retrieving Results" href="/perennial/typescript/tasks/retrieving-results/" description="app.wait, the outcomes, the read refusals" />
+  <LinkCard title="Cancellation" href="/perennial/typescript/tasks/cancellation/" description="Cancel a run, the cancel grace" />
+  <LinkCard title="Workflow API" href="/perennial/typescript/concepts/workflows/workflow-api/" description="Graphs and durable functions, nodes, joins, check inputs" />
+  <LinkCard title="Subworkflows" href="/perennial/typescript/concepts/workflows/subworkflows/" description="Child workflow runs" />
+  <LinkCard title="App Config" href="/perennial/typescript/configuration/app-config/" description="Perennial.create, its refusals, the database, the worker" />
+  <LinkCard title="Schedule Config" href="/perennial/typescript/scheduling/schedule-config/" description="Schedules and their patterns" />
+  <LinkCard title="Worker Setup" href="/perennial/typescript/workers/worker-setup/" description="The Worker value, child start hooks" />
+  <LinkCard title="Event Handlers" href="/perennial/typescript/monitoring/event-handlers/" description="Events of the worker process" />
+  <LinkCard title="Tracing Setup" href="/perennial/typescript/observability/tracing-setup/" description="Traces of the worker and the producer" />
+  <LinkCard title="Health Reads" href="/perennial/typescript/monitoring/health-reads/" description="Database and worker health" />
+  <LinkCard title="Monitoring Queries" href="/perennial/typescript/monitoring/monitoring-queries/" description="Reads and operator commands" />
+  <LinkCard title="Web UI Mount" href="/perennial/typescript/monitoring/web-ui-mount/" description="Mount the monitoring web UI" />
+  <LinkCard title="Send in Your Transaction" href="/perennial/typescript/operations/send-in-your-transaction/" description="Caller transactions and the outbox" />
+  <LinkCard title="Rerun" href="/perennial/typescript/operations/rerun/" description="Rerun a run" />
+  <LinkCard title="Frameworks" href="/perennial/typescript/guides/frameworks/" description="Sends and reads from an API server" />
+  <LinkCard title="Testing" href="/perennial/typescript/operations/testing/" description="The test runtime" />
+  <LinkCard title="Migrating to 0.9.0" href="/perennial/migrations/migration-to-0-9-0/" description="From 0.8.2: the new names, the settings and codes that changed, and the database" />
 </CardGrid>
 
 ## The Package
 
 | Item | Value |
 |------|-------|
-| Package | `horsies` |
+| Package | `perennial` |
 | Module format | ES modules only |
-| Entry points | `horsies`, `horsies/zod`, `horsies/rerun/pg`, `horsies/rerun/postgres` |
+| Entry point | `perennial` |
+| Command | `perennial` (`check`, `worker`, `get-docs`, `skills install`, `--version`) |
 | Runtimes | Node 26 or later, Bun 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
-| Native addon | One prebuilt platform package, `@horsies/native-<platform>`, that the package manager selects |
-| Optional peer packages | `zod` (zod schemas and `horsies/zod`), `pg` (`horsies/rerun/pg`), `postgres` (`horsies/rerun/postgres`), `@opentelemetry/api` (tracing) |
+| Native addon | One prebuilt platform package, `perennial-engine-<platform>`, that the package manager selects |
 
-The versions, the platforms and the setup are on [Installation](/horsies/typescript/installation/). The sidebar lists every page of the TypeScript API.
+The versions, the platforms and the setup are on [Installation](/perennial/typescript/installation/). The sidebar lists every page of the TypeScript API.
 
 ## Where the Behaviour Is
 
 | Topic | Shared page |
 |-------|-------------|
-| Components and data flow | [Architecture](/horsies/concepts/architecture/) |
-| Task states and transitions | [Task Lifecycle](/horsies/concepts/task-lifecycle/) |
-| Library error codes and config error codes | [Errors Reference](/horsies/tasks/errors/) |
-| When a retry starts | [Retry Policy](/horsies/tasks/retry-policy/) |
-| The three execution classes | [Choosing an Execution Mode](/horsies/workers/execution-modes/) |
-| The meaning of each config field | [Broker Config](/horsies/configuration/broker-config/), [Recovery Config](/horsies/configuration/recovery-config/), [Retention Config](/horsies/configuration/retention-config/) |
-| The stored form of each value | [Serialization](/horsies/internals/serialization/) |
-| Workflows | [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/) |
+| Components and data flow | [Architecture](/perennial/concepts/architecture/) |
+| Task states and transitions | [Task Lifecycle](/perennial/concepts/task-lifecycle/) |
+| Library error codes and config error codes | [Errors Reference](/perennial/tasks/errors/) |
+| When a retry starts | [Retry Policy](/perennial/tasks/retry-policy/) |
+| The execution kinds | [Choosing an Execution Mode](/perennial/workers/execution-modes/) |
+| The meaning of each config field | [Broker Config](/perennial/configuration/broker-config/), [Recovery Config](/perennial/workers/heartbeats-recovery/#settings), [Retention Config](/perennial/configuration/retention-config/) |
+| The stored form of each value | [Serialization](/perennial/internals/serialization/) |
+| Workflows | [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/) |

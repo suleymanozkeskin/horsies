@@ -3,86 +3,97 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::core::task::error::TaskError;
-use crate::core::task::options::TaskOptions;
-use crate::core::task::result::TaskResult;
+use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 
-/// Type-erased result from task execution: serialized Ok bytes or TaskError.
-pub type RawTaskResult = TaskResult<Vec<u8>>;
-
-/// Async task function trait.
+/// Type-erased result from task execution.
 ///
-/// Implemented by task functions that are async (IO-bound work).
-/// The serde boundary lives here: args come in as `&[u8]` (JSON),
-/// result goes out as `Vec<u8>` (JSON) or `TaskError`.
-pub trait AsyncTaskFn: Send + Sync + 'static {
-    /// Execute the task with serialized arguments, returning serialized result.
-    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
-
-    /// Dry-run the typed input deserialization without executing the task.
-    ///
-    /// `input` is the task input: the stored input value as one JSON value.
-    /// Returns `Ok(())` if it deserializes into the task's declared input type
-    /// via the same path `execute` uses, otherwise the structured deserialize
-    /// error.
-    ///
-    /// The default returns `Ok(())` for implementations that cannot introspect
-    /// their input type (e.g. hand-written trait impls). Macro-generated tasks
-    /// override this to perform the real typed check, enabling `app.check()` to
-    /// validate schedule and workflow-node payloads at startup. The Rust
-    /// client's tasks also refuse an input that does not read back to itself,
-    /// as its send does.
-    fn validate_input(&self, input: &[u8]) -> Result<(), TaskError> {
-        let _ = input;
-        Ok(())
-    }
+/// - `Ok`: the serialized value, as result blocks.
+/// - `OverBound`: the serialized value passed the bound of its result blocks,
+///   and the encode stopped there. The child host writes the run's
+///   `RESULT_TOO_LARGE` with its own bound
+///   ([`crate::core::task::MAX_RESULT_VALUE_BYTES`]); a client does not build
+///   that error.
+/// - `Err`: the task's own error.
+/// - `StopRequested`: the body saw the stop request of its run and returns at
+///   it. What the run becomes depends on the stop that the child signalled:
+///   an operator cancel (or a wake-up time limit) ends the run `Cancelled`
+///   with the cause of the cancel; a worker drain releases the begun attempt
+///   to the queue, with no retry used; no stop signalled at the return is a
+///   defect of the body, which ends the attempt with `UNHANDLED_EXCEPTION`.
+#[derive(Debug)]
+pub enum RawTaskResult {
+    Ok(ResultBlocks),
+    OverBound(ResultOverBound),
+    Err(TaskError),
+    StopRequested,
 }
 
-/// Blocking task function trait.
+/// The body of an async task: the code that a client registers and the core
+/// calls for each attempt of a run of the task.
 ///
-/// Implemented by task functions that are synchronous (CPU-bound work).
-/// These run on tokio's blocking thread pool via `spawn_blocking`.
+/// Contract:
+/// - `args` is the plain input of the run: the JSON text that the client's
+///   encoder wrote at the send (the value codec, if any, has run already).
+/// - The answer is the attempt's result: the JSON text of the output in
+///   result blocks ([`RawTaskResult::Ok`]), the output that passed the bound
+///   of its blocks ([`RawTaskResult::OverBound`]), or the task's own error
+///   ([`RawTaskResult::Err`]).
+/// - The core runs the future on the runtime of the child that holds the
+///   attempt. A panic of the body ends the attempt with the error
+///   `UNHANDLED_EXCEPTION`, whose exception record names the panic.
+/// - The core may drop the future at a cancel or a deadline (the cancel rounds
+///   of the child). The body holds no state that must outlive the attempt.
+pub trait AsyncTaskFn: Send + Sync + 'static {
+    /// Runs one attempt with the plain input `args`.
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
+}
+
+/// Why a seat of the host cannot start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSeatRefused {
+    pub cause: String,
+}
+
+/// The start of a seat of the host: it ends when the seat is ready and belongs
+/// to the run that waits, or when the seat cannot start. The core may drop it
+/// at a cancel or at the bound of a start. The host then keeps a seat that
+/// becomes ready later for the next run.
+pub type HostSeatStart = Pin<Box<dyn Future<Output = Result<(), HostSeatRefused>> + Send>>;
+
+/// The seat of the host that a run of a blocking body needs.
+pub enum HostSeat {
+    /// The body runs on the thread that calls it.
+    NotNeeded,
+    /// A seat was ready, and it belongs to the run now.
+    Ready,
+    /// No seat was ready: the run waits for this start.
+    Starting(HostSeatStart),
+}
+
+/// The body of a blocking task: as [`AsyncTaskFn`], for a body that blocks
+/// its thread. The core runs it on a blocking thread of the child
+/// (`spawn_blocking`), or on the thread of its seat in a shared thread child.
 pub trait BlockingTaskFn: Send + Sync + 'static {
-    /// Execute the task with serialized arguments, returning serialized result.
+    /// Runs one attempt with the plain input `args`.
     fn execute(&self, args: &[u8]) -> RawTaskResult;
 
-    /// Dry-run the typed input deserialization without executing the task.
-    ///
-    /// See [`AsyncTaskFn::validate_input`] for semantics. The default returns
-    /// `Ok(())`; macro-generated tasks override it.
-    fn validate_input(&self, input: &[u8]) -> Result<(), TaskError> {
-        let _ = input;
-        Ok(())
+    /// Takes the seat of the host for one run, before its body starts. The time
+    /// limit of the run does not count the start of a seat.
+    fn take_host_seat(&self) -> HostSeat {
+        HostSeat::NotNeeded
     }
+
+    /// Gives back the seat that a run took with [`Self::take_host_seat`]. The
+    /// core calls it once for each seat that a run held, after the body ended.
+    fn return_host_seat(&self) {}
 }
 
-/// Metadata describing a registered task.
-///
-/// Use [`TaskMetadata::for_input::<A>()`] in task construction macros to
-/// automatically populate `expects_input` and `input_type_name`.
-#[derive(Debug, Clone, Default)]
+/// What the core reads of a registered task besides its body.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TaskMetadata {
-    /// Whether this task opts into workflow context injection.
-    pub accepts_workflow_context: bool,
-    /// Definition-time task options, if the task was registered through
-    /// a producer/builder path that carries them.
-    pub task_options: Option<TaskOptions>,
-    /// Resolved queue name from task registration.
-    pub queue: Option<String>,
-    /// Resolved priority from task registration.
-    pub priority: Option<u32>,
-    /// Whether this task expects non-unit input (i.e. `A` is not `()`).
-    pub expects_input: bool,
-    /// Type name of the task's input type, for diagnostics.
-    pub input_type_name: Option<&'static str>,
     /// The module that defines the task: the `module` of the exception
     /// record of a panic of its body.
     pub module: TaskModule,
-    /// The custom error codes that the task declares: the `CODES` of its code
-    /// type, which the Rust client's task macros fill. Empty for a task that
-    /// declares none, such as a hand-built [`RegisteredTask`]. The client
-    /// checks them when it registers the task
-    /// ([`crate::core::task::DeclaredErrorCodes::parse`]).
-    pub error_codes: &'static [&'static str],
 }
 
 /// The Rust module that defines a task.
@@ -98,35 +109,11 @@ pub enum TaskModule {
 }
 
 impl TaskMetadata {
-    /// The same metadata, for a task defined in `module_path`. The task
-    /// macros pass `module_path!()`.
-    pub fn in_module(self, module_path: &'static str) -> Self {
+    /// The metadata of a task defined in `module_path`. The task macros pass
+    /// `module_path!()`.
+    pub const fn in_module(module_path: &'static str) -> Self {
         Self {
             module: TaskModule::Path(module_path),
-            ..self
-        }
-    }
-
-    /// The same metadata, for a task that declares the custom error codes
-    /// `codes`. The task macros pass `CustomErrorCode::CODES` of the task's
-    /// code type.
-    pub fn with_error_codes(self, codes: &'static [&'static str]) -> Self {
-        Self {
-            error_codes: codes,
-            ..self
-        }
-    }
-
-    /// Create metadata with input type information pre-populated.
-    ///
-    /// A client's task macros use this (the Rust client's `async_task_fn!`
-    /// and `blocking_task_fn!`), so that a registered task also carries
-    /// `expects_input` and `input_type_name` for the client's checks.
-    pub fn for_input<A: 'static>() -> Self {
-        Self {
-            expects_input: std::any::TypeId::of::<A>() != std::any::TypeId::of::<()>(),
-            input_type_name: Some(std::any::type_name::<A>()),
-            ..Self::default()
         }
     }
 }
@@ -139,6 +126,7 @@ impl TaskMetadata {
 ///
 /// Uses `Arc` internally so the worker can clone task functions
 /// into spawned tasks without moving them out of the registry.
+#[derive(Clone)]
 pub enum RegisteredTask {
     Async {
         task: Arc<dyn AsyncTaskFn>,
@@ -148,167 +136,6 @@ pub enum RegisteredTask {
         task: Arc<dyn BlockingTaskFn>,
         metadata: TaskMetadata,
     },
-}
-
-impl Clone for RegisteredTask {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Async { task, metadata } => Self::Async {
-                task: Arc::clone(task),
-                metadata: metadata.clone(),
-            },
-            Self::Blocking { task, metadata } => Self::Blocking {
-                task: Arc::clone(task),
-                metadata: metadata.clone(),
-            },
-        }
-    }
-}
-
-impl RegisteredTask {
-    /// Returns true if this is an async task.
-    pub fn is_async(&self) -> bool {
-        matches!(self, Self::Async { .. })
-    }
-
-    /// Returns true if this is a blocking task.
-    pub fn is_blocking(&self) -> bool {
-        matches!(self, Self::Blocking { .. })
-    }
-
-    /// Returns true if this task accepts workflow context injection.
-    pub fn accepts_workflow_context(&self) -> bool {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.accepts_workflow_context
-            }
-        }
-    }
-
-    /// Dry-run the typed input deserialization for `input` without executing.
-    ///
-    /// Delegates to the inner task fn. Returns `Ok(())` for tasks that cannot
-    /// introspect their input type. See [`AsyncTaskFn::validate_input`].
-    pub fn validate_input(&self, input: &[u8]) -> Result<(), TaskError> {
-        match self {
-            Self::Async { task, .. } => task.validate_input(input),
-            Self::Blocking { task, .. } => task.validate_input(input),
-        }
-    }
-
-    /// Mark this task as accepting workflow context injection.
-    pub fn with_workflow_context(self) -> Self {
-        match self {
-            Self::Async { task, mut metadata } => {
-                metadata.accepts_workflow_context = true;
-                Self::Async { task, metadata }
-            }
-            Self::Blocking { task, mut metadata } => {
-                metadata.accepts_workflow_context = true;
-                Self::Blocking { task, metadata }
-            }
-        }
-    }
-
-    /// Attach task options metadata.
-    pub fn with_task_options(self, task_options: TaskOptions) -> Self {
-        match self {
-            Self::Async { task, mut metadata } => {
-                metadata.task_options = Some(task_options);
-                Self::Async { task, metadata }
-            }
-            Self::Blocking { task, mut metadata } => {
-                metadata.task_options = Some(task_options);
-                Self::Blocking { task, metadata }
-            }
-        }
-    }
-
-    /// The custom error codes that the task declares ([`TaskMetadata::error_codes`]).
-    pub fn error_codes(&self) -> &'static [&'static str] {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => metadata.error_codes,
-        }
-    }
-
-    /// Access task options metadata, if present.
-    pub fn task_options(&self) -> Option<&TaskOptions> {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.task_options.as_ref()
-            }
-        }
-    }
-
-    /// Set the resolved queue name on this task's metadata.
-    pub fn set_queue(&mut self, queue: String) {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.queue = Some(queue);
-            }
-        }
-    }
-
-    /// Set the resolved priority on this task's metadata.
-    pub fn set_priority(&mut self, priority: u32) {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.priority = Some(priority);
-            }
-        }
-    }
-
-    /// Set whether this task expects non-unit input.
-    pub fn set_expects_input(&mut self, expects: bool) {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.expects_input = expects;
-            }
-        }
-    }
-
-    /// Set the input type name for diagnostics.
-    pub fn set_input_type_name(&mut self, name: &'static str) {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.input_type_name = Some(name);
-            }
-        }
-    }
-
-    /// The resolved queue name, if set during registration.
-    pub fn queue(&self) -> Option<&str> {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.queue.as_deref()
-            }
-        }
-    }
-
-    /// The resolved priority, if set during registration.
-    pub fn priority(&self) -> Option<u32> {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => metadata.priority,
-        }
-    }
-
-    /// Whether this task expects non-unit input.
-    pub fn expects_input(&self) -> bool {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.expects_input
-            }
-        }
-    }
-
-    /// The input type name, for diagnostics.
-    pub fn input_type_name(&self) -> Option<&'static str> {
-        match self {
-            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
-                metadata.input_type_name
-            }
-        }
-    }
 }
 
 impl std::fmt::Debug for RegisteredTask {
@@ -325,12 +152,22 @@ mod tests {
     use super::*;
     use crate::core::task::error::{OperationalCode, TaskError};
 
+    /// The bytes of an ok result.
+    fn ok_bytes(result: RawTaskResult) -> Vec<u8> {
+        match result {
+            RawTaskResult::Ok(blocks) => blocks.into_vec(),
+            RawTaskResult::OverBound(over) => panic!("the result was over the bound: {over}"),
+            RawTaskResult::Err(error) => panic!("the task failed: {error:?}"),
+            RawTaskResult::StopRequested => panic!("the task returned at a stop request"),
+        }
+    }
+
     struct DummyAsync;
 
     impl AsyncTaskFn for DummyAsync {
         fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             let args = args.to_vec();
-            Box::pin(async move { TaskResult::Ok(args) })
+            Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(args)) })
         }
     }
 
@@ -338,40 +175,8 @@ mod tests {
 
     impl BlockingTaskFn for DummyBlocking {
         fn execute(&self, args: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(args.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
         }
-    }
-
-    #[test]
-    fn registered_task_variants() {
-        let async_task = RegisteredTask::Async {
-            task: Arc::new(DummyAsync),
-            metadata: TaskMetadata::default(),
-        };
-        assert!(async_task.is_async());
-        assert!(!async_task.is_blocking());
-
-        let blocking_task = RegisteredTask::Blocking {
-            task: Arc::new(DummyBlocking),
-            metadata: TaskMetadata::default(),
-        };
-        assert!(blocking_task.is_blocking());
-        assert!(!blocking_task.is_async());
-    }
-
-    #[test]
-    fn a_task_declares_no_error_code_unless_its_meta_names_some() {
-        let plain = RegisteredTask::Blocking {
-            task: Arc::new(DummyBlocking),
-            metadata: TaskMetadata::default(),
-        };
-        assert!(plain.error_codes().is_empty());
-        let declared = RegisteredTask::Async {
-            task: Arc::new(DummyAsync),
-            metadata: TaskMetadata::for_input::<()>()
-                .with_error_codes(&["RATE_LIMITED", "DECLINED"]),
-        };
-        assert_eq!(declared.error_codes(), ["RATE_LIMITED", "DECLINED"]);
     }
 
     #[test]
@@ -381,14 +186,14 @@ mod tests {
             .build()
             .unwrap();
         let result = rt.block_on(task.execute(b"hello"));
-        assert_eq!(result.unwrap(), b"hello");
+        assert_eq!(ok_bytes(result), b"hello");
     }
 
     #[test]
     fn blocking_task_executes() {
         let task = DummyBlocking;
         let result = task.execute(b"world");
-        assert_eq!(result.unwrap(), b"world");
+        assert_eq!(ok_bytes(result), b"world");
     }
 
     #[test]
@@ -396,8 +201,8 @@ mod tests {
         struct FailingTask;
         impl BlockingTaskFn for FailingTask {
             fn execute(&self, _args: &[u8]) -> RawTaskResult {
-                TaskResult::Err(TaskError::built_in(
-                    OperationalCode::TaskException,
+                RawTaskResult::Err(TaskError::built_in(
+                    OperationalCode::UnhandledException,
                     "something broke",
                 ))
             }
@@ -405,6 +210,6 @@ mod tests {
 
         let task = FailingTask;
         let result = task.execute(b"");
-        assert!(result.is_err());
+        assert!(matches!(result, RawTaskResult::Err(_)));
     }
 }

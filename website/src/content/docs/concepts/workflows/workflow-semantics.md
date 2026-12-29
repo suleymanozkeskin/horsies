@@ -1,589 +1,454 @@
 ---
 title: Workflow Semantics
 section: shared
-summary: DAG-based workflow behavior, failure handling, and dependency resolution.
-related: [workflow-examples, workflow-api, subworkflows, ../../tasks/retry-policy]
-tags: [concepts, workflows, DAG, semantics]
+summary: The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike.
+related: [graphs, durable-functions, signals, subworkflows, ../../tasks/errors]
+tags: [workflow, start, states, commands, pause, cancel, quarantine, deadline, end hooks]
 ---
 
-## Overview
+# Workflow Semantics
 
-Workflows in Horsies are Directed Acyclic Graphs (DAGs) where:
-- **Nodes** are tasks to execute
-- **Edges** are dependencies between tasks
-- **Execution** proceeds as dependencies are satisfied
+A graph and a durable function are two forms of one workflow. Both forms have the same run states, the same deadlines, the same child runs and the same end kinds. They take the same commands and signals, with the exceptions that the section Commands names. This page states the rules that hold for both.
 
-The API is on the client pages: [Workflow API](/horsies/concepts/workflows/workflow-api/) and [Workflow Examples](/horsies/concepts/workflows/workflow-examples/) (Python), and [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) and [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) (Rust), and [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/) and [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/) (TypeScript).
+## Starts
 
-## Workflow Status Lifecycle
+The calls that start a run are the same for both forms:
 
-```
-PENDING → RUNNING → COMPLETED
-                  ↘ FAILED
-                  ↘ PAUSED (if on_error=OnError.PAUSE) → EXPIRED (paused past the declared age policy)
-                  ↘ CANCELLED (manual)
-```
+| Call (Python) | Call (TypeScript) | Call (Rust) | Writes |
+|---------------|-------------------|-------------|--------|
+| `app.start(workflow, input, ...)` | `app.start(workflow, input, { ... })` | `app.start(call)` | One run. |
+| `app.start_keyed(workflow, input, key=, ...)` | `app.startKeyed(workflow, input, { key, ... })` | `app.start_keyed(call, key)` | One run, or it names the run of the key. See [Start a Workflow Once](/perennial/guides/start-workflow-once/). |
+| `app.start_batch(workflow, items)` | `app.startBatch(workflow, items)` | `app.start_batch(calls)` | 1 to 1,000 runs of one workflow in one transaction, or none. An item is `StartItem(input, ...)`, in TypeScript `{ input, ... }`. |
+| `app.start_batch_keyed(workflow, items)` | `app.startBatchKeyed(workflow, items)` | `app.start_batch_keyed(items)` | The same, with a key for each item: `KeyedStartItem(input, key=, ...)`, in TypeScript `{ input, key, ... }`. |
 
-**Terminal workflow statuses:** `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`. (`PAUSED` is non-terminal.)
+Each start and each item take these options:
 
-`CANCELLED` means someone decided; `EXPIRED` means time ran out. An expired
-child propagates to its parent exactly as a cancelled one.
+| Option | Meaning |
+|--------|---------|
+| `deadline` | A length of time above 0, counted from the due time of the run. It replaces the deadline of the definition. |
+| `delay` | A length of time from now, or a point in time. The run is not due before. |
+| `priority` | 1 to 100. 1 is the highest. It orders the wake-ups of the run. The default is the priority of the queue. |
+| `retention` | How long the records of the run, its steps and its child runs stay after the end. The default is the retention of the definition. |
 
-## Task Status Lifecycle
+A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`. A start with a key can also answer `AlreadyStarted(run)` and `KeyConflict(run)`, and its lost reply is `MaybeKeyedStarted(reason)`. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted` (with keys `KeyedBatchStarted`, `NotStarted` or `MaybeKeyedBatchStarted`). When the reply is lost, call `app.repeat(maybe)`. For a start with a key, the same call again is safe too. See [Result Handling](/perennial/concepts/result-handling/).
 
-```
-PENDING → READY → ENQUEUED → RUNNING → COMPLETED
-                                     ↘ FAILED
-       ↘ SKIPPED (if upstream failed/skipped)
-```
+## Run States
 
-**Terminal task statuses (within workflows):** `COMPLETED`, `FAILED`, `SKIPPED`.
+A workflow run is in one of seven states.
 
-## Status Enums
+| State | Meaning |
+|-------|---------|
+| `ACTIVE` | The run is open. Nodes or steps start and run. |
+| `PAUSED` | The run is open. Nothing new starts. Running steps finish. `pause_reason` is `OPERATOR`, `RUN` (another run paused it) or `PARENT`. |
+| `QUARANTINED` | The engine cannot go on with the run. No wake-up runs until a command. |
+| `QUARANTINED_WHILE_PAUSED` | The run was paused when it was quarantined. |
+| `ENDING` | The run is ending. Running steps or children finish or cancel before the end record commits. |
+| `QUARANTINED_WHILE_ENDING` | The run was ending when it was quarantined. |
+| `ENDED` | The run ended with one of four end kinds. |
 
-`WorkflowStatus` values:
+A run ends with one of four **end kinds**:
 
-<!-- members: WorkflowStatus -->
-| Enum | Value | Terminal |
-|------|-------|----------|
-| `PENDING` | `"PENDING"` | No |
-| `RUNNING` | `"RUNNING"` | No |
-| `COMPLETED` | `"COMPLETED"` | Yes |
-| `FAILED` | `"FAILED"` | Yes |
-| `PAUSED` | `"PAUSED"` | No |
-| `CANCELLED` | `"CANCELLED"` | Yes |
-| `EXPIRED` | `"EXPIRED"` | Yes |
+| End kind | Wait answer | Meaning |
+|----------|-------------|---------|
+| `COMPLETED` | `Completed(value)` | The run returned a value, or a graph met its end rule. |
+| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(BuiltInFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a Perennial cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
+| `CANCELLED` | `NotCompleted(Cancelled)` | A command, a parent, an end request that the body accepted, a window that passed (`END_WINDOW_PASSED` and its two forms for a run that waited for a run limit place or for a paused queue), or a delayed run that arrived at a full run limit (`REFUSED_BY_RUN_LIMIT`). |
+| `DEADLINE_PASSED` | `NotCompleted(DeadlinePassed)` | The deadline of the run passed while it was open. |
 
-`WorkflowNodeStatus` values:
+`app.state(run)` reads the state, the commands that the state allows (`allowed_commands`), the times, the deadline and the version.
 
-<!-- members: WorkflowNodeStatus -->
-| Enum | Value | Terminal |
-|------|-------|----------|
-| `PENDING` | `"PENDING"` | No |
-| `READY` | `"READY"` | No |
-| `ENQUEUED` | `"ENQUEUED"` | No |
-| `RUNNING` | `"RUNNING"` | No |
-| `COMPLETED` | `"COMPLETED"` | Yes |
-| `FAILED` | `"FAILED"` | Yes |
-| `SKIPPED` | `"SKIPPED"` | Yes |
+## Commands
 
-The Python helpers for terminal statuses are in [Status Enums](/horsies/concepts/workflows/workflow-examples/#status-enums).
+A command is a write on an open run. Each command takes a `reason` of 1 to 1,024 bytes, which the history of the run records.
 
-## Retries and Crash Recovery
+| Command (Python) | Command (TypeScript) | Command (Rust) | Allowed in | Does |
+|---------|---------|---------|-----------|------|
+| `app.pause(run, reason=)` | `app.pause(run, { reason })` | `app.pause(&run, reason)` | `ACTIVE` | Nothing new starts. Running steps finish. A signal that arrives is buffered. |
+| `app.resume(run, reason=)` | `app.resume(run, { reason })` | `app.resume(&run, reason)` | `PAUSED` and `QUARANTINED_WHILE_PAUSED` | The run goes on. A run that was quarantined while paused goes to `QUARANTINED`. |
+| `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `app.cancel(&run, how, reason)` | every open state | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
+| `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
+| `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | the three quarantined states | Returns the run to the state it had. `quarantine` must be the current id. |
+| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | `ACTIVE`, a durable function run | Delivers the end request. See [Signals](/perennial/concepts/workflows/signals/#the-end-request). |
+| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED`, a durable function run | The next wake-up replays on another version. A paused run has no wake-up until you resume it, and a quarantined run has none until you unblock it: move the run first, then resume or unblock it. |
 
-To run several steps with effects so that a retry or a crash runs only the step that failed, see Crash-Safe Multi-Step Work ([Python](/horsies/guides/crash-safe-multi-step-work/), [Rust](/horsies/rust/guides/crash-safe-multi-step-work/)).
+`state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 
-### Task retries inside workflows
+- A pause and a resume of a run reach its open child runs. The resume of the parent ends only a pause that came from the parent: a child that you paused yourself stays paused until you resume it. When a paused parent ends and a child keeps running (`KEEP_RUNNING`), the child goes on, unless you paused it yourself.
+- A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the target state already gives `AlreadyInTargetState`. A command on an ended run gives `NotApplied(RunAlreadyEnded)`.
+- An `ENDING` run takes only a cancel. The cancel keeps the end of the run, and it can only widen the policy: `STOP_RUNNING_STEPS` stops the steps that `LET_RUNNING_STEPS_FINISH` let run. A pause, a resume and a fail of an `ENDING` run give `NotApplied(CommandNotAllowedInState)`.
+- A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
+- A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`).
+- A lost reply gives `MaybeApplied` with `retry` `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
-Workflow tasks use the same retry mechanism as standalone tasks:
+The cancel of a parent does not lift the quarantine of its child: a child that is `QUARANTINED_WHILE_ENDING` stays so, and the parent stays `ENDING`, until an operator unblocks or cancels the child.
 
-- A task retries only when it has a `retry_policy` **and** the failure matches `retry_for` (configured on `RetryPolicy`).
-- `retry_for` is a required field on `RetryPolicy`, so retry triggers are always co-located with retry timing.
-- While retrying, the workflow task remains `RUNNING` until the final attempt completes.
+During a pause, a signal that arrives is stored, and a timer that passes is recorded. A step that a worker claimed and did not begin before the pause waits as `WAITS_FOR_WORKFLOW_RUN` until the resume.
 
-### Worker crash / restart
+The Rust client takes a reference to the run and the options as plain arguments. The TypeScript client spells every name in camel case and takes the options of a call as one object. `RunningSteps.STOP_RUNNING_STEPS` and `LET_RUNNING_STEPS_FINISH` are the strings `"STOP_RUNNING_STEPS"` and `"LET_RUNNING_STEPS_FINISH"`. `pause_reason` is `pauseReason`, `buffer_limit` is `bufferLimit`, `end_hooks` is `endHooks`, and `ChildAtParentEnd` is the option `whenParentEnds` (`"KEEP_RUNNING"`). The names of reasons (`CommandNotAllowedInState`, `RunAlreadyEnded`, `QuarantineNotCurrent`) and their codes are the same in all three clients.
 
-If a worker crashes mid-task, recovery behaves as follows:
+## A Complete Example
 
-- **CLAIMED task** (never started): requeued safely.
-- **RUNNING task** (started): retried if the task has `WORKER_CRASHED` in `retry_for` and retries remaining; otherwise marked `FAILED` with `WORKER_CRASHED`.
-- **Workflow reconciliation**: if `tasks.status` is terminal but the corresponding
-  `workflow_tasks.status` is still non-terminal, recovery triggers the normal
-  completion path to update `workflow_tasks`, propagate to dependents, and finalize
-  the workflow.
+`lifecycle.py` defines a durable function that waits for a signal, and a durable function that raises an exception.
 
-When a task is terminal but its result is missing, recovery synthesizes errors:
+```python title="lifecycle.py"
+from dataclasses import dataclass
+from datetime import timedelta
 
-- `TASK_CANCELLED` for cancelled tasks
-- `RESULT_NOT_AVAILABLE` for completed tasks missing results
-- `WORKER_CRASHED` for failed tasks missing results
+import perennial
+from perennial import (
+    AsyncWorkflowContext,
+    Definitions,
+    Execution,
+    Ok,
+    Signal,
+    SignalReceived,
+    TimeReached,
+    WorkflowResult,
+)
 
-### Recovery limit
 
-A recovery repair that raises rolls back, and the next reaper pass runs it again. After `workflow_recovery_failure_limit` passes with a persistent raise (default 25), the workflow fails closed with `WORKFLOW_RECOVERY_LIMIT_REACHED`:
+@perennial.signal("go", buffer_limit=5, match_key=perennial.MatchKey.REQUIRED)
+@dataclass(frozen=True)
+class Go(Signal):
+    by: str
 
-- The node that raised goes `FAILED`. Other `PENDING` and `READY` nodes go `SKIPPED`.
-- Live nodes finish, and the workflow goes `FAILED` when the last one ends. If no node is live, it goes `FAILED` at once.
-- `on_error=OnError.PAUSE` does not apply, because a limit must end the workflow.
-- A connection, lock or timeout error does not count, so a database outage cannot fail a workflow.
 
-See [Workflow recovery limit](/horsies/configuration/recovery-config/#workflow-recovery-limit) for the rules of the count.
+@perennial.durable_function(
+    "waiter",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    signals=(Go,),
+)
+async def waiter(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
+    match await ctx.wait(Go.arrival(match_key=input), until=timedelta(minutes=30)):
+        case SignalReceived(payload=Go(by=who)):
+            return Ok(f"{input} released by {who}")
+        case TimeReached():
+            return Ok(f"{input} timed out")
 
-## Failure Semantics
 
-### When is a workflow marked FAILED?
+@perennial.durable_function("buggy", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+async def buggy(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
+    raise ValueError(f"cannot handle {input}")
 
-A workflow is marked **FAILED** if **any task fails** (when `on_error=OnError.FAIL`, the default).
 
-The failure flow:
-1. Task fails → workflow stores error, but status remains `RUNNING`
-2. DAG continues resolving (dependents may be SKIPPED or run with `allow_failed_dependencies`)
-3. Once all tasks reach terminal state → workflow marked `FAILED`
-
-This design allows recovery handlers (`allow_failed_dependencies=True`) to execute before the workflow finalizes.
-
-### on_error Policies
-
-| Policy | Behavior |
-|--------|----------|
-| `fail` (default) | Store error, continue DAG resolution, mark FAILED when complete |
-| `pause` | Immediately pause workflow, block new enqueues, await resume |
-
-### Failure Propagation and Short-Circuiting
-
-Horsies does **not** stop the entire workflow on first failure. It resolves the DAG to terminal state and applies failure rules **per dependency**. Short-circuiting happens **along the failed path**, not globally.
-
-**Default behavior (`join="all"`, `allow_failed_dependencies=False`, `on_error=OnError.FAIL`):**
-
-- When a dependency fails or is skipped, any downstream task that requires all dependencies is **SKIPPED**.
-- That skip propagates to its dependents.
-- Other branches that do not depend on the failed task still run.
-- The workflow is marked FAILED **after** all tasks are terminal.
-
-**Example:**
-
-```
-A → B → C
-A → D
+DEFINITIONS = Definitions(workflows=(waiter, buggy))
 ```
 
-- If **A fails**:
-  - **B** is SKIPPED
-  - **C** is SKIPPED
-  - **D** still runs (independent branch)
-  - Workflow ends as FAILED
+`app.py`:
 
-**To run recovery logic downstream:**
+```python title="app.py"
+import os
+from datetime import timedelta
 
-Set `allow_failed_dependencies=True` on the downstream task. It will run and receive the failed outcome of the dependency.
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
-**Join rules change the short-circuit behavior:**
+from lifecycle import DEFINITIONS
 
-- `join="any"`: a task can run if **any** dependency succeeds, even if others fail.
-- `join="quorum"`: a task can run if the success threshold is met, even with some failures.
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+)
 
-**Pause behaves differently:**
 
-- `on_error=OnError.PAUSE` does not kill running tasks.
-- It blocks new enqueues and waits for `resume()` or `cancel()`.
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-**Result access is separate:**
 
-- `WorkflowHandle.get()` returns the workflow-level outcome (output value or error, not a status enum). A read that gives no outcome, for example a wait timeout, returns a read error.
-- A FAILED workflow stores no output. This is also true when its output node ran with `allow_failed_dependencies=True` and succeeded. Read that node's result with `WorkflowHandle.result_for()`.
-- A COMPLETED workflow can have a SKIPPED or FAILED output node. See [Output Node Under a Success Policy](#output-node-under-a-success-policy).
-- `WorkflowHandle.result_for()` is non-blocking. It returns the read error `RESULT_NOT_READY` if the node exists and has not completed, `NODE_NOT_FOUND` if the workflow has no node of the id, and `WORKFLOW_NOT_FOUND` if no workflow has the id.
-
-### Upstream Failure and args_from
-
-When an upstream task fails and the downstream task uses `join="all"` (the default):
-
-- **`allow_failed_dependencies=False` (default):** The downstream task is **SKIPPED**. It does not execute and does not receive the failed result.
-- **`allow_failed_dependencies=True`:** The downstream task **runs** and receives the upstream outcome as `Failed`, with the upstream error.
-
-`on_error=OnError.FAIL` does **not** short-circuit the DAG. The workflow stores the error and continues resolving dependents — downstream tasks are SKIPPED (or run if `allow_failed_dependencies=True`) before the workflow is marked FAILED.
-
-With `join="any"`, a downstream task runs when **any** dependency succeeds, so a single upstream failure does not cause a skip unless **all** dependencies fail. With `join="quorum"`, the task runs when `min_success` dependencies succeed, so failures only matter if they make the threshold unreachable.
-
-The Python example is in [Upstream Failure and args_from](/horsies/concepts/workflows/workflow-examples/#upstream-failure-and-args_from).
-
-A match on `Succeeded` and `Failed` is the intended pattern when `allow_failed_dependencies=True`. With the defaults (`join="all"`, no `allow_failed_dependencies`), the task does not run on an upstream failure. A `Failed` input still arrives with `join="any"` / `join="quorum"`, or when the stored upstream result fails to decode (`RESULT_DESERIALIZATION_ERROR`).
-
-### PAUSE Semantics (Cooperative Stop)
-
-When a task fails with `on_error=OnError.PAUSE`:
-
-1. **Immediate status change**: Workflow status becomes `PAUSED`
-2. **New enqueues blocked**: No new tasks will transition from PENDING → READY or READY → ENQUEUED
-3. **Running tasks may complete**: Tasks already running will finish (cooperative, no force-kill)
-4. **Already-enqueued tasks**: A worker may still claim one briefly. The check after the claim finds the paused workflow and abandons that claim, as described below, so the task does not execute until resume
-5. **Resume required**: Workflow remains PAUSED until an explicit resume operation
-
-**Pause has two paths per node, and they differ:**
-
-- A node whose task is **still PENDING** moves nothing. Its task row stays
-  live and claimable-but-filtered until resume.
-- A node whose task is **already CLAIMED** has that claim abandoned: the task
-  row terminalizes as `CANCELLED` with a message naming the pause, and — like
-  every terminal task — its record moves to the history archive. The node
-  returns to `READY` with its task id cleared, and resume enqueues a **fresh**
-  task row. Seeing history records appear when a workflow is paused is
-  expected, not a fault.
-
-**The run keeps a record of each pause.** The pause writes one `WORKFLOW_PAUSED` event for the workflow and one
-for each descendant that it pauses (table `horsies_workflow_events`). An abandoned claim writes `TASK_MOVED` with
-the locator of its history record, and its node writes `NODE_READY`. A resume writes one `WORKFLOW_RESUMED` event
-for each workflow that it resumes. A pause that a cancel or a paused expiry ends has no end event: the completion
-time of the run ends it. See [horsies_workflow_events](/horsies/internals/database-schema/#horsies_workflow_events).
-
-**Never-resumed pauses can be bounded by policy.** `paused_workflow_cancel_after`
-(a `timedelta` on `AppConfig.retention`, default `None` = disabled) expires a
-workflow that has been PAUSED longer than the configured age, recording the
-policy name and age on the run's `error` column. No deployment changes
-behavior without declaring the rule.
-
-**What PAUSE blocks:**
-
-- Tasks cannot become READY while workflow is PAUSED
-- READY tasks cannot be ENQUEUED while workflow is PAUSED
-- Retries are blocked (retries are new enqueues)
-- Downstream task propagation is halted
-
-**What PAUSE allows:**
-
-- Already-running tasks complete normally
-- Tasks that started before PAUSE finish (cooperative stop). A task that is claimed but not started does not run: its claim is abandoned, as described above
-
-### Resume
-
-A paused workflow resumes on an explicit resume of its workflow handle. The Python example is in [Resume](/horsies/concepts/workflows/workflow-examples/#resume).
-
-**Resume behavior:**
-
-1. **Guard**: Only works if workflow status is `PAUSED`. Returns `False` (no-op) for other states.
-2. **Transition**: Sets workflow status from `PAUSED` → `RUNNING`
-3. **Re-evaluate PENDING tasks**: Checks if dependencies are terminal, marks READY if so
-4. **Enqueue READY tasks**: All READY tasks are enqueued with their dependency results
-5. **Commit, then recovery pass**: Steps 2–4 commit in one transaction. A recovery pass for the workflow tree then runs in a second transaction. It completes the propagation for a task that finished while the resume transaction ran.
-
-**Resume failures:**
-
-- A database error before the commit returns `Err(WorkflowHandleDatabaseOperationFailed)`: the transaction rolled back, or its commit outcome is unknown.
-- A database error in the recovery pass returns `Err(WorkflowHandleResumeRecoveryFailed)`: the workflow is `RUNNING`, and the worker reaper runs the same pass over all workflows. A repeated `resume()` returns `Ok(False)`.
-- Any other exception propagates.
-
-**What resume does NOT do:**
-
-- Does not restart failed tasks (they remain FAILED)
-- Does not affect already-running tasks
-- Does not change COMPLETED/FAILED/CANCELLED workflows
-
-## Dependency Semantics
-
-### Join Modes
-
-TaskNode supports three join modes via the `join` parameter:
-
-| Join Mode | Behavior |
-|-----------|----------|
-| `all` (default) | Task runs when ALL dependencies are terminal |
-| `any` | Task runs when ANY dependency succeeds (COMPLETED) |
-| `quorum` | Task runs when at least `min_success` dependencies succeed |
-
-The Python examples are in [Join Modes](/horsies/concepts/workflows/workflow-examples/#join-modes).
-
-**Note:** `COMPLETED` means the dependency returned `Ok`. A dependency that finished execution but returned `Err` is `FAILED`, not `COMPLETED`. The same rule applies to a `SubWorkflowNode`: see [Output Node Under a Success Policy](#output-node-under-a-success-policy).
-
-### AND-join (join="all")
-
-```
-Task runs when: ALL dependencies are in terminal state (COMPLETED/FAILED/SKIPPED)
+app = build_app()
 ```
 
-**Behavior matrix:**
+`producer.py` pauses and resumes a run, cancels another run, and ends a quarantined run:
 
-| Dependency State | allow_failed_dependencies=False | allow_failed_dependencies=True |
-|------------------|-------------------------|------------------------|
-| All COMPLETED | Task runs normally | Task runs normally |
-| Any FAILED | Task is SKIPPED | Task runs with the `Failed` outcome |
-| Any SKIPPED | Task is SKIPPED | Task runs with UPSTREAM_SKIPPED sentinel |
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-### OR-join (join="any")
+from perennial import (
+    Applied,
+    AsyncPerennial,
+    Cancelled,
+    Completed,
+    Database,
+    Err,
+    Found,
+    NotCompleted,
+    Ok,
+    RunningSteps,
+    Signaled,
+    Started,
+    BuiltInFailure,
+    WorkflowRunQuarantined,
+    WorkflowRunPaused,
+)
 
-**Semantics:**
-- Task becomes READY when **any** dependency is COMPLETED
-- Task is SKIPPED if **all** dependencies fail/skip (none succeeded)
-- Failed/skipped deps do NOT block the task (unlike join="all")
+from lifecycle import DEFINITIONS, Go, buggy, waiter
 
-### Quorum Join (join="quorum")
+WAIT = timedelta(seconds=30)
 
-**Semantics:**
-- Task becomes READY when `min_success` dependencies are COMPLETED
-- Task is SKIPPED if it becomes **impossible** to reach threshold
-  - Example: 2 of 3 deps failed, but need 2 successes → impossible → SKIPPED
-- `min_success` must be >= 1 and <= number of dependencies
 
-### SKIPPED Propagation
+async def main() -> None:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
-When a task is SKIPPED, all its dependents are also SKIPPED (unless they have `allow_failed_dependencies=True`). This cascades through the DAG.
+    async with app:
+        # Pause, signal, resume.
+        match await app.start(waiter, "w1"):
+            case Started(run):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.pause(run, reason="docs example"):
+            case Applied():
+                pass
+            case other:
+                raise SystemExit(f"pause: {other}")
+        match await app.state(run):
+            case Found(state):
+                match state.state:
+                    case WorkflowRunPaused():
+                        print("state:", state.state)
+                    case other:
+                        raise SystemExit(f"state: {other}")
+                print("commands allowed:", sorted(c.value for c in state.allowed_commands))
+            case other:
+                raise SystemExit(f"state: {other}")
+        match await app.signal(run, Go(by="ada"), match_key="w1"):
+            case Signaled(sent):
+                print("signal while paused:", sent.delivery.value)
+            case other:
+                raise SystemExit(f"signal: {other}")
+        match await app.resume(run, reason="docs example"):
+            case Applied():
+                pass
+            case other:
+                raise SystemExit(f"resume: {other}")
+        match await app.wait(run, max_wait=WAIT):
+            case Completed(text):
+                print("after resume:", text)
+            case other:
+                raise SystemExit(f"wait: {other}")
 
+        # Cancel an open run.
+        match await app.start(waiter, "w2"):
+            case Started(second):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.cancel(second, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason="docs example"):
+            case Applied():
+                pass
+            case other:
+                raise SystemExit(f"cancel: {other}")
+        match await app.wait(second, max_wait=WAIT):
+            case NotCompleted(Cancelled(code=code)):
+                print("cancelled with", code.value)
+            case other:
+                raise SystemExit(f"wait: {other}")
+
+        # A body that raises quarantines its run. An operator ends it.
+        match await app.start(buggy, "b1"):
+            case Started(third):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        for _ in range(30):
+            match await app.state(third):
+                case Found(state) if isinstance(state.state, WorkflowRunQuarantined):
+                    print("quarantine:", state.state.quarantine.reason.value)
+                    break
+                case _:
+                    await asyncio.sleep(0.5)
+        else:
+            raise SystemExit("the run was not quarantined")
+        match await app.fail(third, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason="docs example"):
+            case Applied():
+                pass
+            case other:
+                raise SystemExit(f"fail: {other}")
+        match await app.wait(third, max_wait=WAIT):
+            case NotCompleted(BuiltInFailure(code=code)):
+                print("failed with", code.value)
+            case other:
+                raise SystemExit(f"wait: {other}")
+
+
+asyncio.run(main())
 ```
-A (FAILED) → B (SKIPPED) → C (SKIPPED) → D (SKIPPED)
+
+```bash
+perennial check app:app
+perennial worker app:app
+python producer.py
 ```
 
-### allow_failed_dependencies=True
-
-Tasks with `allow_failed_dependencies=True` receive the outcome of each dependency:
-
-- **FAILED deps**: Receive `Failed` with the original error
-- **SKIPPED deps**: Receive a sentinel `Failed` with `code=UPSTREAM_SKIPPED`
-
-The Python example is in [Recovery Handlers](/horsies/concepts/workflows/workflow-examples/#recovery-handlers).
-
-### UPSTREAM_SKIPPED Sentinel
-
-When a dependency is SKIPPED (due to upstream failure), tasks with `allow_failed_dependencies=True` receive a sentinel error result instead of missing kwargs: the code `UPSTREAM_SKIPPED`, the message `Upstream dependency was SKIPPED`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
-
-This applies to both `args_from` kwargs and `workflow_context_from` context data.
-
-### A dependency with no stored result
-
-A COMPLETED or FAILED dependency always stores its result. If its stored result is missing (for example a row changed by hand), the dependent task receives an error result in `args_from` kwargs and in `workflow_context_from` context data, in place of no entry: the code `RESULT_DESERIALIZATION_ERROR`, the message `Dependency node <node_id> (index <index>, task <task_name>) is <status> with no stored result`, and `data` `{"dependency_index": <index>}`. The Python form is in [Sentinels](/horsies/concepts/workflows/workflow-examples/#sentinels).
-
-### args_from with join='any' / 'quorum'
-
-With a non-`all` join, the node becomes ready while some dependencies may
-still be running. An `args_from` kwarg whose source is not yet terminal is
-simply **not injected** — the task receives only the kwargs of terminal
-sources. The target parameter must therefore declare a default. The Python example is in [Partial Inputs](/horsies/concepts/workflows/workflow-examples/#partial-inputs).
-
-Spec validation rejects (`WORKFLOW_INVALID_JOIN`) any `join='any'` /
-`'quorum'` node whose `args_from` targets a parameter without a default —
-without one, the task would crash with a `TypeError` depending on
-completion order.
-
-## DAG Examples
-
-### Linear Chain
-
-```
-A → B → C → D
+```text
+check passed: 2 definitions, 0 builders
+[DEFAULT] queue (workflow waiter version 1): default (priority 50)
+[DEFAULT] retention (workflow waiter version 1): 7 days
+[DEFAULT] queue (workflow buggy version 1): default (priority 50)
+[DEFAULT] retention (workflow buggy version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+state: PAUSED OPERATOR
+commands allowed: ['CANCEL', 'FAIL', 'MOVE_TO_VERSION', 'RESUME']
+signal while paused: BUFFERED
+after resume: w1 released by ada
+cancelled with CANCELLED_BY_OPERATOR
+quarantine: WORKFLOW_CODE_RAISED
+failed with FAILED_BY_OPERATOR
 ```
 
-- If A fails: B, C, D are SKIPPED
-- Workflow: FAILED
+## Quarantine
 
-### Fan-out / Fan-in
+The engine quarantines a run when a wake-up of the run cannot go on. The cause is one of the `QuarantineReason` values, such as `WORKFLOW_CODE_RAISED` (the body or the builder raised), `JOURNAL_MISMATCH` (a replay met another call than the record), `STEP_NOT_IN_DEFINITIONS` (a step names a target that is not registered or not listed), `RECORD_UNREADABLE` (a recorded value does not decode into its declared type), `SEGMENT_FULL`, and `WAKE_UP_CRASH_LIMIT_REACHED`. [Errors Reference](/perennial/tasks/errors/#quarantine-reasons-quarantinereason) lists them all.
 
+- A quarantined run runs no wake-up. Signals that arrive are stored. The run never fails on its own: its deadline still counts, and so does the end window of an end request.
+- A wake-up that raises after a command moved its run to paused or ending writes no quarantine. The run keeps its state, and an ending goes on by its policy.
+- Each quarantine has an id (`state.state.quarantine.id`). Its text (`to_text()`) names the run and the quarantine. An id never becomes current again.
+- `app.unblock(run, quarantine=id, reason=)` returns the run to the state that it had before, after the cause is fixed: a deployment of the missing task, or a fixed body. If the cause is still there, the next wake-up quarantines the run again with a new id.
+- `app.fail` and `app.cancel` end a quarantined run.
+
+The `detail` of a quarantine says what to look for. For a replay that differs from the record, it names the step and the difference:
+
+| Reason | Example of the detail |
+|--------|-----------------------|
+| `JOURNAL_MISMATCH` | `step 2: the record has the task step "assess_claim", and the code now has the task step "review_claim"` |
+| `STEP_INPUT_CHANGED` | `step 2: the task step "assess_claim" has another input than in the record. Changed: rules.` |
+
+The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/perennial/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
+
+## Deadlines
+
+A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
+
+A task step has its own `timeout` for each attempt and an optional `start_by` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
+
+## Steps and Nodes
+
+Each task, child, wait or sleep that a run makes is a **step**. A durable function numbers its steps from 1 in the order of its calls. A graph names its steps by node id.
+
+| Step state | Meaning |
+|------------|---------|
+| `PENDING` | A graph node that waits for its join. |
+| `READY` | The node can start. |
+| `STARTED` | The task run or the child run exists and is open. |
+| `SUCCEEDED`, `FAILED`, `CANCELLED` | The step ended. `app.steps` reads it as `StepEnded` with the end kind. |
+| `SKIPPED` | The node never ran: its join could no longer hold. |
+| `KEPT_RUNNING` | A child run that its parent left running when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
+
+A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused. A task run that is a step cannot be cancelled on its own: `app.cancel(task_run)` gives `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run.
+
+## Task Run States
+
+| State | Meaning |
+|-------|---------|
+| `WAITING` | The run waits to be claimable: for its due time, a run limit place or a free queue. |
+| `WAITS_FOR_WORKFLOW_RUN` | The run is a step, and its workflow run is paused. |
+| `CLAIMED` | A worker claimed the run. Its body has not begun. |
+| `RUNNING` | An attempt runs. |
+| `CANCELLING` | A cancel was recorded while an attempt runs. The run ends cancelled when the body has ended, or when its child process is gone. |
+| `ENDED` | The run ended with one of the four end kinds. |
+
+## Rules for Both Forms
+
+- A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
+- A child run has its own deadline and its own end. When a parent ends, its children keep running or are cancelled, by `ChildAtParentEnd`.
+- A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/perennial/configuration/retention-config/#where-it-is-set).
+- A start runs the version that it names. A rerun runs the version of its source. A schedule fire runs the version that the schedule declares.
+- A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/perennial/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).
+- `end_hooks` start a task or a workflow when a run or a step ends. See [End Hooks](#end-hooks).
+- A graph that an end hook starts needs a sample of the hook input in its `check_inputs`. `for_check` makes one: `RunEndHookInput[Order, int, Never].for_check(input=Order("o-1"), end=Completed(2))`, and `StepEndHookInput[...]` in the same way. The run of a sample has an id of zeros and no workflow name.
+- A durable function that an end hook starts can go on in a new segment with its own input: `ctx.new_segment(workflow, input)`.
+- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. When something other than Perennial dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
+
+## End Hooks
+
+An end hook starts a task or a workflow when a run or a step ends. It starts for every end: completed, failed, cancelled and deadline passed. Use it for the work that follows each end, such as a report or a cleanup.
+
+<!-- check: alone -->
+```python
+from dataclasses import dataclass
+from datetime import timedelta
+
+import perennial
+from perennial import (
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    Completed,
+    EndHook,
+    Err,
+    Execution,
+    NotCompleted,
+    Ok,
+    RunEndHookInput,
+    TaskResult,
+    WorkflowResult,
+)
+
+
+@dataclass(frozen=True)
+class ImportInput:
+    file: str
+
+
+class EmptyFile(perennial.Error, code="EMPTY_FILE"):
+    file: str
+
+
+@perennial.task("report_import", execution=Execution.SHARED, timeout=timedelta(seconds=30))
+async def report_import(
+    attempt: AsyncAttempt,
+    ended: RunEndHookInput[ImportInput, int, EmptyFile],
+) -> TaskResult[str]:
+    match ended.end:
+        case Completed(rows):
+            return Ok(f"{ended.input.file}: {rows} rows")
+        case EmptyFile(file=file):
+            return Ok(f"{file}: no rows")
+        case NotCompleted():
+            return Ok(f"{ended.input.file}: {ended.end_kind.value}")
+
+
+@perennial.durable_function(
+    "import_file",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    end_hooks=(EndHook.task(report_import, start_within=timedelta(minutes=10)),),
+)
+async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> WorkflowResult[int, EmptyFile]:
+    if input.file == "":
+        return Err(EmptyFile(file=input.file))
+    return Ok(3)
 ```
-    ┌→ B ─┐
-A ──┼→ C ─┼→ E
-    └→ D ─┘
-```
 
-- If B fails: E is SKIPPED (waiting on B)
-- C and D still complete
-- Workflow: FAILED
-
-### Diamond with Partial Failure
-
-```
-        ┌→ B ─┐
-    A ──┤     ├→ D
-        └→ C ─┘
-```
-
-- If B fails: D is SKIPPED (waits for both B and C)
-- Even though C succeeds, D doesn't run
-- Workflow: FAILED
-
-### Diamond with Recovery
-
-```
-        ┌→ B ─┐
-    A ──┤     ├→ D (allow_failed_dependencies=True)
-        └→ C ─┘
-```
-
-- If B fails: D still runs (receives B's error, C's success)
-- D can implement recovery logic
-- Workflow: FAILED (but D produced a result)
-  > **Note:** `handle.get()` will return the workflow-level failure. To access D's result in this scenario, use `handle.result_for(node_d)`, or match `handle.results()` to `Ok(results)` and read `results['<node_id of D>']`.
-
-### Multi-Branch with Nested Convergence
-
-```
-                    ┌── ca ── e₁
-                    │
-        ┌── c ──────┤
-        │           └── cb ── e₂
-a ── b ─┤
-        │           ┌── da ── e₃
-        └── d ──────┤
-                    └── db ── e₄
-```
-
-**Current behavior if `c` fails:**
-- `ca`, `cb` → SKIPPED
-- `e₁`, `e₂` → SKIPPED
-- `d`, `da`, `db`, `e₃`, `e₄` → may complete successfully
-- Workflow: **FAILED** (because `c` failed)
-
-## Limitations
-
-### Dynamic Task Generation
-
-A running workflow does not add nodes to its own DAG. The DAG of each workflow is fixed when that workflow starts.
-
-To create nodes from runtime data, use a `SubWorkflowNode`. Its `build_with()` runs when the node becomes ready and receives the results of the `args_from` nodes. The child DAG can have one node per element of an upstream result. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from).
-
-## Support Matrix
-
-| Pattern | Supported | Notes |
-|---------|-----------|-------|
-| Linear chain | Yes | Basic sequential execution |
-| Fan-out (parallel branches) | Yes | Independent parallel execution |
-| Fan-in (convergence) | Yes | AND-join: all branches must complete |
-| Diamond pattern | Yes | Classic DAG pattern |
-| AND-join with error handling | Yes | `allow_failed_dependencies=True` |
-| OR-join (any branch succeeds) | Yes | `join="any"` parameter |
-| Quorum join (N of M succeed) | Yes | `join="quorum"` with `min_success` |
-| Partial success workflow | Yes | Via `success_policy` with success cases |
-| Dynamic task generation | Yes, through subworkflows | `build_with()` builds the child DAG when the node becomes ready |
-| Nested subworkflows | Yes, to depth 32 | A deeper child fails its `SubWorkflowNode` with `SUBWORKFLOW_DEPTH_LIMIT_REACHED` |
-| Nodes per workflow | Up to 10,000 | Split more nodes into `SubWorkflowNode`s; each child workflow has its own limit |
-
-## Retry Policies in Workflows
-
-Workflow tasks honor the same retry policies configured on the `@task` decorator. When a task with a `retry_policy` is used in a workflow, those settings (including `retry_for`) are preserved and applied when the workflow engine enqueues the task.
-
-The Python example is in [Retry Policies in Workflows](/horsies/concepts/workflows/workflow-examples/#retry-policies-in-workflows).
-
-**Behavior:**
-
-- `max_retries` from the retry policy is applied to the underlying task
-- `retry_for` error codes (on `RetryPolicy`) trigger automatic retries on matching failures
-- Retries happen at the task level (worker handles retry scheduling)
-- A task that fails after exhausting retries propagates failure to the workflow
-
-## Success Cases (Partial Success Policy)
-
-By default, any task failure marks the workflow as **FAILED**. The `success_policy` option allows defining explicit success criteria, so a workflow can be **COMPLETED** even if some tasks fail.
-
-### SuccessCase and SuccessPolicy
-
-A success policy holds success cases. Each case lists the nodes that it requires. `optional` lists nodes that may fail. The Python examples are in [Success Policy](/horsies/concepts/workflows/workflow-examples/#success-policy).
-
-### Semantics
-
-1. **Case evaluation**: A `SuccessCase` is **satisfied** if ALL its `required` nodes are COMPLETED. A node is a `TaskNode` or a `SubWorkflowNode`.
-2. **Workflow success**: Workflow is **COMPLETED** if **any** SuccessCase is satisfied.
-3. **SKIPPED counts as not satisfied**: A SKIPPED task does not satisfy a required condition.
-4. **`optional` is declarative**: It records which nodes may fail, and it has no runtime effect. A node that no case requires does not change the result, with or without `optional`. Spec validation checks that each node in `optional` is in the workflow.
-5. **Default behavior**: If `success_policy` is None, any task failure → FAILED (unchanged).
-6. **Stored policy that does not parse**: The start stores the policy as node indices. If the stored value is not that form (for example a row written by hand), the completion step fails with SQLSTATE `XX001` (`data_corrupted`), writes nothing, and does not fall back to the default rule. The [recovery limit](#recovery-limit) then fails the workflow closed with `WORKFLOW_RECOVERY_LIMIT_REACHED`.
-
-### Error Handling with Success Policy
-
-When no success case is satisfied:
-
-1. If a **required** task from any case FAILED, the workflow error contains that task's error.
-2. If no required task FAILED (all SKIPPED), the error is `WORKFLOW_SUCCESS_CASE_NOT_MET`.
-
-### Output Node Under a Success Policy
-
-A success case does not have to require the output node. The workflow is then COMPLETED, and its output node can be SKIPPED or FAILED. The workflow result follows the status of the output node:
-
-<!-- members: WorkflowNodeStatus subset -->
-| Output node | Workflow result | Outcome of `WorkflowHandle.get()` |
-|-------------|-----------------|-----------------------------------|
-| COMPLETED | The node's result | `Succeeded` with the node's value |
-| FAILED | The node's error | `Failed` with the node's error |
-| SKIPPED | An error with `WORKFLOW_OUTPUT_SKIPPED` | `Failed` with `OutcomeCode.WORKFLOW_OUTPUT_SKIPPED` |
-
-`WORKFLOW_OUTPUT_SKIPPED` means that the workflow succeeded and has no output. It does not mean that stored data is corrupt. `data` holds `workflow_id`, `output_node_id`, `output_task_index` and `output_task_name`.
-
-The Python example is in [Output Node Under a Success Policy](/horsies/concepts/workflows/workflow-examples/#output-node-under-a-success-policy).
-
-A node is COMPLETED only when its result is ok, so the status of a `SubWorkflowNode` follows the output of its child, not the status of its child. A `SubWorkflowNode` of such a child workflow is FAILED and holds the child's error:
-
-- `on_error` runs, as for a failed task.
-- A dependent with `allow_failed_dependencies=False` is SKIPPED. A dependent with `allow_failed_dependencies=True` receives the error through `args_from` or `workflow_context_from`.
-- `join="any"` and `join="quorum"` do not count the node.
-- A `SuccessCase` that requires the node is not met.
-- `result_for()`, `results()` and `tasks()` give the error as a `Failed` outcome.
-- Without a success policy, the parent is FAILED, and its `get()` gives the error as a `Failed` outcome.
-- `SubWorkflowSummary.status` is COMPLETED on this FAILED node, because the child is COMPLETED. `SubWorkflowSummary.output` is `None`.
-
-A child workflow with no output node is not affected: its `SubWorkflowNode` is COMPLETED with the value `NoWorkflowOutput`.
-
-**A parent that completes with this node.** The parent's success case can leave the node out: the node is in `optional`, or in no case. The node is still FAILED, and `on_error` still runs:
-
-- With `OnError.FAIL`, the node's error is stored on the workflow, and the workflow stays RUNNING. The success case then decides COMPLETED. A COMPLETED parent keeps the node's error in its error column, as for a failed `TaskNode`.
-- With `OnError.PAUSE`, the parent pauses.
-
-If the node is also the parent's output node, the parent stores the same error, and its `get()` gives it as a `Failed` outcome. A `SubWorkflowNode` of that parent is FAILED in the same way, and `data` still names the workflow that holds the SKIPPED output node.
-
-**Nesting without a success policy.** The parent is FAILED, so the next level sees a failed child: its node holds a `SubWorkflowFailure` with `SUB_WORKFLOW_FAILED`. The message of the first error is in `SubWorkflowSummary.error_summary`.
-
-**A child result that does not parse.** A COMPLETED child whose stored result is not a well-formed result envelope, or that stores no result, also makes a FAILED node. The node holds an error envelope with `RESULT_DESERIALIZATION_ERROR` that names the child and the cause, so each reader of the node, the parent's `get()` and the next level report that code. The stored text stays in the `result` column of the child workflow.
-
-An outputless workflow has no output node. Its `get()` gives `Succeeded(NoWorkflowOutput())`. A SKIPPED node has no stored result: `nodes()` shows its status, and `results()` leaves it out.
-
-## Best Practices
-
-1. **Use `allow_failed_dependencies` for recovery.** A recovery node with `allow_failed_dependencies=True` runs after a failed dependency and receives its error.
-2. **Design for failure visibility.** An aggregator node with `allow_failed_dependencies=True` that waits for every branch reports all branch outcomes in one result. The workflow is still FAILED, so read the aggregator by its node result.
-3. **Use `OnError.PAUSE` for critical workflows.** A failure then stops the workflow for review.
-4. **Name the output node.** The workflow result is then the result of that node.
-
-The Python examples are in [Best Practices](/horsies/concepts/workflows/workflow-examples/#best-practices).
-
-## Result Keying
-
-Results from `WorkflowHandle.results()` and `WorkflowHandle.get()` (when no output task is specified) use unique keys in the format `node_id`.
-
-This ensures no result collisions when the same task function is used multiple times in a workflow.
-
-The Python example is in [Result Keying](/horsies/concepts/workflows/workflow-examples/#result-keying).
-
-## WorkflowContext (Type-Safe Result Access)
-
-Tasks can access upstream results via `WorkflowContext` using the type-safe `result_for(...)` method.
-
-### Enabling WorkflowContext
-
-1. Set `workflow_context_from` on the TaskNode to specify which upstream results to include
-2. Declare `workflow_context: WorkflowContext | None` parameter in the task function
-
-**Important:** `workflow_context_from` is **per-task**. The context is built fresh for each task that opts in, and does **not** persist or propagate to downstream tasks.
-
-**Scope:** Inside a task function, only results from nodes listed in `workflow_context_from` are accessible via `workflow_context.result_for()`. Accessing a node that has an id but is not in the list (or whose dependency did not finish) raises `NodeNotInContext`, with the code `ContractCode.NODE_NOT_IN_CONTEXT` and the message `"TaskNode id '{id}' not in workflow context"`. A node with no `node_id` raises `WorkflowContextMissingId`, with the code `ContractCode.WORKFLOW_CONTEXT_MISSING_ID`. Both are `RuntimeError` subclasses that carry `code`.
-
-This is distinct from `WorkflowHandle.result_for()`, which queries the database for any node in the workflow and returns the read error `RESULT_NOT_READY` if the task hasn't completed.
-
-### Node IDs
-
-The context looks up results by **node_id**, not by object identity. `node_id` is optional on a node. If omitted, it is auto-assigned when the spec is built, in the format `{node_id_from_text(workflow_name)}:{index}`. The slug converts spaces to underscores and removes invalid characters: a workflow named `My Data Pipeline` gets the node ids `My_Data_Pipeline:0`, `My_Data_Pipeline:1`.
-
-You can also provide an explicit `node_id` for stable external references.
-Explicit node_ids must match the pattern `[A-Za-z0-9_\-:.]+`.
-
-The Python API (typed `result_for`, `NodeKey`, `node_id_from_text`) is in [WorkflowContext](/horsies/concepts/workflows/workflow-examples/#workflowcontext).
-
-### WorkflowMetadata (Metadata Only)
-
-A task that needs only the workflow metadata (the workflow id, the task index, the task name), and no results, declares a workflow meta parameter. The engine injects it when the task declares it, with no `workflow_context_from`. The Python example is in [WorkflowMetadata](/horsies/concepts/workflows/workflow-examples/#workflowmetadata).
-
-### Comparison: args_from vs workflow_context_from
-
-| Feature | `args_from` | `workflow_context_from` |
-|---------|-------------|---------------------|
-| Use case | Direct typed parameters | Access multiple upstream results |
-| Type safety | Full (typed parameter) | Full (via `result_for(node)`) |
-| Function signature | Explicit parameters | Single `WorkflowContext` param |
-| Best for | 1-3 dependencies | Many dependencies, aggregators |
-
-**Prefer `args_from`** for simple cases - it's more explicit and keeps data flow obvious.
-
-**Use `workflow_context_from`** when you need to access many upstream results or want workflow metadata.
-
-**Important:** When using `args_from` or `workflow_context_from`, positional `args` are not allowed.
-Put static values in `kwargs` instead.
-
-**Important:** `kwargs` and `args_from` keys must be disjoint. If the same key appears in both,
-validation fails with `HRS-021` (`WORKFLOW_KWARGS_ARGS_FROM_OVERLAP`).
-
-For type-safe node construction with static arguments, see [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/).
-
-### args_from: What the Receiving Function Gets
-
-`args_from` delivers the upstream task's outcome, a `TaskOutcome`: `Succeeded` with the value, or `Failed` with the error. It does not deliver the raw value.
-
-The Python example is in [What the Receiving Function Gets](/horsies/concepts/workflows/workflow-examples/#what-the-receiving-function-gets).
-
-## Things to Avoid
-
-### Reading a Node Result Before the Workflow Ends
-
-A node result read does not block: it is one database query. When the task of the node has not completed, the read returns the read error `RESULT_NOT_READY`. A node id that the workflow does not have is `NODE_NOT_FOUND`, which a later read does not change. Workflows can run for minutes to hours, so wait for the workflow first, for example with the workflow result read and a timeout, and then read node results. The Python example is in [Things to Avoid](/horsies/concepts/workflows/workflow-examples/#things-to-avoid).
+- `EndHook.task(task, start_within=)` starts a task run. `start_within` is a length above 0, from the end of the run or the step. Every attempt, retries too, must begin in that length. With no `start_within` the run has no start bound. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
+- A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
+- The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
+- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run_id` is the id of the workflow run, and `step` is the number of the step. `perennial check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
+- A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run. Its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
+- Perennial starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
+- A hook that cannot start does not change the end of the run. The feed gets an `EndHookNotStartedEvent` with the code `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`.
+- `app.end_hooks(run)` lists the runs that the hooks of a run started. `app.end_hooks(run, step=...)` does the same for one step (its number) or one node (its id).
+
+The TypeScript form and the Rust form are on the page Workflow API of each client: [TypeScript](/perennial/typescript/concepts/workflows/workflow-api/#end-hooks), [Rust](/perennial/rust/concepts/workflows/workflow-api/#end-hooks).
+
+## Next Steps
+
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Graphs](/perennial/concepts/workflows/graphs/)
+- [Errors Reference](/perennial/tasks/errors/)

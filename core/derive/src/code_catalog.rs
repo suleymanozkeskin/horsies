@@ -4,8 +4,10 @@
 //! The enum is the one source: its unit variants are the members, their
 //! `///` comments are the member docs, and the enum's `///` comment is the
 //! class doc. The member name of a variant is its name in
-//! SCREAMING_SNAKE_CASE (serde's `rename_all = "SCREAMING_SNAKE_CASE"` rule).
-//! Its wire value is the same text, unless the variant sets
+//! SCREAMING_SNAKE_CASE (serde's `rename_all = "SCREAMING_SNAKE_CASE"` rule),
+//! unless the variant sets `#[code_catalog(name = "...")]` (for a variant
+//! whose word split is not the member name: `TypeScript` is `TYPESCRIPT`, not
+//! `TYPE_SCRIPT`). Its wire value is the member name, unless the variant sets
 //! `#[code_catalog(value = "...")]`.
 //!
 //! Container attribute: `#[code_catalog(module = "...", values = "...")]`,
@@ -24,6 +26,12 @@
 //! `#[code_catalog(blocking_form_only)]`; its `forms` is
 //! `CallForms::BlockingFormOnly`. Every other member is `CallForms::AnyForm`.
 //! The key marks a variant; on the enum it is refused.
+//!
+//! A member of a catalog with entries sets `#[code_catalog(remedy = "...")]`,
+//! the suggested fix of the problem. The enum sets
+//! `#[code_catalog(remedies = "required")]`: the derive refuses a member
+//! without a remedy and gives the enum `remedy(self) -> &'static str`. A
+//! remedy on a variant of an enum without `remedies = "required"` is refused.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -44,6 +52,14 @@ struct ContainerSettings {
     class: Option<String>,
     values: EnumValuesKey,
     terminal_states: TerminalConstant,
+    remedies: Remedies,
+}
+
+/// Whether the members of a catalog carry remedy texts.
+#[derive(Clone, Copy)]
+enum Remedies {
+    Absent,
+    Required,
 }
 
 /// The `terminal_states` key of the container.
@@ -66,11 +82,21 @@ enum MemberForms {
     BlockingFormOnly,
 }
 
+/// The member name of a variant.
+enum MemberName {
+    /// The variant name in SCREAMING_SNAKE_CASE.
+    FromVariant,
+    /// `name = "..."`.
+    Explicit(String),
+}
+
 /// The settings of one variant.
 struct VariantSettings {
+    name: MemberName,
     value: Option<String>,
     role: MemberRole,
     forms: MemberForms,
+    remedy: Option<String>,
 }
 
 pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -91,8 +117,8 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
     let class = settings.class.unwrap_or_else(|| ident.to_string());
     let module = settings.module;
     let enum_values = match settings.values {
-        EnumValuesKey::EqualText => quote!(::horsies_core::catalog::EnumValues::EqualText),
-        EnumValuesKey::Opaque => quote!(::horsies_core::catalog::EnumValues::Opaque),
+        EnumValuesKey::EqualText => quote!(::perennial_core::catalog::EnumValues::EqualText),
+        EnumValuesKey::Opaque => quote!(::perennial_core::catalog::EnumValues::Opaque),
     };
     let enum_doc = doc_text(&input.attrs);
 
@@ -102,24 +128,53 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
         values,
         docs,
         forms,
+        remedies,
         terminal_names,
-    } = read_members(data)?;
+    } = read_members(data, settings.remedies)?;
     let terminal_states = terminal_states(settings.terminal_states, &terminal_names, ident)?;
 
+    let remedy_impl = match settings.remedies {
+        Remedies::Absent => TokenStream::new(),
+        Remedies::Required => quote! {
+            impl #ident {
+                /// The suggested fix of this problem code. Pure.
+                pub const fn remedy(self) -> &'static str {
+                    match self {
+                        #(Self::#variants => #remedies,)*
+                    }
+                }
+            }
+        },
+    };
+
     Ok(quote! {
-        impl ::horsies_core::catalog::CodeEnum for #ident {
-            const CATALOG: ::horsies_core::catalog::CodeCatalog =
-                ::horsies_core::catalog::CodeCatalog {
+        impl #ident {
+            /// The wire text of this member. The same text as
+            /// [`CodeEnum::wire_value`](::perennial_core::catalog::CodeEnum::wire_value),
+            /// callable in a `const` context.
+            pub const fn as_text(&self) -> &'static str {
+                match self {
+                    #(Self::#variants => #values,)*
+                }
+            }
+        }
+
+        #remedy_impl
+
+        impl ::perennial_core::catalog::CodeEnum for #ident {
+            const CATALOG: ::perennial_core::catalog::CodeCatalog =
+                ::perennial_core::catalog::CodeCatalog {
                     module: #module,
                     type_name: #class,
                     values: #enum_values,
                     doc: #enum_doc,
                     members: &[
-                        #(::horsies_core::catalog::CatalogMember {
+                        #(::perennial_core::catalog::CatalogMember {
                             name: #names,
                             value: #values,
                             doc: #docs,
                             forms: #forms,
+                            remedy: #remedies,
                         },)*
                     ],
                     terminal_states: #terminal_states,
@@ -128,9 +183,7 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
             const VARIANTS: &'static [Self] = &[#(Self::#variants,)*];
 
             fn wire_value(&self) -> &'static str {
-                match self {
-                    #(Self::#variants => #values,)*
-                }
+                self.as_text()
             }
         }
     })
@@ -146,17 +199,20 @@ struct Members<'a> {
     docs: Vec<String>,
     /// The `CallForms` value of each member.
     forms: Vec<TokenStream>,
+    /// The remedy text of each member.
+    remedies: Vec<String>,
     /// The member names of the `#[code_catalog(terminal)]` variants.
     terminal_names: Vec<String>,
 }
 
-fn read_members(data: &DataEnum) -> syn::Result<Members<'_>> {
+fn read_members(data: &DataEnum, remedies: Remedies) -> syn::Result<Members<'_>> {
     let mut members = Members {
         variants: Vec::with_capacity(data.variants.len()),
         names: Vec::with_capacity(data.variants.len()),
         values: Vec::with_capacity(data.variants.len()),
         docs: Vec::with_capacity(data.variants.len()),
         forms: Vec::with_capacity(data.variants.len()),
+        remedies: Vec::with_capacity(data.variants.len()),
         terminal_names: Vec::new(),
     };
     for variant in &data.variants {
@@ -167,10 +223,30 @@ fn read_members(data: &DataEnum) -> syn::Result<Members<'_>> {
             ));
         }
         let variant_settings = variant_settings(&variant.attrs)?;
-        let name = screaming_snake_case(&variant.ident.to_string());
+        let name = match variant_settings.name {
+            MemberName::FromVariant => screaming_snake_case(&variant.ident.to_string()),
+            MemberName::Explicit(name) => name,
+        };
         let value = match variant_settings.value {
             Some(value) => value,
             None => name.clone(),
+        };
+        let remedy = match (remedies, variant_settings.remedy) {
+            (Remedies::Required, Some(remedy)) => remedy,
+            (Remedies::Required, None) => {
+                return Err(syn::Error::new_spanned(
+                    variant,
+                    format!(
+                        "the variant {} has no #[code_catalog(remedy = \"...\")]",
+                        variant.ident
+                    ),
+                ))
+            }
+            (Remedies::Absent, Some(_)) => return Err(syn::Error::new_spanned(
+                variant,
+                "a remedy on a variant needs #[code_catalog(remedies = \"required\")] on the enum",
+            )),
+            (Remedies::Absent, None) => String::new(),
         };
         match variant_settings.role {
             MemberRole::Terminal => members.terminal_names.push(name.clone()),
@@ -180,10 +256,11 @@ fn read_members(data: &DataEnum) -> syn::Result<Members<'_>> {
         members.names.push(name);
         members.values.push(value);
         members.docs.push(doc_text(&variant.attrs));
+        members.remedies.push(remedy);
         members.forms.push(match variant_settings.forms {
-            MemberForms::AnyForm => quote!(::horsies_core::catalog::CallForms::AnyForm),
+            MemberForms::AnyForm => quote!(::perennial_core::catalog::CallForms::AnyForm),
             MemberForms::BlockingFormOnly => {
-                quote!(::horsies_core::catalog::CallForms::BlockingFormOnly)
+                quote!(::perennial_core::catalog::CallForms::BlockingFormOnly)
             }
         });
     }
@@ -199,10 +276,10 @@ fn terminal_states(
 ) -> syn::Result<TokenStream> {
     match (constant, terminal_names.is_empty()) {
         (TerminalConstant::NotNamed, true) => {
-            Ok(quote!(::horsies_core::catalog::TerminalStates::NotALifecycle))
+            Ok(quote!(::perennial_core::catalog::TerminalStates::NotALifecycle))
         }
         (TerminalConstant::Named(constant), false) => Ok(quote!(
-            ::horsies_core::catalog::TerminalStates::Lifecycle {
+            ::perennial_core::catalog::TerminalStates::Lifecycle {
                 constant: #constant,
                 members: &[#(#terminal_names,)*],
             }
@@ -223,6 +300,7 @@ fn container_settings(attrs: &[Attribute], ident: &syn::Ident) -> syn::Result<Co
     let mut class: Option<String> = None;
     let mut enum_values: Option<EnumValuesKey> = None;
     let mut terminal_states = TerminalConstant::NotNamed;
+    let mut remedies = Remedies::Absent;
     for attr in attrs
         .iter()
         .filter(|attr| attr.path().is_ident("code_catalog"))
@@ -239,6 +317,18 @@ fn container_settings(attrs: &[Attribute], ident: &syn::Ident) -> syn::Result<Co
                 "terminal_states" => {
                     terminal_states = TerminalConstant::Named(text_value(&meta)?.value());
                 }
+                "remedies" => {
+                    let value = text_value(&meta)?;
+                    remedies = match value.value().as_str() {
+                        "required" => Remedies::Required,
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                &value,
+                                "remedies must be \"required\"",
+                            ))
+                        }
+                    };
+                }
                 "values" => {
                     let value = text_value(&meta)?;
                     enum_values = Some(match value.value().as_str() {
@@ -252,14 +342,14 @@ fn container_settings(attrs: &[Attribute], ident: &syn::Ident) -> syn::Result<Co
                         }
                     });
                 }
-                "value" | "terminal" | "blocking_form_only" => {
+                "name" | "value" | "terminal" | "blocking_form_only" | "remedy" => {
                     return Err(meta.error(format!(
                         "{key} is a code_catalog key of a variant, not of the enum"
                     )))
                 }
                 _ => {
                     return Err(meta.error(
-                        "unknown code_catalog key; the keys are module, class, values and terminal_states",
+                        "unknown code_catalog key; the keys are module, class, values, terminal_states and remedies",
                     ))
                 }
             }
@@ -272,6 +362,7 @@ fn container_settings(attrs: &[Attribute], ident: &syn::Ident) -> syn::Result<Co
             class,
             values,
             terminal_states,
+            remedies,
         }),
         (None, _) | (_, None) => Err(syn::Error::new_spanned(
             ident,
@@ -285,12 +376,15 @@ fn text_value(meta: &ParseNestedMeta<'_>) -> syn::Result<LitStr> {
     meta.value()?.parse()
 }
 
-/// The settings of a variant's `#[code_catalog(...)]`: `value = "..."`, when
-/// set, the `terminal` flag and the `blocking_form_only` flag.
+/// The settings of a variant's `#[code_catalog(...)]`: `name = "..."` and
+/// `value = "..."`, when set, the `terminal` flag and the
+/// `blocking_form_only` flag.
 fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
+    let mut name = MemberName::FromVariant;
     let mut value: Option<String> = None;
     let mut role = MemberRole::NotTerminal;
     let mut forms = MemberForms::AnyForm;
+    let mut remedy: Option<String> = None;
     for attr in attrs
         .iter()
         .filter(|attr| attr.path().is_ident("code_catalog"))
@@ -302,6 +396,10 @@ fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
                 .map(ToString::to_string)
                 .unwrap_or_default();
             match key.as_str() {
+                "name" => {
+                    name = MemberName::Explicit(text_value(&meta)?.value());
+                    Ok(())
+                }
                 "value" => {
                     value = Some(text_value(&meta)?.value());
                     Ok(())
@@ -314,16 +412,31 @@ fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
                     forms = MemberForms::BlockingFormOnly;
                     Ok(())
                 }
+                "remedy" => {
+                    remedy = Some(text_value(&meta)?.value());
+                    Ok(())
+                }
                 _ => Err(meta.error(
-                    "the code_catalog keys of a variant are value, terminal and blocking_form_only",
+                    "the code_catalog keys of a variant are name, value, terminal, \
+                     blocking_form_only and remedy",
                 )),
             }
         })?;
     }
-    Ok(VariantSettings { value, role, forms })
+    Ok(VariantSettings {
+        name,
+        value,
+        role,
+        forms,
+        remedy,
+    })
 }
 
 /// The `///` lines of an item, one leading space removed, joined by newlines.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "syn::Expr is a set of another library and can grow; only a string literal is a doc line"
+)]
 pub(crate) fn doc_text(attrs: &[Attribute]) -> String {
     let lines: Vec<String> = attrs
         .iter()
@@ -383,7 +496,7 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "terminal_states:::horsies_core::catalog::TerminalStates::Lifecycle{constant:\"RUN_TERMINAL_STATES\",members:&[\"COMPLETED\",\"FAILED\",],}"
+            "terminal_states:::perennial_core::catalog::TerminalStates::Lifecycle{constant:\"RUN_TERMINAL_STATES\",members:&[\"COMPLETED\",\"FAILED\",],}"
         ));
     }
 
@@ -393,19 +506,19 @@ mod tests {
             #[code_catalog(module = "error_codes", values = "equal_text")]
             enum StartCode {
                 /// The workflow has no name.
-                #[code_catalog(value = "HRS-001")]
+                #[code_catalog(value = "no-name")]
                 WorkflowNoName,
                 QueueFull,
             }
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"WORKFLOW_NO_NAME\",value:\"HRS-001\",doc:\"Theworkflowhasnoname.\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+            "::perennial_core::catalog::CatalogMember{name:\"WORKFLOW_NO_NAME\",value:\"no-name\",doc:\"Theworkflowhasnoname.\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"QUEUE_FULL\",value:\"QUEUE_FULL\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+            "::perennial_core::catalog::CatalogMember{name:\"QUEUE_FULL\",value:\"QUEUE_FULL\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
-        assert!(text.contains("Self::WorkflowNoName=>\"HRS-001\""));
+        assert!(text.contains("Self::WorkflowNoName=>\"no-name\""));
     }
 
     #[test]
@@ -417,9 +530,8 @@ mod tests {
             }
         })
         .expect("the derive accepts the enum");
-        assert!(
-            text.contains("terminal_states:::horsies_core::catalog::TerminalStates::NotALifecycle")
-        );
+        assert!(text
+            .contains("terminal_states:::perennial_core::catalog::TerminalStates::NotALifecycle"));
     }
 
     #[test]
@@ -459,9 +571,31 @@ mod tests {
         })
         .expect_err("the derive refuses the enum");
         assert!(
-            error.contains("value, terminal and blocking_form_only"),
+            error.contains("name, value, terminal, blocking_form_only and remedy"),
             "{error}"
         );
+    }
+
+    /// A `name` key sets the member name; the value follows the name unless
+    /// a `value` key sets it.
+    #[test]
+    fn a_name_key_sets_the_member_name_and_the_value_follows_it() {
+        let text = derive_text(syn::parse_quote! {
+            #[code_catalog(module = "send_in", values = "equal_text")]
+            enum ClientFamily {
+                #[code_catalog(name = "TYPESCRIPT")]
+                TypeScript,
+                #[code_catalog(name = "PYTHON_CLIENT", value = "PYTHON")]
+                Python,
+            }
+        })
+        .expect("the derive accepts the enum");
+        assert!(text.contains(
+            "::perennial_core::catalog::CatalogMember{name:\"TYPESCRIPT\",value:\"TYPESCRIPT\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+        ));
+        assert!(text.contains(
+            "::perennial_core::catalog::CatalogMember{name:\"PYTHON_CLIENT\",value:\"PYTHON\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+        ));
     }
 
     #[test]
@@ -476,11 +610,57 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"ASYNC_CONTEXT\",value:\"ASYNC_CONTEXT\",doc:\"\",forms:::horsies_core::catalog::CallForms::BlockingFormOnly,}"
+            "::perennial_core::catalog::CatalogMember{name:\"ASYNC_CONTEXT\",value:\"ASYNC_CONTEXT\",doc:\"\",forms:::perennial_core::catalog::CallForms::BlockingFormOnly,remedy:\"\",}"
         ));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"ENQUEUE_FAILED\",value:\"ENQUEUE_FAILED\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+            "::perennial_core::catalog::CatalogMember{name:\"ENQUEUE_FAILED\",value:\"ENQUEUE_FAILED\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
+    }
+
+    #[test]
+    fn a_required_remedy_gives_the_method_and_the_member_text() {
+        let text = derive_text(syn::parse_quote! {
+            #[code_catalog(module = "check", values = "equal_text", remedies = "required")]
+            enum Problem {
+                #[code_catalog(remedy = "Fix it.")]
+                Broken,
+            }
+        })
+        .expect("the derive accepts the enum");
+        assert!(text.contains("pubconstfnremedy(self)->&'staticstr"));
+        assert!(text.contains("Self::Broken=>\"Fixit.\""));
+        assert!(text.contains(
+            "::perennial_core::catalog::CatalogMember{name:\"BROKEN\",value:\"BROKEN\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"Fixit.\",}"
+        ));
+    }
+
+    #[test]
+    fn a_missing_remedy_is_refused_when_the_enum_requires_them() {
+        let error = derive_text(syn::parse_quote! {
+            #[code_catalog(module = "check", values = "equal_text", remedies = "required")]
+            enum Problem {
+                Fixed,
+                Broken,
+            }
+        })
+        .expect_err("the derive refuses the enum");
+        assert!(
+            error.contains("has no #[code_catalog(remedy = \"...\")]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_remedy_without_required_remedies_is_refused() {
+        let error = derive_text(syn::parse_quote! {
+            #[code_catalog(module = "check", values = "equal_text")]
+            enum Problem {
+                #[code_catalog(remedy = "Fix it.")]
+                Broken,
+            }
+        })
+        .expect_err("the derive refuses the enum");
+        assert!(error.contains("remedies = \"required\""), "{error}");
     }
 
     #[test]

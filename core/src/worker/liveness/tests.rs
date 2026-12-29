@@ -1,1130 +1,1149 @@
-//! The worker liveness lock and the reaper's owner-gone step together.
-//!
-//! - A worker process is a probe process: this test binary started again
-//!   with the probe variables, which runs only [`liveness_probe_process`].
-//!   It takes the liveness lock of its worker id with the production holder
-//!   and watchdog ([`start_liveness_lock`]), holds one task that a sleeping
-//!   child runs, and sleeps. A test kills it, stops it, cuts its connection, or
-//!   waits for it to fail closed.
-//! - The reaper is [`owner_gone_step`] on the test database, called every
-//!   [`PASS_INTERVAL`] with a span that fits the probe's regain bound, or at
-//!   the instants that a case names.
-//! - A case refuses new connections to its database ([`ConnectionGate`]) so
-//!   that a probe cannot take its lock again, or holds the liveness row of a
-//!   probe ([`RowBlocker`]) so that its generation write waits.
-//! - Each test has its database of its own, so the liveness read sees only
-//!   the rows of its test.
-
-use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serial_test::serial;
-use uuid::Uuid;
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::db::{ConnectError, ConnectFailure, CorePool, MaskedUrl, DEFAULT_SOCKET_SETTINGS};
-use crate::events::{AnyEvent, RecoveryAction};
-use crate::telemetry::worker::WorkerTelemetry;
-use crate::test_support::migrated_database_url;
-use crate::test_support::migrated_pool;
-use crate::test_support::sql::{self, TestPool};
-use crate::test_support::telemetry::WatchedTelemetry;
-use crate::worker::executor::slots::dispatch::AttemptLog;
-use crate::worker::executor::supervisor::Spawner;
-use crate::worker::recovery::owner_gone::OwnerGoneStep;
-use crate::worker::recovery::{owner_gone_step, UnheldOwners};
-use crate::worker::runner_beats::{end_child, sleeping_child};
+use crate::broker::migrations::expected_schema_version;
+use crate::broker::registries::{
+    register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use crate::core::config::recovery::RecoveryConfig;
+use crate::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+};
+use crate::test_support::TestDatabase;
+use crate::worker::runner_beats::suspend::{
+    BootInstant, ClockReading, SuspendWatch, WatchClockReader, WatchClocks,
+};
+use crate::worker::runner_beats::{
+    test_beat_pool, ChildKillOutcome, FnChildKillHook, FnLeaseSink, FnSelfStopHook, SelfStopReason,
+    SelfStopTrigger, WorkerBeatRuntime, WorkerBeatRuntimeConfig,
+};
 
-/// The longest wait for an event that a test expects.
-const WAIT: Duration = Duration::from_secs(20);
+/// What a beat reads of the baseline schema chain: version 1, minimum 1.
+const BASELINE_SCHEMA_READ: SchemaRead = SchemaRead {
+    newest_version: 1,
+    newest_minimum: 1,
+};
 
-/// How often a test reads the lock table or runs a reaper pass.
-const PASS_INTERVAL: Duration = Duration::from_millis(100);
-
-/// The span between the two reads that judge a killed probe gone.
-const TEST_SPAN: Duration = Duration::from_secs(1);
-
-/// The time the rows of a gone owner take to be recovered after the span:
-/// a few passes and their statements.
-const RECOVERY_SLACK: Duration = Duration::from_secs(5);
-
-/// The probe interval of the probes: well below every bound of the tests.
-const PROBE_INTERVAL: Duration = Duration::from_millis(100);
-
-/// How long a probe sleeps when no test ends it.
-const PROBE_LIFETIME: Duration = Duration::from_secs(120);
-
-/// How long before the second read the second loss of the double-loss case
-/// starts: well inside the probe's regain bound, so that the worker lives
-/// at the read and takes its lock again after it.
-const LOSS_TWO_BEFORE_READ: Duration = Duration::from_secs(2);
-
-const PROBE_URL_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_URL";
-const PROBE_WORKER_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_WORKER";
-const PROBE_BOUND_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_BOUND_MS";
-const PROBE_TEST: &str = "worker::liveness::tests::liveness_probe_process";
-
-/// The backend that holds the liveness lock of `$1` in this database.
-const HOLDER_SQL: &str = "\
-SELECT l.pid
-FROM pg_locks l
-WHERE l.locktype = 'advisory'
-  AND l.granted
-  AND l.objsubid = 1
-  AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-  AND ((l.classid::bigint << 32) | l.objid::bigint) = horsies_worker_liveness_key($1)";
-
-/// A RUNNING row of worker `$2`, claimed 1 s ago and started now.
-const SEED_RUNNING_SQL: &str = "\
-INSERT INTO horsies_tasks (
-    id, task_name, queue_name, priority, input, task_options, execution,
-    retention_class_key, sent_at, created_at,
-    command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-    status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-    started_at, finalizing_at, finalizing_by_worker_id,
-    worker_pid, worker_hostname, worker_process_name,
-    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
-    updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
-) VALUES (
-    $1, 'liveness_test', 'q_liveness', 100, 'null', NULL, 'ISOLATED',
-    'standard_30d', NOW(), NOW(),
-    1, decode(repeat('00', 32), 'hex'), NULL,
-    'RUNNING', NOW(), NOW() - interval '1 second', $2, NULL,
-    NOW(), NULL, NULL,
-    7, 'host-a', 'worker-7',
-    0, 0, NULL, NULL, FALSE,
-    NOW(), FALSE, NULL, NULL
-)";
-
-/// A CLAIMED row of worker `$2`, claimed 1 s ago with a live lease.
-const SEED_CLAIMED_SQL: &str = "\
-INSERT INTO horsies_tasks (
-    id, task_name, queue_name, priority, input, task_options, execution,
-    retention_class_key, sent_at, created_at,
-    command_fingerprint_version, command_fingerprint, idempotency_key_digest,
-    status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-    started_at, finalizing_at, finalizing_by_worker_id,
-    worker_pid, worker_hostname, worker_process_name,
-    retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
-    updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
-) VALUES (
-    $1, 'liveness_test', 'q_liveness', 100, 'null', NULL, 'ISOLATED',
-    'standard_30d', NOW(), NOW(),
-    1, decode(repeat('00', 32), 'hex'), NULL,
-    'CLAIMED', NOW(), NOW() - interval '1 second', $2, NOW() + interval '1 minute',
-    NULL, NULL, NULL,
-    NULL, NULL, NULL,
-    0, 0, NULL, NULL, FALSE,
-    NOW(), FALSE, NULL, NULL
-)";
-
-// ---------------------------------------------------------------------------
-// The rule
-// ---------------------------------------------------------------------------
-
-fn rule(recovery: LivenessRecovery) -> LivenessRule {
-    LivenessRule {
-        regain_bound: Duration::from_secs(60),
-        probe_interval: LIVENESS_PROBE_INTERVAL,
-        recovery,
-    }
-}
-
-/// The watchdog acts only past the regain bound, and fails closed only with
-/// stale running recovery on and a task held; otherwise nothing is at risk.
-#[test]
-fn the_watch_fails_closed_only_past_the_bound_with_a_task_at_risk() {
-    let within = Duration::from_secs(60);
-    let past = Duration::from_millis(60_001);
-    let fail_closed = rule(LivenessRecovery::FailClosed);
-    let log_only = rule(LivenessRecovery::LogOnly);
-
-    assert_eq!(
-        watch_verdict(within, fail_closed, TasksAtRisk::Held),
-        WatchVerdict::WithinBound
-    );
-    assert_eq!(
-        watch_verdict(past, fail_closed, TasksAtRisk::Held),
-        WatchVerdict::FailClosed
-    );
-    assert_eq!(
-        watch_verdict(past, fail_closed, TasksAtRisk::NoneHeld),
-        WatchVerdict::PastBoundRunOn
-    );
-    assert_eq!(
-        watch_verdict(past, log_only, TasksAtRisk::Held),
-        WatchVerdict::PastBoundRunOn
-    );
-}
-
-/// The worker fails closed by the same flag with which its peers recover
-/// the RUNNING rows of a gone owner; the production bounds hold the probe
-/// interval well inside the regain bound, and the peers' span is the bound
-/// plus the margin.
-#[test]
-fn the_rule_of_the_config_follows_stale_running_recovery() {
-    let on = RecoveryConfig::default();
-    let off = RecoveryConfig {
-        fail_stale_running: false,
-        ..RecoveryConfig::default()
-    };
-
-    assert_eq!(
-        LivenessRule::of_config(&on).recovery,
-        LivenessRecovery::FailClosed
-    );
-    assert_eq!(
-        LivenessRule::of_config(&off).recovery,
-        LivenessRecovery::LogOnly
-    );
-    assert_eq!(
-        LivenessRule::of_config(&on).regain_bound,
-        LIVENESS_REGAIN_BOUND
-    );
-    assert!(
-        LIVENESS_PROBE_INTERVAL + SESSION_LOCK_STATEMENT_BOUND < LIVENESS_REGAIN_BOUND,
-        "a probe and its statement fit in the regain bound"
-    );
-    assert_eq!(OWNER_GONE_SPAN, LIVENESS_REGAIN_BOUND + OWNER_GONE_MARGIN);
-    assert_ne!(
-        LIVENESS_LOCK_LOST_EXIT_CODE,
-        crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE
-    );
-}
-
-/// A lock that another session holds confirms the hold only while every
-/// earlier session of the worker recorded its acquisition. A failed lock
-/// statement withholds that until the worker takes the lock itself; a
-/// failed connection opened no session and changes nothing.
-#[test]
-fn a_lock_held_elsewhere_confirms_only_while_every_acquisition_is_recorded() {
-    let timed_out = SessionLockFailure::TimedOut {
-        statement: "lock",
-        bound: SESSION_LOCK_STATEMENT_BOUND,
-    };
-    let no_connection = SessionLockFailure::Connect(ConnectError {
-        masked_url: MaskedUrl::for_tests("postgresql://horsies@db.invalid/horsies"),
-        cause: ConnectFailure::TimedOut {
-            bound: Duration::from_secs(5),
+fn registration_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            pid: std::process::id() as i32,
+            hostname: "liveness-test-host".to_owned(),
+            process_name: name.to_owned(),
+            capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
+            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
         },
-    });
-
-    assert_eq!(
-        DroppedSessions::Recorded.after_answer(LockTake::HeldElsewhere),
-        (DroppedSessions::Recorded, TakeVerdict::Confirms)
-    );
-    assert_eq!(
-        DroppedSessions::MayHoldUnrecorded.after_answer(LockTake::HeldElsewhere),
-        (DroppedSessions::MayHoldUnrecorded, TakeVerdict::Unconfirmed)
-    );
-    assert_eq!(
-        DroppedSessions::MayHoldUnrecorded.after_answer(LockTake::Taken),
-        (DroppedSessions::Recorded, TakeVerdict::Confirms)
-    );
-    assert_eq!(
-        DroppedSessions::Recorded.after_failed_take(&timed_out),
-        DroppedSessions::MayHoldUnrecorded
-    );
-    assert_eq!(
-        DroppedSessions::Recorded.after_failed_take(&no_connection),
-        DroppedSessions::Recorded
-    );
-    assert_eq!(
-        DroppedSessions::MayHoldUnrecorded.after_failed_take(&no_connection),
-        DroppedSessions::MayHoldUnrecorded
-    );
+        prefetch_buffer: 0,
+        retention_classes: vec![],
+        error_codes: vec![],
+        queues: vec![],
+        run_limits: vec![],
+        tasks: vec![],
+        workflows: vec![],
+        workflow_versions: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 7,
+            request_record_days: 7,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        },
+    }
 }
 
-// ---------------------------------------------------------------------------
-// The probe process
-// ---------------------------------------------------------------------------
-
-/// The connection plan of a test URL, with an isolated environment (test URLs
-/// carry their password).
-fn test_plan(url: &str) -> ConnectPlan {
-    let environment = ConnectionEnvironment::isolated();
-    let settings = parse_connection_url(url, &environment).expect("the test URL parses");
-    ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .expect("the test connection plan loads")
-}
-
-/// The body of a probe process: the liveness lock of the worker id that the
-/// test names, with its regain bound and the probe interval of the tests,
-/// stale running recovery on, and one task held, which a sleeping child
-/// runs. Without the probe variables this test returns at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn liveness_probe_process() {
-    let Some(url) = std::env::var_os(PROBE_URL_ENV) else {
-        return;
-    };
-    let url = url.into_string().expect("the probe URL is UTF-8");
-    let worker_id = std::env::var(PROBE_WORKER_ENV).expect("the probe names its worker");
-    let bound_ms: u64 = std::env::var(PROBE_BOUND_ENV)
-        .expect("the probe names its bound")
-        .parse()
-        .expect("the bound is whole milliseconds");
-    let spawner = Spawner::start().expect("the spawner starts");
-    let (spawned, child) = sleeping_child(&spawner).await;
-    let live = LiveDispatches::default();
-    let _held = live
-        .hold(
-            Uuid::new_v4(),
-            Utc::now(),
-            AttemptLog::FIRST_UNTRACED,
-            child,
-        )
-        .expect("the registry is open");
-    let probe_rule = LivenessRule {
-        regain_bound: Duration::from_millis(bound_ms),
-        probe_interval: PROBE_INTERVAL,
-        recovery: LivenessRecovery::FailClosed,
-    };
-    let started = start_liveness_lock(
-        Arc::new(test_plan(&url)),
-        &worker_id,
-        probe_rule,
-        live,
-        ProcessExit::Standard,
+fn main_pool_for(url: &str) -> CorePool {
+    let env = ConnectionEnvironment::isolated();
+    let settings = parse_connection_url(url, &env)
+        .expect("valid test url")
+        .with_connect_timeout(Duration::from_secs(5));
+    let connect = ConnectPlan::load(
+        &settings,
+        &env,
+        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
     )
-    .await
-    .expect("the probe takes its lock");
-    tokio::time::sleep(PROBE_LIFETIME).await;
-    // Reached only when no test ended the process.
-    started.running.stop().await;
-    drop(started.holder);
-    end_child(spawner, spawned).await;
+    .expect("connect plan");
+    let plan = PoolPlan {
+        role: PoolRole::WorkerProfile,
+        sizing: PoolSizing::new(2, Reserve::NoReserve).expect("valid pool sizing"),
+        checkout_wait: Duration::from_secs(5),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol: StatementProtocol::PreparedPerConnection,
+    };
+    CorePool::on_checkout_runtime(plan, Arc::new(connect))
 }
 
-/// A probe process that the test owns: killed and reaped when dropped.
-struct Probe(Child);
+#[test]
+fn timing_validation_and_death_span_formula() {
+    let default = WorkerLivenessTiming::default();
+    assert_eq!(default.beat_interval, Duration::from_secs(30));
+    assert_eq!(default.self_stop_after, Duration::from_secs(120));
+    assert_eq!(default.child_kill_wait, Duration::from_secs(5));
+    assert_eq!(default.liveness_margin, Duration::from_secs(30));
+    assert_eq!(default.death_span(), Duration::from_secs(185));
 
-impl Probe {
-    fn start(url: &str, worker_id: &str, bound: Duration) -> Probe {
-        let child = Command::new(std::env::current_exe().expect("the test binary"))
-            .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
-            .env(PROBE_URL_ENV, url)
-            .env(PROBE_WORKER_ENV, worker_id)
-            .env(PROBE_BOUND_ENV, bound.as_millis().to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the probe process starts");
-        Probe(child)
-    }
+    let from_cfg = WorkerLivenessTiming::from_recovery_config(&RecoveryConfig::default())
+        .expect("default RecoveryConfig produces valid timing");
+    assert_eq!(from_cfg, default);
 
-    fn pid(&self) -> libc::pid_t {
-        libc::pid_t::try_from(self.0.id()).expect("a process id fits pid_t")
-    }
-
-    /// `SIGKILL`, then reap.
-    fn kill(&mut self) {
-        self.0.kill().expect("the probe is killed");
-        let _status = self.0.wait().expect("the probe is reaped");
-    }
-
-    /// `SIGSTOP`: the process keeps its connections and runs nothing.
-    fn stop(&self) {
-        // SAFETY: kill(2) on the pid of a child that this test started and
-        // has not reaped.
-        let sent = unsafe { libc::kill(self.pid(), libc::SIGSTOP) };
-        assert_eq!(sent, 0, "SIGSTOP reaches the probe");
-    }
-
-    fn is_running(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(None))
-    }
-
-    /// The exit code, once the probe ended within `bound`.
-    async fn exit_code_within(&mut self, bound: Duration) -> Option<i32> {
-        let until = Instant::now() + bound;
-        loop {
-            if let Some(status) = self.0.try_wait().expect("read the probe's state") {
-                return status.code();
-            }
-            assert!(
-                Instant::now() < until,
-                "the probe did not end within {bound:?}"
-            );
-            tokio::time::sleep(PASS_INTERVAL).await;
-        }
-    }
+    assert_eq!(
+        WorkerLivenessTiming::with_default_kill_wait(
+            Duration::ZERO,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        ),
+        Err(LivenessTimingError::ZeroBeatInterval)
+    );
+    assert_eq!(
+        WorkerLivenessTiming::with_default_kill_wait(
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        ),
+        Err(LivenessTimingError::SelfStopNotAboveBeatInterval {
+            self_stop_after: Duration::from_secs(10),
+            beat_interval: Duration::from_secs(10),
+        })
+    );
+    assert_eq!(
+        WorkerLivenessTiming::with_default_kill_wait(
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+            Duration::ZERO,
+        ),
+        Err(LivenessTimingError::ZeroLivenessMargin)
+    );
+    assert_eq!(
+        WorkerLivenessTiming::new(
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+            Duration::ZERO,
+        ),
+        Err(LivenessTimingError::ZeroChildKillWait)
+    );
 }
 
-impl Drop for Probe {
-    fn drop(&mut self) {
-        // The probe may have ended already; then both calls fail.
-        let _killed = self.0.kill();
-        let _reaped = self.0.wait();
-    }
+#[test]
+fn compute_seat_occupant_lease_tracks_remaining_monotonic_budget() {
+    let sent = Instant::now();
+    let self_stop = Duration::from_secs(120);
+
+    assert_eq!(
+        compute_seat_occupant_lease(sent, sent, self_stop),
+        Some(Duration::from_secs(120))
+    );
+    assert_eq!(
+        compute_seat_occupant_lease(sent + Duration::from_secs(45), sent, self_stop),
+        Some(Duration::from_secs(75))
+    );
+    assert_eq!(
+        compute_seat_occupant_lease(sent + Duration::from_secs(120), sent, self_stop),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        compute_seat_occupant_lease(sent + Duration::from_millis(120_001), sent, self_stop),
+        None
+    );
+
+    let wire = seat_occupant_run_lease_micros(sent + Duration::from_secs(10), sent, self_stop);
+    assert_eq!(wire.get(), 110_000_000);
+    let expired = seat_occupant_run_lease_micros(sent + Duration::from_secs(125), sent, self_stop);
+    assert_eq!(expired.get(), 0);
 }
 
-// ---------------------------------------------------------------------------
-// The database
-// ---------------------------------------------------------------------------
+#[test]
+fn liveness_state_counter_is_strictly_monotonic_and_gate_closes_on_drain_or_death() {
+    let drain_token = CancellationToken::new();
+    let state = LivenessState::new(drain_token.clone());
+    let gate = state.gate();
 
-/// The backend that holds the liveness lock of `worker_id`, if any.
-async fn holder_backend(pool: &TestPool, worker_id: &str) -> Option<i32> {
-    sql::query_scalar(HOLDER_SQL)
-        .bind(worker_id)
-        .fetch_optional(pool)
+    assert!(gate.is_claim_allowed());
+    assert_eq!(state.current_beat_count(), 0);
+    assert_eq!(state.next_beat_count(), 1);
+    assert_eq!(state.next_beat_count(), 2);
+    assert_eq!(gate.next_beat_count(), 3);
+    assert_eq!(state.current_beat_count(), 3);
+
+    let requested_at = Utc::now();
+    assert!(state.mark_drain_requested(requested_at));
+    assert!(!state.mark_drain_requested(requested_at));
+    assert_eq!(gate.drain_requested_at(), Some(requested_at));
+    assert!(!gate.is_claim_allowed());
+    assert!(drain_token.is_cancelled());
+
+    let state2 = LivenessState::new(CancellationToken::new());
+    let gate2 = state2.gate();
+    assert!(gate2.is_claim_allowed());
+    state2.mark_declared_dead();
+    assert!(!gate2.is_claim_allowed());
+    assert!(gate2.is_declared_dead());
+}
+
+#[tokio::test]
+async fn register_worker_allocates_fresh_worker_id_per_start() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    let first = register_worker(&mut client, &registration_request("worker-a"))
         .await
-        .expect("read the lock table")
+        .expect("first worker registers");
+    let second = register_worker(&mut client, &registration_request("worker-b"))
+        .await
+        .expect("second worker registers");
+
+    assert!(second.worker_id > first.worker_id);
+
+    let beat_counts: Vec<i64> = client
+        .query(
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = ANY($1) ORDER BY worker_id",
+            &[&vec![first.worker_id, second.worker_id]],
+        )
+        .await
+        .expect("read worker rows")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(beat_counts, vec![0, 0]);
 }
 
-/// Wait until a backend holds the liveness lock of `worker_id` (other than
-/// `not`, when given), and return it.
-async fn wait_for_holder(pool: &TestPool, worker_id: &str, not: Option<i32>) -> i32 {
-    let until = Instant::now() + WAIT;
+#[tokio::test]
+async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_dead() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-direct"))
+        .await
+        .expect("register worker");
+
+    let beat_pool = test_beat_pool(db.url());
+    let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
+
+    let first = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 1, deadline)
+        .await
+        .expect("beat 1");
+    assert_eq!(
+        first,
+        BeatOutcome::Alive {
+            drain_requested_at: None,
+            schema: BASELINE_SCHEMA_READ,
+        }
+    );
+
+    let second = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 2, deadline)
+        .await
+        .expect("beat 2");
+    assert_eq!(
+        second,
+        BeatOutcome::Alive {
+            drain_requested_at: None,
+            schema: BASELINE_SCHEMA_READ,
+        }
+    );
+
+    let stored_count: i64 = client
+        .query_one(
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("query beat_count")
+        .get(0);
+    assert_eq!(stored_count, 2);
+
+    // Operator requests drain without touching indexed columns.
+    let drain_cmd_id = uuid::Uuid::new_v4();
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = $2 \
+             WHERE worker_id = $1",
+            &[&ids.worker_id, &drain_cmd_id],
+        )
+        .await
+        .expect("set drain_requested_at");
+
+    let third = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 3, deadline)
+        .await
+        .expect("beat 3 observes drain");
+    assert!(matches!(
+        third,
+        BeatOutcome::Alive {
+            drain_requested_at: Some(_),
+            ..
+        }
+    ));
+
+    // Reaper marks worker dead: next beat returns DeclaredDead (0 rows).
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = greatest(perennial.perennial_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("declare worker dead");
+
+    let fourth = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 4, deadline)
+        .await
+        .expect("beat 4 sees 0 rows");
+    assert_eq!(fourth, BeatOutcome::DeclaredDead);
+}
+
+#[tokio::test]
+async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("runtime-healthy"))
+        .await
+        .expect("register worker");
+
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let drain_token = CancellationToken::new();
+    let liveness = LivenessState::new(drain_token.clone());
+
+    let leases: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+    let leases_clone = Arc::clone(&leases);
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let self_stopped_clone = Arc::clone(&self_stopped);
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_millis(2_000),
+        Duration::from_millis(200),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(move |lease| {
+                leases_clone.lock().unwrap().push(lease);
+            })),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_| {
+                self_stopped_clone.store(true, Ordering::Release);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+
+    let gate = runtime.gate();
+
+    // Wait for at least 3 leases. The count in the database is no sign of them: a
+    // beat with no answer within its interval (80 ms) gives no lease, and its
+    // number is used up.
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match holder_backend(pool, worker_id).await {
-            Some(pid) if Some(pid) != not => return pid,
-            Some(_) | None => {}
-        }
-        assert!(
-            Instant::now() < until,
-            "no backend took the lock of {worker_id}"
-        );
-        tokio::time::sleep(PASS_INTERVAL).await;
-    }
-}
-
-/// End the session of backend `pid`.
-async fn terminate(pool: &TestPool, pid: i32) {
-    let ended: bool = sql::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(pid)
-        .fetch_one(pool)
-        .await
-        .expect("end the session");
-    assert!(ended, "backend {pid} was not ended");
-}
-
-/// The committed generation of `worker_id`, when it has a liveness row.
-async fn committed_generation(pool: &TestPool, worker_id: &str) -> Option<i64> {
-    sql::query_scalar("SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1")
-        .bind(worker_id)
-        .fetch_optional(pool)
-        .await
-        .expect("read the liveness row")
-}
-
-/// Wait until the liveness row of `worker_id` holds a committed generation
-/// other than `not` (when given), and return it. The lock appears in the
-/// lock table before the transaction that writes its generation commits.
-async fn wait_for_generation(pool: &TestPool, worker_id: &str, not: Option<i64>) -> i64 {
-    let until = Instant::now() + WAIT;
-    loop {
-        match committed_generation(pool, worker_id).await {
-            Some(generation) if Some(generation) != not => return generation,
-            Some(_) | None => {}
-        }
-        assert!(
-            Instant::now() < until,
-            "no new generation of {worker_id} committed"
-        );
-        tokio::time::sleep(PASS_INTERVAL).await;
-    }
-}
-
-/// New connections to the test database, refused and accepted again over a
-/// connection to the `postgres` database. Open sessions stay open.
-struct ConnectionGate {
-    admin: tokio_postgres::Client,
-    database: String,
-}
-
-impl ConnectionGate {
-    async fn open(pool: &TestPool, url: &str) -> ConnectionGate {
-        let database: String = sql::query_scalar("SELECT current_database()::text")
-            .fetch_one(pool)
-            .await
-            .expect("read the test database name");
-        let admin =
-            crate::test_support::connect(&crate::test_support::with_database(url, "postgres"))
-                .await;
-        ConnectionGate { admin, database }
-    }
-
-    async fn refuse_new_connections(&self) {
-        let sql = format!(
-            "ALTER DATABASE \"{}\" ALLOW_CONNECTIONS false",
-            self.database
-        );
-        self.admin
-            .batch_execute(&sql)
-            .await
-            .expect("refuse new connections");
-    }
-
-    async fn accept_new_connections(&self) {
-        let sql = format!(
-            "ALTER DATABASE \"{}\" ALLOW_CONNECTIONS true",
-            self.database
-        );
-        self.admin
-            .batch_execute(&sql)
-            .await
-            .expect("accept new connections");
-    }
-
-    /// End the session of backend `pid`, over the admin connection.
-    async fn terminate(&self, pid: i32) {
-        let ended: bool = self
-            .admin
-            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
-            .await
-            .expect("end the session")
-            .get(0);
-        assert!(ended, "backend {pid} was not ended");
-    }
-}
-
-/// A transaction of the test that holds the liveness row of a worker
-/// (`FOR UPDATE`): the next generation write of that worker waits for it.
-struct RowBlocker {
-    client: tokio_postgres::Client,
-    /// The committed generation of the held row.
-    generation: i64,
-}
-
-impl RowBlocker {
-    async fn hold(url: &str, worker_id: &str) -> RowBlocker {
-        let client = crate::test_support::connect(url).await;
-        client
-            .batch_execute("BEGIN")
-            .await
-            .expect("begin the blocking transaction");
-        let generation: i64 = client
+        let count: i64 = client
             .query_one(
-                "SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1 FOR UPDATE",
-                &[&worker_id],
+                "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
+                &[&ids.worker_id],
             )
             .await
-            .expect("lock the liveness row of the worker")
+            .expect("read beat_count")
             .get(0);
-        RowBlocker { client, generation }
-    }
-
-    async fn release(self) {
-        self.client
-            .batch_execute("ROLLBACK")
-            .await
-            .expect("end the blocking transaction");
-    }
-}
-
-/// One RUNNING and one CLAIMED row of `worker_id`.
-async fn seed_rows(pool: &TestPool, worker_id: &str) -> (Uuid, Uuid) {
-    let running = Uuid::new_v4();
-    let claimed = Uuid::new_v4();
-    for (sql, task_id) in [(SEED_RUNNING_SQL, running), (SEED_CLAIMED_SQL, claimed)] {
-        sql::query(sql)
-            .bind(task_id)
-            .bind(worker_id)
-            .execute(pool)
-            .await
-            .expect("seed a row of the worker");
-    }
-    (running, claimed)
-}
-
-/// Where a seeded row is now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RowState {
-    /// The live row, with its status.
-    Live(String),
-    /// The history row, with its status and the kind of its move.
-    Moved {
-        status: String,
-        kind: String,
-    },
-    Absent,
-}
-
-async fn row_state(pool: &TestPool, task_id: Uuid) -> RowState {
-    let live: Option<String> =
-        sql::query_scalar("SELECT status::text FROM horsies_tasks WHERE id = $1")
-            .bind(task_id)
-            .fetch_optional(pool)
-            .await
-            .expect("read the live row");
-    if let Some(status) = live {
-        return RowState::Live(status);
-    }
-    let moved: Option<(String, String)> = sql::query_as(
-        "SELECT status::text, terminalization_kind::text FROM horsies_task_history \
-         WHERE task_id = $1",
-    )
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await
-    .expect("read the history row");
-    match moved {
-        Some((status, kind)) => RowState::Moved { status, kind },
-        None => RowState::Absent,
-    }
-}
-
-/// The rows of a gone owner after their recovery: the RUNNING row failed
-/// (no retry policy), the CLAIMED row back in its queue.
-fn recovered(running: &RowState, claimed: &RowState) -> bool {
-    *running
-        == RowState::Moved {
-            status: "FAILED".to_owned(),
-            kind: "FAIL_STALE".to_owned(),
-        }
-        && *claimed == RowState::Live("PENDING".to_owned())
-}
-
-async fn pass(core: &CorePool, memory: &mut UnheldOwners, span: Duration) -> OwnerGoneStep {
-    told_pass(core, memory, span, &WorkerTelemetry::Off).await
-}
-
-/// [`pass`], telling each recovered row to `telemetry`.
-async fn told_pass(
-    core: &CorePool,
-    memory: &mut UnheldOwners,
-    span: Duration,
-    telemetry: &WorkerTelemetry,
-) -> OwnerGoneStep {
-    owner_gone_step(
-        core,
-        StatementLog::Off,
-        &RecoveryConfig::default(),
-        memory,
-        span,
-        telemetry,
-    )
-    .await
-    .expect("the owner-gone step reads the lock table")
-}
-
-/// The recovery events of `task_ids` in `events`: the task id, the action,
-/// the task name and the queue of each, sorted by task id.
-fn recoveries_of(
-    events: Vec<AnyEvent>,
-    task_ids: &[Uuid],
-) -> Vec<(Uuid, RecoveryAction, String, String)> {
-    let mut told: Vec<(Uuid, RecoveryAction, String, String)> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            AnyEvent::TaskRecovered(recovered) if task_ids.contains(&recovered.task_id) => Some((
-                recovered.task_id,
-                recovered.action,
-                recovered.task_name.as_str().to_owned(),
-                recovered.queue.as_str().to_owned(),
-            )),
-            _ => None,
-        })
-        .collect();
-    told.sort_by_key(|(task_id, ..)| *task_id);
-    told
-}
-
-/// Run passes every [`PASS_INTERVAL`] until one finds the lock of
-/// `worker_id` free, and return the instant after that pass, which is no
-/// earlier than the end of its read. Panics at a pass that judges an owner
-/// gone.
-async fn read_until_unheld(
-    core: &CorePool,
-    memory: &mut UnheldOwners,
-    span: Duration,
-    worker_id: &str,
-) -> Instant {
-    let until = Instant::now() + WAIT;
-    loop {
-        let step = pass(core, memory, span).await;
-        assert_eq!(step.gone_owners, 0, "{step:?}");
-        if memory
-            .remembered()
-            .iter()
-            .any(|remembered| remembered == worker_id)
-        {
-            return Instant::now();
-        }
-        assert!(
-            Instant::now() < until,
-            "no read found the lock of {worker_id} free"
-        );
-        tokio::time::sleep(PASS_INTERVAL).await;
-    }
-}
-
-/// Run passes every [`PASS_INTERVAL`] for `window`; panics at a pass that
-/// judges an owner gone.
-async fn passes_judge_no_owner(
-    core: &CorePool,
-    memory: &mut UnheldOwners,
-    span: Duration,
-    window: Duration,
-) {
-    let until = Instant::now() + window;
-    while Instant::now() < until {
-        let step = pass(core, memory, span).await;
-        assert_eq!(step.gone_owners, 0, "{step:?}");
-        tokio::time::sleep(PASS_INTERVAL).await;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The cases
-// ---------------------------------------------------------------------------
-
-/// A worker process that is killed with RUNNING and CLAIMED rows: its
-/// connection ends with it, so its lock is free, and the reaper recovers
-/// both rows within the span and a few passes, far inside the stale
-/// thresholds. While the process lived, no pass judged it.
-#[tokio::test]
-async fn a_killed_worker_process_is_recovered_within_the_detection_time() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let mut probe = Probe::start(&url, &worker_id, Duration::from_secs(60));
-    let _holder = wait_for_holder(&pool, &worker_id, None).await;
-    let _generation = wait_for_generation(&pool, &worker_id, None).await;
-    let (running, claimed) = seed_rows(&pool, &worker_id).await;
-    let core = core_pool_for_test_url(pool.url());
-    let mut memory = UnheldOwners::default();
-
-    // A held lock is never read unheld, with no span at all.
-    let held = pass(&core, &mut memory, Duration::ZERO).await;
-    assert_eq!(held.gone_owners, 0);
-
-    probe.kill();
-    let killed_at = Instant::now();
-    let recovered_at = loop {
-        let _step = pass(&core, &mut memory, TEST_SPAN).await;
-        let states = (
-            row_state(&pool, running).await,
-            row_state(&pool, claimed).await,
-        );
-        if recovered(&states.0, &states.1) {
-            break Instant::now();
-        }
-        assert!(
-            killed_at.elapsed() < TEST_SPAN + RECOVERY_SLACK,
-            "the rows of the killed worker were not recovered: {states:?}"
-        );
-        tokio::time::sleep(PASS_INTERVAL).await;
-    };
-    core.close();
-
-    let detection = recovered_at.saturating_duration_since(killed_at);
-    assert!(
-        detection >= TEST_SPAN,
-        "{detection:?}: two reads a span apart judge it"
-    );
-    let stale_threshold =
-        Duration::from_millis(RecoveryConfig::default().claimed_stale_threshold_ms);
-    assert!(detection < stale_threshold, "{detection:?}");
-}
-
-/// A worker that is alive but stalled keeps its connection, so it keeps its
-/// lock: no pass judges it gone, and its rows stay.
-#[tokio::test]
-async fn a_stalled_worker_that_keeps_its_lock_is_never_recovered() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let mut probe = Probe::start(&url, &worker_id, Duration::from_secs(60));
-    let _holder = wait_for_holder(&pool, &worker_id, None).await;
-    let (running, claimed) = seed_rows(&pool, &worker_id).await;
-    let core = core_pool_for_test_url(pool.url());
-    let mut memory = UnheldOwners::default();
-
-    probe.stop();
-    passes_judge_no_owner(&core, &mut memory, TEST_SPAN, 3 * TEST_SPAN).await;
-    core.close();
-
-    assert_eq!(
-        row_state(&pool, running).await,
-        RowState::Live("RUNNING".to_owned())
-    );
-    assert_eq!(
-        row_state(&pool, claimed).await,
-        RowState::Live("CLAIMED".to_owned())
-    );
-    assert!(
-        holder_backend(&pool, &worker_id).await.is_some(),
-        "the stalled worker holds its lock"
-    );
-    probe.kill();
-}
-
-/// A connection lost and the lock taken again within the regain bound: the
-/// passes, with the span of that bound plus a margin, judge nothing, and the
-/// worker runs on with a task held.
-#[tokio::test]
-async fn a_lock_lost_and_regained_within_the_bound_causes_no_recovery() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(3);
-    let span = bound + Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let first = wait_for_holder(&pool, &worker_id, None).await;
-    let (running, claimed) = seed_rows(&pool, &worker_id).await;
-    let core = core_pool_for_test_url(pool.url());
-    let mut memory = UnheldOwners::default();
-
-    let terminated: bool = sql::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(first)
-        .fetch_one(&pool)
-        .await
-        .expect("end the probe's lock session");
-    assert!(terminated);
-    passes_judge_no_owner(&core, &mut memory, span, 2 * span).await;
-    core.close();
-
-    let again = wait_for_holder(&pool, &worker_id, Some(first)).await;
-    assert_ne!(again, first);
-    assert!(
-        probe.is_running(),
-        "the worker took its lock again and runs on"
-    );
-    assert_eq!(
-        row_state(&pool, running).await,
-        RowState::Live("RUNNING".to_owned())
-    );
-    assert_eq!(
-        row_state(&pool, claimed).await,
-        RowState::Live("CLAIMED".to_owned())
-    );
-    probe.kill();
-}
-
-/// A connection lost and no new one possible: past its regain bound, with a
-/// task held, the worker fails closed and its process ends with
-/// [`LIVENESS_LOCK_LOST_EXIT_CODE`].
-#[tokio::test]
-#[serial(timing)]
-async fn a_lock_lost_past_the_bound_makes_the_worker_fail_closed() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let holder = wait_for_holder(&pool, &worker_id, None).await;
-    let database: String = sql::query_scalar("SELECT current_database()::text")
-        .fetch_one(&pool)
-        .await
-        .expect("read the test database name");
-    let admin =
-        crate::test_support::connect(&crate::test_support::with_database(&url, "postgres")).await;
-    let close_sql = format!("ALTER DATABASE \"{database}\" ALLOW_CONNECTIONS false");
-    let open_sql = format!("ALTER DATABASE \"{database}\" ALLOW_CONNECTIONS true");
-
-    admin
-        .batch_execute(&close_sql)
-        .await
-        .expect("refuse new connections");
-    admin
-        .query_one("SELECT pg_terminate_backend($1)", &[&holder])
-        .await
-        .expect("end the probe's lock session");
-    let lost_at = Instant::now();
-    let code = probe.exit_code_within(WAIT).await;
-    let ended_after = lost_at.elapsed();
-    admin
-        .batch_execute(&open_sql)
-        .await
-        .expect("accept connections again");
-
-    assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
-    // The bound counts from the start of the last confirmation, at most two
-    // probe intervals before the loss.
-    assert!(
-        ended_after + 2 * PROBE_INTERVAL >= bound,
-        "the worker ended {ended_after:?} after the loss, before its bound of {bound:?}"
-    );
-}
-
-/// The stop of a running liveness lock closes its connection: the server
-/// releases the lock.
-#[tokio::test]
-async fn a_stopped_liveness_lock_is_released() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let started = start_liveness_lock(
-        Arc::new(test_plan(&url)),
-        &worker_id,
-        rule(LivenessRecovery::LogOnly),
-        LiveDispatches::default(),
-        ProcessExit::Standard,
-    )
-    .await
-    .expect("the lock is taken");
-    let _holder = wait_for_holder(&pool, &worker_id, None).await;
-
-    started.running.stop().await;
-
-    let until = Instant::now() + WAIT;
-    while holder_backend(&pool, &worker_id).await.is_some() {
-        assert!(Instant::now() < until, "the stopped lock was not released");
-        tokio::time::sleep(PASS_INTERVAL).await;
-    }
-    drop(started.holder);
-}
-
-/// The sequence of #1923 on a live worker: a read finds its lock free (loss
-/// 1); the worker takes the lock again with a new generation; the new
-/// connection breaks (loss 2); and the next read, a span after the first,
-/// finds the lock free again, with no read between them. The later read
-/// returns the new generation, so no owner is gone, and the worker runs on
-/// with its rows.
-#[tokio::test]
-async fn two_losses_with_a_regain_between_two_reads_mark_no_owner_gone() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(8);
-    let span = bound + Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let first = wait_for_holder(&pool, &worker_id, None).await;
-    let first_generation = wait_for_generation(&pool, &worker_id, None).await;
-    let (running, claimed) = seed_rows(&pool, &worker_id).await;
-    let core = core_pool_for_test_url(pool.url());
-    let mut memory = UnheldOwners::default();
-    let gate = ConnectionGate::open(&pool, &url).await;
-    // This pass opens the connection of the core pool that the reads use
-    // while the database refuses new connections.
-    let held = pass(&core, &mut memory, span).await;
-    assert_eq!(held.gone_owners, 0);
-
-    // Loss 1: the first read finds the lock free.
-    gate.refuse_new_connections().await;
-    gate.terminate(first).await;
-    let first_read_ended = read_until_unheld(&core, &mut memory, span, &worker_id).await;
-    gate.accept_new_connections().await;
-
-    // The regain: a new session takes the lock with a new generation.
-    let second = wait_for_holder(&pool, &worker_id, Some(first)).await;
-    let second_generation = wait_for_generation(&pool, &worker_id, Some(first_generation)).await;
-    let loss_two_at = first_read_ended + span - LOSS_TWO_BEFORE_READ;
-    assert!(
-        Instant::now() < loss_two_at,
-        "the worker took its lock again too late for the sequence"
-    );
-    tokio::time::sleep(loss_two_at.saturating_duration_since(Instant::now())).await;
-
-    // Loss 2, then the second read, a span after the end of the first.
-    gate.refuse_new_connections().await;
-    gate.terminate(second).await;
-    let second_read_at = first_read_ended + span;
-    tokio::time::sleep(second_read_at.saturating_duration_since(Instant::now())).await;
-    let second_read = pass(&core, &mut memory, span).await;
-    gate.accept_new_connections().await;
-
-    assert_eq!(second_read.gone_owners, 0, "{second_read:?}");
-    assert_eq!(
-        memory.remembered(),
-        vec![worker_id.clone()],
-        "the second read found the lock free"
-    );
-    assert!(
-        second_generation > first_generation,
-        "the regain wrote a new, larger generation: {first_generation} then {second_generation}"
-    );
-    let _third = wait_for_holder(&pool, &worker_id, Some(second)).await;
-    core.close();
-    assert!(
-        probe.is_running(),
-        "the worker took its lock again and runs on"
-    );
-    assert_eq!(
-        row_state(&pool, running).await,
-        RowState::Live("RUNNING".to_owned())
-    );
-    assert_eq!(
-        row_state(&pool, claimed).await,
-        RowState::Live("CLAIMED".to_owned())
-    );
-    probe.kill();
-}
-
-/// One loss past the regain bound: the worker cannot take its lock again
-/// and fails closed, so its lock stays free at one generation. Two reads a
-/// span apart judge it gone, and its rows are recovered. With telemetry on,
-/// each recovered row is told once: the RUNNING row as `RunningFailed`, the
-/// CLAIMED row as `ClaimRequeued`.
-#[tokio::test]
-async fn a_single_loss_past_the_bound_marks_the_owner_gone() {
-    let mut watched = WatchedTelemetry::new();
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let holder = wait_for_holder(&pool, &worker_id, None).await;
-    let _generation = wait_for_generation(&pool, &worker_id, None).await;
-    let (running, claimed) = seed_rows(&pool, &worker_id).await;
-    let gate = ConnectionGate::open(&pool, &url).await;
-
-    gate.refuse_new_connections().await;
-    gate.terminate(holder).await;
-    let code = probe.exit_code_within(WAIT).await;
-    gate.accept_new_connections().await;
-    assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
-
-    let core = core_pool_for_test_url(pool.url());
-    let mut memory = UnheldOwners::default();
-    let first_pass_at = Instant::now();
-    let mut judged: u64 = 0;
-    loop {
-        let step = told_pass(&core, &mut memory, TEST_SPAN, &watched.telemetry).await;
-        judged += step.gone_owners;
-        let states = (
-            row_state(&pool, running).await,
-            row_state(&pool, claimed).await,
-        );
-        if recovered(&states.0, &states.1) {
+        let recorded = leases.lock().unwrap().len();
+        if count >= 3 && recorded >= 3 {
             break;
         }
         assert!(
-            first_pass_at.elapsed() < TEST_SPAN + RECOVERY_SLACK,
-            "the rows of the worker were not recovered: {states:?}"
+            Instant::now() < deadline,
+            "beats did not advance in time: beat count {count}, {recorded} lease(s)"
         );
-        tokio::time::sleep(PASS_INTERVAL).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    core.close();
-    assert!(judged > 0, "a pass judged the worker gone");
-    let mut expected = vec![
-        (
-            running,
-            RecoveryAction::RunningFailed,
-            "liveness_test".to_owned(),
-            "q_liveness".to_owned(),
-        ),
-        (
-            claimed,
-            RecoveryAction::ClaimRequeued,
-            "liveness_test".to_owned(),
-            "q_liveness".to_owned(),
-        ),
-    ];
-    expected.sort_by_key(|(task_id, ..)| *task_id);
-    assert_eq!(
-        recoveries_of(watched.events(), &[running, claimed]),
-        expected
-    );
-}
 
-/// A regain whose generation write does not commit is no regain. The test
-/// holds the liveness row of the worker; after a loss, the new session
-/// takes the lock and its write waits on that row. The worker does not
-/// count the lock while the write waits, and fails closed past its bound
-/// while the new session holds the lock.
-#[tokio::test]
-#[serial(timing)]
-async fn a_regain_whose_generation_write_did_not_commit_counts_as_no_regain() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(2);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let first = wait_for_holder(&pool, &worker_id, None).await;
-    let _generation = wait_for_generation(&pool, &worker_id, None).await;
-    let blocker = RowBlocker::hold(&url, &worker_id).await;
-    let held_generation = blocker.generation;
+    assert!(gate.is_claim_allowed());
+    {
+        let recorded = leases.lock().unwrap();
+        for lease in recorded.iter() {
+            let remaining = lease.expect("healthy beat emits Some(lease)");
+            assert!(remaining <= timing.self_stop_after);
+        }
+    }
 
-    terminate(&pool, first).await;
-    let _regained = wait_for_holder(&pool, &worker_id, Some(first)).await;
-    let code = probe.exit_code_within(WAIT).await;
-    let generation_at_exit = committed_generation(&pool, &worker_id).await;
-    blocker.release().await;
+    // Trigger operator drain on perennial_workers and verify drain_token + gate close.
+    let drain_cmd_id = uuid::Uuid::new_v4();
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = $2 \
+             WHERE worker_id = $1",
+            &[&ids.worker_id, &drain_cmd_id],
+        )
+        .await
+        .expect("request worker drain");
 
-    assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
-    assert_eq!(
-        generation_at_exit,
-        Some(held_generation),
-        "the write of the new session did not commit"
-    );
-}
-
-/// After a lock statement that did not end, a lock that another session
-/// holds confirms nothing. The first new session takes the lock, and its
-/// write waits on the row that the test holds past the statement bound, so
-/// the worker drops it; the server keeps that session, which holds the lock
-/// with no recorded generation. The next session finds the lock held, the
-/// worker does not count it, and it fails closed past its bound.
-#[tokio::test]
-async fn a_lock_held_by_a_session_whose_write_did_not_end_confirms_nothing() {
-    let pool = migrated_pool().await;
-    let url = migrated_database_url().await;
-    let worker_id = Uuid::new_v4().to_string();
-    let bound = SESSION_LOCK_STATEMENT_BOUND + Duration::from_secs(3);
-    let mut probe = Probe::start(&url, &worker_id, bound);
-    let first = wait_for_holder(&pool, &worker_id, None).await;
-    let _generation = wait_for_generation(&pool, &worker_id, None).await;
-    let blocker = RowBlocker::hold(&url, &worker_id).await;
-    let held_generation = blocker.generation;
-
-    terminate(&pool, first).await;
-    let lost_at = Instant::now();
-    let _unrecorded = wait_for_holder(&pool, &worker_id, Some(first)).await;
-    let code = probe.exit_code_within(WAIT).await;
-    let ended_after = lost_at.elapsed();
-    let generation_at_exit = committed_generation(&pool, &worker_id).await;
-    blocker.release().await;
-
-    assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
+    tokio::time::timeout(Duration::from_secs(3), drain_token.cancelled())
+        .await
+        .expect("drain_token cancels on next beat");
+    assert!(!gate.is_claim_allowed());
+    assert!(gate.drain_requested_at().is_some());
     assert!(
-        ended_after > SESSION_LOCK_STATEMENT_BOUND,
-        "the worker ended {ended_after:?} after the loss, before the write of its new session \
-         passed its bound"
+        !self_stopped.load(Ordering::Acquire),
+        "drain request must not trigger fail-closed self-stop"
     );
-    assert_eq!(generation_at_exit, Some(held_generation));
+
+    runtime.stop();
 }
 
-/// Set only in the process that
-/// [`an_immediate_fail_closed_exit_of_the_liveness_watch_gives_79`] starts.
-const EXIT_PROBE_ENV: &str = "HORSIES_TEST_LIVENESS_EXIT_PROBE";
-const EXIT_PROBE_TEST: &str = "worker::liveness::tests::immediate_exit_probe";
+#[tokio::test]
+async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("runtime-blocked"))
+        .await
+        .expect("register worker");
 
-/// The body of the exit probe: the watchdog of a worker whose exit is
-/// immediate fails closed on a thread of its own while the main thread
-/// spins. No child holds a task. Without the probe variable this test
-/// returns at once.
-#[test]
-fn immediate_exit_probe() {
-    let Some(_probe) = std::env::var_os(EXIT_PROBE_ENV) else {
-        return;
-    };
-    let context = WatchContext {
-        shared: SharedConfirmation::new(Instant::now()),
-        rule: rule(LivenessRecovery::FailClosed),
-        live: LiveDispatches::default(),
-        exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
-    };
-    let _watch = std::thread::spawn(move || {
-        fail_closed(&context, Duration::from_secs(60), &Hold::Confirmed);
-    });
-    let until = Instant::now() + WAIT;
-    while Instant::now() < until {
-        std::hint::spin_loop();
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let main_pool = main_pool_for(db.url());
+    let liveness = LivenessState::new(CancellationToken::new());
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_millis(500),
+        Duration::from_millis(250),
+        Duration::from_millis(120),
+    )
+    .expect("valid timing");
+    let death_span = timing.death_span();
+    assert_eq!(death_span, Duration::from_millis(950));
+
+    let kill_calls = Arc::new(AtomicUsize::new(0));
+    let kill_calls_clone = Arc::clone(&kill_calls);
+    let kill_wait_seen = Arc::new(Mutex::new(None));
+    let kill_wait_clone = Arc::clone(&kill_wait_seen);
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<(SelfStopTrigger, usize)>(1);
+    let kill_calls_for_stop = Arc::clone(&kill_calls);
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(20),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |_reason: &SelfStopReason, kill_wait: Duration| {
+                    kill_calls_clone.fetch_add(1, Ordering::AcqRel);
+                    *kill_wait_clone.lock().unwrap() = Some(kill_wait);
+                    ChildKillOutcome::AllExited { killed: 2 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let kills_before_stop = kill_calls_for_stop.load(Ordering::Acquire);
+                let _ = stop_tx.try_send((trigger, kills_before_stop));
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+
+    let gate = runtime.gate();
+
+    // Wait for first committed beat.
+    let wait_first = Instant::now() + Duration::from_secs(5);
+    while liveness.current_beat_count() < 1 {
+        assert!(Instant::now() < wait_first, "first beat did not commit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the watchdog did not end the process");
+
+    // Block all beat updates on perennial_workers using an exclusive table lock
+    // in a separate transaction while keeping the main pool healthy.
+    let mut blocker = db.connect().await;
+    let blocker_tx = blocker.transaction().await.expect("start lock tx");
+    blocker_tx
+        .execute(
+            "LOCK TABLE perennial.perennial_workers IN EXCLUSIVE MODE",
+            &[],
+        )
+        .await
+        .expect("acquire exclusive lock on perennial_workers");
+
+    // Verify main pool remains completely healthy while beats are blocked.
+    let ping_stmt = crate::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
+    let ping_bound = ping_stmt.bind().finish();
+    let ping_rows = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &ping_bound,
+            WorkDeadline::caller_work(Duration::from_secs(5)),
+        )
+        .await
+        .expect("main pool stays healthy while perennial_workers is locked");
+    assert_eq!(ping_rows.len(), 1);
+
+    // Wait for the monotonic watchdog to fire self-stop.
+    let (trigger, kills_before_stop) = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watchdog must fire self-stop")
+    })
+    .await
+    .expect("recv task joins");
+
+    // Release lock immediately so pool cleanup finishes promptly.
+    blocker_tx.rollback().await.expect("release table lock");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert_eq!(trigger.exit_code, 5);
+    assert!(
+        matches!(trigger.reason, SelfStopReason::BeatSilenceElapsed { .. }),
+        "expected BeatSilenceElapsed, got {:?}",
+        trigger.reason
+    );
+    assert!(
+        trigger.elapsed_since_last_beat >= timing.self_stop_after,
+        "self-stop fired too early: {:?}",
+        trigger.elapsed_since_last_beat
+    );
+    assert!(
+        trigger.elapsed_since_last_beat < death_span,
+        "self-stop must fire strictly before death_span ({death_span:?}), got {:?}",
+        trigger.elapsed_since_last_beat
+    );
+    assert!(!gate.is_claim_allowed(), "claim gate must be closed");
+    assert_eq!(
+        kills_before_stop, 1,
+        "ChildKillHook must run before SelfStopHook"
+    );
+    assert_eq!(
+        *kill_wait_seen.lock().unwrap(),
+        Some(timing.child_kill_wait)
+    );
+    assert_eq!(
+        trigger.child_kill_outcome,
+        ChildKillOutcome::AllExited { killed: 2 }
+    );
+
+    // Main pool is STILL healthy after claim gate closes!
+    let ping_rows_after = main_pool
+        .query(
+            CheckoutClass::Batch,
+            &ping_bound,
+            WorkDeadline::caller_work(Duration::from_secs(5)),
+        )
+        .await
+        .expect("main pool stays healthy after self-stop");
+    assert_eq!(ping_rows_after.len(), 1);
+
+    runtime.stop();
 }
 
-/// A worker whose exit is immediate: the liveness watchdog that fails
-/// closed ends the process with 79 (`LIVENESS_LOCK_LOST_EXIT_CODE`), from
-/// its own thread, while the main thread is busy.
+#[tokio::test]
+async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("runtime-declared-dead"))
+        .await
+        .expect("register worker");
+
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+
+    // The interval is the time limit of one beat too. A beat past it is cancelled, and the
+    // next beat waits for that cancel, so a short interval makes this test wait on a loaded
+    // machine. The beat that finds the death is the one that the test asks for.
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_micros(DEFAULT_BEAT_INTERVAL_MICROS),
+        Duration::from_micros(DEFAULT_SELF_STOP_AFTER_MICROS),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::ExitNotSeen {
+                    killed: 1,
+                    not_seen: 1,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _ = stop_tx.try_send(trigger);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+
+    let gate = runtime.gate();
+
+    let wait_first = Instant::now() + Duration::from_secs(5);
+    while liveness.current_beat_count() < 1 {
+        assert!(Instant::now() < wait_first, "first beat did not commit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Reaper marks this worker dead.
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = greatest(perennial.perennial_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("set dead_at");
+    runtime.trigger_beat_now();
+
+    let trigger = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watchdog triggers DeclaredDead")
+    })
+    .await
+    .expect("recv task joins");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert_eq!(
+        trigger.reason,
+        SelfStopReason::DeclaredDead {
+            worker_id: ids.worker_id
+        }
+    );
+    assert_eq!(
+        trigger.child_kill_outcome,
+        ChildKillOutcome::ExitNotSeen {
+            killed: 1,
+            not_seen: 1,
+        }
+    );
+    assert!(!gate.is_claim_allowed());
+    assert!(gate.is_declared_dead());
+
+    runtime.stop();
+}
+
+/// A held end store at its bound asks the worker to stop: the watchdog
+/// reads the request at its next tick, closes the claim gate, kills the
+/// children and stops the worker with exit 5, naming the end path cause.
+/// The beats cannot land (no server), but `self_stop_after` is far: the
+/// stop comes from the end path.
+#[tokio::test]
+async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exit_5() {
+    const NO_SERVER_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
+    const STOP_SEEN_WITHIN: Duration = Duration::from_secs(5);
+    let beat_pool = Arc::new(test_beat_pool(NO_SERVER_URL));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: 1,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 1,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _ = stop_tx.try_send(trigger);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+    let ends = crate::worker::held_ends::test_held_ends_bounded(
+        std::num::NonZeroUsize::MIN,
+        crate::core::config::ByteSize::from_bytes(8),
+        runtime.gate(),
+    );
+    let first = ends.hold(
+        EndSubject::TaskRun(uuid::Uuid::new_v4()),
+        crate::core::config::ByteSize::from_bytes(8),
+    );
+    let _kept = first.keep_for_resend().expect("the first end fits");
+    let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
+    let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
+    let refused = second
+        .keep_for_resend()
+        .expect_err("the second end passes the byte bound");
+
+    let trigger = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(STOP_SEEN_WITHIN)
+            .expect("the watchdog stops the worker for the end path")
+    })
+    .await
+    .expect("recv task joins");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert_eq!(
+        trigger.reason,
+        SelfStopReason::EndPath(refused.stop_of(subject))
+    );
+    assert_eq!(
+        trigger.child_kill_outcome,
+        ChildKillOutcome::AllExited { killed: 1 }
+    );
+    assert!(!runtime.gate().is_claim_allowed());
+    runtime.stop();
+}
+
+#[tokio::test]
+async fn watchdog_self_stops_on_host_suspend_jump() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("runtime-suspend"))
+        .await
+        .expect("register worker");
+
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_secs(10),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+
+    struct TriggerableSuspendClocks {
+        origin: Instant,
+        suspended_ns: Arc<AtomicU64>,
+    }
+
+    impl WatchClockReader for TriggerableSuspendClocks {
+        fn read(&mut self) -> ClockReading {
+            let monotonic = Instant::now();
+            let extra = Duration::from_nanos(self.suspended_ns.load(Ordering::Acquire));
+            ClockReading::Read(WatchClocks {
+                monotonic,
+                boot: BootInstant::after_boot(
+                    monotonic.saturating_duration_since(self.origin) + extra,
+                ),
+            })
+        }
+    }
+
+    let suspended_ns = Arc::new(AtomicU64::new(0));
+    let clocks = TriggerableSuspendClocks {
+        origin: Instant::now(),
+        suspended_ns: Arc::clone(&suspended_ns),
+    };
+    let suspend_watch = SuspendWatch::from_reader(Box::new(clocks), Duration::from_millis(25));
+
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _ = stop_tx.try_send(trigger);
+            })),
+            suspend_watch: Some(suspend_watch),
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+
+    let gate = runtime.gate();
+
+    let wait_first = Instant::now() + Duration::from_secs(5);
+    while liveness.current_beat_count() < 1 {
+        assert!(Instant::now() < wait_first, "first beat did not commit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Simulate a 40-second kernel suspend jump (> 30s self_stop_after).
+    suspended_ns.store(
+        u64::try_from(Duration::from_secs(40).as_nanos()).expect("fits u64"),
+        Ordering::Release,
+    );
+
+    let trigger = tokio::task::spawn_blocking(move || {
+        stop_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watchdog triggers HostSuspendElapsed")
+    })
+    .await
+    .expect("recv task joins");
+
+    assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    assert!(
+        matches!(trigger.reason, SelfStopReason::HostSuspendElapsed { .. }),
+        "expected HostSuspendElapsed, got {:?}",
+        trigger.reason
+    );
+    assert!(!gate.is_claim_allowed());
+
+    runtime.stop();
+}
+
+/// The beat reads the newest version and the highest minimum of the chain
+/// in the statement that writes the beat, and the worker row records the
+/// schema version of its build at registration.
+#[tokio::test]
+async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_version() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-schema-read"))
+        .await
+        .expect("register worker");
+    let recorded: i64 = client
+        .query_one(
+            "SELECT schema_version FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&ids.worker_id],
+        )
+        .await
+        .expect("read the schema version of the worker")
+        .get(0);
+    assert_eq!(recorded, expected_schema_version());
+
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
+                    (3, 'breaking later', now(), '\\x01'::bytea, 0, 3)",
+            &[],
+        )
+        .await
+        .expect("record two later versions");
+    let beat_pool = test_beat_pool(db.url());
+    let deadline = WorkDeadline::runner_beat(Duration::from_secs(5));
+    let beat = write_worker_beat(&beat_pool, StatementLog::Off, ids.worker_id, 1, deadline)
+        .await
+        .expect("beat 1");
+    assert_eq!(
+        beat,
+        BeatOutcome::Alive {
+            drain_requested_at: None,
+            schema: SchemaRead {
+                newest_version: 3,
+                newest_minimum: 3,
+            },
+        }
+    );
+}
+
+/// A pure rule: a minimum above the build's version is a stop; a minimum at
+/// or below it is not, however far the newest version is above the build.
 #[test]
-fn an_immediate_fail_closed_exit_of_the_liveness_watch_gives_79() {
-    let status = Command::new(std::env::current_exe().expect("the test binary"))
-        .args([
-            "--exact",
-            EXIT_PROBE_TEST,
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(EXIT_PROBE_ENV, "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the probe process runs");
-    assert_eq!(status.code(), Some(LIVENESS_LOCK_LOST_EXIT_CODE));
-    assert_eq!(LIVENESS_LOCK_LOST_EXIT_CODE, 79);
+fn a_schema_read_asks_a_stop_only_when_the_minimum_is_above_the_build() {
+    let read = |newest_version, newest_minimum| SchemaRead {
+        newest_version,
+        newest_minimum,
+    };
+    assert_eq!(SchemaStop::of_read(read(1, 1), 1), None);
+    assert_eq!(SchemaStop::of_read(read(9, 2), 2), None);
+    assert_eq!(
+        SchemaStop::of_read(read(9, 3), 2),
+        Some(SchemaStop {
+            newest_version: 9,
+            own_version: 2,
+            minimum_compatible: 3,
+        })
+    );
+}
+
+/// A beat that reads a minimum above the build stops the worker at once: the
+/// claim gate closes, the watchdog kills the held children as on a death
+/// declaration, it raises the schema stop token, and it does not call the
+/// self-stop hook (serve ends with the schema refusal instead).
+#[tokio::test]
+async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_the_exit_hook() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("beat-schema-stop"))
+        .await
+        .expect("register worker");
+    let beat_pool = Arc::new(test_beat_pool(db.url()));
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (killed_tx, killed_rx) = mpsc::sync_channel::<SelfStopReason>(1);
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+    let hook_seen = Arc::clone(&hook_calls);
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(80),
+        Duration::from_secs(30),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let runtime = WorkerBeatRuntime::start(
+        beat_pool,
+        liveness.clone(),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(|_| {})),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                move |reason: &SelfStopReason, _wait: Duration| {
+                    let _ = killed_tx.try_send(reason.clone());
+                    ChildKillOutcome::AllExited { killed: 2 }
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(move |_trigger| {
+                hook_seen.fetch_add(1, Ordering::SeqCst);
+            })),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+    let wait_first = Instant::now() + Duration::from_secs(5);
+    while liveness.current_beat_count() < 1 {
+        assert!(Instant::now() < wait_first, "first beat did not commit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        liveness.is_claim_allowed(),
+        "the claim gate is open before the migration"
+    );
+
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'breaking later', now(), '\\x00'::bytea, 0, 2)",
+            &[],
+        )
+        .await
+        .expect("record a breaking version");
+    runtime.trigger_beat_now();
+
+    let reason = tokio::task::spawn_blocking(move || {
+        killed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the watchdog kills the held children for the schema stop")
+    })
+    .await
+    .expect("recv task joins");
+    let expected = SchemaStop {
+        newest_version: 2,
+        own_version: 1,
+        minimum_compatible: 2,
+    };
+    assert_eq!(reason, SelfStopReason::SchemaMinimumAboveBuild(expected));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        liveness.schema_stop_token().cancelled(),
+    )
+    .await
+    .expect("the schema stop token is raised after the children were killed");
+    assert!(!liveness.is_claim_allowed());
+    assert_eq!(liveness.schema_stop(), Some(expected));
+    assert_eq!(
+        hook_calls.load(Ordering::SeqCst),
+        0,
+        "the self-stop hook does not run for a schema stop"
+    );
+    runtime.stop();
+}
+
+/// A worker that a reaper declared dead stops at the notice of the declaration
+/// and not at its next beat, which is a minute away.
+#[tokio::test]
+async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(&mut client, &registration_request("told-to-stop"))
+        .await
+        .expect("register worker");
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_secs(60),
+        Duration::from_secs(120),
+        Duration::from_secs(5),
+        Duration::from_millis(100),
+    )
+    .expect("valid timing");
+    let liveness = LivenessState::new(CancellationToken::new());
+    let (stop_tx, stop_rx) = mpsc::sync_channel::<SelfStopTrigger>(1);
+    let runtime = WorkerBeatRuntime::start(
+        Arc::new(test_beat_pool(db.url())),
+        liveness,
+        WorkerBeatRuntimeConfig {
+            self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                let _first = stop_tx.try_send(trigger);
+            })),
+            ..WorkerBeatRuntimeConfig::production(
+                ids.worker_id,
+                timing,
+                StatementLog::Off,
+                crate::process_exit::ProcessExit::Standard,
+            )
+        },
+    )
+    .expect("start beat runtime");
+    let listener = crate::broker::process_listener::ProcessListener::on_session_url(
+        db.url(),
+        crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
+    let notice = crate::worker::death_notice::subscribe_death_notice(&listener, ids.worker_id)
+        .await
+        .expect("subscribe the death notice");
+    let _beat_at_notice =
+        crate::worker::death_notice::BeatAtDeathNotice::start(notice, runtime.beat_now());
+    let first_beat_by = Instant::now() + Duration::from_secs(10);
+    while beat_count_of(&client, ids.worker_id).await == 0 {
+        assert!(
+            Instant::now() < first_beat_by,
+            "the first beat did not commit"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The first beat and a second one that a gap of the listener asked for are over.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    declare_dead_as_a_reaper(&db, &client).await;
+
+    let trigger =
+        tokio::task::spawn_blocking(move || stop_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .expect("the wait for the stop joins")
+            .expect("the worker stops long before its next beat");
+    assert_eq!(
+        trigger.reason,
+        SelfStopReason::DeclaredDead {
+            worker_id: ids.worker_id
+        }
+    );
+    runtime.stop();
+}
+
+async fn beat_count_of(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
+    client
+        .query_one(
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("read the beat count")
+        .get(0)
+}
+
+/// Two reads of a reaper, a death span apart on its clock, declare the one
+/// worker of `db` dead; then the notices that the declaration owes are sent.
+async fn declare_dead_as_a_reaper(db: &TestDatabase, client: &tokio_postgres::Client) {
+    let pool = crate::broker::pools::core_pool_for_test_url(db.url());
+    let mut tracker = crate::worker::recovery::owner_gone::OwnerDeathTracker::new();
+    let first = Instant::now();
+    let mut declared = Vec::new();
+    for now in [first, first + TEST_DEATH_SPAN] {
+        declared = crate::worker::recovery::declare_stalled_workers_dead(
+            &pool,
+            StatementLog::Off,
+            &mut tracker,
+            now,
+            None,
+        )
+        .await
+        .expect("a read of the reaper");
+    }
+    assert_eq!(declared.len(), 1);
+    client
+        .batch_execute("SELECT perennial.perennial_send_owed_notices(100)")
+        .await
+        .expect("send the owed notices");
+    pool.close();
+}
+
+/// The recovery turn is the shortest of the check interval, the claim lease and
+/// the beat interval.
+#[test]
+fn the_shortest_of_the_three_intervals_is_the_recovery_turn() {
+    let (check, long, short) = (
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+    );
+    assert_eq!(recovery_turn_interval(check, long, check), check);
+    assert_eq!(recovery_turn_interval(check, short, check), short);
+    assert_eq!(recovery_turn_interval(check, long, short), short);
+}
+
+/// The bound of the recovery is the death span, the settle span and three
+/// recovery turns: 185 + 35 + 3 * 30 s with the default settings.
+#[test]
+fn a_lost_worker_is_recovered_within_its_two_spans_and_three_recovery_turns() {
+    let default = LostWorkerTimes::from_recovery_config(&RecoveryConfig::default())
+        .expect("the default times are valid");
+    assert_eq!(default.recovery_turn, Duration::from_secs(30));
+    assert_eq!(default.recovered_within(), Duration::from_secs(310));
+
+    let long_silence = RecoveryConfig {
+        self_stop_after_micros: 150_000_000,
+        liveness_margin_micros: 10_000_000,
+        ..RecoveryConfig::default()
+    };
+    let times = LostWorkerTimes::from_recovery_config(&long_silence).expect("valid times");
+    assert_eq!(times.timing.death_span(), Duration::from_secs(195));
+    assert_eq!(times.recovered_within(), Duration::from_secs(320));
+
+    let short_lease = RecoveryConfig {
+        claim_lease_micros: 10_000_000,
+        ..RecoveryConfig::default()
+    };
+    let times = LostWorkerTimes::from_recovery_config(&short_lease).expect("valid times");
+    assert_eq!(times.recovered_within(), Duration::from_secs(250));
 }

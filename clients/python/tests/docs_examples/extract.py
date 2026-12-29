@@ -1,35 +1,40 @@
 """Extract the python code blocks of the docs and the skill files into checkable files.
 
-The docs pyright check type-checks the examples that the docs show. This
-module reads every page, applies the block markers, and writes one file per
-page. Pyright then runs over the written files (``pyrightconfig.docs.json``).
+The docs pyright check type-checks the examples that the docs show. This module
+reads every page, applies the block markers, and writes the files of each page
+into one folder per page. Pyright then runs over the written folders (``check.py``).
 
-The module docstrings of the library are read as pages too: a python fence
-in a module docstring follows the same rules as a fence on a page.
+Markers. A marker is a comment on the line directly above the opening fence:
+``<!-- check: skip KIND -- reason -->`` in ``.md`` and
+``{/* check: skip KIND -- reason */}`` in ``.mdx``.
 
-Markers. A marker is a comment on the line directly above the opening fence,
-in the style of the ``members`` markers: ``<!-- check: skip KIND -- reason -->``
-in ``.md`` and ``{/* check: skip KIND -- reason */}`` in ``.mdx``.
-
-- No marker: the block is chained. The chained blocks of one page are written
-  to one file in page order, so a block sees the names of the blocks above it.
+- No marker: the block is chained.
 - ``check: alone``: the block is written to its own file and sees no other block.
+- ``check: run NAME``: the block is chained, as with no marker. The name is the function that
+  ``tests/skill_examples.py`` runs; this check only type-checks the block.
 - ``check: skip KIND -- reason``: the block is not written. The kind and the
   reason are required. The kind says why the block is not checked:
 
   - ``elided``: the block shortens or abbreviates on purpose (pseudo-code, a
-    signature, a deliberate wrong form, a library definition).
+    signature, a deliberate wrong form).
   - ``partial``: the block is correct but relies on context that the page does
-    not show (names that no block defines).
+    not show (names that no block defines), or on a package that the project
+    does not use.
   - ``defect``: the block is wrong for the current API. It is a known docs
-    defect, to be fixed, and the skip only keeps CI green until then.
+    defect, to be fixed.
+
+Files of a page. A chained block with ``title="name.py"`` on its fence is
+appended to the file ``name.py`` of the page folder, so ``from tasks import x``
+in ``app.py`` finds the ``tasks.py`` of the same page. Chained blocks without a
+title are appended to ``chain.py`` in page order. An ``alone`` block is written
+to ``alone_line<N>.py``. A file without a title that needs a function body
+(top-level ``await`` or ``return``) is wrapped whole in an ``async def``.
 
 A chained or ``alone`` block that does not parse is an error, so a new
 fragment cannot enter the docs unmarked.
 
-Run from the repository root, which holds the roots of ``DOC_ROOTS`` and
-``MODULE_ROOTS``:
-``uv run --project clients/python python clients/python/tests/docs_examples/extract.py OUTPUT_DIR``.
+Run from ``clients/python``:
+``uv run python -m tests.docs_examples.extract OUTPUT_DIR``.
 Exit code 1 when an error is found, with one line per error.
 """
 
@@ -38,32 +43,44 @@ from __future__ import annotations
 import ast
 import re
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Final, assert_never
+from typing import Final, Generic, TypeVar, assert_never
 
-from horsies.core.types.result import Err, Ok, Result
+T = TypeVar('T')
+E = TypeVar('E')
 
 
+@dataclass(frozen=True, slots=True)
+class Ok(Generic[T]):
+    value: T
+
+
+@dataclass(frozen=True, slots=True)
+class Err(Generic[E]):
+    error: E
+
+
+REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[4]
 DOC_ROOTS: Final = (
     Path('website') / 'src' / 'content' / 'docs',
-    Path('clients') / 'python' / 'horsies' / '.agents' / 'skills',
+    Path('clients') / 'python' / 'perennial' / '.agents' / 'skills',
 )
 PAGE_SUFFIXES: Final = frozenset({'.md', '.mdx'})
-# Packages whose module docstrings are read as pages.
-MODULE_ROOTS: Final = (Path('clients') / 'python' / 'horsies',)
 # The changelog shows past versions and has a twin file in the repo root.
 HISTORY_PAGES: Final = frozenset({'changelog.md'})
-PRELUDE_IMPORT: Final = 'from prelude import *  # noqa: F403\n'
+UNTITLED_CHAIN_FILE: Final = 'chain.py'
 
-_FENCE: Final = re.compile(r'^(?P<indent>\s*)```(?P<lang>\w*)')
+_FENCE: Final = re.compile(r'^(?P<indent>\s*)```(?P<lang>\w*)(?P<info>.*)$')
+_TITLE: Final = re.compile(r'title="(?P<title>[^"]+)"')
 _MARKER_LINE: Final = re.compile(
     r'^\s*(?:<!--\s*check:(?P<html>.*?)-->|\{/\*\s*check:(?P<mdx>.*?)\*/\})\s*$'
 )
 _MARKER_BODY: Final = re.compile(
     r'^\s*(?P<kind>\w+)(?:\s+(?P<skip_kind>\w+))?\s*(?:--\s*(?P<reason>.*?))?\s*$'
 )
+_MARKER_START: Final = ('<!-- check:', '{/* check:')
 
 
 class BlockMode(Enum):
@@ -74,13 +91,19 @@ class BlockMode(Enum):
     SKIP_DEFECT = 'skip defect'
 
 
+SKIP_MODES: Final = frozenset(
+    {BlockMode.SKIP_ELIDED, BlockMode.SKIP_PARTIAL, BlockMode.SKIP_DEFECT}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Block:
-    """One python code block with its page, fence line and mode."""
+    """One python code block: its page, fence line, mode, file title and code."""
 
     page: Path
     line: int
     mode: BlockMode
+    title: str | None
     code: str
 
 
@@ -100,7 +123,7 @@ class SkipWithoutReason:
     line: int
 
     def message(self) -> str:
-        return f'{self.page}:{self.line}: "check: skip" needs a reason: "check: skip -- reason"'
+        return f'{self.page}:{self.line}: "check: skip" needs a reason: "check: skip KIND -- reason"'
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +148,15 @@ class MarkerWithoutPythonFence:
 
 
 @dataclass(frozen=True, slots=True)
+class UnclosedFence:
+    page: Path
+    line: int
+
+    def message(self) -> str:
+        return f'{self.page}:{self.line}: the fence has no closing fence'
+
+
+@dataclass(frozen=True, slots=True)
 class UnparsableBlock:
     page: Path
     line: int
@@ -137,8 +169,23 @@ class UnparsableBlock:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class UnreadablePage:
+    page: Path
+    cause: str
+
+    def message(self) -> str:
+        return f'{self.page}: page not read ({self.cause})'
+
+
 ExtractError = (
-    UnknownMarker | SkipWithoutKind | SkipWithoutReason | MarkerWithoutPythonFence | UnparsableBlock
+    UnknownMarker
+    | SkipWithoutKind
+    | SkipWithoutReason
+    | MarkerWithoutPythonFence
+    | UnclosedFence
+    | UnparsableBlock
+    | UnreadablePage
 )
 
 
@@ -149,42 +196,18 @@ def describe_error(error: ExtractError) -> str:
             | SkipWithoutKind()
             | SkipWithoutReason()
             | MarkerWithoutPythonFence()
+            | UnclosedFence()
             | UnparsableBlock()
+            | UnreadablePage()
         ):
             return error.message()
         case _:
             assert_never(error)
 
 
-def _parse_marker(
-    page: Path, line: int, text: str
-) -> Result[BlockMode, UnknownMarker | SkipWithoutKind | SkipWithoutReason]:
-    match _MARKER_LINE.match(text):
-        case None:
-            return Err(UnknownMarker(page=page, line=line, text=text.strip()))
-        case found:
-            body = found.group('html') if found.group('html') is not None else found.group('mdx')
-    parsed = _MARKER_BODY.match(body)
-    if parsed is None:
-        return Err(UnknownMarker(page=page, line=line, text=text.strip()))
-    reason = parsed.group('reason')
-    skip_kind = parsed.group('skip_kind')
-    match parsed.group('kind'):
-        case 'alone':
-            return Ok(BlockMode.ALONE)
-        case 'skip' if skip_kind is None:
-            return Err(SkipWithoutKind(page=page, line=line))
-        case 'skip' if not reason:
-            return Err(SkipWithoutReason(page=page, line=line))
-        case 'skip':
-            return _skip_mode(page, line, skip_kind, text)
-        case _:
-            return Err(UnknownMarker(page=page, line=line, text=text.strip()))
-
-
 def _skip_mode(
     page: Path, line: int, skip_kind: str, text: str
-) -> Result[BlockMode, UnknownMarker]:
+) -> Ok[BlockMode] | Err[UnknownMarker | SkipWithoutKind | SkipWithoutReason]:
     match skip_kind:
         case 'elided':
             return Ok(BlockMode.SKIP_ELIDED)
@@ -196,21 +219,61 @@ def _skip_mode(
             return Err(UnknownMarker(page=page, line=line, text=text.strip()))
 
 
-SKIP_MODES: Final = frozenset(
-    {BlockMode.SKIP_ELIDED, BlockMode.SKIP_PARTIAL, BlockMode.SKIP_DEFECT}
-)
+def _parse_marker(
+    page: Path, line: int, text: str
+) -> Ok[BlockMode] | Err[UnknownMarker | SkipWithoutKind | SkipWithoutReason]:
+    found = _MARKER_LINE.match(text)
+    if found is None:
+        return Err(UnknownMarker(page=page, line=line, text=text.strip()))
+    body = found.group('html') if found.group('html') is not None else found.group('mdx')
+    parsed = _MARKER_BODY.match(body)
+    if parsed is None:
+        return Err(UnknownMarker(page=page, line=line, text=text.strip()))
+    reason = parsed.group('reason')
+    skip_kind = parsed.group('skip_kind')
+    match parsed.group('kind'):
+        case 'alone' if skip_kind is None:
+            return Ok(BlockMode.ALONE)
+        case 'run' if skip_kind is not None and not reason:
+            return Ok(BlockMode.CHAINED)
+        case 'skip' if skip_kind is None:
+            return Err(SkipWithoutKind(page=page, line=line))
+        case 'skip' if not reason:
+            return Err(SkipWithoutReason(page=page, line=line))
+        case 'skip':
+            assert skip_kind is not None, text
+            return _skip_mode(page, line, skip_kind, text)
+        case _:
+            return Err(UnknownMarker(page=page, line=line, text=text.strip()))
 
 
 def _dedent(lines: list[str], indent: str) -> str:
-    return '\n'.join(line[len(indent):] if line.startswith(indent) else line for line in lines)
+    return '\n'.join(line[len(indent) :] if line.startswith(indent) else line for line in lines)
 
 
-def read_blocks(page: Path, text: str) -> Result[tuple[Block, ...], tuple[ExtractError, ...]]:
+def _title_of(info: str) -> str | None:
+    found = _TITLE.search(info)
+    return None if found is None else found.group('title')
+
+
+def _unparsable_blocks(page: Path, blocks: list[Block]) -> list[ExtractError]:
+    found: list[ExtractError] = []
+    for block in blocks:
+        if block.mode in SKIP_MODES:
+            continue
+        try:
+            ast.parse(block.code)
+        except SyntaxError as exc:
+            found.append(UnparsableBlock(page=page, line=block.line, cause=exc.msg))
+    return found
+
+
+def read_blocks(page: Path, text: str) -> Ok[tuple[Block, ...]] | Err[tuple[ExtractError, ...]]:
     """Return the python blocks of one page, with their modes.
 
-    Fails on an unknown marker, a skip without a reason, a marker that is not
-    directly above a python fence, or an unskipped block that does not parse.
-    A marker error stops the read at once. Unparsable blocks are all reported.
+    Fails on an unknown marker, a skip without a kind or a reason, a marker that
+    is not directly above a python fence, a fence that no closing fence ends, or an
+    unskipped block that does not parse. A marker or fence error stops the read at once. Unparsable blocks are all reported.
     """
     lines = text.split('\n')
     blocks: list[Block] = []
@@ -218,7 +281,7 @@ def read_blocks(page: Path, text: str) -> Result[tuple[Block, ...], tuple[Extrac
     pending: tuple[int, BlockMode] | None = None
     while index < len(lines):
         raw = lines[index]
-        if _MARKER_LINE.match(raw) or raw.lstrip().startswith(('<!-- check:', '{/* check:')):
+        if raw.lstrip().startswith(_MARKER_START):
             if pending is not None:
                 return Err((MarkerWithoutPythonFence(page=page, line=pending[0]),))
             match _parse_marker(page, index + 1, raw):
@@ -237,40 +300,49 @@ def read_blocks(page: Path, text: str) -> Result[tuple[Block, ...], tuple[Extrac
         end = index + 1
         while end < len(lines) and not lines[end].strip().startswith('```'):
             end += 1
+        if end == len(lines):
+            return Err((UnclosedFence(page=page, line=index + 1),))
         if fence.group('lang') in ('python', 'py'):
-            mode = pending[1] if pending is not None else BlockMode.CHAINED
-            code = _dedent(lines[index + 1 : end], fence.group('indent'))
-            blocks.append(Block(page=page, line=index + 1, mode=mode, code=code))
+            blocks.append(
+                Block(
+                    page=page,
+                    line=index + 1,
+                    mode=pending[1] if pending is not None else BlockMode.CHAINED,
+                    title=_title_of(fence.group('info')),
+                    code=_dedent(lines[index + 1 : end], fence.group('indent')),
+                )
+            )
         elif pending is not None:
             return Err((MarkerWithoutPythonFence(page=page, line=pending[0]),))
         pending = None
         index = end + 1
     if pending is not None:
         return Err((MarkerWithoutPythonFence(page=page, line=pending[0]),))
-    unparsable: list[ExtractError] = []
-    for block in blocks:
-        if block.mode in SKIP_MODES:
-            continue
-        try:
-            ast.parse(block.code)
-        except SyntaxError as exc:
-            unparsable.append(UnparsableBlock(page=page, line=block.line, cause=exc.msg))
+    unparsable = _unparsable_blocks(page, blocks)
     if unparsable:
         return Err(tuple(unparsable))
     return Ok(tuple(blocks))
 
 
-def _needs_async_wrapper(code: str) -> bool:
-    """Return True when the code uses ``await`` or ``return`` outside a function.
+@dataclass(frozen=True)
+class RunsAsWritten:
+    """The code compiles at module level."""
 
-    Such code is valid in a notebook or as a fragment, but not as a module.
-    The caller wraps it in an ``async def``.
-    """
+
+@dataclass(frozen=True)
+class NeedsFunctionBody:
+    """The code does not compile at module level: it uses ``await`` or ``return`` outside a function."""
+
+    compile_error: str
+
+
+def _function_body_need(code: str) -> RunsAsWritten | NeedsFunctionBody:
+    """Compiles the code at module level. It runs no code."""
     try:
         compile(code, '<block>', 'exec')
-    except SyntaxError:
-        return True
-    return False
+    except SyntaxError as error:
+        return NeedsFunctionBody(compile_error=str(error))
+    return RunsAsWritten()
 
 
 def _wrap_in_async_function(text: str) -> str:
@@ -278,38 +350,43 @@ def _wrap_in_async_function(text: str) -> str:
     return f'async def _example() -> None:\n{indented}\n'
 
 
-def render_page_files(blocks: tuple[Block, ...]) -> dict[str, str]:
-    """Map output file name to file text for the blocks of ONE page.
+def _file_name(block: Block) -> str | None:
+    """The file of the block inside its page folder; None for a skipped block."""
+    match block.mode:
+        case BlockMode.SKIP_ELIDED | BlockMode.SKIP_PARTIAL | BlockMode.SKIP_DEFECT:
+            return None
+        case BlockMode.ALONE:
+            return f'alone_line{block.line}.py'
+        case BlockMode.CHAINED:
+            return UNTITLED_CHAIN_FILE if block.title is None else block.title
+        case _:
+            assert_never(block.mode)
 
-    Chained blocks go to ``<stem>.py``. Each ``alone`` block goes to
-    ``<stem>__line<N>.py``. Each block follows a ``# source: path:line`` line.
-    A file with a block that needs a function body (top-level ``await``) is
-    wrapped whole in an ``async def``, so its blocks still share names.
+
+def render_page_files(blocks: tuple[Block, ...]) -> dict[str, str]:
+    """Map file name (inside the page folder) to file text for the blocks of ONE page.
+
+    Each block follows a ``# source: path:line`` line, which ``check.py`` reads to
+    map a finding back to the page.
     """
     bodies: dict[str, str] = {}
     wrapped: set[str] = set()
     for block in blocks:
-        stem = _stem(block.page)
-        source = f'# source: {block.page.as_posix()}:{block.line}\n{block.code}\n\n'
-        match block.mode:
-            case BlockMode.SKIP_ELIDED | BlockMode.SKIP_PARTIAL | BlockMode.SKIP_DEFECT:
-                continue
-            case BlockMode.CHAINED:
-                name = f'{stem}.py'
-            case BlockMode.ALONE:
-                name = f'{stem}__line{block.line}.py'
-            case _:
-                assert_never(block.mode)
-        bodies[name] = bodies.get(name, '') + source
-        if _needs_async_wrapper(block.code):
+        name = _file_name(block)
+        if name is None:
+            continue
+        bodies[name] = (
+            bodies.get(name, '') + f'# source: {block.page.as_posix()}:{block.line}\n{block.code}\n\n'
+        )
+        if block.title is None and isinstance(_function_body_need(block.code), NeedsFunctionBody):
             wrapped.add(name)
     return {
-        name: PRELUDE_IMPORT + '\n' + (_wrap_in_async_function(body) if name in wrapped else body)
+        name: _wrap_in_async_function(body) if name in wrapped else body
         for name, body in bodies.items()
     }
 
 
-def _stem(page: Path) -> str:
+def page_folder_name(page: Path) -> str:
     return re.sub(r'\W+', '_', page.with_suffix('').as_posix()).strip('_')
 
 
@@ -325,97 +402,51 @@ def find_pages(repo_root: Path) -> tuple[Path, ...]:
     return tuple(found)
 
 
-def find_modules(repo_root: Path) -> tuple[Path, ...]:
-    """Return the repo-relative paths of every library module."""
-    found: list[Path] = []
-    for root in MODULE_ROOTS:
-        found.extend(
-            path.relative_to(repo_root) for path in sorted((repo_root / root).rglob('*.py'))
-        )
-    return tuple(found)
-
-
-@dataclass(frozen=True, slots=True)
-class ModuleDocstring:
-    """The raw module docstring of one source file, and the file line it starts on."""
-
-    text: str
-    first_line: int
-
-
-@dataclass(frozen=True, slots=True)
-class NoModuleDocstring:
-    """The module has no docstring, so it has no block."""
-
-
-def read_module_docstring(source: str) -> ModuleDocstring | NoModuleDocstring:
-    """Return the module docstring as written, without the cleandoc changes.
-
-    The text is kept raw so that line N of the text is line
-    ``first_line + N - 1`` of the file. A module that does not parse is a
-    defect of the library, so the SyntaxError is not caught.
-    """
-    tree = ast.parse(source)
-    match tree.body:
-        case [ast.Expr(value=ast.Constant(value=str() as text)) as node, *_]:
-            return ModuleDocstring(text=text, first_line=node.lineno)
-        case _:
-            return NoModuleDocstring()
-
-
-def read_module_blocks(
-    module: Path, source: str
-) -> Result[tuple[Block, ...], tuple[ExtractError, ...]]:
-    """Return the python blocks of one module docstring, with file line numbers."""
-    match read_module_docstring(source):
-        case NoModuleDocstring():
-            return Ok(())
-        case ModuleDocstring(text=text, first_line=first_line):
-            pass
-    offset = first_line - 1
-    match read_blocks(module, text):
-        case Err(errors):
-            return Err(tuple(replace(error, line=error.line + offset) for error in errors))
-        case Ok(blocks):
-            return Ok(tuple(replace(block, line=block.line + offset) for block in blocks))
-
-
 def read_all_blocks(
     repo_root: Path,
-) -> tuple[Result[tuple[Block, ...], tuple[ExtractError, ...]], ...]:
-    """Read every page and every module docstring, in a fixed order."""
-    pages = tuple(
-        read_blocks(page, (repo_root / page).read_text()) for page in find_pages(repo_root)
-    )
-    modules = tuple(
-        read_module_blocks(module, (repo_root / module).read_text())
-        for module in find_modules(repo_root)
-    )
-    return pages + modules
+) -> tuple[Ok[tuple[Block, ...]] | Err[tuple[ExtractError, ...]], ...]:
+    """Read every page, in a fixed order. A page that cannot be read is an error."""
+    reads: list[Ok[tuple[Block, ...]] | Err[tuple[ExtractError, ...]]] = []
+    for page in find_pages(repo_root):
+        try:
+            text = (repo_root / page).read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError) as exc:
+            reads.append(Err((UnreadablePage(page=page, cause=str(exc)),)))
+            continue
+        reads.append(read_blocks(page, text))
+    return tuple(reads)
 
 
 def extract_all(repo_root: Path, output_dir: Path) -> tuple[ExtractError, ...]:
-    """Write the checkable files of every page to ``output_dir``. Return all errors.
+    """Write one folder per page with blocks to ``output_dir``. Return all errors.
 
-    Python files that are already in ``output_dir`` are removed first, so no file
-    of an earlier run is checked again.
+    Folders of an earlier run are removed first, so no file of an earlier run is
+    checked again. Only folders that this module wrote (they hold a marker file) are removed.
     """
     errors: list[ExtractError] = []
     output_dir.mkdir(parents=True, exist_ok=True)
-    for stale in output_dir.glob('*.py'):
-        stale.unlink()
+    for stale in output_dir.glob('*/.docs_page'):
+        for file in stale.parent.iterdir():
+            file.unlink()
+        stale.parent.rmdir()
     for read in read_all_blocks(repo_root):
         match read:
             case Err(page_errors):
                 errors.extend(page_errors)
             case Ok(blocks):
-                for name, text in render_page_files(blocks).items():
-                    (output_dir / name).write_text(text)
+                files = render_page_files(blocks)
+                if not files:
+                    continue
+                folder = output_dir / page_folder_name(blocks[0].page)
+                folder.mkdir()
+                (folder / '.docs_page').write_text('')
+                for name, text in files.items():
+                    (folder / name).write_text(text)
     return tuple(errors)
 
 
 def count_modes(repo_root: Path) -> dict[BlockMode, int]:
-    """Count the blocks of every page by mode. A page with errors adds nothing."""
+    """Count the blocks of every readable page by mode."""
     counts = {mode: 0 for mode in BlockMode}
     for read in read_all_blocks(repo_root):
         match read:
@@ -431,10 +462,10 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print('usage: extract.py OUTPUT_DIR', file=sys.stderr)
         return 2
-    errors = extract_all(Path.cwd(), Path(argv[1]))
+    errors = extract_all(REPOSITORY_ROOT, Path(argv[1]))
     for error in errors:
         print(describe_error(error), file=sys.stderr)
-    counts = count_modes(Path.cwd())
+    counts = count_modes(REPOSITORY_ROOT)
     print(', '.join(f'{mode.value}: {count}' for mode, count in counts.items()))
     return 1 if errors else 0
 

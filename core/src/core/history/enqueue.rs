@@ -1,8 +1,13 @@
-//! Facts prepared in process for every new live task row.
+//! Task send and batch preparation, validation, pre-codec digest derivation,
+//! and stored-value codec framing.
 //!
-//! A task row stores its input as one JSON value in the `input` column, exactly
-//! as the client encoded it. These functions check that text and derive the
-//! other facts of the row; they do no I/O.
+//! All 0.9.0 send paths operate on plain canonical input bytes and plain UTF-8
+//! key text: digests (`request_digest`, `key_digest`) are computed strictly on
+//! plain bytes BEFORE [`crate::ValueCodec`] encoding, and user payloads never
+//! pass through `serde_json::Value`.
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
@@ -10,14 +15,721 @@ use uuid::Uuid;
 
 use super::ddl::classes::resolve_retention_class_key;
 use super::identity::fingerprint::{
-    EnqueueCommandV1, FingerprintError, COMMAND_FINGERPRINT_VERSION,
+    task_request_digest, EnqueueCommandV1, FingerprintError, COMMAND_FINGERPRINT_VERSION,
 };
-use super::identity::keys::{IdempotencyKeyError, ScopedIdempotencyKey};
+use super::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
+use super::identity::keys::{
+    creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
+    task_key_digest, whole_limit_key_digest, IdempotencyKeyError, ScopedIdempotencyKey,
+};
+use super::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at, Uuid7Error};
 use super::rerun::input_envelope::{end_of_number, end_of_string};
+use crate::broker::registries::RunLimitScope;
+use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::codec::{check_json_text, JsonReadError, StrictJsonError};
-use crate::core::task::execution::{
-    check_shared_timeout, stored_execution, Execution, InvalidExecution,
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
+    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
+    QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
+use crate::core::task::execution::{
+    check_shared_timeout, stored_execution, ExecutionMode, InvalidExecution,
+};
+use crate::core::task::{DeadlineScope, SendOnce};
+use crate::core::value_codec::{
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+
+/// When a task run becomes due to be claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskSendDue {
+    /// Claimable from the time of the call on the database clock.
+    Immediate,
+    /// Claimable at an explicit UTC timestamp.
+    At(DateTime<Utc>),
+    /// Claimable after a non-negative delay from the time of the call on the
+    /// database clock.
+    AfterDelay(Duration),
+}
+
+/// Optional expiration deadline for a task run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TaskSendDeadline {
+    /// Absolute UTC instant (`must be strictly after effective due_at`).
+    At {
+        instant: DateTime<Utc>,
+        scope: DeadlineScope,
+    },
+    /// Positive duration after the resolved `due_at`, computed on the database clock.
+    AfterDue {
+        duration: Duration,
+        scope: DeadlineScope,
+    },
+}
+
+impl TaskSendDeadline {
+    pub const fn scope(self) -> DeadlineScope {
+        match self {
+            Self::At { scope, .. } | Self::AfterDue { scope, .. } => scope,
+        }
+    }
+}
+
+/// How a run limit keys its runs: its scope, with the key field of a limit
+/// keyed by an input field (`perennial_run_limits.key_field`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunLimitKeying {
+    /// One key for the whole limit (`run_limit_scope = 1`).
+    WholeLimit,
+    /// One key per value of the top-level input field `key_field`
+    /// (`run_limit_scope = 2`).
+    InputField { key_field: String },
+    /// One key per creating run (`run_limit_scope = 3`).
+    CreatingRun,
+}
+
+impl RunLimitKeying {
+    /// The stored scope of this keying. Pure.
+    pub const fn scope(&self) -> RunLimitScope {
+        match self {
+            Self::WholeLimit => RunLimitScope::WholeLimit,
+            Self::InputField { .. } => RunLimitScope::InputField,
+            Self::CreatingRun => RunLimitScope::CreatingRun,
+        }
+    }
+}
+
+/// Caller's declared run-limit binding for a task definition, verified against
+/// `perennial_task_names` in the deciding transaction: the name, the keying
+/// (with the key field of an input-field limit) and the key digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredRunLimitBinding {
+    pub limit_name: String,
+    pub keying: RunLimitKeying,
+    pub limit_key_digest: Uuid,
+}
+
+impl DeclaredRunLimitBinding {
+    /// Construct a whole-limit scope binding (`run_limit_scope = 1`).
+    pub fn whole(limit_name: impl Into<String>) -> Self {
+        let limit_name = limit_name.into();
+        let limit_key_digest = whole_limit_key_digest(&limit_name);
+        Self {
+            limit_name,
+            keying: RunLimitKeying::WholeLimit,
+            limit_key_digest,
+        }
+    }
+
+    /// Construct an input-field scope binding (`run_limit_scope = 2`) from the
+    /// plain canonical bytes of the selected top-level input field.
+    pub fn input_field(
+        limit_name: impl Into<String>,
+        field_name: &str,
+        plain_canonical_field_bytes: &[u8],
+    ) -> Self {
+        let limit_name = limit_name.into();
+        let limit_key_digest =
+            input_field_limit_key_digest(&limit_name, field_name, plain_canonical_field_bytes);
+        Self {
+            limit_name,
+            keying: RunLimitKeying::InputField {
+                key_field: field_name.to_owned(),
+            },
+            limit_key_digest,
+        }
+    }
+
+    /// Construct a creating-run scope binding (`run_limit_scope = 3`).
+    pub fn creating_run(limit_name: impl Into<String>, creating_run_id: Option<Uuid>) -> Self {
+        let limit_name = limit_name.into();
+        let limit_key_digest = match creating_run_id {
+            Some(run_id) => creating_run_limit_key_digest(run_id),
+            None => no_creating_run_limit_key_digest(),
+        };
+        Self {
+            limit_name,
+            keying: RunLimitKeying::CreatingRun,
+            limit_key_digest,
+        }
+    }
+
+    /// Whether this binding names the limit `limit_name` keyed by `keying`, as
+    /// the target registers it: one name and one keying (an input-field limit
+    /// with the key field the limit stores). Pure.
+    pub fn binds(&self, limit_name: &str, keying: &RunLimitKeying) -> bool {
+        self.limit_name == limit_name && self.keying == *keying
+    }
+}
+
+/// Producer trace context attached to a task send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSendTrace {
+    pub trace_id: Uuid,
+    pub trace_carrier: String,
+}
+
+/// Who gave an option of a send or of a start.
+///
+/// The request digest covers only the options of the caller: a deploy that
+/// changes a default leaves the same keyed request the same request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionSource {
+    /// The call names the option.
+    Caller,
+    /// The call leaves the option out: its value is the one of the definition.
+    Definition,
+}
+
+impl OptionSource {
+    /// The source of an option: `given` says that the call names it.
+    pub const fn of(given: bool) -> Self {
+        if given {
+            Self::Caller
+        } else {
+            Self::Definition
+        }
+    }
+}
+
+/// Unvalidated task send input supplied at the client boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSendItem {
+    /// Optional client-minted UUIDv7. When `None`, [`prepare_task_send`] mints
+    /// a process-monotonic UUIDv7.
+    pub task_run_id: Option<Uuid>,
+    pub task_name: String,
+    pub queue_override: Option<String>,
+    pub priority: i16,
+    pub priority_source: OptionSource,
+    pub max_attempts: i16,
+    pub retention_class_id: i16,
+    pub retention_source: OptionSource,
+    /// Plain canonical input bytes (before any [`ValueCodec`] wrapping).
+    pub plain_input: Vec<u8>,
+    pub due: TaskSendDue,
+    pub deadline: Option<TaskSendDeadline>,
+    /// Optional `Once(key, keep)` or `Once.forever(key)` idempotency key specification.
+    pub once: Option<SendOnce>,
+    /// Run limit declared on the caller's task definition, if any.
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
+    /// Optional producer trace context (`trace_carrier <= 4,096` UTF-8 bytes).
+    pub trace: Option<TaskSendTrace>,
+    /// Optional explicit send timestamp; defaults to the UUIDv7 birth timestamp.
+    pub sent_at: Option<DateTime<Utc>>,
+}
+
+impl TaskSendItem {
+    /// Construct a minimal immediate, unkeyed, unlimited task send item with
+    /// priority 50 and `max_attempts = 1`, whose caller gave no option.
+    pub fn new(
+        task_name: impl Into<String>,
+        retention_class_id: i16,
+        plain_input: Vec<u8>,
+    ) -> Self {
+        Self {
+            task_run_id: None,
+            task_name: task_name.into(),
+            queue_override: None,
+            priority: 50,
+            priority_source: OptionSource::Definition,
+            max_attempts: 1,
+            retention_class_id,
+            retention_source: OptionSource::Definition,
+            plain_input,
+            due: TaskSendDue::Immediate,
+            deadline: None,
+            once: None,
+            declared_run_limit: None,
+            trace: None,
+            sent_at: None,
+        }
+    }
+}
+
+/// Unvalidated batch of task send items (`1..=BATCH_ITEM_MAXIMUM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskSendBatch {
+    pub items: Vec<TaskSendItem>,
+}
+
+impl TaskSendBatch {
+    pub fn new(items: Vec<TaskSendItem>) -> Self {
+        Self { items }
+    }
+}
+
+/// Process-local configuration used when preparing task sends prior to database I/O.
+pub struct PrepareSendConfig<'a> {
+    pub codec: Option<&'a dyn ValueCodec>,
+    pub stored_value_limit: usize,
+    pub sends_and_starts_enabled: bool,
+}
+
+impl Default for PrepareSendConfig<'_> {
+    fn default() -> Self {
+        Self {
+            codec: None,
+            stored_value_limit: DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
+            sends_and_starts_enabled: true,
+        }
+    }
+}
+
+impl<'a> PrepareSendConfig<'a> {
+    pub fn with_codec(mut self, codec: &'a dyn ValueCodec) -> Self {
+        self.codec = Some(codec);
+        self
+    }
+
+    pub fn with_stored_value_limit(mut self, limit_bytes: usize) -> Self {
+        self.stored_value_limit = limit_bytes;
+        self
+    }
+
+    pub fn with_sends_and_starts_enabled(mut self, enabled: bool) -> Self {
+        self.sends_and_starts_enabled = enabled;
+        self
+    }
+}
+
+/// Codec-encoded idempotency key facts ready for database persistence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedOnceKey {
+    pub key_digest: Uuid,
+    pub encoded_key_text: Vec<u8>,
+    /// Keep window in whole microseconds (`Some(m)` for finite `>= 0`; `None` for forever).
+    pub keep_micros: Option<i64>,
+}
+
+/// Validated, pre-digested, codec-encoded task send ready for the broker
+/// send transaction or `OutcomeUnknown` serialization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedTaskSend {
+    pub task_run_id: Uuid,
+    pub task_name: String,
+    pub queue_override: Option<String>,
+    pub priority: i16,
+    pub max_attempts: i16,
+    pub retention_class_id: i16,
+    pub request_digest: Uuid,
+    pub encoded_input: Vec<u8>,
+    pub sent_at: DateTime<Utc>,
+    pub due: TaskSendDue,
+    pub deadline: Option<TaskSendDeadline>,
+    pub once: Option<PreparedOnceKey>,
+    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
+    pub trace: Option<TaskSendTrace>,
+}
+
+impl PreparedTaskSend {
+    /// Total encoded user bytes carried by this item (`input` + optional `key_text`).
+    pub fn stored_bytes(&self) -> usize {
+        self.encoded_input.len()
+            + self
+                .once
+                .as_ref()
+                .map_or(0, |key| key.encoded_key_text.len())
+    }
+}
+
+/// Validated, pre-digested, codec-encoded batch of task sends ready for a
+/// single atomic broker transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedTaskSendBatch {
+    pub items: Vec<PreparedTaskSend>,
+    pub total_stored_bytes: usize,
+}
+
+/// Client-boundary validation failure preparing a task send or batch.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendValidationError {
+    #[error("sends and starts are turned off in this process")]
+    SendsAndStartsTurnedOff,
+    #[error("priority {priority} is outside 1..=100")]
+    PriorityOutOfRange { priority: i16 },
+    #[error("max_attempts {max_attempts} is outside {MAX_ATTEMPTS_MIN}..={MAX_ATTEMPTS_MAX}")]
+    MaxAttemptsOutOfRange { max_attempts: i16 },
+    #[error("task name {name:?} must be 1..={DEFINITION_NAME_MAX_BYTES} UTF-8 bytes")]
+    InvalidTaskName { name: String },
+    #[error("queue name {name:?} must be 1..={QUEUE_NAME_MAX_BYTES} UTF-8 bytes")]
+    InvalidQueueName { name: String },
+    #[error("retention_class_id {retention_class_id} must be positive")]
+    InvalidRetentionClassId { retention_class_id: i16 },
+    #[error("client task_run_id {id} must be a valid RFC 9562 UUIDv7")]
+    InvalidTaskRunId { id: Uuid },
+    #[error("task send batch must contain at least 1 item")]
+    BatchEmpty,
+    #[error("task send batch of {count} items exceeds maximum of {maximum}")]
+    BatchOverMaximum { count: usize, maximum: usize },
+    #[error(
+        "idempotency key is repeated in batch at item indexes {first_index} and {second_index}"
+    )]
+    KeyRepeatedInBatch {
+        first_index: usize,
+        second_index: usize,
+        key_digest: Uuid,
+    },
+    #[error(
+        "idempotency key of {actual_bytes} bytes is outside 1..={KEY_TEXT_PLAIN_MAXIMUM} plain / \
+         1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
+    )]
+    InvalidKey { actual_bytes: usize },
+    #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
+    KeyWindowOutOfRange { keep_micros: u64 },
+    #[error("a due time {delay_secs}s after the call is later than the latest time that every client reads")]
+    DueTimeOverMaximum { delay_secs: u64 },
+    #[error("start_by must be strictly after due time")]
+    DeadlineNotAfterDueTime,
+    #[error("trace carrier of {actual_bytes} bytes exceeds maximum of {limit_bytes} bytes")]
+    TraceCarrierTooLarge {
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error(
+        "item {item_index} stored input of {actual_bytes} bytes exceeds limit of {limit_bytes} bytes"
+    )]
+    ValueOverRegisteredLimit {
+        item_index: usize,
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error(
+        "batch total stored payload of {total_bytes} bytes exceeds limit of {limit_bytes} bytes"
+    )]
+    BatchTooLarge {
+        total_bytes: usize,
+        limit_bytes: usize,
+    },
+    #[error("item {item_index} value codec failed: {source}")]
+    ValueCodecRefused {
+        item_index: usize,
+        source: ValueCodecError,
+    },
+    #[error("failed to mint task UUIDv7: {0}")]
+    IdGenerationFailed(#[from] Uuid7Error),
+    /// The item `item_index` of a batch, from 0, fails the check `source`.
+    #[error("item {item_index}: {source}")]
+    BatchItemRefused {
+        item_index: usize,
+        source: Box<SendValidationError>,
+    },
+}
+
+/// Appends an option of a request: its value when the caller gave it, and the
+/// mark of an option that was not given else.
+pub(crate) fn push_given_option(out: &mut Vec<u8>, value: i16, source: OptionSource) {
+    match source {
+        OptionSource::Caller => {
+            out.push(1);
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        OptionSource::Definition => out.push(0),
+    }
+}
+
+/// The binary form of the options that the caller of a send gave. Each option
+/// that the caller left out has its own mark. The attempts and the run limit
+/// come from the definition of the task, so they are not in it; nor are the
+/// facts of one call (`task_run_id`, `sent_at`, `trace`).
+pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    match &item.queue_override {
+        None => out.push(0),
+        Some(queue) => {
+            out.push(1);
+            out.extend_from_slice(&(queue.len() as u32).to_be_bytes());
+            out.extend_from_slice(queue.as_bytes());
+        }
+    }
+    push_given_option(&mut out, item.priority, item.priority_source);
+    push_given_option(&mut out, item.retention_class_id, item.retention_source);
+    match item.due {
+        TaskSendDue::Immediate => out.push(0),
+        TaskSendDue::At(at) => {
+            out.push(1);
+            out.extend_from_slice(&at.timestamp_micros().to_be_bytes());
+        }
+        TaskSendDue::AfterDelay(delay) => {
+            out.push(2);
+            out.extend_from_slice(&delay.as_micros().to_be_bytes());
+        }
+    }
+    match item.deadline {
+        None => out.push(0),
+        Some(TaskSendDeadline::At { instant, scope }) => {
+            out.push(1);
+            out.extend_from_slice(&scope.to_db_code().to_be_bytes());
+            out.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
+        }
+        Some(TaskSendDeadline::AfterDue { duration, scope }) => {
+            out.push(2);
+            out.extend_from_slice(&scope.to_db_code().to_be_bytes());
+            out.extend_from_slice(&duration.as_micros().to_be_bytes());
+        }
+    }
+    out
+}
+
+fn prepare_single_item(
+    item: &TaskSendItem,
+    item_index: usize,
+    config: &PrepareSendConfig<'_>,
+) -> Result<PreparedTaskSend, SendValidationError> {
+    if item.task_name.is_empty() || item.task_name.len() > DEFINITION_NAME_MAX_BYTES {
+        return Err(SendValidationError::InvalidTaskName {
+            name: item.task_name.clone(),
+        });
+    }
+    if let Some(queue) = &item.queue_override {
+        if queue.is_empty() || queue.len() > QUEUE_NAME_MAX_BYTES {
+            return Err(SendValidationError::InvalidQueueName {
+                name: queue.clone(),
+            });
+        }
+    }
+    if !(1..=100).contains(&item.priority) {
+        return Err(SendValidationError::PriorityOutOfRange {
+            priority: item.priority,
+        });
+    }
+    if !(i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1)
+        ..=i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX))
+        .contains(&item.max_attempts)
+    {
+        return Err(SendValidationError::MaxAttemptsOutOfRange {
+            max_attempts: item.max_attempts,
+        });
+    }
+    if item.retention_class_id <= 0 {
+        return Err(SendValidationError::InvalidRetentionClassId {
+            retention_class_id: item.retention_class_id,
+        });
+    }
+
+    // Validate relative delay fits signed duration arithmetic (no artificial upper cap).
+    if let TaskSendDue::AfterDelay(delay) = item.due {
+        if chrono::Duration::from_std(delay).is_err() {
+            return Err(SendValidationError::DueTimeOverMaximum {
+                delay_secs: delay.as_secs(),
+            });
+        }
+    }
+
+    // Validate deadline ordering when decidable without database clock.
+    if let Some(deadline) = item.deadline {
+        match deadline {
+            TaskSendDeadline::AfterDue { duration, .. } => {
+                if duration.is_zero() {
+                    return Err(SendValidationError::DeadlineNotAfterDueTime);
+                }
+            }
+            TaskSendDeadline::At { instant, .. } => {
+                if let TaskSendDue::At(due_at) = item.due {
+                    if instant <= due_at {
+                        return Err(SendValidationError::DeadlineNotAfterDueTime);
+                    }
+                }
+            }
+        }
+    }
+
+    // Validate trace carrier byte ceiling (<= 4,096 bytes).
+    if let Some(trace) = &item.trace {
+        if trace.trace_carrier.len() > TRACE_CARRIER_MAXIMUM {
+            return Err(SendValidationError::TraceCarrierTooLarge {
+                actual_bytes: trace.trace_carrier.len(),
+                limit_bytes: TRACE_CARRIER_MAXIMUM,
+            });
+        }
+    }
+
+    let task_run_id = match item.task_run_id {
+        Some(id) => {
+            if !is_client_uuid7(id) {
+                return Err(SendValidationError::InvalidTaskRunId { id });
+            }
+            id
+        }
+        None => mint_task_id()?,
+    };
+    let sent_at = item
+        .sent_at
+        .or_else(|| uuid7_birth_at(task_run_id))
+        .unwrap_or_else(Utc::now);
+
+    // 1. Compute request digest strictly on PLAIN canonical bytes BEFORE ValueCodec!
+    let options_fp = encode_send_options_fingerprint(item);
+    let request_digest = task_request_digest(&item.task_name, &item.plain_input, &options_fp);
+
+    // 2. Validate and digest optional Once(key, keep) / Once.forever(key), then encode key_text.
+    let once = match &item.once {
+        None => None,
+        Some(once) => {
+            let plain_len = once.key.len();
+            if plain_len == 0 || plain_len > KEY_TEXT_PLAIN_MAXIMUM {
+                return Err(SendValidationError::InvalidKey {
+                    actual_bytes: plain_len,
+                });
+            }
+            let keep = KeyKeepWindow::from_send_once(once).map_err(|err| match err {
+                KeyKeepWindowError::MicrosOverflow
+                | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
+                    SendValidationError::KeyWindowOutOfRange {
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
+                    }
+                }
+            })?;
+            let key_digest = task_key_digest(&item.task_name, &once.key);
+            let key_ctx =
+                CodecContext::new(CodecRole::KeyText, value_tree_root(None, None, task_run_id));
+            let encoded_key_text = encode_stored_bytes(
+                config.codec,
+                once.key.as_bytes(),
+                &key_ctx,
+                Some(KEY_TEXT_STORED_MAXIMUM),
+            )
+            .map_err(|err| match err {
+                ValueCodecError::KeyTextTooLong { actual, .. } => SendValidationError::InvalidKey {
+                    actual_bytes: actual,
+                },
+                other @ (ValueCodecError::StoredSizeExceeded { .. }
+                | ValueCodecError::RecordedValueTooLarge { .. }
+                | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
+                | ValueCodecError::CodecMissingForEncodedValue { .. }
+                | ValueCodecError::MalformedHeader { .. }
+                | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
+                    item_index,
+                    source: other,
+                },
+            })?;
+            Some(PreparedOnceKey {
+                key_digest,
+                encoded_key_text,
+                keep_micros: keep.micros_as_i64(),
+            })
+        }
+    };
+
+    // 3. Encode input bytes through ValueCodec with role Input and effective stored limit.
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
+    let input_ctx = CodecContext::new(CodecRole::Input, value_tree_root(None, None, task_run_id));
+    let encoded_input = encode_stored_bytes(
+        config.codec,
+        &item.plain_input,
+        &input_ctx,
+        Some(effective_limit),
+    )
+    .map_err(|err| match err {
+        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
+            SendValidationError::ValueOverRegisteredLimit {
+                item_index,
+                actual_bytes: actual,
+                limit_bytes: limit,
+            }
+        }
+        other @ (ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
+            item_index,
+            source: other,
+        },
+    })?;
+
+    Ok(PreparedTaskSend {
+        task_run_id,
+        task_name: item.task_name.clone(),
+        queue_override: item.queue_override.clone(),
+        priority: item.priority,
+        max_attempts: item.max_attempts,
+        retention_class_id: item.retention_class_id,
+        request_digest,
+        encoded_input,
+        sent_at,
+        due: item.due,
+        deadline: item.deadline,
+        once,
+        declared_run_limit: item.declared_run_limit.clone(),
+        trace: item.trace.clone(),
+    })
+}
+
+/// Validate, digest on plain bytes, and codec-encode a single task send.
+pub fn prepare_task_send(
+    item: &TaskSendItem,
+    config: &PrepareSendConfig<'_>,
+) -> Result<PreparedTaskSend, SendValidationError> {
+    if !config.sends_and_starts_enabled {
+        return Err(SendValidationError::SendsAndStartsTurnedOff);
+    }
+    prepare_single_item(item, 0, config)
+}
+
+/// Validate, digest on plain bytes, check duplicate keys and combined payload
+/// size, and codec-encode a batch of 1..=[`BATCH_ITEM_MAXIMUM`] task sends.
+pub fn prepare_task_send_batch(
+    batch: &TaskSendBatch,
+    config: &PrepareSendConfig<'_>,
+) -> Result<PreparedTaskSendBatch, SendValidationError> {
+    if !config.sends_and_starts_enabled {
+        return Err(SendValidationError::SendsAndStartsTurnedOff);
+    }
+    if batch.items.is_empty() {
+        return Err(SendValidationError::BatchEmpty);
+    }
+    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+        return Err(SendValidationError::BatchOverMaximum {
+            count: batch.items.len(),
+            maximum: BATCH_ITEM_MAXIMUM,
+        });
+    }
+
+    let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM);
+    let mut prepared = Vec::with_capacity(batch.items.len());
+    let mut seen_keys: HashMap<Uuid, usize> = HashMap::new();
+    let mut total_stored_bytes: usize = 0;
+
+    for (index, item) in batch.items.iter().enumerate() {
+        let ready = prepare_single_item(item, index, config).map_err(|refused| {
+            SendValidationError::BatchItemRefused {
+                item_index: index,
+                source: Box::new(refused),
+            }
+        })?;
+        if let Some(once) = &ready.once {
+            if let Some(&first_index) = seen_keys.get(&once.key_digest) {
+                return Err(SendValidationError::KeyRepeatedInBatch {
+                    first_index,
+                    second_index: index,
+                    key_digest: once.key_digest,
+                });
+            }
+            seen_keys.insert(once.key_digest, index);
+        }
+        total_stored_bytes = total_stored_bytes.saturating_add(ready.stored_bytes());
+        if total_stored_bytes > effective_limit {
+            return Err(SendValidationError::BatchTooLarge {
+                total_bytes: total_stored_bytes,
+                limit_bytes: effective_limit,
+            });
+        }
+        prepared.push(ready);
+    }
+
+    Ok(PreparedTaskSendBatch {
+        items: prepared,
+        total_stored_bytes,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Enqueue preparation: the checked facts of a send and their bounds
+// ---------------------------------------------------------------------------
 
 /// The smallest integer that task options may hold (`i64::MIN`).
 pub const MIN_OPTIONS_INTEGER: i64 = i64::MIN;
@@ -32,18 +744,18 @@ pub struct PreparedEnqueueFacts {
     pub retention_class_key: String,
     pub idempotency_key_digest: Option<[u8; 32]>,
     pub retain_rerun_input: bool,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// Facts of a task node that workflow start stores on the node row, and that the
 /// task row minted from the node carries.
 ///
 /// An engine-minted task row has no command fingerprint, no idempotency key and
-/// no retained input (`horsies_tasks_command_fingerprint_by_origin`).
+/// no retained input (`perennial_tasks_command_fingerprint_by_origin`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowTaskFacts {
     pub retention_class_key: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// The part of a send that a refusal names (Python's `INVALID_INPUT` and
@@ -110,7 +822,7 @@ pub enum EnqueuePreparationError {
 /// passes the strict read rule is accepted; the text is stored and
 /// fingerprinted byte for byte. The task options must fit the class rules
 /// (`stored_execution`); a refusal is
-/// [`EnqueuePreparationError::InvalidExecution`]. The `timeout_ms` of a
+/// [`EnqueuePreparationError::InvalidExecution`]. The `timeout_micros` of a
 /// shared class is not checked here: a schedule and a rerun take options
 /// without one, and only a new send refuses them (`CheckedSend::check`).
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +909,7 @@ pub(crate) fn prepare_enqueue_facts_with_lineage(
 ///
 /// A workflow start is a new send of its task nodes: the options must fit
 /// the class rules (`stored_execution`), and a shared class needs a
-/// `timeout_ms` (`check_shared_timeout`), absent and `null` refused. A
+/// `timeout_micros` (`check_shared_timeout`), absent and `null` refused. A
 /// refusal is [`EnqueuePreparationError::InvalidExecution`]. Does no I/O.
 pub fn prepare_workflow_task_facts(
     input_json: &str,
@@ -209,7 +921,9 @@ pub fn prepare_workflow_task_facts(
     let execution = stored_execution(options.as_ref())?;
     check_shared_timeout(
         execution,
-        options.as_ref().and_then(|object| object.get("timeout_ms")),
+        options
+            .as_ref()
+            .and_then(|object| object.get("timeout_micros")),
     )?;
     Ok(WorkflowTaskFacts {
         retention_class_key: resolve_retention_class_key(retention_class_key).to_owned(),
@@ -262,7 +976,9 @@ pub(crate) fn parse_optional_object(
     match parsed {
         Value::Object(object) => Ok(Some(object)),
         Value::Null => Ok(None),
-        _ => Err(EnqueuePreparationError::InvalidTaskOptions),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(EnqueuePreparationError::InvalidTaskOptions)
+        }
     }
 }
 
@@ -295,9 +1011,13 @@ fn holds_integer_out_of_range(text: &str) -> bool {
     false
 }
 
+pub(crate) mod resolve;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::CallName;
+    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
 
     #[test]
     fn a_long_integer_is_kept_in_input_and_refused_in_options() {
@@ -351,7 +1071,7 @@ mod tests {
     #[test]
     fn the_options_integer_range_is_i64_min_to_u64_max() {
         let accepted = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551615,"retry_for":["X"]}}"#,
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551615,"retry_for":["X"]}}"#,
             r#"{"a":[-9223372036854775808,18446744073709551615,-0]}"#,
             r#"{"a":1.8446744073709551616e19,"b":-1e300,"c":0.5}"#,
             r#"{"123456789012345678901234567890":"123456789012345678901234567890"}"#,
@@ -362,7 +1082,7 @@ mod tests {
         }
         let long = "9".repeat(400);
         let refused = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
             r#"{"a":[1,{"b":-9223372036854775809}]}"#.to_owned(),
             format!(r#"{{"k":{long}}}"#),
             "18446744073709551616".to_owned(),
@@ -412,7 +1132,7 @@ mod tests {
         assert_eq!(keyed.command_fingerprint.len(), 32);
         assert!(keyed.idempotency_key_digest.is_some());
         assert!(keyed.retain_rerun_input);
-        assert_eq!(keyed.execution, Execution::Isolated);
+        assert_eq!(keyed.execution, ExecutionMode::Isolated);
 
         let forever = prepare_enqueue_facts(
             "task", "default", 50, "null", None, None, None, None, false, None,
@@ -516,21 +1236,21 @@ mod tests {
     fn workflow_facts_carry_class_and_execution() {
         let facts = prepare_workflow_task_facts(
             "[1]",
-            Some("{\"execution\":\"SHARED_THREAD\",\"timeout_ms\":5000}"),
+            Some("{\"execution\":\"SHARED_THREAD\",\"timeout_micros\":5000}"),
             Some("standard_7d"),
         )
         .unwrap();
         assert_eq!(facts.retention_class_key, "standard_7d");
-        assert_eq!(facts.execution, Execution::SharedThread);
+        assert_eq!(facts.execution, ExecutionMode::SharedThread);
     }
 
     #[test]
     fn a_workflow_node_of_a_shared_class_without_a_timeout_is_refused() {
         for options in [
-            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_ms\":1000}",
-            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_ms\":1000,\"timeout_ms\":null}",
+            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_micros\":1000}",
+            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_micros\":1000,\"timeout_micros\":null}",
             "{\"execution\":\"SHARED_THREAD\"}",
-            "{\"execution\":\"SHARED_THREAD\",\"timeout_ms\":null}",
+            "{\"execution\":\"SHARED_THREAD\",\"timeout_micros\":null}",
         ] {
             let error = prepare_workflow_task_facts("[1]", Some(options), None)
                 .expect_err("a shared class without a timeout must be refused");
@@ -541,7 +1261,30 @@ mod tests {
             assert!(
                 error
                     .to_string()
-                    .contains("timeout_ms is absent for execution"),
+                    .contains("timeout_micros is absent for execution"),
+                "{options}: {error}"
+            );
+        }
+    }
+
+    /// A task options text with a key of a length in whole milliseconds is
+    /// refused at the send and at the workflow start, never read as
+    /// microseconds.
+    #[test]
+    fn a_task_options_text_with_a_millisecond_key_is_refused() {
+        for options in [
+            "{\"timeout_ms\":5000}",
+            "{\"execution\":\"SHARED_ASYNC\",\"timeout_ms\":5000,\"cancel_grace_micros\":1000000}",
+            "{\"cancel_grace_ms\":1000}",
+        ] {
+            let error = prepare_workflow_task_facts("[1]", Some(options), None)
+                .expect_err("an option under the old name is refused");
+            assert!(
+                matches!(error, EnqueuePreparationError::InvalidExecution(_)),
+                "{options}: {error}"
+            );
+            assert!(
+                error.to_string().contains("microseconds"),
                 "{options}: {error}"
             );
         }
@@ -551,7 +1294,7 @@ mod tests {
     fn a_workflow_node_of_the_isolated_class_without_a_timeout_is_accepted() {
         for options in [None, Some("{}"), Some("{\"execution\":\"ISOLATED\"}")] {
             let facts = prepare_workflow_task_facts("[1]", options, None).unwrap();
-            assert_eq!(facts.execution, Execution::Isolated);
+            assert_eq!(facts.execution, ExecutionMode::Isolated);
         }
     }
 
@@ -574,5 +1317,226 @@ mod tests {
             error,
             EnqueuePreparationError::InvalidExecution(_)
         ));
+    }
+
+    struct XorTestCodec(u8);
+
+    impl ValueCodec for XorTestCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.iter().map(|b| b ^ self.0).collect()
+        }
+
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(data.iter().map(|b| b ^ self.0).collect())
+        }
+    }
+
+    #[test]
+    fn prepare_task_send_computes_digests_before_value_codec() {
+        let mut item = TaskSendItem::new("billing.charge", 1, br#"{"amount":999}"#.to_vec());
+        item.once = Some(SendOnce::new("order-123", 0).unwrap());
+
+        let plain_cfg = PrepareSendConfig::default();
+        let codec = XorTestCodec(0x5A);
+        let custom_cfg = PrepareSendConfig::default().with_codec(&codec);
+
+        let prepared_plain = prepare_task_send(&item, &plain_cfg).unwrap();
+        let prepared_custom = prepare_task_send(&item, &custom_cfg).unwrap();
+
+        // Request and key digests are computed on plain bytes before ValueCodec.
+        assert_eq!(
+            prepared_plain.request_digest,
+            prepared_custom.request_digest
+        );
+        assert_eq!(
+            prepared_plain.once.as_ref().unwrap().key_digest,
+            prepared_custom.once.as_ref().unwrap().key_digest
+        );
+        assert_eq!(prepared_plain.once.as_ref().unwrap().keep_micros, Some(0));
+        // Encoded wire bytes differ between plain (0x00) and custom (0x01) headers.
+        assert_eq!(prepared_plain.encoded_input[0], 0x00);
+        assert_eq!(prepared_custom.encoded_input[0], 0x01);
+        assert_ne!(prepared_plain.encoded_input, prepared_custom.encoded_input);
+        assert_ne!(
+            prepared_plain.once.as_ref().unwrap().encoded_key_text,
+            prepared_custom.once.as_ref().unwrap().encoded_key_text
+        );
+    }
+
+    #[test]
+    fn prepare_task_send_and_batch_enforce_all_validation_rules() {
+        let cfg = PrepareSendConfig::default();
+
+        // SendsAndStartsTurnedOff
+        let off_cfg = PrepareSendConfig::default().with_sends_and_starts_enabled(false);
+        let base = TaskSendItem::new("app.t", 1, b"{}".to_vec());
+        let err = prepare_task_send(&base, &off_cfg).unwrap_err();
+        assert_eq!(err, SendValidationError::SendsAndStartsTurnedOff);
+        assert_eq!(
+            stored_code_in_test(err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::SendsAndStartsTurnedOff
+            ))
+        );
+
+        // PriorityOutOfRange
+        for bad_prio in [0_i16, 101] {
+            let mut item = base.clone();
+            item.priority = bad_prio;
+            let err = prepare_task_send(&item, &cfg).unwrap_err();
+            assert_eq!(
+                err,
+                SendValidationError::PriorityOutOfRange { priority: bad_prio }
+            );
+            assert_eq!(
+                stored_code_in_test(err.clone(), CallName::Send),
+                Some(StoredRefusalCode::InvalidCall(
+                    InvalidCallCode::CountOutOfRange
+                ))
+            );
+        }
+
+        // BatchEmpty & BatchOverMaximum
+        let empty = prepare_task_send_batch(&TaskSendBatch::new(vec![]), &cfg).unwrap_err();
+        assert_eq!(empty, SendValidationError::BatchEmpty);
+        assert_eq!(
+            stored_code_in_test(empty.clone(), CallName::Send),
+            Some(StoredRefusalCode::InvalidCall(InvalidCallCode::BatchEmpty))
+        );
+
+        let ok_1000 = prepare_task_send_batch(
+            &TaskSendBatch::new((0..BATCH_ITEM_MAXIMUM).map(|_| base.clone()).collect()),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(ok_1000.items.len(), BATCH_ITEM_MAXIMUM);
+
+        let over = prepare_task_send_batch(
+            &TaskSendBatch::new((0..=BATCH_ITEM_MAXIMUM).map(|_| base.clone()).collect()),
+            &cfg,
+        )
+        .unwrap_err();
+        assert_eq!(
+            over,
+            SendValidationError::BatchOverMaximum {
+                count: BATCH_ITEM_MAXIMUM + 1,
+                maximum: BATCH_ITEM_MAXIMUM,
+            }
+        );
+
+        // KeyRepeatedInBatch
+        let mut k1 = base.clone();
+        k1.once = Some(SendOnce::new("dup-key", 60).unwrap());
+        let mut k2 = base.clone();
+        k2.once = Some(SendOnce::new("dup-key", 60).unwrap());
+        let dup_err = prepare_task_send_batch(&TaskSendBatch::new(vec![k1, k2]), &cfg).unwrap_err();
+        assert!(matches!(
+            dup_err,
+            SendValidationError::KeyRepeatedInBatch {
+                first_index: 0,
+                second_index: 1,
+                ..
+            }
+        ));
+        assert_eq!(
+            stored_code_in_test(dup_err.clone(), CallName::Send),
+            Some(StoredRefusalCode::InvalidCall(
+                InvalidCallCode::KeyRepeatedInBatch
+            ))
+        );
+
+        // InvalidKey & KeyWindowOutOfRange (overflow only; extended durations & forever accepted)
+        let mut empty_key = base.clone();
+        empty_key.once = Some(SendOnce {
+            key: String::new(),
+            keep_micros: Some(0),
+        });
+        assert!(matches!(
+            prepare_task_send(&empty_key, &cfg),
+            Err(SendValidationError::InvalidKey { actual_bytes: 0 })
+        ));
+
+        let mut bad_window = base.clone();
+        bad_window.once = Some(SendOnce {
+            key: "ok".to_owned(),
+            keep_micros: Some(u64::MAX),
+        });
+        assert!(matches!(
+            prepare_task_send(&bad_window, &cfg),
+            Err(SendValidationError::KeyWindowOutOfRange { .. })
+        ));
+
+        let mut forever_key = base.clone();
+        forever_key.once = Some(SendOnce::forever("forever-k").unwrap());
+        let prep_forever = prepare_task_send(&forever_key, &cfg).unwrap();
+        assert_eq!(prep_forever.once.as_ref().unwrap().keep_micros, None);
+
+        let mut ninety_day_key = base.clone();
+        ninety_day_key.once = Some(SendOnce::new("keep-90d", 90 * 86_400).unwrap());
+        let prep_90d = prepare_task_send(&ninety_day_key, &cfg).unwrap();
+        assert_eq!(
+            prep_90d.once.as_ref().unwrap().keep_micros,
+            Some(90 * 86_400 * 1_000_000)
+        );
+
+        let mut long_delay = base.clone();
+        long_delay.due = TaskSendDue::AfterDelay(Duration::from_secs(500 * 86_400));
+        long_delay.max_attempts = 32_767;
+        let prep_long = prepare_task_send(&long_delay, &cfg).unwrap();
+        assert_eq!(prep_long.max_attempts, 32_767);
+
+        // DeadlineNotAfterDueTime
+        let now = Utc::now();
+        let mut bad_deadline = base.clone();
+        bad_deadline.due = TaskSendDue::At(now);
+        bad_deadline.deadline = Some(TaskSendDeadline::At {
+            instant: now,
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        assert_eq!(
+            prepare_task_send(&bad_deadline, &cfg).unwrap_err(),
+            SendValidationError::DeadlineNotAfterDueTime
+        );
+
+        // TraceCarrierTooLarge
+        let mut bad_trace = base.clone();
+        bad_trace.trace = Some(TaskSendTrace {
+            trace_id: Uuid::new_v4(),
+            trace_carrier: "x".repeat(TRACE_CARRIER_MAXIMUM + 1),
+        });
+        assert!(matches!(
+            prepare_task_send(&bad_trace, &cfg),
+            Err(SendValidationError::TraceCarrierTooLarge { .. })
+        ));
+
+        // ValueOverRegisteredLimit & BatchTooLarge
+        let tight_cfg = PrepareSendConfig::default().with_stored_value_limit(64);
+        let mut big = base.clone();
+        big.plain_input = vec![b'a'; 64]; // +1 header byte = 65 > 64
+        let val_err = prepare_task_send(&big, &tight_cfg).unwrap_err();
+        assert!(matches!(
+            val_err,
+            SendValidationError::ValueOverRegisteredLimit { .. }
+        ));
+        assert_eq!(
+            stored_code_in_test(val_err.clone(), CallName::Send),
+            Some(StoredRefusalCode::Deploy(
+                DeployCode::ValueOverRegisteredLimit
+            ))
+        );
+
+        let mut half = base.clone();
+        half.plain_input = vec![b'b'; 40]; // 41 bytes each; 2 items = 82 > 64
+        let batch_err =
+            prepare_task_send_batch(&TaskSendBatch::new(vec![half.clone(), half]), &tight_cfg)
+                .unwrap_err();
+        assert!(matches!(
+            batch_err,
+            SendValidationError::BatchTooLarge { .. }
+        ));
+        assert_eq!(
+            stored_code_in_test(batch_err, CallName::Send),
+            Some(StoredRefusalCode::Deploy(DeployCode::BatchTooLarge))
+        );
     }
 }

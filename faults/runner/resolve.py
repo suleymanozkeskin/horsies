@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, assert_never
 
+from faults.runner.cargo_names import cargo_entry_problem
 from faults.runner.model import Err, ManifestEntry, Ok, Outcome, Requirement, RunnerKind
 from faults.runner.safety import (
     FORBIDDEN_ENV_VARS,
@@ -22,19 +23,22 @@ from faults.runner.safety import (
 )
 
 # Non-routable sentinel URL used solely so pytest --collect-only can import e2e
-# task modules that read HORSIES_TEST_DATABASE_URL at module import time without
+# task modules that read PERENNIAL_TEST_DATABASE_URL at module import time without
 # ever opening a database connection.
 RESOLVE_ONLY_SENTINEL_URL: Final = 'postgresql://resolve-only:unused@127.0.0.1:1/resolve_only'
 PYTEST_COLLECT_TIMEOUT_S: Final = 120
-CARGO_LIST_TIMEOUT_S: Final = 600
 
-_LAYER_NAME_RE: Final = re.compile(r'\bname\s*:\s*(?:"([^"\\]+)"|\'([^\'\\]+)\')')
-_E2E_TEST_TITLE_RE: Final = re.compile(
-    r'(?:^|[;\n])\s*(?:await\s+)?e2eTest\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
+# A TypeScript test is `test(`, `it(` or `seatTest(` at the start of a statement, with a title that is a string or a
+# template literal. A template literal may hold `${...}` (a test made once per mode): its title is the static text up to
+# the first `${`, and an entry id names that text.
+_TS_TEST_TITLE_RE: Final = re.compile(
+    r'(?:^|[;\n])\s*(?:await\s+)?(?:test|it|seatTest)\s*\(\s*'
+    r'(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`((?:[^`\\]|\\.)*)`)',
 )
-_TS_UNIT_TITLE_RE: Final = re.compile(
-    r'(?:^|[;\n])\s*(?:await\s+)?(?:test|it)\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
-)
+TS_TEMPLATE_MARK: Final = '${'
+TS_TEMPLATE_TITLE_ERROR: Final = 'unexpanded template test title'
+TS_BUN_TEST_IMPORT: Final = 'from "bun:test"'
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,33 +136,40 @@ def _unescape_js_literal(raw: str) -> str:
     )
 
 
-def parse_cargo_entry_id(entry_id: str) -> tuple[str, str]:
-    """Parse ``"<crate> --exact <test_path>"`` into ``(crate, test_path)``. Pure."""
-    parts = entry_id.split()
-    if len(parts) != 3 or parts[1] != '--exact':
-        raise ValueError(f'invalid cargo entry id: {entry_id!r}')
-    return parts[0], parts[2]
+def cargo_package_selector(crate: str, manifest: str | None) -> list[str]:
+    """The ``cargo`` arguments that select the crate of a cargo entry: ``-p <crate>`` for a member of the root
+    workspace, ``--manifest-path <Cargo.toml>`` for a crate outside it (``cargo_manifest``). Pure."""
+    if manifest is None:
+        return ['-p', crate]
+    return ['--manifest-path', manifest]
+
+
+def _harness_test_dirs(repo_root: Path) -> list[Path]:
+    """Return existing Tier 1 and Tier 2 harness test directories under ``repo_root``."""
+    candidates = [
+        repo_root / 'faults' / 'tier1' / 'tests',
+        repo_root / 'faults' / 'tier2' / 'tests',
+    ]
+    return [d for d in candidates if d.is_dir()]
 
 
 def _extract_fault_row_markers(repo_root: Path) -> dict[str, set[str]]:
-    """Map ``fault_row`` IDs (e.g. ``'L1'``) to repo-relative pytest node IDs via AST."""
-    tests_dir = repo_root / 'faults' / 'tier1' / 'tests'
+    """Map ``fault_row`` IDs (e.g. ``'L1'``, ``'L24'``) to repo-relative pytest node IDs via AST."""
     mapping: dict[str, set[str]] = defaultdict(set)
-    if not tests_dir.is_dir():
-        return {}
-    for path in sorted(tests_dir.glob('test_*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        rel = path.relative_to(repo_root).as_posix()
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call):
+    for tests_dir in _harness_test_dirs(repo_root):
+        for path in sorted(tests_dir.glob('test_*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+            rel = path.relative_to(repo_root).as_posix()
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
-                if not _is_fault_row_decorator(dec.func):
-                    continue
-                if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
-                    mapping[dec.args[0].value].add(f'{rel}::{node.name}')
+                for dec in node.decorator_list:
+                    if not isinstance(dec, ast.Call):
+                        continue
+                    if not _is_fault_row_decorator(dec.func):
+                        continue
+                    if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                        mapping[dec.args[0].value].add(f'{rel}::{node.name}')
     return dict(mapping)
 
 
@@ -226,24 +237,21 @@ def _resolve_harness_rows(
     if not entries:
         return []
     row_markers = _extract_fault_row_markers(repo_root)
-    collected_res = _run_pytest_collect(
-        repo_root,
-        cwd=repo_root,
-        extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
-        targets=('faults/tier1/tests',),
-    )
-    if isinstance(collected_res, Err):
-        return [
-            UnresolvedEntry(
-                cell=e.cell,
-                client=e.client.value,
-                runner=e.runner.value,
-                id=e.id,
-                reason=f'harness pytest collection failed: {collected_res.error}',
-            )
-            for e in entries
-        ]
-    collected = collected_res.value
+    collected_by_file: dict[str, Outcome[set[str], str]] = {}
+
+    def _collect_file(rel_file: str) -> Outcome[set[str], str]:
+        cached = collected_by_file.get(rel_file)
+        if cached is not None:
+            return cached
+        res = _run_pytest_collect(
+            repo_root,
+            cwd=repo_root,
+            extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
+            targets=(rel_file,),
+        )
+        collected_by_file[rel_file] = res
+        return res
+
     failures: list[UnresolvedEntry] = []
     for entry in entries:
         mapped_nodes = row_markers.get(entry.id)
@@ -254,21 +262,38 @@ def _resolve_harness_rows(
                     client=entry.client.value,
                     runner=entry.runner.value,
                     id=entry.id,
-                    reason=f'no @pytest.mark.fault_row({entry.id!r}) found under faults/tier1/tests/',
+                    reason=(
+                        f'no @pytest.mark.fault_row({entry.id!r}) found under '
+                        'faults/tier1/tests/ or faults/tier2/tests/'
+                    ),
                 ),
             )
             continue
-        if not any(_pytest_node_matches(node, collected) for node in mapped_nodes):
+        file_errors: list[str] = []
+        matched = False
+        for rel_file in sorted({node.split('::', 1)[0] for node in mapped_nodes}):
+            file_nodes = {node for node in mapped_nodes if node.split('::', 1)[0] == rel_file}
+            collected_res = _collect_file(rel_file)
+            if isinstance(collected_res, Err):
+                file_errors.append(f'{rel_file}: {collected_res.error}')
+                continue
+            if any(_pytest_node_matches(node, collected_res.value) for node in file_nodes):
+                matched = True
+        if not matched:
+            if file_errors:
+                reason = f'harness pytest collection failed: {"; ".join(file_errors)}'
+            else:
+                reason = (
+                    f'@pytest.mark.fault_row({entry.id!r}) mapped to {sorted(mapped_nodes)}, '
+                    'none of which were collected by pytest'
+                )
             failures.append(
                 UnresolvedEntry(
                     cell=entry.cell,
                     client=entry.client.value,
                     runner=entry.runner.value,
                     id=entry.id,
-                    reason=(
-                        f'@pytest.mark.fault_row({entry.id!r}) mapped to {sorted(mapped_nodes)}, '
-                        'none of which were collected by pytest'
-                    ),
+                    reason=reason,
                 ),
             )
     return failures
@@ -397,215 +422,95 @@ def _resolve_pytest_entries(
     return failures
 
 
-def _cargo_list_tests(
-    repo_root: Path,
-    *,
-    crate: str,
-    features: tuple[str, ...],
-    target: str | None,
-) -> Outcome[set[str], str]:
-    cmd: list[str] = ['cargo', 'test', '-p', crate]
-    if features:
-        cmd.extend(['--features', ','.join(features)])
-    if target == 'lib':
-        cmd.append('--lib')
-    elif target is not None:
-        cmd.extend(['--test', target])
-    cmd.extend(['--', '--list'])
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(repo_root),
-            env={k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV_VARS},
-            capture_output=True,
-            text=True,
-            timeout=CARGO_LIST_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return Err(f'cargo test --list failed to launch ({cmd}): {exc}')
-
-    if proc.returncode != 0:
-        tail = (proc.stdout + '\n' + proc.stderr).strip()
-        if len(tail) > 1200:
-            tail = tail[-1200:]
-        return Err(f'{" ".join(cmd)} exited {proc.returncode}:\n{tail}')
-
-    discovered: set[str] = set()
-    for line in proc.stdout.splitlines():
-        if line.endswith(': test'):
-            discovered.add(line[:-6].strip())
-    return Ok(discovered)
-
-
 def _resolve_cargo_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
 ) -> list[UnresolvedEntry]:
-    if not entries:
-        return []
-    groups: dict[tuple[str, tuple[str, ...], str | None], list[tuple[ManifestEntry, str]]] = defaultdict(list)
-    for entry in entries:
-        crate, test_path = parse_cargo_entry_id(entry.id)
-        key = (crate, tuple(sorted(entry.cargo_features)), entry.cargo_target)
-        groups[key].append((entry, test_path))
-
     failures: list[UnresolvedEntry] = []
-    for (crate, features, target), group in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or '')):
-        discovered_res = _cargo_list_tests(
-            repo_root,
-            crate=crate,
-            features=features,
-            target=target,
-        )
-        if isinstance(discovered_res, Err):
-            for entry, _ in group:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=discovered_res.error,
-                    ),
-                )
-            continue
-        discovered = discovered_res.value
-        for entry, test_path in group:
-            if test_path not in discovered:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=(
-                            f'cargo test {test_path!r} not found in crate={crate!r} '
-                            f'target={target!r} features={list(features)}'
-                        ),
-                    ),
-                )
+    for entry in entries:
+        reason = cargo_entry_problem(repo_root, entry)
+        if reason is not None:
+            failures.append(
+                UnresolvedEntry(
+                    cell=entry.cell,
+                    client=entry.client.value,
+                    runner=entry.runner.value,
+                    id=entry.id,
+                    reason=reason,
+                ),
+            )
     return failures
 
 
-def _extract_ts_layer_names(repo_root: Path) -> Outcome[set[str], str]:
-    layers_ts = repo_root / 'clients' / 'typescript' / 'tests' / 'e2e' / 'layers.ts'
-    if not layers_ts.is_file():
-        return Err(f'TypeScript layer registry not found: {layers_ts}')
-    text = strip_js_comments(layers_ts.read_text(encoding='utf-8'))
-    names: set[str] = set()
-    for match in _LAYER_NAME_RE.finditer(text):
-        val = match.group(1) or match.group(2)
-        if val:
-            names.add(val)
-    return Ok(names)
+_TS_TEMPLATE_HOLE_RE: Final = re.compile(r'\$\{[^}]*\}')
+
+
+def ts_title_pattern(title: str) -> str:
+    """The regular expression text that matches the name of a TypeScript test of ``title``: the text as it is, where a
+    ``${...}`` hole of a template title matches anything. Pure."""
+    return '.*'.join(re.escape(part) for part in _TS_TEMPLATE_HOLE_RE.split(title))
 
 
 def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
+    """The titles that ``pattern`` finds in the TypeScript file ``path`` (comments stripped). A template title is kept
+    as written (an entry may name it with its ``${...}`` holes) and also as its static text before the first hole,
+    without a trailing ` [` (a test made once per mode). Pure but for the read."""
     text = strip_js_comments(path.read_text(encoding='utf-8'))
     titles: set[str] = set()
     for match in pattern.finditer(text):
-        raw = match.group(1) if match.group(1) is not None else match.group(2)
-        if raw is not None:
-            titles.add(_unescape_js_literal(raw))
+        raw = next((group for group in match.groups() if group is not None), None)
+        if raw is None:
+            continue
+        title = _unescape_js_literal(raw)
+        titles.add(title)
+        if TS_TEMPLATE_MARK in title:
+            titles.add(title.split(TS_TEMPLATE_MARK, 1)[0].rstrip(' ['))
+    titles.discard('')
     return titles
 
 
-def _resolve_ts_e2e_entries(
+def _ts_title_matches(title: str, source_titles: set[str]) -> bool:
+    """Whether an expanded manifest ``title`` matches any extracted static title, static prefix, or template pattern."""
+    if title in source_titles:
+        return True
+    return any(
+        TS_TEMPLATE_MARK in candidate
+        and re.fullmatch(ts_title_pattern(candidate), title) is not None
+        for candidate in source_titles
+    )
+
+
+def _resolve_ts_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
 ) -> list[UnresolvedEntry]:
-    if not entries:
-        return []
-    layers_res = _extract_ts_layer_names(repo_root)
-    if isinstance(layers_res, Err):
-        return [
-            UnresolvedEntry(
-                cell=e.cell,
-                client=e.client.value,
-                runner=e.runner.value,
-                id=e.id,
-                reason=layers_res.error,
-            )
-            for e in entries
-        ]
-    registered_layers = layers_res.value
-    cached_titles: dict[str, set[str]] = {}
-    failures: list[UnresolvedEntry] = []
-
-    for entry in entries:
-        layer, title = entry.id.split('::', 1)
-        if layer not in registered_layers:
-            failures.append(
-                UnresolvedEntry(
-                    cell=entry.cell,
-                    client=entry.client.value,
-                    runner=entry.runner.value,
-                    id=entry.id,
-                    reason=f'TypeScript e2e layer {layer!r} is not listed in layers.ts',
-                ),
-            )
-            continue
-        layer_file = repo_root / 'clients' / 'typescript' / 'tests' / 'e2e' / 'layers' / f'{layer}.ts'
-        if not layer_file.is_file():
-            failures.append(
-                UnresolvedEntry(
-                    cell=entry.cell,
-                    client=entry.client.value,
-                    runner=entry.runner.value,
-                    id=entry.id,
-                    reason=f'TypeScript e2e layer file not found: {layer_file.relative_to(repo_root)}',
-                ),
-            )
-            continue
-        if layer not in cached_titles:
-            cached_titles[layer] = _extract_regex_titles(layer_file, _E2E_TEST_TITLE_RE)
-        if title not in cached_titles[layer]:
-            failures.append(
-                UnresolvedEntry(
-                    cell=entry.cell,
-                    client=entry.client.value,
-                    runner=entry.runner.value,
-                    id=entry.id,
-                    reason=f'e2eTest title {title!r} not found in {layer_file.relative_to(repo_root)}',
-                ),
-            )
-    return failures
-
-
-def _resolve_ts_unit_entries(
-    repo_root: Path,
-    entries: Sequence[ManifestEntry],
-) -> list[UnresolvedEntry]:
-    if not entries:
-        return []
+    """Resolve ``ts-e2e`` and ``ts-unit`` entries: the id is ``<repo-relative test file>::<test title>``."""
     cached_titles: dict[str, set[str]] = {}
     failures: list[UnresolvedEntry] = []
     for entry in entries:
         rel_file, title = entry.id.split('::', 1)
         abs_file = repo_root / rel_file
-        if not abs_file.is_file():
-            failures.append(
-                UnresolvedEntry(
-                    cell=entry.cell,
-                    client=entry.client.value,
-                    runner=entry.runner.value,
-                    id=entry.id,
-                    reason=f'TypeScript test file not found: {rel_file}',
-                ),
+        reason: str | None = None
+        if TS_TEMPLATE_MARK in title:
+            reason = (
+                f'{TS_TEMPLATE_TITLE_ERROR}: test title {title!r} contains '
+                f'{TS_TEMPLATE_MARK!r}; store each expanded title as its own entry'
             )
-            continue
-        if rel_file not in cached_titles:
-            cached_titles[rel_file] = _extract_regex_titles(abs_file, _TS_UNIT_TITLE_RE)
-        if title not in cached_titles[rel_file]:
+        elif not abs_file.is_file():
+            reason = f'TypeScript test file not found: {rel_file}'
+        else:
+            if rel_file not in cached_titles:
+                cached_titles[rel_file] = _extract_regex_titles(abs_file, _TS_TEST_TITLE_RE)
+            if not _ts_title_matches(title, cached_titles[rel_file]):
+                reason = f'test title {title!r} not found in {rel_file}'
+        if reason is not None:
             failures.append(
                 UnresolvedEntry(
                     cell=entry.cell,
                     client=entry.client.value,
                     runner=entry.runner.value,
                     id=entry.id,
-                    reason=f'test title {title!r} not found in {rel_file}',
+                    reason=reason,
                 ),
             )
     return failures
@@ -642,10 +547,10 @@ def resolve_entries(
                 failures.extend(_resolve_cargo_entries(repo_root, group))
             case RunnerKind.TS_E2E:
                 checked += len(group)
-                failures.extend(_resolve_ts_e2e_entries(repo_root, group))
+                failures.extend(_resolve_ts_entries(repo_root, group))
             case RunnerKind.TS_UNIT:
                 checked += len(group)
-                failures.extend(_resolve_ts_unit_entries(repo_root, group))
+                failures.extend(_resolve_ts_entries(repo_root, group))
             case RunnerKind.MISSING:
                 skipped_missing += len(group)
             case _ as unreachable:

@@ -1,45 +1,13 @@
 import { afterEach } from 'vitest';
 
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 
 /**
- * jsdom ships no EventSource. The live provider opens one on mount, so tests
- * that render it need a constructible stand-in; it never emits, which leaves
- * the client in fallback-polling mode — the state most component tests want.
+ * The bound of each wait of a test, in milliseconds. A wait ends as soon as
+ * its text is there, so the number only decides when a hang fails. The default
+ * of one second also fails a page that is slow because the machine is busy.
  */
-class InertEventSource {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-
-  readonly url: string;
-  readyState = InertEventSource.CONNECTING;
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent<string>) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-
-  constructor(url: string) {
-    this.url = url;
-  }
-
-  close(): void {
-    this.readyState = InertEventSource.CLOSED;
-  }
-
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  dispatchEvent(): boolean {
-    return false;
-  }
-}
-
-if (!('EventSource' in globalThis)) {
-  Object.defineProperty(globalThis, 'EventSource', {
-    writable: true,
-    configurable: true,
-    value: InertEventSource,
-  });
-}
+configure({ asyncUtilTimeout: 10_000 });
 
 /**
  * jsdom implements neither of these, and cmdk calls both on mount: it observes

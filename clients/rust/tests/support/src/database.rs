@@ -1,9 +1,9 @@
 //! Fresh databases on the test server.
 //!
-//! The server URL comes from [`SERVER_URL_VARIABLE`] (`HORSIES_TEST_DATABASE_URL`)
+//! The server URL comes from [`SERVER_URL_VARIABLE`] (`PERENNIAL_TEST_DATABASE_URL`)
 //! only; legacy `DATABASE_URL` and `HORSES_E2E_DB_URL` are ignored and there is
 //! no local fallback. Each [`TestDatabase`] is a new, empty database
-//! named `<prefix>rs_<32 hex>`; the first operation of a horsies app
+//! named `<prefix>rs_<32 hex>`; the first operation of a Perennial app
 //! installs the schema. The database is dropped when the value is dropped.
 //! These helpers never create or drop a database of another name.
 //!
@@ -16,18 +16,18 @@ use url::Url;
 use uuid::Uuid;
 
 /// The variable that names the test server (shared with core, Python, and TypeScript).
-pub const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+pub const SERVER_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
 
 /// The variable that sets the prefix of every database name (Python
 /// `clients/python/tests/session_database.py`).
-pub const DATABASE_PREFIX_VARIABLE: &str = "HORSIES_TEST_DATABASE_PREFIX";
+pub const DATABASE_PREFIX_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_PREFIX";
 
 /// The prefix when [`DATABASE_PREFIX_VARIABLE`] is unset or empty.
-pub const DEFAULT_DATABASE_PREFIX: &str = "horsies_test_";
+pub const DEFAULT_DATABASE_PREFIX: &str = "perennial_test_";
 
 /// The URL of the PgBouncer transaction pool in front of the test server.
 /// Set only by the PgBouncer lane (Python's variable of the same name).
-pub const TRANSACTION_POOL_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+pub const TRANSACTION_POOL_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
 
 /// The most bytes of a prefix: `<prefix>rs_<32 hex>` then stays inside
 /// PostgreSQL's 63-byte identifier limit.
@@ -38,6 +38,14 @@ const RUST_INFIX: &str = "rs_";
 
 /// The database that the create and the drop connect to.
 const ADMIN_DATABASE: &str = "postgres";
+
+/// The `idle_in_transaction_session_timeout` of every scratch database: 30 s.
+///
+/// The source is the default worker `wake_up_time_limit` of 60 s (`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of
+/// `core/src/core/defaults.rs`; these tests use workers with no override). `check_live` requires this timeout
+/// strictly below that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The test server setting stays
+/// untouched: each created database gets the value with `ALTER DATABASE ... SET`.
+pub const IDLE_IN_TRANSACTION_SESSION_TIMEOUT: &str = "30s";
 
 /// How the apps of a test reach its database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +86,12 @@ impl TestDatabase {
             .batch_execute(&format!("CREATE DATABASE \"{name}\""))
             .await
             .unwrap_or_else(|error| panic!("create the test database {name}: {error}"));
+        admin
+            .batch_execute(&format!(
+                "ALTER DATABASE \"{name}\" SET idle_in_transaction_session_timeout = '{IDLE_IN_TRANSACTION_SESSION_TIMEOUT}'"
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("set the idle-in-transaction timeout of {name}: {error}"));
         let topology = match std::env::var(TRANSACTION_POOL_URL_VARIABLE) {
             Ok(pool) if !pool.is_empty() => Topology::TransactionPool {
                 pool_url: url_with_database(&pool, &name),
@@ -205,6 +219,15 @@ pub fn url_with_database(server_url: &str, database: &str) -> String {
     url.to_string()
 }
 
+/// `url` with the query parameter `name=value` after the parameters that it has. The URL is read and written by
+/// `Url`, so a query that is already present stays. Panics for a URL that does not parse.
+pub fn url_with_query_parameter(url: &str, name: &str, value: &str) -> String {
+    let mut parsed =
+        Url::parse(url).unwrap_or_else(|error| panic!("the database URL does not parse: {error}"));
+    parsed.query_pairs_mut().append_pair(name, value);
+    parsed.to_string()
+}
+
 /// A connection to `url`, driven on the current runtime. Panics when the
 /// connect fails; the message names the database, not the password.
 pub async fn connect(url: &str) -> Client {
@@ -227,13 +250,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_url_requires_horsies_test_database_url_and_ignores_legacy_variables() {
-        assert_eq!(SERVER_URL_VARIABLE, "HORSIES_TEST_DATABASE_URL");
+    fn server_url_requires_perennial_test_database_url_and_ignores_legacy_variables() {
+        assert_eq!(SERVER_URL_VARIABLE, "PERENNIAL_TEST_DATABASE_URL");
 
         let only_legacy = |name: &str| match name {
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             "HORSES_E2E_DB_URL" => Some("postgresql://postgres:pw@db-b:5432/legacy".to_owned()),
-            "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+            "PERENNIAL_TEST_DATABASE_URL_DIRECT" => {
                 Some("postgresql://postgres:pw@db-c:15432/direct".to_owned())
             }
             "DB_PASSWORD" => Some("secret".to_owned()),
@@ -248,12 +271,12 @@ mod tests {
         );
 
         let blank = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => Some("   ".to_owned()),
+            "PERENNIAL_TEST_DATABASE_URL" => Some("   ".to_owned()),
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             _ => None,
         };
         let Err(empty) = resolve_server_url(blank) else {
-            panic!("blank HORSIES_TEST_DATABASE_URL must fail closed");
+            panic!("blank PERENNIAL_TEST_DATABASE_URL must fail closed");
         };
         assert!(
             empty.contains(SERVER_URL_VARIABLE),
@@ -261,21 +284,21 @@ mod tests {
         );
 
         let configured = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => {
-                Some("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            "PERENNIAL_TEST_DATABASE_URL" => {
+                Some("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
             }
             "DATABASE_URL" => Some("postgresql://postgres:pw@prod:5432/prod".to_owned()),
             _ => None,
         };
         assert_eq!(
             resolve_server_url(configured),
-            Ok("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            Ok("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
         );
     }
 
     #[test]
     fn a_prefix_is_a_lowercase_identifier_that_ends_in_an_underscore() {
-        assert!(is_valid_prefix("horsies_test_"));
+        assert!(is_valid_prefix("perennial_test_"));
         assert!(is_valid_prefix("r9_"));
         assert!(!is_valid_prefix("R9_"));
         assert!(!is_valid_prefix("r9"));
@@ -285,14 +308,44 @@ mod tests {
     }
 
     #[test]
+    fn a_parameter_is_added_to_a_url_without_a_query() {
+        assert_eq!(
+            url_with_query_parameter(
+                "postgresql://postgres@127.0.0.1:55432/app",
+                "keepalives",
+                "1"
+            ),
+            "postgresql://postgres@127.0.0.1:55432/app?keepalives=1"
+        );
+    }
+
+    #[test]
+    fn a_parameter_is_added_after_the_query_that_the_url_has() {
+        assert_eq!(
+            url_with_query_parameter(
+                "postgresql://postgres@127.0.0.1:55432/app?sslmode=disable",
+                "keepalives",
+                "1"
+            ),
+            "postgresql://postgres@127.0.0.1:55432/app?sslmode=disable&keepalives=1"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the database URL does not parse")]
+    fn a_url_that_does_not_parse_panics_with_the_cause() {
+        let _ = url_with_query_parameter("not a url", "keepalives", "1");
+    }
+
+    #[test]
     fn the_database_path_is_replaced_and_the_query_kept() {
         let url = url_with_database(
             "postgresql://postgres:secret@127.0.0.1:55432/postgres?sslmode=disable",
-            "horsies_test_rs_00",
+            "perennial_test_rs_00",
         );
         assert_eq!(
             url,
-            "postgresql://postgres:secret@127.0.0.1:55432/horsies_test_rs_00?sslmode=disable"
+            "postgresql://postgres:secret@127.0.0.1:55432/perennial_test_rs_00?sslmode=disable"
         );
     }
 }

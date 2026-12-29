@@ -93,12 +93,33 @@ impl<T> From<NativeThrown> for Envelope<T> {
 
 impl<T: ToNapiValue> ToNapiValue for Envelope<T> {
     /// `{ kind: "value", value }` or `{ kind: "thrown", thrown }`.
+    ///
+    /// A panic of the conversion of the value (a defect that the conversion
+    /// raises) is caught and given as the thrown `CORE_PANIC` with its cause:
+    /// a panic must not unwind through Node-API, which aborts the process
+    /// with no record, and the awaiting Promise gets its answer.
     unsafe fn to_napi_value(env: sys::napi_env, envelope: Self) -> napi::Result<sys::napi_value> {
         match envelope {
             Self::Value(value) => {
-                // SAFETY: `env` is the live environment of the JavaScript thread
-                // that calls `to_napi_value`, as `tagged_object` requires.
-                unsafe { tagged_object(env, "value", "value", value) }
+                let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: `env` is the live environment of the JavaScript
+                    // thread that calls `to_napi_value`, as `tagged_object`
+                    // requires.
+                    unsafe { tagged_object(env, "value", "value", value) }
+                }));
+                match converted {
+                    Ok(object) => object,
+                    Err(payload) => {
+                        let thrown = NativeThrown::CorePanic {
+                            subject: "the conversion of a value of the core".to_owned(),
+                            cause: crate::process_core::panic_rule::take_panic_cause(
+                                payload.as_ref(),
+                            ),
+                        };
+                        // SAFETY: as above.
+                        unsafe { tagged_object(env, "thrown", "thrown", thrown) }
+                    }
+                }
             }
             Self::Thrown(thrown) => {
                 // SAFETY: `env` is the live environment of the JavaScript thread

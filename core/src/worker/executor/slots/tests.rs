@@ -7,27 +7,20 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
-use super::outcome::{
-    crash_recovery_writes, killed_child_write, retry_request, task_error_write,
-    timeout_recovery_writes, timeout_write, worker_failure_write, WriteStage,
-};
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
 use super::*;
-use crate::broker::attempt_writes::{AttemptFailureKind, RetryPlacement, RetryRequest};
-use crate::core::task::error::{OperationalCode, OutcomeCode, TaskError};
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMs, ChildAfterFrame,
-    ChildConnection, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl,
-    FailureDetail, InitFrame, IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize,
-    PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, ResultFrame, RssReading, RunEnd,
-    RunFrame, SharedWork, StopReason, StoredOptionsRefusal, TaskInputText, TaskSendPool,
-    TaskTimeoutMs,
+    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildAfterFrame,
+    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame,
+    IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
+    ReadyFrame, ReportedResult, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
+    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::{read_stored_options, StoredOptions};
-use crate::worker::runner_beats::LiveDispatches;
 
 const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000aa";
 
@@ -35,14 +28,22 @@ fn options(text: &str) -> StoredOptions {
     read_stored_options(Some(text))
 }
 
-fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
+fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
+        key: crate::broker::terminalization::RunKey::NotRead,
+        operation_chain_root: Uuid::parse_str(TASK).unwrap(),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
+        claim_generation: 1,
+        begun_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        retention_class_id: 1,
+        origin: 1,
         execution,
-        kind: TaskKind::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 2,
@@ -56,9 +57,9 @@ fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
 mod deadline_tests;
 mod settle_tests;
 
-const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
-    "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
+const RETRY_ON_TIMEOUT: &str = r#"{"timeout_micros": 1000000, "retry_policy": {"max_retries": 2,
+    "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
+    "max_delay_micros": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
 
 // ---------------------------------------------------------------------------
 // Claim plan and routes
@@ -67,16 +68,16 @@ const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_ret
 #[test]
 fn a_worker_with_only_isolated_children_claims_every_class_into_isolated() {
     let plan = ClaimPlan::for_children(4, 0, 0);
-    for class in ExecutionClass::ALL {
+    for class in ExecutionMode::ALL {
         assert_eq!(
             plan.route(class),
-            ClaimRoute::ServedBy(ExecutionClass::Isolated)
+            ClaimRoute::ServedBy(ExecutionMode::Isolated)
         );
     }
-    assert_eq!(plan.budgets(), vec![ExecutionClass::Isolated]);
+    assert_eq!(plan.budgets(), vec![ExecutionMode::Isolated]);
     assert_eq!(
-        plan.served_by(ExecutionClass::Isolated),
-        ExecutionClass::ALL.to_vec()
+        plan.served_by(ExecutionMode::Isolated),
+        ExecutionMode::ALL.to_vec()
     );
 }
 
@@ -84,31 +85,31 @@ fn a_worker_with_only_isolated_children_claims_every_class_into_isolated() {
 fn a_shared_class_with_children_of_its_own_keeps_its_budget() {
     let plan = ClaimPlan::for_children(2, 1, 0);
     assert_eq!(
-        plan.route(ExecutionClass::SharedAsync),
-        ClaimRoute::ServedBy(ExecutionClass::SharedAsync)
+        plan.route(ExecutionMode::SharedAsync),
+        ClaimRoute::ServedBy(ExecutionMode::SharedAsync)
     );
     assert_eq!(
-        plan.route(ExecutionClass::SharedThread),
-        ClaimRoute::ServedBy(ExecutionClass::Isolated)
+        plan.route(ExecutionMode::SharedThread),
+        ClaimRoute::ServedBy(ExecutionMode::Isolated)
     );
 }
 
 #[test]
 fn a_worker_without_isolated_children_serves_no_other_class() {
     let plan = ClaimPlan::for_children(0, 1, 0);
-    assert_eq!(plan.route(ExecutionClass::Isolated), ClaimRoute::NotServed);
+    assert_eq!(plan.route(ExecutionMode::Isolated), ClaimRoute::NotServed);
     assert_eq!(
-        plan.route(ExecutionClass::SharedThread),
+        plan.route(ExecutionMode::SharedThread),
         ClaimRoute::NotServed
     );
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             plan,
-            &options(r#"{"timeout_ms": 2000}"#)
+            &options(r#"{"timeout_micros": 2000000}"#)
         ),
         Err(UnservedClass {
-            class: ExecutionClass::SharedThread
+            class: ExecutionMode::SharedThread
         })
     );
 }
@@ -118,26 +119,36 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 2000}"#)
+            &options(r#"{"timeout_micros": 2000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(2000).unwrap()),
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
     assert_eq!(
-        dispatch_route(ExecutionClass::Isolated, plan, &options("{}")),
+        dispatch_route(ExecutionMode::Isolated, plan, &options("{}")),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::NoDeadline,
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
     assert!(matches!(
-        dispatch_route(ExecutionClass::Isolated, plan, &options("{")),
+        dispatch_route(ExecutionMode::Isolated, plan, &options("{")),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::OptionsUnreadable(_)),
             deadline: IsolatedDeadline::NoDeadline,
@@ -146,9 +157,9 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
     ));
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 5}"#)
+            &options(r#"{"timeout_micros": 5000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
@@ -162,34 +173,34 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
     let plan = ClaimPlan::for_children(1, 1, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             plan,
-            &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
+            &options(r#"{"timeout_micros": 3000000, "cancel_grace_micros": 500000}"#)
         ),
         Ok(DispatchRoute::SharedAsync(SharedWork::AsyncTask {
-            timeout_ms: TaskTimeoutMs::new(3000).unwrap(),
-            cancel_grace_ms: CancelGraceMs::new(500).unwrap(),
+            timeout_micros: TaskTimeoutMicros::new(3_000_000).unwrap(),
+            cancel_grace_micros: CancelGraceMicros::new(500_000).unwrap(),
         }))
     );
     match dispatch_route(
-        ExecutionClass::SharedAsync,
+        ExecutionMode::SharedAsync,
         plan,
-        &options(r#"{"timeout_ms": 3000}"#),
+        &options(r#"{"timeout_micros": 3000000}"#),
     ) {
         Ok(DispatchRoute::SharedAsync(SharedWork::Refusal(
             StoredOptionsRefusal::CancelGraceInvalid(reason),
         ))) => assert_eq!(
             reason.as_str(),
-            "stored cancel_grace_ms is absent for execution SHARED_ASYNC"
+            "stored cancel_grace_micros is absent for execution SHARED_ASYNC"
         ),
         other => panic!("expected a grace refusal, got {other:?}"),
     }
-    match dispatch_route(ExecutionClass::SharedAsync, plan, &options("{}")) {
+    match dispatch_route(ExecutionMode::SharedAsync, plan, &options("{}")) {
         Ok(DispatchRoute::SharedAsync(SharedWork::Refusal(
             StoredOptionsRefusal::TimeoutValueInvalid(reason),
         ))) => assert_eq!(
             reason.as_str(),
-            "stored timeout_ms is absent for execution SHARED_ASYNC"
+            "stored timeout_micros is absent for execution SHARED_ASYNC"
         ),
         other => panic!("expected a timeout refusal, got {other:?}"),
     }
@@ -202,18 +213,22 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             plan,
-            &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
+            &options(r#"{"timeout_micros": 3000000, "cancel_grace_micros": 500000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(3000).unwrap()),
-            cancel_stop: IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(500).unwrap()),
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(500_000).unwrap(),
+            },
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
+            cancel_stop: IsolatedCancelStop::KillAfterGrace(
+                CancelGraceMicros::new(500_000).unwrap()
+            ),
         })
     );
     assert!(matches!(
-        dispatch_route(ExecutionClass::SharedThread, plan, &options("{}")),
+        dispatch_route(ExecutionMode::SharedThread, plan, &options("{}")),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
             deadline: IsolatedDeadline::NoDeadline,
@@ -222,13 +237,18 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
     ));
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             plan,
-            &options(r#"{"timeout_ms": 3000}"#)
+            &options(r#"{"timeout_micros": 3000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(3000).unwrap()),
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
@@ -242,33 +262,42 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 2000, "cancel_grace_ms": 750}"#)
+            &options(r#"{"timeout_micros": 2000000, "cancel_grace_micros": 750000}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(2000).unwrap()),
-            cancel_stop: IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(750).unwrap()),
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(750_000).unwrap(),
+            },
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
+            cancel_stop: IsolatedCancelStop::KillAfterGrace(
+                CancelGraceMicros::new(750_000).unwrap()
+            ),
         })
     );
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": null}"#)
+            &options(r#"{"cancel_grace_micros": null}"#)
         ),
         Ok(DispatchRoute::Isolated {
-            work: IsolatedWork::Run,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
             deadline: IsolatedDeadline::NoDeadline,
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": 5}"#)
+            &options(r#"{"cancel_grace_micros": 0}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::CancelGraceInvalid(_)),
@@ -278,9 +307,9 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     ));
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 5, "cancel_grace_ms": 5}"#)
+            &options(r#"{"timeout_micros": 5000, "cancel_grace_micros": 5000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
@@ -304,7 +333,11 @@ fn capacity_counts_what_can_serve() {
         ]),
         3
     );
-    let shared = |service, seats| SharedSlotService { service, seats };
+    let shared = |service, seats| SharedSlotService {
+        service,
+        seats,
+        draining: DrainingSeats::NoDrainingChild,
+    };
     assert_eq!(
         shared_capacity(&[
             shared(SlotService::InService, 10),
@@ -313,6 +346,20 @@ fn capacity_counts_what_can_serve() {
             shared(SlotService::Down, 10),
         ]),
         23
+    );
+    let beside = |service, runs| SharedSlotService {
+        service,
+        seats: 10,
+        draining: DrainingSeats::Draining { runs },
+    };
+    assert_eq!(
+        shared_capacity(&[
+            beside(SlotService::Booting, 2),
+            beside(SlotService::InService, 1),
+            beside(SlotService::Down, 3),
+        ]),
+        26,
+        "a draining child counts its runs beside the seats of its slot's child"
     );
     let pool = PoolService {
         isolated: vec![SlotService::InService, SlotService::Down],
@@ -323,11 +370,11 @@ fn capacity_counts_what_can_serve() {
         pool.capacities(),
         vec![
             BudgetCapacity {
-                budget: ExecutionClass::Isolated,
+                budget: ExecutionMode::Isolated,
                 in_service: 1
             },
             BudgetCapacity {
-                budget: ExecutionClass::SharedAsync,
+                budget: ExecutionMode::SharedAsync,
                 in_service: 50
             },
         ]
@@ -340,10 +387,10 @@ fn capacity_counts_what_can_serve() {
 // ---------------------------------------------------------------------------
 
 fn claim_classes_of(
-    budgets: &[(ExecutionClass, u32)],
-    routes: &[(ExecutionClass, ExecutionClass)],
-) -> crate::broker::claims::ClaimClasses {
-    crate::broker::claims::ClaimClasses::new(
+    budgets: &[(ExecutionMode, u32)],
+    routes: &[(ExecutionMode, ExecutionMode)],
+) -> ClaimClasses {
+    ClaimClasses::new(
         budgets.iter().copied().collect(),
         routes.iter().copied().collect(),
     )
@@ -355,6 +402,7 @@ fn booting_shared(count: usize, seats: u32) -> Vec<SharedSlotService> {
         SharedSlotService {
             service: SlotService::Booting,
             seats,
+            draining: DrainingSeats::NoDrainingChild,
         };
         count
     ]
@@ -373,8 +421,8 @@ fn the_routes_of_a_pass_name_only_the_served_classes() {
     assert_eq!(
         shared_async_only.claim_classes(),
         claim_classes_of(
-            &[(ExecutionClass::SharedAsync, 10)],
-            &[(ExecutionClass::SharedAsync, ExecutionClass::SharedAsync)],
+            &[(ExecutionMode::SharedAsync, 10)],
+            &[(ExecutionMode::SharedAsync, ExecutionMode::SharedAsync)],
         )
     );
 
@@ -386,11 +434,11 @@ fn the_routes_of_a_pass_name_only_the_served_classes() {
     assert_eq!(
         isolated_only.claim_classes(),
         claim_classes_of(
-            &[(ExecutionClass::Isolated, 2)],
+            &[(ExecutionMode::Isolated, 2)],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::Isolated),
-                (ExecutionClass::SharedThread, ExecutionClass::Isolated),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::Isolated),
+                (ExecutionMode::SharedThread, ExecutionMode::Isolated),
             ],
         )
     );
@@ -405,6 +453,7 @@ fn the_budgets_of_a_pass_are_the_capacity_in_service() {
         shared_async: vec![SharedSlotService {
             service: SlotService::InService,
             seats: 40,
+            draining: DrainingSeats::NoDrainingChild,
         }],
         shared_thread: Vec::new(),
     };
@@ -412,13 +461,13 @@ fn the_budgets_of_a_pass_are_the_capacity_in_service() {
         pool.claim_classes(),
         claim_classes_of(
             &[
-                (ExecutionClass::Isolated, 3),
-                (ExecutionClass::SharedAsync, 40)
+                (ExecutionMode::Isolated, 3),
+                (ExecutionMode::SharedAsync, 40)
             ],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::SharedAsync),
-                (ExecutionClass::SharedThread, ExecutionClass::Isolated),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::SharedAsync),
+                (ExecutionMode::SharedThread, ExecutionMode::Isolated),
             ],
         )
     );
@@ -436,19 +485,20 @@ fn a_down_slot_leaves_its_budget_and_keeps_the_routes() {
         shared_thread: vec![SharedSlotService {
             service: SlotService::Down,
             seats: 4,
+            draining: DrainingSeats::NoDrainingChild,
         }],
     };
     assert_eq!(
         pool.claim_classes(),
         claim_classes_of(
             &[
-                (ExecutionClass::Isolated, 1),
-                (ExecutionClass::SharedThread, 0)
+                (ExecutionMode::Isolated, 1),
+                (ExecutionMode::SharedThread, 0)
             ],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::Isolated),
-                (ExecutionClass::SharedThread, ExecutionClass::SharedThread),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::Isolated),
+                (ExecutionMode::SharedThread, ExecutionMode::SharedThread),
             ],
         )
     );
@@ -499,392 +549,6 @@ fn unserved_classes_get_one_line_and_a_full_plan_none() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_timeout_retries_when_the_policy_names_it() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    match retry_request(&claimed, Some("TASK_TIMEOUT"), RetryPlacement::Isolated) {
-        RetryRequest::RetryAfter {
-            expected_retry_count,
-            placement,
-            delay_seconds,
-        } => {
-            assert_eq!(expected_retry_count, 0);
-            assert_eq!(placement, RetryPlacement::Isolated);
-            assert!(delay_seconds >= 1.0);
-        }
-        RetryRequest::NoRetry => panic!("the policy names TASK_TIMEOUT"),
-    }
-    assert_eq!(
-        retry_request(&claimed, Some("WORKER_CRASHED"), RetryPlacement::SameClass),
-        RetryRequest::NoRetry
-    );
-    let spent = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 2,
-            max_retries: 2,
-        },
-        ..claimed
-    };
-    assert_eq!(
-        retry_request(&spent, Some("TASK_TIMEOUT"), RetryPlacement::SameClass),
-        RetryRequest::NoRetry
-    );
-}
-
-/// One retry of `TASK_TIMEOUT` after 30 s.
-const ONE_TIMEOUT_RETRY_AFTER_30_S: &str = r#"{"retry_policy": {"max_retries": 1,
-    "intervals_seconds": [30], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
-
-/// The command of a retry after a timeout (the order is
-/// `exit_not_seen_tests::a_deadline_kill_gives_no_end_before_the_exit_is_seen`):
-/// the timeout write of a task whose policy lists `TASK_TIMEOUT` is a
-/// `TASK_TIMEOUT` failure that asks for the retry: the retry count of the
-/// claim, the delay of the policy, in the class of the end.
-#[test]
-fn a_timeout_write_asks_for_the_retry_of_its_policy() {
-    let claimed = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 0,
-            max_retries: 1,
-        },
-        ..task(ExecutionClass::Isolated, ONE_TIMEOUT_RETRY_AFTER_30_S)
-    };
-
-    let write = timeout_write(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1_000).unwrap(),
-        RetryPlacement::SameClass,
-        TimeoutCancel::NoSignal,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-
-    assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(
-        write.retry,
-        RetryRequest::RetryAfter {
-            expected_retry_count: 0,
-            delay_seconds: 30.0,
-            placement: RetryPlacement::SameClass,
-        }
-    );
-}
-
-#[test]
-fn a_killed_child_write_names_its_code() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let write = killed_child_write(
-        &claimed,
-        "worker-1",
-        OutcomeCode::TaskTimeout.into(),
-        "task exceeded timeout_ms=1000".to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(write.attempt.kind, AttemptFailureKind::Failed);
-    assert_eq!(write.fence.claimed_at, claimed.claimed_at);
-    assert!(matches!(write.retry, RetryRequest::RetryAfter { .. }));
-    let loop_write = killed_child_write(
-        &claimed,
-        "worker-1",
-        LoopKillCode::NeighbourBlockedLoop.code().into(),
-        "blocked".to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(
-        loop_write.error_code.as_deref(),
-        Some("NEIGHBOUR_BLOCKED_LOOP")
-    );
-    assert_eq!(loop_write.retry, RetryRequest::NoRetry);
-}
-
-/// Python `_recover_worker_future_failure`: the write of a child that the
-/// worker killed or lost stores the task and the worker in the error
-/// `data`, for each code it writes: a crash, each loop kill, and crash
-/// recovery after the failed `TASK_TIMEOUT` writes.
-#[test]
-fn a_killed_child_write_stores_the_task_and_the_worker() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let expected = serde_json::json!({"task_id": TASK, "worker_id": "worker-1"});
-    for code in [
-        OperationalCode::WorkerCrashed,
-        LoopKillCode::TaskBlockedLoop.code(),
-        LoopKillCode::NeighbourBlockedLoop.code(),
-    ] {
-        let code_text = code.to_string();
-        let write = killed_child_write(
-            &claimed,
-            "worker-1",
-            code.into(),
-            "the child ended".to_owned(),
-            RetryPlacement::SameClass,
-            crate::core::lifecycle::AttemptPlacement::NotObserved,
-        );
-        assert_eq!(write.error_code.as_deref(), Some(code_text.as_str()));
-        assert_eq!(
-            stored_error_data(&write.result_json),
-            expected,
-            "{code_text}"
-        );
-    }
-    let recovery = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1000).unwrap(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    )
-    .first;
-    assert_eq!(recovery.error_code.as_deref(), Some("TASK_TIMEOUT"));
-    assert_eq!(stored_error_data(&recovery.result_json), expected);
-}
-
-/// Python `_max_retries_of`: the timeout write, crash recovery and phase 1
-/// are each sent again at most 3 times.
-#[test]
-fn each_write_stage_keeps_the_retry_bound_of_python() {
-    assert_eq!(WriteStage::PhaseOne.max_retries(), 3);
-    assert_eq!(WriteStage::TimeoutWrite.max_retries(), 3);
-    assert_eq!(WriteStage::CrashRecovery.max_retries(), 3);
-}
-
-/// The `data` of the error that a failed-attempt write stores.
-fn stored_error_data(result_json: &str) -> serde_json::Value {
-    let stored: serde_json::Value =
-        serde_json::from_str(result_json).expect("a failed-attempt write stores a JSON envelope");
-    stored["err"]["data"].clone()
-}
-
-/// Python `_settle_timed_out_row`: the data of a `TASK_TIMEOUT` error names
-/// the task and its `timeout_ms`; a shared async run also names how it ended
-/// after its cancel signal (`cancel_end`), also at a kill of its child. An
-/// isolated or a shared thread run has no `cancel_end`.
-#[test]
-fn the_timeout_data_names_how_a_shared_async_run_ended() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
-    let task_id = claimed.task_id.to_string();
-    for (cancel, cancel_end) in [
-        (
-            TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
-            Some("RETURNED_AFTER_SIGNAL"),
-        ),
-        (
-            TimeoutCancel::Ended(CancelEnd::DroppedAfterGrace),
-            Some("DROPPED_AFTER_GRACE"),
-        ),
-        (
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild),
-            Some("KILLED_WITH_CHILD"),
-        ),
-        (TimeoutCancel::NoSignal, None),
-    ] {
-        let write = timeout_write(
-            &claimed,
-            "worker-1",
-            timeout,
-            RetryPlacement::SameClass,
-            cancel,
-            crate::core::lifecycle::AttemptPlacement::NotObserved,
-        );
-        let mut expected = serde_json::json!({"task_id": task_id, "timeout_ms": 1000});
-        if let Some(end) = cancel_end {
-            expected["cancel_end"] = serde_json::Value::from(end);
-        }
-        assert_eq!(
-            stored_error_data(&write.result_json),
-            expected,
-            "{cancel:?}"
-        );
-        assert_eq!(
-            write.error_code.as_deref(),
-            Some("TASK_TIMEOUT"),
-            "{cancel:?}"
-        );
-    }
-}
-
-/// Python `_recover_timed_out_row`: after the last retry of a TASK_TIMEOUT
-/// write, crash recovery writes TASK_TIMEOUT with the kept placement, and
-/// the policy decides the retry on that code.
-#[test]
-fn crash_recovery_of_a_timeout_keeps_its_code_and_placement() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
-    let first = timeout_write(
-        &claimed,
-        "worker-1",
-        timeout,
-        RetryPlacement::Isolated,
-        TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let recovery = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        timeout,
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    )
-    .first;
-    for write in [&first, &recovery] {
-        assert_eq!(write.error_code.as_deref(), Some("TASK_TIMEOUT"));
-        assert_eq!(write.fence.claimed_at, claimed.claimed_at);
-        match write.retry {
-            RetryRequest::RetryAfter { placement, .. } => {
-                assert_eq!(placement, RetryPlacement::Isolated);
-            }
-            RetryRequest::NoRetry => panic!("the policy names TASK_TIMEOUT"),
-        }
-    }
-    assert_eq!(
-        first.attempt.error_message.as_deref(),
-        Some("Task exceeded timeout_ms=1000")
-    );
-    assert_eq!(
-        recovery.attempt.error_message.as_deref(),
-        Some("Task reached timeout_ms=1000, and the TASK_TIMEOUT write failed 4 times")
-    );
-    let spent = ClaimedTask {
-        retry: RetryFacts {
-            retry_count: 2,
-            max_retries: 2,
-        },
-        ..claimed
-    };
-    assert_eq!(
-        timeout_recovery_writes(
-            &spent,
-            "worker-1",
-            timeout,
-            RetryPlacement::Isolated,
-            crate::core::lifecycle::AttemptPlacement::NotObserved
-        )
-        .first
-        .retry,
-        RetryRequest::NoRetry
-    );
-}
-
-/// The `err.message` of the error envelope that a failed-attempt write
-/// stores.
-fn stored_error_message(result_json: &str) -> serde_json::Value {
-    let stored: serde_json::Value =
-        serde_json::from_str(result_json).expect("a failed-attempt write stores a JSON envelope");
-    stored["err"]["message"].clone()
-}
-
-/// A crash-recovery write sent again after a database error stores
-/// `Retry after future-stage finalize error: ` and the message of the first
-/// send, as the error message and as the attempt's message and failed
-/// reason. The code, the retry, the fence and the error `data` are those of
-/// the first send. Each crash-recovery write has this form: a lost child, a
-/// loop kill, and crash recovery after the failed `TASK_TIMEOUT` writes.
-#[test]
-fn a_crash_recovery_write_sent_again_names_the_retry() {
-    let claimed = task(ExecutionClass::SharedAsync, RETRY_ON_TIMEOUT);
-    let lost = "Worker child lost: child died: exit code 9";
-    let crash = crash_recovery_writes(
-        &claimed,
-        "worker-1",
-        OperationalCode::WorkerCrashed.into(),
-        lost.to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let loop_kill = crash_recovery_writes(
-        &claimed,
-        "worker-1",
-        LoopKillCode::TaskBlockedLoop.code().into(),
-        "blocked".to_owned(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let timeout = timeout_recovery_writes(
-        &claimed,
-        "worker-1",
-        TaskTimeoutMs::new(1000).unwrap(),
-        RetryPlacement::Isolated,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    let expected = [
-        (
-            &crash,
-            lost,
-            "Retry after future-stage finalize error: Worker child lost: child died: exit code 9",
-        ),
-        (
-            &loop_kill,
-            "blocked",
-            "Retry after future-stage finalize error: blocked",
-        ),
-        (
-            &timeout,
-            "Task reached timeout_ms=1000, and the TASK_TIMEOUT write failed 4 times",
-            "Retry after future-stage finalize error: Task reached timeout_ms=1000, and the \
-             TASK_TIMEOUT write failed 4 times",
-        ),
-    ];
-
-    for (writes, first_text, retry_text) in expected {
-        let (first, retry) = (&writes.first, &writes.retry);
-        assert_eq!(first.attempt.error_message.as_deref(), Some(first_text));
-        assert_eq!(stored_error_message(&first.result_json), first_text);
-        assert_eq!(retry.attempt.error_message.as_deref(), Some(retry_text));
-        assert_eq!(retry.attempt.failed_reason.as_deref(), Some(retry_text));
-        assert_eq!(stored_error_message(&retry.result_json), retry_text);
-        assert_eq!(retry.error_code, first.error_code, "{retry_text}");
-        assert_eq!(retry.retry, first.retry, "{retry_text}");
-        assert_eq!(retry.fence, first.fence, "{retry_text}");
-        assert_eq!(retry.failed_reason, None, "{retry_text}");
-        assert_eq!(
-            stored_error_data(&retry.result_json),
-            stored_error_data(&first.result_json),
-            "{retry_text}"
-        );
-    }
-}
-
-#[test]
-fn a_worker_failure_is_a_broker_error_that_never_retries() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let write = worker_failure_write(
-        &claimed,
-        "worker-1",
-        "",
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.error_code.as_deref(), Some("DATABASE_ERROR"));
-    assert_eq!(write.retry, RetryRequest::NoRetry);
-    assert_eq!(write.attempt.kind, AttemptFailureKind::WorkerFailure);
-    assert_eq!(write.failed_reason.as_deref(), Some("Worker failure"));
-}
-
-#[test]
-fn a_reported_task_error_keeps_its_envelope_and_retries_by_policy() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
-    let error = TaskError::built_in(OperationalCode::TaskException, "boom");
-    let envelope = ResultEnvelopeText::new(
-        serde_json::to_string(
-            &crate::core::task::result::TaskResult::<serde_json::Value>::Err(error.clone()),
-        )
-        .unwrap(),
-    );
-    let write = task_error_write(
-        &claimed,
-        "worker-1",
-        &error,
-        &envelope,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.result_json, envelope.as_str());
-    assert_eq!(write.error_code.as_deref(), Some("TASK_EXCEPTION"));
-    assert_eq!(write.retry, RetryRequest::NoRetry);
-}
-
-#[test]
 fn every_task_gets_exactly_one_answer() {
     let (sender, mut receiver) = tokio::sync::oneshot::channel();
     drop(Answer::new(sender));
@@ -918,17 +582,24 @@ fn init_frame() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
-        connection: ChildConnection::default(),
-        process_name: "horsies-test-child".to_owned(),
+        database: None,
+        process_name: "perennial-test-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: true,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 
@@ -938,19 +609,33 @@ fn printf_bytes(bytes: &[u8]) -> String {
 }
 
 fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
-    encode_parent_frame(&ParentFrame::Run(RunFrame {
-        task_id: claimed.task_id,
-        task_name: claimed.task_name.clone(),
-        queue_name: crate::events::QueueName::cut(&claimed.queue_name),
-        attempt: claimed.retry.attempt(),
-        max_retries: claimed.retry.max_retries_allowed(),
-        worker_id: "worker-1".to_owned(),
-        claimed_at: claimed.claimed_at,
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        input: TaskInputText::new("{}".to_owned()),
-        trace: crate::events::RunTrace::NoCarrier,
-    }))
+    encode_parent_frame(&ParentFrame::Run {
+        run: RunFrame {
+            task_id: claimed.task_id,
+            task_name: claimed.task_name.clone(),
+            queue_name: crate::events::QueueName::cut(&claimed.queue_name),
+            attempt: claimed.retry.attempt(),
+            max_retries: claimed.retry.max_retries_allowed(),
+            worker_id: 1,
+            claim_generation: claimed.claim_generation,
+            begun_at: claimed.begun_at,
+            retention_class_id: claimed.retention_class_id,
+            tree_root: claimed.tree_root.uuid(),
+            operation_chain_root: claimed.tree_root.uuid(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            origin: claimed.origin,
+            workflow: claimed.workflow,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .unwrap(),
+            },
+            input: TaskInputText::new("{}".to_owned()),
+            trace: crate::events::RunTrace::NoCarrier,
+        },
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    })
     .unwrap()
     .to_bytes()
 }
@@ -980,19 +665,17 @@ fn pool_config(command: ChildCommand) -> IsolatedPoolConfig {
     IsolatedPoolConfig {
         command,
         init: init_frame(),
-        worker_id: "worker-1".to_owned(),
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+        worker_id: 1,
         pending_limit: NonZeroUsize::new(4).unwrap(),
         tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
-        exit_not_seen: ExitNotSeen::LeaveToRecovery,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,
     }
 }
 
 async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> AttemptEnd {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let spawner = Spawner::start().unwrap();
     let board = std::sync::Arc::new(PoolBoard::new(ChildLayout {
         isolated: 1,
@@ -1008,7 +691,12 @@ async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> Attemp
     let receiver = match pool.submit(
         &claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .unwrap(),
+        },
         deadline,
     ) {
         Submitted::Queued(receiver) => receiver,
@@ -1025,11 +713,11 @@ async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> Attemp
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_slot_reports_the_result_of_its_child() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
-        end: RunEnd::Result(ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+        end: RunEnd::Result(ReportedResult::of_envelope_text(
+            r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -1048,8 +736,8 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     assert_eq!(
         run_through_pool(&after_run, IsolatedDeadline::NoDeadline).await,
         AttemptEnd::Result {
-            envelope: ResultEnvelopeText::new(
-                r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned()
+            result: ReportedResult::of_envelope_text(
+                r#"{"__h_task_result__":true,"ok":3,"err":null}"#
             ),
             start: crate::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -1058,33 +746,28 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     );
 }
 
-/// The end of a result frame keeps the start of the frame: a result and a
-/// worker failure carry it, and a stop before running has none.
+/// The end of a result frame keeps the start of the frame; a worker
+/// failure that the child reports is a seat defect, with its detail.
 #[test]
 fn a_reported_end_keeps_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
     let envelope =
-        ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned());
+        ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the OS refused a seat thread");
     let cases = [
         (
             RunEnd::Result(envelope.clone()),
             start,
-            AttemptEnd::Result { envelope, start },
+            ReportedEnd::Attempt(AttemptEnd::Result {
+                result: envelope,
+                start,
+            }),
         ),
         (
             RunEnd::WorkerFailure(detail.clone()),
             crate::events::AttemptStart::NotReported,
-            AttemptEnd::WorkerFailure {
-                detail,
-                start: crate::events::AttemptStart::NotReported,
-            },
-        ),
-        (
-            RunEnd::StoppedBeforeRunning(StopReason::ClaimLost),
-            crate::events::AttemptStart::NotReported,
-            AttemptEnd::StoppedBeforeRunning(StopReason::ClaimLost),
+            ReportedEnd::SeatDefect(detail),
         ),
     ];
     for (end, frame_start, expected) in cases {
@@ -1092,23 +775,26 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
     }
 }
 
-/// What a body returned ends the attempt with the start of its frame, for
-/// a result and for a worker failure.
+/// What a body returned ends the attempt with the start of its frame; a
+/// worker failure in its place is a seat defect, with its detail.
 #[test]
 fn a_returned_body_ends_with_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
     let envelope =
-        ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned());
+        ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the task loop failed");
     let cases = [
         (
             BodyEnd::Result(envelope.clone()),
-            AttemptEnd::Result { envelope, start },
+            ReportedEnd::Attempt(AttemptEnd::Result {
+                result: envelope,
+                start,
+            }),
         ),
         (
             BodyEnd::WorkerFailure(detail.clone()),
-            AttemptEnd::WorkerFailure { detail, start },
+            ReportedEnd::SeatDefect(detail),
         ),
     ];
     for (end, expected) in cases {
@@ -1119,7 +805,7 @@ fn a_returned_body_ends_with_the_start_of_its_frame() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_the_child_and_ends_the_task_as_timed_out() {
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
+    let timeout = TaskTimeoutMicros::new(1_000_000).unwrap();
     assert_eq!(
         run_through_pool("exec sleep 60", IsolatedDeadline::After(timeout)).await,
         AttemptEnd::TimedOut {
@@ -1134,7 +820,8 @@ async fn the_deadline_kills_the_child_and_ends_the_task_as_timed_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_dies_with_a_task_takes_the_crash_path() {
     match run_through_pool("exit 3", IsolatedDeadline::NoDeadline).await {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("exit code 3"), "{reason}");
         }
         other => panic!("expected the crash path, got {other:?}"),
@@ -1146,7 +833,7 @@ async fn a_child_that_dies_with_a_task_takes_the_crash_path() {
 /// slot takes the task from the queue; a stopping pool has none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let spawner = Spawner::start().unwrap();
     let board = std::sync::Arc::new(PoolBoard::new(ChildLayout {
         isolated: 1,
@@ -1171,7 +858,12 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
     let submitted = pool.submit(
         &claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .unwrap(),
+        },
         IsolatedDeadline::NoDeadline,
     );
     assert!(matches!(submitted, Submitted::Queued(_)));
@@ -1193,4 +885,29 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
     assert_eq!(pool.free_slots(), 0, "a stopping pool has no free slot");
     let _ = pool.stop(Duration::from_secs(1)).await;
     let _ = spawner.stop(Duration::from_secs(10));
+}
+
+#[test]
+fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
+    let claimed = task(ExecutionMode::Isolated, RETRY_ON_TIMEOUT);
+    assert_eq!(
+        super::outcome::compute_retry_delay(&claimed, Some("TASK_TIMEOUT")),
+        Some(Duration::from_secs(5)),
+        "a fixed interval of 5 seconds"
+    );
+    assert_eq!(
+        super::outcome::compute_retry_delay(&claimed, Some("NOT_LISTED")),
+        None,
+        "a code that the policy does not name admits no retry"
+    );
+    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_micros": [2000000],
+        "backoff_strategy": "exponential", "jitter_percent": 0, "max_delay_micros": null,
+        "retry_for": ["TASK_TIMEOUT"]}}"#;
+    let mut second = task(ExecutionMode::Isolated, exponential);
+    second.retry.retry_count = 1;
+    assert_eq!(
+        super::outcome::compute_retry_delay(&second, Some("TASK_TIMEOUT")),
+        Some(Duration::from_secs(4)),
+        "the second retry of an exponential backoff from 2 seconds"
+    );
 }

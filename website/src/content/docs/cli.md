@@ -1,453 +1,232 @@
 ---
 title: CLI Reference
 section: python
-summary: Command-line interface for running workers, the scheduler, the fleet metrics server and the monitoring web UI.
-related: [../workers/worker-architecture, ../scheduling/scheduler-overview]
-tags: [cli, worker, scheduler, commands]
+summary: The commands of the Perennial command line, their arguments, output, exit codes and signals.
+related: [quick-start/running-a-worker, scheduling/scheduler-overview, workers/heartbeats-recovery]
+tags: [cli, worker, check, installation, exit codes]
 ---
 
-## Commands
+# CLI Reference
 
-### horsies worker
+The package installs one command, `perennial`. It has five commands and the flag `--version`.
 
-Start a task worker.
+| Command | Does |
+|---------|------|
+| `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
+| `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
+| `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
+| `perennial skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/perennial/`. `--force` replaces a copy that differs. |
+| `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.perennial-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
+| `perennial --version` | Prints the version. |
 
-```bash
-horsies worker <module> --profile NAME [OPTIONS]
-```
+The exit codes of all commands are in [one table](#exit-codes).
 
-**Arguments:**
+The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Python file or dotted module path containing Horsies instance |
+## The App Locator
 
-**Options:**
+Each command takes the locator of an app: `module:attribute`. The attribute is a variable of the module, or a dotted path to one. A locator with no colon (`app`) means the variable `app` of that module.
 
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--profile NAME` | (required) | Name of the worker profile in `AppConfig.worker_profiles`. The profile holds the settings of the worker: children, recycling, claim limits, drain timeout and preload. See [Worker Profiles](/horsies/workers/worker-profiles/) |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-| `--metrics-listen HOST:PORT` | none | Serve the worker metrics (`GET /metrics`) and the health probes (`GET /livez`, `GET /readyz`) on `HOST:PORT`, or `[IPV6]:PORT`. There is no default: without it the worker serves no endpoint. See [Metrics](/horsies/observability/metrics/) |
-
-There is no default profile. A missing or unknown `--profile` exits with code 1 before the app check and before any child starts. The message lists the defined profile names.
-
-A `--metrics-listen` value that does not parse exits with code 2 before the worker starts. An address that does not bind does not stop the worker: the endpoint binds again with a backoff.
-
-The flags `--processes`, `--max-claim-batch`, `--max-claim-per-worker`, `--max-tasks-per-child`, `--max-memory-per-child-mb`, `--drain-timeout` and `--child-preload` were removed in 0.7.0. Each one exits with code 2 and names the profile field that replaces it. See [Migrating to 0.7.0](/horsies/migrations/migration-to-0-7-0/).
-
-**Examples:**
-
-```bash
-# Start a worker with the 'default' profile (module:app format, recommended)
-horsies worker myapp.instance:app --profile default
-
-# Start a worker with another profile of the same app
-horsies worker myapp.instance:app --profile batch
-
-# Debug logging
-horsies worker myapp.instance:app --profile default --log-level=DEBUG
-
-# Using file path (also supported)
-horsies worker app/configs/instance.py:app --profile default
-
-# Serve the worker metrics and the health probes on port 9464
-horsies worker myapp.instance:app --profile default --metrics-listen 0.0.0.0:9464
-```
-
-At boot, before any child starts, the worker logs the settings of the profile, and warns when the per-child memory limits add up to more than the memory that the worker can use (the container limit, or the host RAM), or when one worker opens more Postgres connections itself than the server has usable slots. See [Validation](/horsies/workers/worker-profiles/#validation).
-
-### horsies scheduler
-
-Start the scheduler service.
-
-```bash
-horsies scheduler <module> [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Python file or dotted module path containing Horsies instance |
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-**Examples:**
-
-```bash
-# Basic scheduler
-horsies scheduler myapp.instance:app
-
-# Debug logging
-horsies scheduler myapp.instance:app --log-level=DEBUG
-```
-
-### horsies check
-
-Validate configuration, task registration, workflow structure, and optionally broker connectivity without starting services. Runs the same validation that workers and schedulers perform at startup.
-
-For details on validation phases, `@app.check_workflow_builder`, the guarantee model, and CI usage, see [Startup Validation](../configuration/app-config#startup-validation-appcheck).
-
-`horsies check` validates every worker profile of the app, and each error names the profile and the field path (`HRS-218`). With `--live`, a profile whose worker opens more Postgres connections itself than the server has usable slots is an error (`HRS-219`). The error also states the connections that task code that sends adds. See [Worker Profiles](/horsies/workers/worker-profiles/#validation).
-
-```bash
-horsies check <module> [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Dotted module path or file path containing Horsies instance |
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-| `--live` | false | Also test broker connectivity (SELECT 1), and compare each worker profile with the server connection limit |
-
-**Examples:**
-
-```bash
-# Validate tasks, config, and workflows
-horsies check myapp.instance:app
-
-# Include broker connectivity and the worker connection check
-horsies check myapp.instance:app --live
-```
-
-### horsies web
-
-Serve the monitoring web UI. Requires the `horsies[web]` extra. For the UI itself, see the [web UI overview](../monitoring/web-ui-overview).
-
-```bash
-horsies web [module] [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | App locator (for example `myapp.tasks:app`). Omit it when you use `--database-url` |
-
-Pass either `module` or `--database-url`, not both. With `--database-url` the UI has no task registry and does not run schema migrations.
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--database-url URL` | none | Monitor a database without importing an app module |
-| `--session-database-url URL` | none | Direct or session-capable URL when the main URL is pooled |
-| `--pgbouncer-transaction-mode` | false | Disable prepared statements for a transaction-pooled URL |
-| `--host HOST` | 127.0.0.1 | Bind address |
-| `--port N` | 8600 | Bind port |
-| `--authorization MODE` | none | `none` (loopback hosts only) or `trusted-header` |
-| `--trusted-header NAME` | X-Forwarded-User | Identity header that the proxy sets |
-| `--enable-actions` | false | Allow task cancel, and workflow pause, resume and cancel (default is view-only) |
-| `--trace-link TEMPLATE` | none | The link of a task's trace id in the task detail: an `http` or `https` URL with one `{trace_id}`. A template that breaks a rule exits 2 and names the rule. Without it the id shows as text |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-**Examples:**
-
-```bash
-# From your app module
-horsies web myapp.tasks:app
-
-# Monitor a database directly
-horsies web --database-url postgresql://user:pw@host/db
-
-# Behind a proxy that authenticates callers and sets the header
-horsies web myapp.tasks:app --host 0.0.0.0 \
-    --authorization trusted-header --trusted-header X-Forwarded-User --enable-actions
-
-# Behind a transaction-pooled PgBouncer: the listener takes a direct URL
-horsies web \
-    --database-url "$DATABASE_URL_POOLED" \
-    --session-database-url "$DATABASE_URL_DIRECT" \
-    --pgbouncer-transaction-mode
-```
-
-The bind rules, the trusted-header contract and the PgBouncer rule are in [Web UI Deployment & Authentication](/horsies/monitoring/web-ui-deployment/#standalone-cli).
-
-### horsies metrics
-
-Serve the fleet metrics of the app's database at `GET /metrics`, in the Prometheus text format. What the metrics hold and when the command reads them: [Fleet Collector](/horsies/observability/fleet-collector/).
-
-```bash
-horsies metrics <module> --metrics-listen HOST:PORT [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Dotted module path or file path containing Horsies instance |
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--metrics-listen HOST:PORT` | required | The address to serve on: `HOST:PORT`, or `[IPV6]:PORT`. The port is 1 to 65535. There is no default |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-**Examples:**
-
-```bash
-# Serve on all interfaces, port 9465
-horsies metrics myapp.instance:app --metrics-listen 0.0.0.0:9465
-
-# Serve on the IPv6 loopback address
-horsies metrics myapp.instance:app --metrics-listen '[::1]:9465'
-```
-
-An address that does not parse exits with code 2. The command exits with code 0 at `SIGTERM` or `SIGINT`, and with code 1 when the app cannot be loaded, the broker does not build, or the address does not bind. A database that does not answer does not end it.
-
-### horsies get-docs
-
-Fetch the full documentation locally as markdown files. Useful for AI agents (Claude Code, Cursor, Copilot, etc.) that need to read docs without web requests.
-
-```bash
-horsies get-docs [OPTIONS]
-```
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--output DIR` | .horsies-docs | Output directory |
-| `--ref main` | (none) | Download the `main` branch docs instead of the release tag |
-
-The command downloads the docs of the release tag `v{installed version}`, so the docs match the installed code. A development version (for example `0.5.6.dev0` or `0.5.5+local`) has no tag. The command then exits with code 1 and a message, unless `--ref main` is given. A release version whose tag is not published also fails. `main` can be ahead of the installed version.
-
-**Examples:**
-
-```bash
-# Fetch docs to default location
-horsies get-docs
-
-# Custom output directory
-horsies get-docs --output my-docs/
-
-# Update existing docs (idempotent — overwrites cleanly)
-horsies get-docs
-```
-
-Uses git sparse checkout when git is available, falls back to tarball download otherwise. No app instance or database connection required.
-
-### horsies skills install
-
-Copy the agent skill folder from the installed package into a skills directory.
-
-```bash
-horsies skills install --target DIR [--force]
-```
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--target DIR` | (required) | Skills directory of your agent tool. The skill is written to `DIR/horsies/` |
-| `--force` | false | Replace an existing copy that differs from the packaged files |
-
-**Examples:**
-
-```bash
-# Claude Code, project scope
-horsies skills install --target .claude/skills
-
-# Replace a copy that you or an older version changed
-horsies skills install --target .claude/skills --force
-```
-
-Each agent tool reads a different folder, so `--target` has no default. The command creates `DIR` when it does not exist.
-
-**Outcomes:**
-
-| Case | Result | Exit code |
-| ---- | ------ | --------- |
-| `DIR/horsies/` is absent | Folder written | 0 |
-| `DIR/horsies/` has the same files as the package | Nothing written | 0 |
-| `DIR/horsies/` differs (edited, missing or extra files) | Nothing written. The message lists the differing paths | 1 |
-| `DIR/horsies/` differs and `--force` is set | Folder replaced. Extra files are removed | 0 |
-| `DIR` or `DIR/horsies` is a file | Nothing written | 1 |
-| The package has no skill folder, or a filesystem call fails | Message names the path and the cause | 1 |
-
-## Agent Skills (Repository)
-
-Horsies ships guidance-oriented skill files as one skill folder in the package,
-`horsies/.agents/skills/horsies/`. The wheel contains it; a source checkout has
-it at `clients/python/horsies/.agents/skills/horsies/`. Copy it into your project with
-[`horsies skills install`](#horsies-skills-install).
-
-Available files:
-
-- `SKILL.md` — quick orientation and routing (the only file with frontmatter)
-- `tasks.md` — task authoring, send/retry, serialization, error handling
-- `workflows.md` — DAG construction, handles, failure semantics, validation
-- `configs.md` — configuration, scheduling, CLI checks, environment variables
-- `monitoring.md` — monitoring query API, the `horsies[web]` dashboard, `horsies web`, authorization policies
-
-These files are documentation-focused (no bundled scripts) and are intended for
-on-demand loading by agents that support markdown skill files.
-
-## Module Formats
-
-The recommended format is a dotted module path with an explicit variable name:
-
-```bash
-horsies worker myapp.instance:app --profile default
-```
-
-Where `app` is the variable name of your `Horsies` instance in the module.
-
-File paths are also supported:
-
-```bash
-horsies worker app/configs/instance.py:app --profile default
-```
-
-**Do not** mix dotted module notation with a `.py` extension (e.g., `myapp.instance.py`). The CLI will reject this with a helpful error.
-
-If the module contains exactly one `Horsies` instance, the `:name` suffix can be omitted — the CLI will auto-discover it. If multiple instances exist, the suffix is required.
-
-## Module Discovery
-
-```python
-# instance.py
-from pydantic import SecretStr
-
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
-
-app = Horsies(AppConfig(
-    database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
-))  # Auto-discovered
-
-@app.task("my_task")
-def my_task() -> Result[None, TaskError]:
-    return Ok(None)
-
-app.discover_tasks(["myapp.tasks"])
-```
-
-Requirements:
-
-- Module must have exactly one `Horsies` instance (or use `:name` suffix)
-- Instance can have any variable name
-
-## Process Signals
-
-`horsies worker`, `horsies scheduler` and `horsies metrics` handle graceful shutdown:
-
-| Signal | Behavior |
-| ------ | -------- |
-| `SIGTERM` | Graceful shutdown |
-| `SIGINT` (Ctrl+C) | Graceful shutdown |
-
-Workers wait up to the `drain_timeout` of their profile for running tasks. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
+- The current directory is put first in the import path.
+- The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
+- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6.
 
 ## Exit Codes
 
-| Code | Meaning |
-| ---- | ------- |
-| 0 | Clean shutdown |
-| 1 | Error (check logs), including a missing or unknown `--profile` |
-| 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error |
-| 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for 60 seconds. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
 
-A worker child exits with one of these codes; the worker reads it to name how the child ended.
+| Exit code | Meaning | Commands |
+|-----------|---------|----------|
+| 0 | The command did its work: the worker stopped by a stop signal or a drain request, the check found nothing, the reset or the copy is done. | all |
+| 1 | `worker`: the configuration is not valid, or the object of the locator is not an app. `skills install` and `get-docs`: the command failed. | `worker`, `skills install`, `get-docs` |
+| 2 | The app has no worker configuration. | `worker` |
+| 3 | The deployment refused the command: the schema, a registration, a setting of the database, or child processes that cannot start. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. | `worker`, `check --live`, `installation reset` |
+| 4 | A transient cause stopped the command, for example an unreachable database, or the answer of the reset is lost. The same command again can succeed. | `worker`, `check --live`, `installation reset` |
+| 5 | The liveness watchdog stopped the worker. | `worker` |
+| 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
+| 7 | The check listed findings only. | `check` |
+| 8 | The check listed at least one problem. | `check` |
+| 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
+| 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
-| Code | Meaning |
-| ---- | ------- |
-| 0 | The worker sent its stop frame |
-| 71 | The worker is gone |
-| 72 | The worker sent a malformed frame, or a frame over the bounds |
-| 73 | The child arguments cannot be used |
-| 74 | The child stopped while threads of its task loop executor still ran |
-| 75 | The child start failed, after a report that names the cause |
-| 76 | A child that the preload process forked did not reparent to the worker |
-| 78 | The worker speaks another protocol version: the worker and its children come from different builds |
-| 80 | The core of the child stopped (a panic in a core background task), or the child was forked after its core started. The child ended itself at its next core call |
-| 81 | A shared-thread child: its resident memory reached `recycle_above` during a run. The child ended itself; the worker replaces it, and a run it held takes the lost-child path and the retry policy |
-| 173 | A child start hook failed or ran past its bound |
+- `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
+- Run `perennial worker` under a supervisor that starts it again after 4, 5 and 70. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
-## Environment Variables
+## `perennial worker`
 
 ```bash
-DATABASE_URL=postgresql://... horsies worker myapp.instance:app --profile default
+perennial worker app:app
 ```
 
-Use in config:
+The command gives the locator to each child process of the worker on its command line, and the child imports the same app. Then it runs `app.serve()`:
 
-```python
-from pydantic import SecretStr
-import os
+1. The worker installs the schema if the database has none, and registers the definitions and the schedules.
+2. It starts its child processes and the scheduler, if the app has one.
+3. It claims and runs tasks until a stop.
 
-config = AppConfig(
-    database=PostgresConfig(database_url=SecretStr(os.environ["DATABASE_URL"])),
-)
-```
-
-## Deployment
-
-### Systemd
-
-```ini
-[Unit]
-Description=Horsies Worker
-After=postgresql.service
-
-[Service]
-Type=simple
-User=app
-WorkingDirectory=/app
-ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
-Restart=always
-KillMode=mixed
-TimeoutStopSec=330
-
-[Install]
-WantedBy=multi-user.target
-```
-
-`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be above the `drain_timeout` of the profile (300 seconds by default).
-
-### Docker
-
-```dockerfile
-FROM python:3.13
-
-WORKDIR /app
-COPY . .
-RUN pip install horsies
-
-CMD ["horsies", "worker", "myapp.instance:app", "--profile", "default"]
-```
-
-Use this exec form. With the shell form, `sh` receives SIGTERM and the worker does not. Docker waits 10 seconds by default, so set the `drain_timeout` of the profile below that or raise `docker stop --time`.
-
-### Procfile
+A stop is `SIGINT`, `SIGTERM` or a drain request (`app.ops.drain_worker`). The worker stops claiming, waits for the running work within its drain limits, and prints one line to stdout.
 
 ```text
-worker: horsies worker myapp.instance:app --profile default
-scheduler: horsies scheduler myapp.instance:app
+worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 ```
 
-## Things to Avoid
+The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
-**Don't serve `horsies web` on a non-loopback address with `--authorization none`.** The command exits with code 2. See [Things to Avoid](/horsies/monitoring/web-ui-deployment/#things-to-avoid) of Web UI Deployment & Authentication.
+The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`). What the worker prints for each one:
+
+| `WorkerExitCode` | Exit code | Output |
+|------------------|-----------|--------|
+| `STOPPED` | 0 | The line above on stdout. |
+| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
+| `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
+| `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
+| `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |
+| `SELF_STOPPED_BY_LIVENESS` | 5 | Error line on stderr. |
+| `MODULE_IMPORT_FAILED` | 6 | `APP_IMPORT_RAISED: <cause>` on stderr. |
+| `USAGE_INVALID` | 64 | The reason on stderr. |
+| `WORKER_DEFECT` | 70 | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
+
+A panic in a background thread of the core is a defect of Perennial. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+
+An example of exit 3:
+
+```text
+worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
+```
+
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
+
+### Exit Codes of a Child Process
+
+A child process of a worker exits with a code that the worker reads to name how the child ended. The values come from the protocol of the core.
+
+| Code | Meaning |
+|------|---------|
+| 71 | The parent worker is gone, or a body closed the socket of its child process to the worker. |
+| 72 | The parent sent a malformed frame, or a frame over the bounds. |
+| 73 | The child arguments cannot be used. |
+| 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
+| 75 | The child start failed, after a report that names the cause. |
+| 76 | A child that the preload process forked did not get the worker as its parent. The worker starts another child. |
+| 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
+| 80 | The core of the child stopped. |
+| 81 | A shared thread child exceeded its memory limit and exited itself. |
+| 83 | The run lease of the child ended while it held a run. |
+| 84 | The workflow engine panicked outside the body. |
+| 85 | A seat of a thread child was lost while holding runs. |
+| 173 | A child start hook failed or ran past its bound. |
+
+## `perennial check`
 
 ```bash
-# Wrong — refused with exit 2
-horsies web myapp.tasks:app --host 0.0.0.0 --authorization none
-
-# Correct — a proxy owns identity, and it strips the header on ingress
-horsies web myapp.tasks:app --host 0.0.0.0 \
-    --authorization trusted-header --trusted-header X-Forwarded-User
+perennial check app:app
+perennial check app:app --live
 ```
+
+The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings. For an app it also reports the finding of the configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler. The check of a `Definitions` value reads no configuration.
+
+| Output | Stream |
+|--------|--------|
+| `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
+| `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
+| `[WORKER] a lost worker is declared dead after <time> (<sum>); its running work is recovered within <time> (<sum>)` | stdout, the last line of a passed check of an app that has a `Worker` |
+| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, the first line of each problem |
+| `[FINDING] <CODE> (<subject>): <detail>` | stderr, the first line of each finding |
+| `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, the second line of each problem and finding: the place where you change the code |
+| `  = fix: <text>` | stderr, the third line of each problem and finding: the suggested fix of the code |
+
+A task `charge` that retries on an error that it does not declare gives:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.py:11:1
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+`<file>` is relative to the current directory when the file is inside it. Lines and columns count from 1. A problem with no place in the code names its cause instead:
+
+| Cause | Meaning |
+|-------|---------|
+| `a setting of the database server` | Change the setting on the PostgreSQL server. |
+| `a fact of live workers or runs` | The registered workers or the stored runs cause it, for example waiting work on a queue that no worker serves. |
+| `a definition that this build no longer declares` | The database holds the definition, and the code of this build does not. |
+| `a setting of the build` | The build of the program causes it, for example the panic strategy of a Rust program. |
+| `the client could not read the site` | The place is not known. The problems that a client finds itself have this cause: a scan of a durable body or of a graph builder, or a value or type that does not fit. The subject and the detail name the definition and the call. |
+
+A definition uses a default when it does not set the option. A value that equals the default, set by the definition, is not a default. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none), `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`) and `output_limit` (1 GiB for each attempt). A definition that uses no default has no line.
+
+```text
+check passed: 2 definitions, 0 builders
+[DEFAULT] queue (task charge): default (priority 50)
+[DEFAULT] retry (task charge): none (at most one attempt)
+[DEFAULT] retention (task charge): 7 days
+[DEFAULT] cancel_grace (task charge): 5 s
+[DEFAULT] output_limit (task charge): 1 GiB
+[DEFAULT] queue (workflow order version 1): default (priority 50)
+[DEFAULT] retention (workflow order version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
+```
+
+The `[WORKER]` line gives the [death span](/perennial/workers/heartbeats-recovery/#the-reaper) of the worker, and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
+
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 8 and reads nothing from the database. Otherwise it prints **no** static `check passed:`, `[DEFAULT]` or `[WORKER]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` and the `[TRANSACTION]` line to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
+
+```text
+installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
+[TRANSACTION] the oldest open transaction of the server is open for 312 s, in the database `shop`
+[FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
+  --> no source: a setting of the database server
+  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
+[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
+  --> no source: a setting of the database server
+  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
+```
+
+The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/perennial/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
+
+A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
+
+The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
+
+Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/perennial/tasks/errors/) lists them.
+
+## `perennial installation reset`
+
+```bash
+perennial installation reset app:app --current <installation-id>
+```
+
+The installation id names one Perennial database. Two databases that were restored from one dump share the id. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
+
+Read the stored id with SQL:
+
+```sql
+SELECT installation_id FROM perennial.perennial_installation;
+```
+
+`--current` must be the id that the database stores now. A database that stores another id is not changed.
+
+| Result | Output | Exit code |
+|--------|--------|-----------|
+| The database stores `--current` | `installation reset: <previous> -> <new>` on stdout | 0 |
+| The database stores another id | `installation id differs: stored <id>` on stderr | 3 |
+| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 3 |
+| The database refused the reset with a code | `installation reset refused (<code>): <message>` on stderr | 3 |
+| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 4 |
+| Any other failure | `installation reset failed: <cause>` on stderr | 4 |
+| `--current` is not a UUID | `invalid installation UUID: <text>` on stderr | 64 |
+
+After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 3, because the stored id is then not `--current`.
+
+## Signals
+
+| Signal | Effect on `perennial worker` |
+|--------|----------------------------|
+| `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
+| `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
+
+`perennial check` and `perennial installation reset` handle no signal: a signal ends them.
+
+## Module Entry
+
+`python -m perennial.core.cli` runs the same commands with the same exit codes. Use the `perennial` command in scripts and supervisors. A wrong argument gives the exit code 64 through both.

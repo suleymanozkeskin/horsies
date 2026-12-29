@@ -1,19 +1,16 @@
 //! The config digest of a schedule: the SHA-256 of its pattern and timezone
-//! in the digest text, which `horsies_schedule_state.config_hash` stores.
+//! in the digest text, which `perennial_schedule_state.config_hash` stores.
 //!
 //! The start write compares the stored digest with this one; a different
 //! digest moves `next_run_at` to the next slot after the database time. So
-//! the text is a contract. It is the core's own text, in the form that
-//! Python 0.8 hashed
-//! (`dumps_json({'pattern': pattern.model_dump(mode='json'), 'timezone': timezone})`),
-//! so a stored digest stays valid. It does not follow the names of the
-//! pattern text of the scheduler manifest (`kind`, `weekdays`,
-//! `day_of_month`, `every`):
+//! the text is a contract, and every client writes the same text. Its field
+//! layout is its own: it does not follow the names of the pattern text of
+//! the scheduler manifest (`kind`, `weekdays`, `day_of_month`, `every`):
 //! - Keys in this order: `pattern`, then `timezone`.
-//! - The pattern holds its fields in the 0.8 order, the tag `type` first:
-//!   `days` of a weekly pattern, `day` of a monthly pattern, and the four
-//!   parts of an interval. The interval length is written largest unit
-//!   first, with `null` for a zero part: 90 seconds is
+//! - The pattern holds the tag `type` first, then its fields: `days` of a
+//!   weekly pattern, `day` of a monthly pattern, and the four parts of an
+//!   interval. The interval length is written largest unit first, with
+//!   `null` for a zero part: 90 seconds is
 //!   `{"type":"interval","seconds":30,"minutes":1,"hours":null,"days":null}`.
 //! - A time of day is `HH:MM:SS`, with `.ffffff` (six digits of
 //!   microseconds) when the microsecond is not zero. Python holds no finer
@@ -39,9 +36,8 @@ struct DigestText<'a> {
     timezone: &'a str,
 }
 
-/// A pattern in the form of Python 0.8's `model_dump(mode='json')`. The
-/// tag and the member names are this text's own: they do not follow the
-/// pattern types.
+/// A pattern in the digest text. The tag and the member names are this
+/// text's own: they do not follow the pattern types.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PatternText<'a> {
@@ -135,7 +131,7 @@ fn python_time_text(time: NaiveTime) -> String {
 }
 
 /// The text that the digest of a schedule hashes. Pure.
-pub(crate) fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> String {
+pub fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> String {
     let text = DigestText {
         pattern: PatternText::of(pattern),
         timezone,
@@ -148,7 +144,7 @@ pub(crate) fn config_digest_text(pattern: &SchedulePattern, timezone: &str) -> S
 /// The digest of a schedule's pattern and timezone: SHA-256 of
 /// [`config_digest_text`]. A change of input, queue or catch-up settings
 /// does not change it. Pure.
-pub(crate) fn config_digest(pattern: &SchedulePattern, timezone: &str) -> [u8; 32] {
+pub fn config_digest(pattern: &SchedulePattern, timezone: &str) -> [u8; 32] {
     Sha256::digest(config_digest_text(pattern, timezone).as_bytes()).into()
 }
 
@@ -276,9 +272,9 @@ mod tests {
     }
 
     /// The digest text writes an interval in one form: the largest unit
-    /// first, `null` for a zero part. Two splits of one length that 0.8
-    /// hashed apart (`seconds=90` and `minutes=1, seconds=30`) are one
-    /// length now, with one digest text.
+    /// first, `null` for a zero part. Two splits of one length
+    /// (`seconds=90` and `minutes=1, seconds=30`) are one length, with one
+    /// digest text.
     #[test]
     fn the_digest_text_writes_an_interval_largest_unit_first() {
         let texts = [

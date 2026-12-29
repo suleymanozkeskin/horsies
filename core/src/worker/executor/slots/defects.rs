@@ -7,15 +7,20 @@
 //!
 //! Defects:
 //! - a parent frame that cannot be encoded;
-//! - a panic of the slot task.
+//! - a panic of the slot task;
+//! - a run end that the child reports as a failure of its own worker code.
 //!
 //! A frame that cannot be written to the child is not a defect: it is a
 //! fault of the child, and the child is lost.
+//!
+//! A panic outside the code that serves a child ends the slot task itself, so
+//! no count can follow it: the pools fail at once ([`run_slot_task`]).
 
 use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use super::board::{PoolBoard, PoolFailure};
@@ -38,6 +43,17 @@ impl SlotDefect {
     pub fn frame_not_encoded(error: &FrameEncodeError) -> Self {
         Self {
             detail: BootFailureDetail::cut(&format!("a run frame could not be encoded: {error}")),
+        }
+    }
+
+    /// The child reported a failure of its own worker code for a run
+    /// (`detail`), not a failure of the task.
+    pub fn reported_by_child(detail: &crate::worker::executor::protocol::FailureDetail) -> Self {
+        Self {
+            detail: BootFailureDetail::cut(&format!(
+                "the child reported a failure of its worker code: {}",
+                detail.as_str()
+            )),
         }
     }
 
@@ -136,6 +152,31 @@ impl SlotDefects {
     }
 }
 
+/// The defect count of a shared slot, whose generations run in two tasks:
+/// the slot task, and the task of the child that drains beside it. One
+/// count under one lock: a defect of either counts against the slot, and a
+/// task finished on either starts the count again.
+#[derive(Debug, Clone, Default)]
+pub(super) struct SharedSlotDefects(Arc<Mutex<SlotDefects>>);
+
+impl SharedSlotDefects {
+    fn lock(&self) -> MutexGuard<'_, SlotDefects> {
+        // A poisoned lock means a panic while the count was held; the count
+        // is still a valid value.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A task finished on a child of the slot: the count starts again.
+    pub(super) fn task_finished(&self) {
+        self.lock().task_finished();
+    }
+
+    /// Log and count a defect of slot `index` ([`count_defect`]).
+    pub(super) fn count(&self, board: &PoolBoard, index: usize, defect: SlotDefect) -> AfterDefect {
+        count_defect(board, index, &mut self.lock(), defect)
+    }
+}
+
 /// What a slot does after a defect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AfterDefect {
@@ -167,6 +208,29 @@ pub(super) fn count_defect(
             });
             AfterDefect::PoolFailed
         }
+    }
+}
+
+/// Runs `task`, the task of slot `index` of `board`. A panic while it serves
+/// a child is a defect that the slot catches and counts. A panic that gets out
+/// of the task ends the slot for good: it takes no occupant and boots no child
+/// any more. So the pools fail with the slot and the text of the panic
+/// ([`PoolFailure::SlotTaskPanicked`]), and the worker stops at once. While
+/// the pools stop, the panic goes on, and the stop raises it.
+pub(super) async fn run_slot_task(
+    board: Arc<PoolBoard>,
+    index: usize,
+    task: impl Future<Output = ()>,
+) {
+    match CatchPanic::new(task).await {
+        Ok(()) => {}
+        Err(payload) => match board.stop.is_cancelled() {
+            true => std::panic::resume_unwind(payload),
+            false => board.fail(PoolFailure::SlotTaskPanicked {
+                slot: index,
+                detail: SlotDefect::panicked(payload.as_ref()).detail,
+            }),
+        },
     }
 }
 
@@ -253,6 +317,37 @@ mod tests {
         defects.note(TasksFinished::NoTask);
 
         assert_eq!(defects.in_a_row(), 1);
+    }
+
+    /// A panic that gets out of a slot task fails the pools while they serve,
+    /// with the slot and the text of the panic: the worker stops at once. It
+    /// does not serve on with one slot less until its stop.
+    #[tokio::test]
+    async fn a_slot_task_that_panics_fails_the_pools_at_once() {
+        fn broken_slot() {
+            std::panic::resume_unwind(Box::new("the slot is broken".to_owned()));
+        }
+        let board = Arc::new(PoolBoard::new(ChildLayout {
+            isolated: 2,
+            shared_async: 0,
+            shared_thread: 0,
+        }));
+        let mut slots = tokio::task::JoinSet::new();
+        let _slot = slots.spawn(run_slot_task(Arc::clone(&board), 1, async {
+            broken_slot();
+        }));
+
+        let failure = tokio::time::timeout(std::time::Duration::from_secs(10), board.wait_failed())
+            .await
+            .expect("the pools fail while they serve");
+
+        assert_eq!(
+            failure,
+            PoolFailure::SlotTaskPanicked {
+                slot: 1,
+                detail: BootFailureDetail::cut("the slot task panicked: the slot is broken"),
+            }
+        );
     }
 
     #[test]

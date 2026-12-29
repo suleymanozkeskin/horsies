@@ -1,16 +1,19 @@
 //! Tests of the declared label sets, the registry and the exposition.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use crate::telemetry::catalog::{MetricId, Recorder};
+use crate::catalog::BuiltInCode;
+use crate::telemetry::catalog::{MetricId, MetricKind, Recorder, COMPACT_BUCKET_BOUNDS};
 use crate::telemetry::declared::{
-    warn_folded_names, DeclaredLookup, DeclaredNames, DeclaredValue, ErrorCodeValue,
-    ErrorCodeValues, FoldReason, Folded, FoldedName, FoldedNames, QueueName, TaskName,
-    MAX_DECLARED_NAMES, MAX_FOLDED_NAMES_SHOWN,
+    warn_folded_names, CauseCodeValue, DeclaredLookup, DeclaredNames, DeclaredValue,
+    ErrorCodeValue, ErrorCodeValues, FoldReason, Folded, FoldedName, FoldedNames, QueueName,
+    TaskName, MAX_DECLARED_NAMES, MAX_FOLDED_NAMES_SHOWN,
 };
 use crate::telemetry::exposition::{escape_help, escape_label_value, gauge_text, render};
 use crate::telemetry::labels::{
-    group_texts, ClaimPassResult, DeclaredSource, LabelName, LabelValue, ERROR_CODE_FIXED,
+    group_texts, ClaimPassResult, DeclaredSource, LabelName, LabelValue, LabelValues,
+    ERROR_CODE_FIXED,
 };
 use crate::telemetry::registry::{
     FamilySnapshot, HandleRefused, ProcessFacts, Recorded, Registry, RegistryLabels,
@@ -18,21 +21,21 @@ use crate::telemetry::registry::{
     MAX_SERIES_PER_METRIC,
 };
 use crate::test_support::LogCapture;
-use crate::{
-    error_code_label, BuiltInTaskCode, ContractCode, CustomCode, DeclaredErrorCodes,
-    ErrorCodeLabel, Execution, OperationalCode, OutcomeCode, RetrievalCode, TaskErrorCode,
-    UNDECLARED_LABEL,
-};
+use crate::{DeclaredErrorCodes, ExecutionMode, UNDECLARED_LABEL};
 
-/// The labels of `horsies.task.retries`.
+/// The labels of `perennial.task.retries`.
 type RetryLabels = (
     DeclaredValue<TaskName>,
     DeclaredValue<QueueName>,
-    ErrorCodeValue,
+    CauseCodeValue,
 );
 
-/// The labels of `horsies.task.attempts.end_not_known`.
-type EndNotKnownLabels = (DeclaredValue<TaskName>, DeclaredValue<QueueName>, Execution);
+/// The labels of `perennial.task.attempts.end_not_known`.
+type EndNotKnownLabels = (
+    DeclaredValue<TaskName>,
+    DeclaredValue<QueueName>,
+    ExecutionMode,
+);
 
 /// The labels of a worker with the task names `tasks`, the queue `default`,
 /// and the codes that `codes` declares.
@@ -40,7 +43,7 @@ fn labels_of<S: AsRef<str>>(tasks: &[S], codes: &DeclaredErrorCodes) -> Registry
     RegistryLabels {
         tasks: DeclaredNames::new(tasks.iter().map(|task| task.as_ref().to_owned())).declared,
         queues: DeclaredNames::new(["default"]).declared,
-        handlers: DeclaredNames::none(),
+        workflows: DeclaredNames::none(),
         schedules: DeclaredNames::none(),
         error_codes: ErrorCodeValues::new([codes]).declared,
         process: ProcessFacts::Worker(WorkerFacts {
@@ -58,16 +61,6 @@ fn family(registry: &Registry, metric: MetricId) -> FamilySnapshot {
         .into_iter()
         .find(|family| family.metric == metric)
         .expect("the registry holds the metric")
-}
-
-fn every_built_in_code() -> Vec<BuiltInTaskCode> {
-    OperationalCode::ALL
-        .into_iter()
-        .map(BuiltInTaskCode::from)
-        .chain(ContractCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .chain(RetrievalCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .chain(OutcomeCode::ALL.into_iter().map(BuiltInTaskCode::from))
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -205,14 +198,9 @@ fn error_codes_past_the_bound_are_undeclared() {
             FoldReason::PastBound
         )]
     );
-    let undeclared = values.value_of(ErrorCodeLabel::Undeclared);
-    let past = TaskErrorCode::Custom(CustomCode::parse(last).expect("a custom code"));
-    assert_eq!(values.value_of(error_code_label(&codes, &past)), undeclared);
-    let first = TaskErrorCode::Custom(CustomCode::parse("CODE_000000").expect("a custom code"));
-    assert_ne!(
-        values.value_of(error_code_label(&codes, &first)),
-        undeclared
-    );
+    let undeclared = values.value_of_code("NOT_A_DECLARED_CODE");
+    assert_eq!(values.value_of_code(&last), undeclared);
+    assert_ne!(values.value_of_code("CODE_000000"), undeclared);
 }
 
 /// The start logs one WARNING line that names each folded name with its
@@ -282,32 +270,17 @@ fn error_code_values_hold_no_code_the_built_in_the_declared_and_undeclared() {
     let text_of = |value: ErrorCodeValue| texts[value.position() as usize].clone();
 
     assert_eq!(text_of(ErrorCodeValue::NO_ERROR_CODE), "");
-    for code in every_built_in_code() {
-        assert_eq!(
-            text_of(values.value_of(ErrorCodeLabel::BuiltIn(&code))),
-            code.as_str()
-        );
+    for code in BuiltInCode::ALL {
+        assert_eq!(text_of(values.value_of_code(code.as_str())), code.as_str());
     }
-    let declared = TaskErrorCode::Custom(CustomCode::parse("HTTP2_FAILED").expect("a custom code"));
     assert_eq!(
-        text_of(values.value_of(error_code_label(&second, &declared))),
+        text_of(values.value_of_code("HTTP2_FAILED")),
         "HTTP2_FAILED"
     );
+    // A code that no set given to these values declares.
+    assert_eq!(text_of(values.value_of_code("NOT_GIVEN")), UNDECLARED_LABEL);
     assert_eq!(
-        text_of(values.value_of(ErrorCodeLabel::Undeclared)),
-        UNDECLARED_LABEL
-    );
-    // A task set that these values were not given: its code is undeclared.
-    let not_given = DeclaredErrorCodes::parse(["NOT_GIVEN"]).expect("a valid set");
-    let code = TaskErrorCode::Custom(CustomCode::parse("NOT_GIVEN").expect("a custom code"));
-    assert_eq!(
-        text_of(values.value_of(error_code_label(&not_given, &code))),
-        UNDECLARED_LABEL
-    );
-    assert_eq!(
-        ErrorCodeValues::none()
-            .value_of(ErrorCodeLabel::Undeclared)
-            .position() as usize,
+        ErrorCodeValues::none().value_of_code("ANY_TEXT").position() as usize,
         group_texts(ERROR_CODE_FIXED).len()
     );
 }
@@ -327,8 +300,152 @@ fn every_metric_of_the_catalog_fits_a_series_key() {
     }
 }
 
+/// A counter with a label whose values the app declares has no series at
+/// the build: its first sample makes the series, and the next one adds.
 #[test]
 fn a_new_series_is_made_and_an_existing_series_adds() {
+    let registry = Registry::new(
+        &[MetricId::TaskAttemptsEndNotKnown],
+        labels_of(&["a"], &DeclaredErrorCodes::NONE),
+    )
+    .expect("the registry builds");
+    let ended = registry
+        .counter::<EndNotKnownLabels>(MetricId::TaskAttemptsEndNotKnown)
+        .expect("the handle of the metric");
+    let labels = registry.labels();
+    let series_labels = (
+        labels.tasks.value_of("a"),
+        labels.queues.value_of("default"),
+        ExecutionMode::Isolated,
+    );
+    assert!(family(&registry, MetricId::TaskAttemptsEndNotKnown)
+        .series
+        .is_empty());
+    assert_eq!(ended.add(series_labels, 2), Recorded::Added);
+    assert_eq!(ended.add(series_labels, 1), Recorded::Added);
+    let series = family(&registry, MetricId::TaskAttemptsEndNotKnown).series;
+    assert_eq!(series.len(), 1);
+    assert_eq!(
+        series[0].label_texts,
+        vec!["a".to_owned(), "default".to_owned(), "ISOLATED".to_owned()]
+    );
+    assert_eq!(series[0].value, SampleValue::Counter(3));
+}
+
+/// The size of a label set that the core owns: its fixed values, or the one
+/// value of the process. `None` for a set of names that the app declares.
+fn set_size_of_the_core(values: LabelValues) -> Option<usize> {
+    match values {
+        LabelValues::Fixed(groups) => Some(group_texts(groups).len()),
+        LabelValues::OneProcessValue(_) => Some(1),
+        LabelValues::Declared(_) | LabelValues::FixedThenDeclared(_, _) => None,
+    }
+}
+
+/// Each counter of `recorder` whose every label takes a set that the core
+/// owns, with the product of the sizes of its sets: its closed-label
+/// series. `perennial.telemetry.series.dropped` is not in the list: the
+/// registry counts it itself.
+fn closed_label_counters(recorder: Recorder) -> Vec<(MetricId, usize)> {
+    MetricId::ALL
+        .into_iter()
+        .filter(|metric| metric.spec().recorder == recorder)
+        .filter(|metric| metric.spec().kind == MetricKind::Counter)
+        .filter(|metric| *metric != MetricId::SeriesDropped)
+        .filter_map(|metric| {
+            metric
+                .spec()
+                .labels
+                .iter()
+                .try_fold(1_usize, |product, label| {
+                    product.checked_mul(set_size_of_the_core(label.values)?)
+                })
+                .map(|product| (metric, product))
+        })
+        .collect()
+}
+
+/// A worker registry holds every closed-label series of each counter from
+/// its build, at 0: one series per combination of the label values, and
+/// one series for a counter with no label.
+#[test]
+fn a_fresh_worker_registry_holds_every_closed_label_counter_series_at_zero() {
+    let registry = Registry::for_worker(labels_of(&["a"], &DeclaredErrorCodes::NONE))
+        .expect("the registry builds");
+
+    for (metric, product) in closed_label_counters(Recorder::Worker) {
+        let series = family(&registry, metric).series;
+        let combinations: HashSet<&Vec<String>> =
+            series.iter().map(|one| &one.label_texts).collect();
+        assert_eq!(series.len(), product, "{}", metric.spec().name);
+        assert_eq!(combinations.len(), product, "{}", metric.spec().name);
+        assert!(
+            series
+                .iter()
+                .all(|one| one.value == SampleValue::Counter(0)),
+            "{}",
+            metric.spec().name
+        );
+    }
+    let text = render(&registry);
+    for line in [
+        "perennial_worker_beats_failed_total 0\n",
+        "perennial_telemetry_events_dropped_total{cause=\"queue_full\"} 0\n",
+        "perennial_worker_listener_events_total{event=\"stopped\"} 0\n",
+        "perennial_workflow_quarantines_total{reason=\"JOURNAL_MISMATCH\"} 0\n",
+        "perennial_recovery_pass_failures_total{step=\"lease_expiry\"} 0\n",
+        "perennial_end_path_held_ends_refused_total 0\n",
+        "perennial_worker_children_replaced_total{execution=\"SHARED_THREAD\",reason=\"wake_up_stuck\"} 0\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}
+
+/// A counter with a label whose values the app declares, a gauge and a
+/// histogram have no series before their first sample. The info gauge is 1
+/// and the series drop counter has one series per metric of the registry.
+#[test]
+fn every_other_worker_series_waits_for_its_first_sample() {
+    let registry = Registry::for_worker(labels_of(&["a"], &DeclaredErrorCodes::NONE))
+        .expect("the registry builds");
+    let closed: Vec<MetricId> = closed_label_counters(Recorder::Worker)
+        .into_iter()
+        .map(|(metric, _)| metric)
+        .collect();
+    let held = registry.snapshot();
+
+    for one in &held {
+        let expected = match (one.metric, closed.contains(&one.metric)) {
+            (MetricId::WorkerInfo, _) => 1,
+            (MetricId::SeriesDropped, _) => held.len() - 1,
+            (_, true) => continue,
+            (_, false) => 0,
+        };
+        assert_eq!(one.series.len(), expected, "{}", one.metric.spec().name);
+    }
+    assert!(!render(&registry).contains("perennial_task_attempts_total{"));
+    assert!(!render(&registry).contains("perennial_schedule_fires_refused_total{"));
+}
+
+/// No counter has more closed-label series than `MAX_SERIES_PER_METRIC`, so a
+/// zero series never takes the place of a sampled series. The count of each
+/// counter follows the catalogs of its labels, so a new label value needs no
+/// change here.
+#[test]
+fn the_closed_label_series_of_each_counter_are_under_the_bound() {
+    let worker = closed_label_counters(Recorder::Worker);
+    let fleet = closed_label_counters(Recorder::FleetCollector);
+
+    assert!(!worker.is_empty() && !fleet.is_empty());
+    for (metric, product) in worker.iter().chain(&fleet) {
+        assert!(*product <= MAX_SERIES_PER_METRIC, "{}", metric.spec().name);
+    }
+}
+
+/// A sample of a closed-label series adds to the series that the build
+/// made, and makes no new series.
+#[test]
+fn a_sample_adds_to_its_closed_label_series_of_the_build() {
     let registry = Registry::new(
         &[MetricId::ClaimPasses],
         labels_of(&["a"], &DeclaredErrorCodes::NONE),
@@ -337,12 +454,24 @@ fn a_new_series_is_made_and_an_existing_series_adds() {
     let passes = registry
         .counter::<(ClaimPassResult,)>(MetricId::ClaimPasses)
         .expect("the handle of the metric");
+
     assert_eq!(passes.add((ClaimPassResult::Claimed,), 2), Recorded::Added);
     assert_eq!(passes.add((ClaimPassResult::Claimed,), 1), Recorded::Added);
-    let series = family(&registry, MetricId::ClaimPasses).series;
-    assert_eq!(series.len(), 1);
-    assert_eq!(series[0].label_texts, vec!["claimed".to_owned()]);
-    assert_eq!(series[0].value, SampleValue::Counter(3));
+
+    let mut series: Vec<(Vec<String>, SampleValue)> = family(&registry, MetricId::ClaimPasses)
+        .series
+        .into_iter()
+        .map(|one| (one.label_texts, one.value))
+        .collect();
+    series.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        series,
+        vec![
+            (vec!["claimed".to_owned()], SampleValue::Counter(3)),
+            (vec!["empty".to_owned()], SampleValue::Counter(0)),
+            (vec!["failed".to_owned()], SampleValue::Counter(0)),
+        ]
+    );
 }
 
 #[test]
@@ -363,14 +492,14 @@ fn a_new_series_past_the_series_bound_is_dropped_and_counted() {
     for name in &names[..MAX_SERIES_PER_METRIC] {
         let task = labels.tasks.value_of(name);
         assert_eq!(
-            ended.add((task, default, Execution::Isolated), 1),
+            ended.add((task, default, ExecutionMode::Isolated), 1),
             Recorded::Added
         );
     }
     let last = labels.tasks.value_of(&names[MAX_SERIES_PER_METRIC]);
     for _ in 0..2 {
         assert_eq!(
-            ended.add((last, default, Execution::Isolated), 1),
+            ended.add((last, default, ExecutionMode::Isolated), 1),
             Recorded::DroppedAtSeriesBound
         );
     }
@@ -380,7 +509,7 @@ fn a_new_series_past_the_series_bound_is_dropped_and_counted() {
     );
     let first = labels.tasks.value_of(&names[0]);
     assert_eq!(
-        ended.add((first, default, Execution::Isolated), 1),
+        ended.add((first, default, ExecutionMode::Isolated), 1),
         Recorded::Added
     );
     assert_eq!(
@@ -390,7 +519,7 @@ fn a_new_series_past_the_series_bound_is_dropped_and_counted() {
         MAX_SERIES_PER_METRIC
     );
     assert!(render(&registry).contains(
-        "horsies_telemetry_series_dropped_total{metric=\"horsies.task.attempts.end_not_known\"} 2\n"
+        "perennial_telemetry_series_dropped_total{metric=\"perennial.task.attempts.end_not_known\"} 2\n"
     ));
 }
 
@@ -409,7 +538,7 @@ fn a_value_of_another_registry_s_names_is_outside_the_label_set() {
     // "c" is at position 2; the task label of the registry has "a" and the
     // fallback.
     assert_eq!(
-        ended.add((other.value_of("c"), default, Execution::Isolated), 1),
+        ended.add((other.value_of("c"), default, ExecutionMode::Isolated), 1),
         Recorded::OutsideLabelSet {
             label: LabelName::Task
         }
@@ -431,30 +560,33 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
     )
     .expect("the registry builds");
     let record = registry
-        .histogram::<(Execution,)>(MetricId::TaskRecordDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskRecordDuration)
         .expect("the handle of the metric");
-    let one_day = Duration::from_secs(86_400);
+    let last_bound = Duration::from_secs(60);
     for duration in [
         Duration::from_millis(5),
         Duration::from_millis(5) + Duration::from_nanos(1),
-        one_day,
-        one_day + Duration::from_nanos(1),
+        last_bound,
+        last_bound + Duration::from_nanos(1),
     ] {
         assert_eq!(
-            record.observe((Execution::Isolated,), duration),
+            record.observe((ExecutionMode::Isolated,), duration),
             Recorded::Added
         );
     }
-    let mut buckets = vec![0_u64; 22];
-    buckets[0] = 1;
+    let mut buckets = vec![0_u64; COMPACT_BUCKET_BOUNDS.len() + 1];
+    // The bounds are 1 ms, 5 ms, 10 ms, ... 60 s: 5 ms holds in the second
+    // bucket, a nanosecond more in the third, 60 s in the last bound, and a
+    // nanosecond more only in the `+Inf` bucket.
     buckets[1] = 1;
-    buckets[20] = 1;
-    buckets[21] = 1;
+    buckets[2] = 1;
+    buckets[10] = 1;
+    buckets[11] = 1;
     assert_eq!(
         family(&registry, MetricId::TaskRecordDuration).series[0].value,
         SampleValue::Histogram {
             buckets,
-            sum_micros: 5_000 + 5_000 + 86_400_000_000 + 86_400_000_000,
+            sum_micros: 5_000 + 5_000 + 60_000_000 + 60_000_000,
         }
     );
 }
@@ -467,10 +599,16 @@ fn a_gauge_holds_the_last_value_set() {
     )
     .expect("the registry builds");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::Seats)
+        .gauge::<(ExecutionMode,)>(MetricId::Seats)
         .expect("the handle of the metric");
-    assert_eq!(seats.set((Execution::SharedAsync,), 16.0), Recorded::Added);
-    assert_eq!(seats.set((Execution::SharedAsync,), 8.0), Recorded::Added);
+    assert_eq!(
+        seats.set((ExecutionMode::SharedAsync,), 16.0),
+        Recorded::Added
+    );
+    assert_eq!(
+        seats.set((ExecutionMode::SharedAsync,), 8.0),
+        Recorded::Added
+    );
     assert_eq!(
         family(&registry, MetricId::Seats).series[0].value,
         SampleValue::Gauge(8.0)
@@ -491,13 +629,13 @@ fn a_handle_needs_the_metric_its_kind_and_its_label_sets() {
         })
     ));
     assert!(matches!(
-        registry.counter::<(Execution,)>(MetricId::Seats),
+        registry.counter::<(ExecutionMode,)>(MetricId::Seats),
         Err(HandleRefused::KindDiffers {
             metric: MetricId::Seats
         })
     ));
     assert!(matches!(
-        registry.counter::<(Execution,)>(MetricId::ClaimPasses),
+        registry.counter::<(ExecutionMode,)>(MetricId::ClaimPasses),
         Err(HandleRefused::LabelsDiffer {
             metric: MetricId::ClaimPasses
         })
@@ -527,9 +665,8 @@ fn the_worker_registry_holds_the_worker_metrics_and_its_info_series_is_one() {
         .filter(|metric| metric.spec().recorder == Recorder::Worker)
         .collect();
     assert_eq!(held, worker);
-    assert!(render(&registry).contains(
-        "horsies_worker_info{version=\"0.8.0\",profile=\"default\",worker_id=\"worker-1\"} 1\n"
-    ));
+    assert!(render(&registry)
+        .contains("perennial_worker_info{version=\"0.8.0\",profile=\"default\"} 1\n"));
 }
 
 #[test]
@@ -542,12 +679,13 @@ fn a_registry_of_another_process_refuses_a_worker_fact_label() {
             metric: MetricId::WorkerInfo
         })
     );
-    let registry = Registry::new(&[MetricId::SchemaVersion], labels).expect("the registry builds");
-    let version = registry
-        .gauge::<()>(MetricId::SchemaVersion)
+    let registry =
+        Registry::new(&[MetricId::FleetWorkersTelemetryDown], labels).expect("the registry builds");
+    let down = registry
+        .gauge::<()>(MetricId::FleetWorkersTelemetryDown)
         .expect("the handle of the metric");
-    assert_eq!(version.set((), 61.0), Recorded::Added);
-    assert!(render(&registry).contains("\nhorsies_schema_version 61\n"));
+    assert_eq!(down.set((), 2.0), Recorded::Added);
+    assert!(render(&registry).contains("\nperennial_fleet_workers_telemetry_down 2\n"));
 }
 
 #[test]
@@ -567,7 +705,7 @@ fn concurrent_samples_are_counted_exactly() {
         .counter::<EndNotKnownLabels>(MetricId::TaskAttemptsEndNotKnown)
         .expect("the handle of the metric");
     let slot_wait = registry
-        .histogram::<(Execution,)>(MetricId::TaskSlotWaitDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskSlotWaitDuration)
         .expect("the handle of the metric");
     let labels = registry.labels();
     let default = labels.queues.value_of("default");
@@ -580,15 +718,15 @@ fn concurrent_samples_are_counted_exactly() {
             let _thread = scope.spawn(move || {
                 for _ in 0..SAMPLES_PER_THREAD {
                     assert_eq!(
-                        ended.add((own, default, Execution::Isolated), 1),
+                        ended.add((own, default, ExecutionMode::Isolated), 1),
                         Recorded::Added
                     );
                     assert_eq!(
-                        ended.add((shared, default, Execution::SharedThread), 1),
+                        ended.add((shared, default, ExecutionMode::SharedThread), 1),
                         Recorded::Added
                     );
                     assert_eq!(
-                        slot_wait.observe((Execution::Isolated,), Duration::from_millis(1)),
+                        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(1)),
                         Recorded::Added
                     );
                 }
@@ -610,7 +748,7 @@ fn concurrent_samples_are_counted_exactly() {
             one.label_texts
         );
     }
-    let mut buckets = vec![0_u64; 22];
+    let mut buckets = vec![0_u64; COMPACT_BUCKET_BOUNDS.len() + 1];
     buckets[0] = all_samples;
     assert_eq!(
         family(&registry, MetricId::TaskSlotWaitDuration).series[0].value,
@@ -626,75 +764,61 @@ fn concurrent_samples_are_counted_exactly() {
 // ---------------------------------------------------------------------------
 
 /// The exposition of [`golden_registry`].
-const GOLDEN: &str = r#"# HELP horsies_task_retries_total Attempts whose outcome write scheduled a retry, by error code.
-# TYPE horsies_task_retries_total counter
-horsies_task_retries_total{task="(unregistered)",queue="default",error_code="undeclared"} 1
-horsies_task_retries_total{task="resize_image",queue="default",error_code="TASK_TIMEOUT"} 1
-horsies_task_retries_total{task="send_email",queue="default",error_code="CARD_DECLINED"} 2
-# HELP horsies_task_slot_wait_duration_seconds Time from the claim result in the worker to the placement of the attempt on a child.
-# TYPE horsies_task_slot_wait_duration_seconds histogram
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.005"} 1
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.01"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.025"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.05"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.1"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.25"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.5"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="1"} 2
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="2.5"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="5"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="10"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="30"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="60"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="120"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="300"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="1800"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="3600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="7200"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="21600"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="86400"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="+Inf"} 3
-horsies_task_slot_wait_duration_seconds_sum{execution="ISOLATED"} 2.01
-horsies_task_slot_wait_duration_seconds_count{execution="ISOLATED"} 3
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.005"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.01"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.025"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.05"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.1"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.25"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.5"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="1"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="2.5"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="5"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="10"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="30"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="60"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="120"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="300"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="1800"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="3600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="7200"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="21600"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="86400"} 0
-horsies_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="+Inf"} 1
-horsies_task_slot_wait_duration_seconds_sum{execution="SHARED_ASYNC"} 172800
-horsies_task_slot_wait_duration_seconds_count{execution="SHARED_ASYNC"} 1
-# HELP horsies_telemetry_series_dropped_total Samples that were dropped because their metric holds its greatest number of series, by metric.
-# TYPE horsies_telemetry_series_dropped_total counter
-horsies_telemetry_series_dropped_total{metric="horsies.task.retries"} 0
-horsies_telemetry_series_dropped_total{metric="horsies.task.slot_wait.duration"} 0
-horsies_telemetry_series_dropped_total{metric="horsies.worker.info"} 0
-horsies_telemetry_series_dropped_total{metric="horsies.worker.seats"} 0
-# HELP horsies_worker_info Always 1. The labels hold the version, the profile and the id of the worker.
-# TYPE horsies_worker_info gauge
-horsies_worker_info{version="0.8.0",profile="default",worker_id="worker-1"} 1
-# HELP horsies_worker_seats Seats that the worker runs, by execution class.
-# TYPE horsies_worker_seats gauge
-horsies_worker_seats{execution="ISOLATED"} 4
-horsies_worker_seats{execution="SHARED_ASYNC"} 16
+const GOLDEN: &str = r#"# HELP perennial_task_retries_total Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
+# TYPE perennial_task_retries_total counter
+perennial_task_retries_total{task="(unregistered)",queue="default",error_code="undeclared"} 1
+perennial_task_retries_total{task="resize_image",queue="default",error_code="TASK_TIMEOUT"} 1
+perennial_task_retries_total{task="send_email",queue="default",error_code="CARD_DECLINED"} 2
+# HELP perennial_task_slot_wait_duration_seconds Time from the claim result in the worker to the placement of the attempt on a child.
+# TYPE perennial_task_slot_wait_duration_seconds histogram
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.001"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.005"} 1
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.01"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.025"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.05"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.1"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.25"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="0.5"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="1"} 2
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="5"} 3
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="60"} 3
+perennial_task_slot_wait_duration_seconds_bucket{execution="ISOLATED",le="+Inf"} 3
+perennial_task_slot_wait_duration_seconds_sum{execution="ISOLATED"} 2.01
+perennial_task_slot_wait_duration_seconds_count{execution="ISOLATED"} 3
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.001"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.005"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.01"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.025"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.05"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.1"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.25"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="0.5"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="1"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="5"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="60"} 0
+perennial_task_slot_wait_duration_seconds_bucket{execution="SHARED_ASYNC",le="+Inf"} 1
+perennial_task_slot_wait_duration_seconds_sum{execution="SHARED_ASYNC"} 172800
+perennial_task_slot_wait_duration_seconds_count{execution="SHARED_ASYNC"} 1
+# HELP perennial_telemetry_series_dropped_total Samples that were dropped because their metric holds its greatest number of series, by metric.
+# TYPE perennial_telemetry_series_dropped_total counter
+perennial_telemetry_series_dropped_total{metric="perennial.task.retries"} 0
+perennial_telemetry_series_dropped_total{metric="perennial.task.slot_wait.duration"} 0
+perennial_telemetry_series_dropped_total{metric="perennial.worker.info"} 0
+perennial_telemetry_series_dropped_total{metric="perennial.worker.seats"} 0
+# HELP perennial_worker_info Always 1. version is the Perennial version of the process; profile is the name of the Worker that the process runs.
+# TYPE perennial_worker_info gauge
+perennial_worker_info{version="0.8.0",profile="default"} 1
+# HELP perennial_worker_seats Seats that the worker runs, by execution class.
+# TYPE perennial_worker_seats gauge
+perennial_worker_seats{execution="ISOLATED"} 4
+perennial_worker_seats{execution="SHARED_ASYNC"} 16
 "#;
+
+/// The cause label of the code `code`, which is no empty code.
+fn cause(code: ErrorCodeValue) -> CauseCodeValue {
+    code.as_cause()
+        .expect("a code of a retry is not the empty code")
+}
 
 /// A worker registry of four metrics with samples in each.
 fn golden_registry() -> Registry {
@@ -713,33 +837,44 @@ fn golden_registry() -> Registry {
         .counter::<RetryLabels>(MetricId::TaskRetries)
         .expect("the handle of the metric");
     let slot_wait = registry
-        .histogram::<(Execution,)>(MetricId::TaskSlotWaitDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskSlotWaitDuration)
         .expect("the handle of the metric");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::Seats)
+        .gauge::<(ExecutionMode,)>(MetricId::Seats)
         .expect("the handle of the metric");
     let labels = registry.labels();
     let default = labels.queues.value_of("default");
-    let card_code =
-        TaskErrorCode::Custom(CustomCode::parse("CARD_DECLINED").expect("a custom code"));
-    let card = labels
-        .error_codes
-        .value_of(error_code_label(&declared, &card_code));
-    let timeout_code = BuiltInTaskCode::Outcome(OutcomeCode::TaskTimeout);
+    let card = labels.error_codes.value_of_code("CARD_DECLINED");
     let timeout = labels
         .error_codes
-        .value_of(ErrorCodeLabel::BuiltIn(&timeout_code));
-    let undeclared = labels.error_codes.value_of(ErrorCodeLabel::Undeclared);
+        .value_of_code(BuiltInCode::TaskTimeout.as_str());
+    let undeclared = labels.error_codes.value_of_code("NOT_DECLARED");
     let samples = [
-        retries.add((labels.tasks.value_of("send_email"), default, card), 2),
-        retries.add((labels.tasks.value_of("resize_image"), default, timeout), 1),
-        retries.add((labels.tasks.value_of("ghost"), default, undeclared), 1),
-        slot_wait.observe((Execution::Isolated,), Duration::from_millis(3)),
-        slot_wait.observe((Execution::Isolated,), Duration::from_millis(7)),
-        slot_wait.observe((Execution::Isolated,), Duration::from_secs(2)),
-        slot_wait.observe((Execution::SharedAsync,), Duration::from_secs(2 * 86_400)),
-        seats.set((Execution::Isolated,), 4.0),
-        seats.set((Execution::SharedAsync,), 16.0),
+        retries.add(
+            (labels.tasks.value_of("send_email"), default, cause(card)),
+            2,
+        ),
+        retries.add(
+            (
+                labels.tasks.value_of("resize_image"),
+                default,
+                cause(timeout),
+            ),
+            1,
+        ),
+        retries.add(
+            (labels.tasks.value_of("ghost"), default, cause(undeclared)),
+            1,
+        ),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(3)),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(7)),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_secs(2)),
+        slot_wait.observe(
+            (ExecutionMode::SharedAsync,),
+            Duration::from_secs(2 * 86_400),
+        ),
+        seats.set((ExecutionMode::Isolated,), 4.0),
+        seats.set((ExecutionMode::SharedAsync,), 16.0),
     ];
     assert!(
         samples.iter().all(|recorded| *recorded == Recorded::Added),
@@ -774,7 +909,11 @@ fn the_same_values_give_the_same_text_in_any_order() {
         for name in order {
             assert_eq!(
                 ended.add(
-                    (labels.tasks.value_of(name), default, Execution::Isolated),
+                    (
+                        labels.tasks.value_of(name),
+                        default,
+                        ExecutionMode::Isolated
+                    ),
                     1
                 ),
                 Recorded::Added
@@ -808,11 +947,11 @@ fn label_values_and_help_texts_are_escaped() {
     let task = labels.tasks.value_of("say \"hi\"\\\n");
     let default = labels.queues.value_of("default");
     assert_eq!(
-        ended.add((task, default, Execution::Isolated), 1),
+        ended.add((task, default, ExecutionMode::Isolated), 1),
         Recorded::Added
     );
     assert!(render(&registry).contains(
-        r#"horsies_task_attempts_end_not_known_total{task="say \"hi\"\\\n",queue="default",execution="ISOLATED"} 1"#
+        r#"perennial_task_attempts_end_not_known_total{task="say \"hi\"\\\n",queue="default",execution="ISOLATED"} 1"#
     ));
 }
 
@@ -843,13 +982,13 @@ fn a_gauge_replacement_holds_only_the_new_series_and_no_series_clears_it() {
     let registry =
         Registry::new(&[MetricId::FleetSeats], collector_labels(&[])).expect("the registry builds");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::FleetSeats)
+        .gauge::<(ExecutionMode,)>(MetricId::FleetSeats)
         .expect("the handle of the metric");
-    assert_eq!(seats.set((Execution::Isolated,), 4.0), Recorded::Added);
+    assert_eq!(seats.set((ExecutionMode::Isolated,), 4.0), Recorded::Added);
     let replaced = seats.replace_all([
-        ((Execution::SharedAsync,), 2.0),
-        ((Execution::SharedThread,), 1.0),
-        ((Execution::SharedThread,), 3.0),
+        ((ExecutionMode::SharedAsync,), 2.0),
+        ((ExecutionMode::SharedThread,), 1.0),
+        ((ExecutionMode::SharedThread,), 3.0),
     ]);
     assert_eq!(
         replaced,
@@ -860,13 +999,13 @@ fn a_gauge_replacement_holds_only_the_new_series_and_no_series_clears_it() {
         }
     );
     let text = render(&registry);
-    assert!(!text.contains("horsies_fleet_seats{execution=\"ISOLATED\"}"));
-    assert!(text.contains("horsies_fleet_seats{execution=\"SHARED_ASYNC\"} 2\n"));
-    assert!(text.contains("horsies_fleet_seats{execution=\"SHARED_THREAD\"} 3\n"));
+    assert!(!text.contains("perennial_fleet_seats{execution=\"ISOLATED\"}"));
+    assert!(text.contains("perennial_fleet_seats{execution=\"SHARED_ASYNC\"} 2\n"));
+    assert!(text.contains("perennial_fleet_seats{execution=\"SHARED_THREAD\"} 3\n"));
 
     let cleared = seats.replace_all(Vec::new());
     assert_eq!(cleared.held, 0);
-    assert!(!render(&registry).contains("horsies_fleet_seats{"));
+    assert!(!render(&registry).contains("perennial_fleet_seats{"));
 }
 
 #[test]
@@ -877,13 +1016,13 @@ fn a_gauge_replacement_past_the_series_bound_drops_and_counts_the_rest() {
     let registry = Registry::new(&[MetricId::FleetUnservedClasses], collector_labels(&names))
         .expect("the registry builds");
     let unserved = registry
-        .gauge::<(DeclaredValue<QueueName>, Execution)>(MetricId::FleetUnservedClasses)
+        .gauge::<(DeclaredValue<QueueName>, ExecutionMode)>(MetricId::FleetUnservedClasses)
         .expect("the handle of the metric");
     let queues = &registry.labels().queues;
     let replaced = unserved.replace_all(
         names
             .iter()
-            .map(|name| ((queues.value_of(name), Execution::Isolated), 1.0)),
+            .map(|name| ((queues.value_of(name), ExecutionMode::Isolated), 1.0)),
     );
     assert_eq!(
         replaced,
@@ -904,11 +1043,11 @@ fn a_gauge_replacement_drops_a_value_of_the_declared_names_of_another_registry()
         .expect("the registry builds");
     let other = DeclaredNames::<QueueName>::new(three).declared;
     let unserved = registry
-        .gauge::<(DeclaredValue<QueueName>, Execution)>(MetricId::FleetUnservedClasses)
+        .gauge::<(DeclaredValue<QueueName>, ExecutionMode)>(MetricId::FleetUnservedClasses)
         .expect("the handle of the metric");
     let replaced = unserved.replace_all([
-        ((other.value_of("a"), Execution::Isolated), 1.0),
-        ((other.value_of("c"), Execution::Isolated), 1.0),
+        ((other.value_of("a"), ExecutionMode::Isolated), 1.0),
+        ((other.value_of("c"), ExecutionMode::Isolated), 1.0),
     ]);
     assert_eq!(
         replaced,

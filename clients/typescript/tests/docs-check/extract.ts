@@ -5,25 +5,21 @@
 // (```ts title="app.ts"). The marker on the line directly above the opening fence (blank lines can stand between them)
 // gives its mode:
 //
-// - No marker: the block is chained. The chained blocks of a page compile in one file, in page order, so a block sees
-//   the names of the chained blocks above it. A chained block can repeat an import of a block above it (`program.ts`).
+// - No marker: the block is chained. The chained blocks of a page compile together, in page order, so a block sees
+//   the names of the chained blocks above it. A chained block with `title="name.ts"` joins the file `name.ts` of the
+//   page, so `import { x } from "./name.ts"` in another block finds it; the chained blocks without a title join one file
+//   (`program.ts`). A chained block can repeat an import of a block above it in the same file (`imports.ts`).
 // - `ts-check: alone`: the block compiles in a file of its own and sees no other block.
-// - `ts-check: expect TS2322 at 3`: a must-fail block, wrong code that the page shows on purpose. It compiles in a file
-//   of its own after the chained blocks above it, and it passes when each compiler gives exactly the listed
-//   diagnostics in the block. Line 1 is the first line under the fence. The list is the list of the type tests' expect line
-//   (`../types/cases.ts`): `TS2322 at 3, TS2353 at 4`, and `TS2322 at 3; floor: TS2345 at 3` when the floor lane gives
-//   other codes. The chain does not hold the block.
 // - `ts-check: skip KIND -- reason`: the block does not compile. The kind and the reason are required:
-//   - `elided`: the block shortens on purpose (pseudo-code, a signature shown for reference);
+//   - `elided`: the block shortens on purpose (pseudo-code, a signature shown for reference, a deliberate wrong form);
 //   - `partial`: a fragment: the block is correct but uses names that the page does not define;
 //   - `defect`: the block is wrong for the current API: a known docs defect, to fix.
 //
 // A marker is `<!-- ts-check: ... -->` in a `.md` page and `{/* ts-check: ... */}` in a `.mdx` page. These stop the
 // check: an unknown marker (a marker in the comment form of the other page kind too), a skip with no kind or no reason,
-// an expect list that does not read, a marker with no TypeScript fence under it, and a fence that is not closed.
+// a marker with no TypeScript fence under it, and a fence that is not closed.
 
-import type { Result } from "../../horsies/src/wire/result.ts";
-import { type CaseExpectation, expectationOf } from "../types/cases.ts";
+import type { Result } from "../packages/json.ts";
 
 /** The kind of a page, from its file extension. The kind sets the comment form of a marker. */
 export type PageKind = "md" | "mdx";
@@ -37,19 +33,26 @@ export const SKIP_KINDS: readonly SkipKind[] = ["elided", "partial", "defect"];
 export type BlockMode =
   | { readonly kind: "chained" }
   | { readonly kind: "alone" }
-  | { readonly kind: "mustFail"; readonly expectation: CaseExpectation }
   | { readonly kind: "skipped"; readonly skip: SkipKind; readonly reason: string };
 
-/** A TypeScript block of a page: the line of its opening fence (from 1), its mode and its code lines. */
-export type Block = { readonly fenceLine: number; readonly mode: BlockMode; readonly code: readonly string[] };
+/** The file title of a block: `title="name.ts"` on its fence, or none. */
+export type BlockTitle = { readonly kind: "titled"; readonly name: string } | { readonly kind: "untitled" };
+
+/** A TypeScript block of a page: the line of its opening fence (from 1), its mode, its file title and its code lines. */
+export type Block = {
+  readonly fenceLine: number;
+  readonly mode: BlockMode;
+  readonly title: BlockTitle;
+  readonly code: readonly string[];
+};
 
 /** Why the reading of a page stops; `line` is the page line (from 1) of the marker or the fence. */
 export type ExtractError =
   | { readonly kind: "UnknownMarker"; readonly line: number; readonly text: string }
   | { readonly kind: "SkipWithoutKind"; readonly line: number }
   | { readonly kind: "SkipWithoutReason"; readonly line: number }
-  | { readonly kind: "ExpectListRefused"; readonly line: number; readonly item: string }
   | { readonly kind: "MarkerWithoutFence"; readonly line: number }
+  | { readonly kind: "BadTitle"; readonly line: number; readonly title: string }
   | { readonly kind: "UnclosedFence"; readonly line: number };
 
 const MARKER_WORD = "ts-check";
@@ -64,14 +67,16 @@ const COMMENT_FORMS: Readonly<Record<PageKind, { readonly open: string; readonly
 const PAGE_KINDS: readonly PageKind[] = ["md", "mdx"];
 
 /** An opening fence: its indent, its run of backticks or tildes, and the first word of its info string. */
-const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})\s*([^\s{`]*)/;
+const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})\s*([^\s{`]*)(.*)$/;
+
+const TITLE = /title="([^"]+)"/;
+
+/** A file title that a block can have: a plain `.ts` file name of the page folder, never a path. */
+const FILE_TITLE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ts$/;
 
 const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
 
-/** The list grammar of the type tests reads an expect line; a marker's list is read as one. */
-const EXPECT_LINE_PREFIX = "// expect: ";
-
-type Fence = { readonly indent: number; readonly run: string; readonly language: string };
+type Fence = { readonly indent: number; readonly run: string; readonly language: string; readonly title: BlockTitle };
 
 type LineKind =
   | { readonly kind: "fence"; readonly fence: Fence }
@@ -98,12 +103,18 @@ function markerLineKind(pageKind: PageKind, trimmed: string): LineKind {
   return { kind: "text" };
 }
 
+function titleOf(info: string): BlockTitle {
+  const name = TITLE.exec(info)?.[1];
+
+  return name === undefined ? { kind: "untitled" } : { kind: "titled", name };
+}
+
 function lineKind(pageKind: PageKind, line: string): LineKind {
   const fence = FENCE_OPEN.exec(line);
-  const [, indent, run, language] = fence ?? [];
+  const [, indent, run, language, info] = fence ?? [];
 
   if (indent !== undefined && run !== undefined && language !== undefined) {
-    return { kind: "fence", fence: { indent: indent.length, run, language } };
+    return { kind: "fence", fence: { indent: indent.length, run, language, title: titleOf(info ?? "") } };
   }
 
   const trimmed = line.trim();
@@ -136,22 +147,6 @@ function skipMode(rest: string, line: number, text: string): Result<BlockMode, E
   return { ok: true, value: { kind: "skipped", skip, reason } };
 }
 
-/** The mode of `expect LIST`, from the text after `expect`. */
-function mustFailMode(rest: string, line: number): Result<BlockMode, ExtractError> {
-  const expectation = expectationOf(`${EXPECT_LINE_PREFIX}${rest.trim()}`);
-
-  if (expectation.ok) {
-    return { ok: true, value: { kind: "mustFail", expectation: expectation.value } };
-  }
-
-  switch (expectation.error.kind) {
-    case "BadItem":
-      return { ok: false, error: { kind: "ExpectListRefused", line, item: expectation.error.item } };
-    case "NoHeader":
-      throw new Error(`the expect line of the marker at line ${line} does not start with "${EXPECT_LINE_PREFIX}"`);
-  }
-}
-
 /** The mode of a marker body (the text between `ts-check:` and the end of the comment). */
 function markerMode(body: string, line: number, text: string): Result<BlockMode, ExtractError> {
   const [, verb = "", rest = ""] = /^\s*(\S*)(.*)$/.exec(body) ?? [];
@@ -161,8 +156,6 @@ function markerMode(body: string, line: number, text: string): Result<BlockMode,
       return rest.trim() === "" ? { ok: true, value: { kind: "alone" } } : { ok: false, error: { kind: "UnknownMarker", line, text } };
     case "skip":
       return skipMode(rest, line, text);
-    case "expect":
-      return mustFailMode(rest, line);
     default:
       return { ok: false, error: { kind: "UnknownMarker", line, text } };
   }
@@ -232,10 +225,19 @@ export function readBlocks(pageKind: PageKind, text: string): Result<readonly Bl
           return { ok: false, error: { kind: "MarkerWithoutFence", line: pending.line } };
         }
 
+        if (typeScript && classified.fence.title.kind === "titled" && !FILE_TITLE.test(classified.fence.title.name)) {
+          return { ok: false, error: { kind: "BadTitle", line: number, title: classified.fence.title.name } };
+        }
+
         if (typeScript) {
           const mode: BlockMode = pending === "none" ? { kind: "chained" } : pending.mode;
 
-          blocks.push({ fenceLine: number, mode, code: dedent(lines.slice(index + 1, end), classified.fence.indent) });
+          blocks.push({
+            fenceLine: number,
+            mode,
+            title: classified.fence.title,
+            code: dedent(lines.slice(index + 1, end), classified.fence.indent),
+          });
         }
 
         pending = "none";
@@ -264,10 +266,10 @@ export function extractErrorText(page: string, error: ExtractError): string {
       return `${place}: "${MARKER_WORD}: skip" needs a kind: "${MARKER_WORD}: skip elided|partial|defect -- reason"`;
     case "SkipWithoutReason":
       return `${place}: "${MARKER_WORD}: skip" needs a reason: "${MARKER_WORD}: skip KIND -- reason"`;
-    case "ExpectListRefused":
-      return `${place}: the item "${error.item}" of "${MARKER_WORD}: expect" is not "TSnnnn at <block line>"`;
     case "MarkerWithoutFence":
       return `${place}: the check marker is not directly above a TypeScript fence`;
+    case "BadTitle":
+      return `${place}: the title "${error.title}" is not a plain .ts file name`;
     case "UnclosedFence":
       return `${place}: the fence has no closing fence`;
   }

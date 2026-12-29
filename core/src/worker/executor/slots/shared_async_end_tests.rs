@@ -2,6 +2,8 @@
 //! shared async child end when the child ends, the capacity, the start and
 //! the stop of a shared pool, and the second backstop.
 
+use super::scripted::seat_end_of;
+use crate::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,38 +16,36 @@ use super::scripted::{
     isolated_config, isolated_init, layout, leftover_cancel, leftover_stuck, ok_envelope,
     process_ended, read_frame, reported, result_frame, run_ref, run_stuck, send, serving,
     shared_async_init, shared_config, shared_result, shell, short_of_descriptors, start_shared,
-    started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_ms,
+    started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_micros,
     until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    due_step_reported, end_at_loss, stuck_step_reported, CloseCulprit, LossSight, OutOfTurn,
+    due_step_reported, stuck_step_reported, BodyClock, CloseCulprit, LossSight, OutOfTurn,
     RunStopReport, RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
 };
-use super::shared_stop::{ChildKill, LoopHolder};
+use super::RetryPlacement;
 use super::*;
-use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMs, ChildFrame, ProcessId, ReportedBootCause, RunRef,
-    SharedWork,
+    BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef, SharedWork,
 };
 use crate::worker::executor::supervisor::{
     BootFailureCause, ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
     CHILD_BOOT_ATTEMPTS,
 };
 
-const SHORT_MS: u64 = 1_000;
-const GRACE_MS: u64 = 100;
+const SHORT_MICROS: u64 = 1_000_000;
+const GRACE_MICROS: u64 = 100_000;
 
 fn long_work() -> SharedWork {
-    super::scripted::async_work(60_000, 1_000)
+    super::scripted::async_work(60_000_000, 1_000_000)
 }
 
 fn short_work() -> SharedWork {
-    super::scripted::async_work(SHORT_MS, GRACE_MS)
+    super::scripted::async_work(SHORT_MICROS, GRACE_MICROS)
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedAsync)
+    task(number, ExecutionMode::SharedAsync)
 }
 
 fn async_pool(
@@ -74,14 +74,14 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 
 fn crash_reason(end: AttemptEnd) -> String {
     match end {
-        AttemptEnd::Crashed { reason } => reason.into_string(),
+        AttemptEnd::LostWithChild(share) => share.exit().loss.as_str().to_owned(),
         other => panic!("expected the crash path, got {other:?}"),
     }
 }
 
 fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(SHORT_MS),
+        timeout: timeout_micros(SHORT_MICROS),
         retry,
         cancel,
         seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -112,8 +112,8 @@ async fn failure_of(board: &PoolBoard) -> PoolFailure {
 
 fn async_run_work() -> RunWork {
     RunWork::AsyncTask {
-        timeout: timeout_ms(SHORT_MS),
-        grace: CancelGraceMs::new(GRACE_MS).unwrap(),
+        timeout: timeout_micros(SHORT_MICROS),
+        grace: CancelGraceMicros::new(GRACE_MICROS).unwrap(),
     }
 }
 
@@ -121,7 +121,7 @@ fn seat(dispatch: u64, work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
         run: run_ref(&shared_task(u128::from(dispatch)), dispatch),
         work,
-        sent_at: tokio::time::Instant::now(),
+        clock: BodyClock::From(tokio::time::Instant::now()),
         report,
         attached: (),
     }
@@ -143,14 +143,6 @@ fn seen(cause: LossCause) -> SeenLoss {
     }) {
         LossSight::Seen(seen) => seen,
         LossSight::NotSeen(lost) => panic!("a reaped exit is seen: {lost}"),
-    }
-}
-
-fn blocked_by(holder: LoopHolder) -> ChildKill {
-    ChildKill::BlockedLoop {
-        holder,
-        blocked_ms: 5_000,
-        location: BlockedWhere::cut("app/tasks.py:9"),
     }
 }
 
@@ -208,124 +200,6 @@ fn every_stop_report_out_of_order_is_refused_and_changes_nothing() {
             .why,
         OutOfTurn::AnotherTask
     );
-}
-
-/// Python `TestReturnedRunAtAKill::test_stuck_left_work_keeps_what_the_task_returned_at_any_kill`,
-/// `::test_an_end_the_worker_did_not_cause_keeps_what_the_task_returned`,
-/// `::test_work_in_its_cancel_rounds_keeps_what_the_task_returned_at_any_kill`
-/// and `::test_a_crash_the_worker_did_not_cause_takes_the_crash_path`.
-#[test]
-fn a_run_that_returned_keeps_what_it_returned_at_any_end_whose_exit_was_seen() {
-    let now = tokio::time::Instant::now();
-    let other_run = run_ref(&shared_task(9), 9);
-    let reports = [
-        RunStopReport::LeftoverCancelReported {
-            returned: returned(),
-        },
-        RunStopReport::LeftoverStuckReported {
-            returned: returned(),
-        },
-    ];
-    for report in reports {
-        let returned_run = seat(1, async_run_work(), report.clone());
-        let kills = [
-            ChildKill::NoNamedKill,
-            blocked_by(LoopHolder::Run(returned_run.run)),
-            blocked_by(LoopHolder::Run(other_run)),
-            blocked_by(LoopHolder::Unknown),
-        ];
-        for kill in &kills {
-            for cause in [
-                LossCause::KilledByParent,
-                LossCause::ChildDied,
-                LossCause::ChannelLost,
-                LossCause::ProtocolViolation,
-                LossCause::SlotDefect,
-            ] {
-                assert_eq!(
-                    end_at_loss(
-                        &returned_run,
-                        kill,
-                        CloseCulprit::NotNamed,
-                        seen(cause),
-                        now
-                    ),
-                    AttemptEnd::returned(returned()),
-                    "{report:?}, {kill:?}, {cause}"
-                );
-            }
-        }
-    }
-    let not_returned = seat(1, async_run_work(), RunStopReport::SecondCancelReported);
-    assert!(matches!(
-        end_at_loss(
-            &not_returned,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::NotNamed,
-            seen(LossCause::ChildDied),
-            now
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
-}
-
-/// Python `TestNamedCulpritAtAKill::test_a_run_reported_stuck_retries_isolated`,
-/// `::test_the_run_that_closed_a_thread_child_retries_isolated` and
-/// `::test_a_crash_the_worker_did_not_cause_isolates_no_run`.
-#[test]
-fn the_named_culprit_retries_isolated_at_a_kill_by_the_worker_only() {
-    let now = tokio::time::Instant::now();
-    let killed = seen(LossCause::KilledByParent);
-    let stuck = seat(1, async_run_work(), RunStopReport::StuckReported);
-    let other_run = run_ref(&shared_task(9), 9);
-    for kill in [
-        ChildKill::NoNamedKill,
-        blocked_by(LoopHolder::Run(other_run)),
-    ] {
-        assert_eq!(
-            end_at_loss(&stuck, &kill, CloseCulprit::NotNamed, killed, now),
-            timed_out(
-                RetryPlacement::Isolated,
-                TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-            ),
-            "{kill:?}"
-        );
-    }
-    let thread_work = RunWork::ThreadTask {
-        timeout: timeout_ms(SHORT_MS),
-    };
-    let closer = seat(1, thread_work, RunStopReport::DeadlineReported);
-    let beside = seat(2, thread_work, RunStopReport::DeadlineReported);
-    assert_eq!(
-        end_at_loss(
-            &closer,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(closer.run),
-            killed,
-            now
-        ),
-        timed_out(RetryPlacement::Isolated, TimeoutCancel::NoSignal)
-    );
-    assert_eq!(
-        end_at_loss(
-            &beside,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(closer.run),
-            killed,
-            now
-        ),
-        timed_out(RetryPlacement::SameClass, TimeoutCancel::NoSignal)
-    );
-    assert!(matches!(
-        end_at_loss(
-            &stuck,
-            &ChildKill::NoNamedKill,
-            CloseCulprit::Named(stuck.run),
-            seen(LossCause::ChildDied),
-            now
-        ),
-        AttemptEnd::Crashed { .. }
-    ));
 }
 
 /// Python `TestReturnedRunAtAKill::test_a_leftover_report_answers_the_backstop`
@@ -444,7 +318,7 @@ async fn a_down_shared_child_counts_nothing() {
         isolated_config(shell(&idle_child(&isolated_init()))),
         Arc::clone(&board),
         spawner.handle(),
-        crate::worker::runner_beats::LiveDispatches::default(),
+        crate::worker::cancel_router::LiveDispatches::default(),
     );
     let shared = start_shared(&spawner, &board, shared_config(shell(&script), init));
 
@@ -507,7 +381,11 @@ async fn a_failing_start_hook_of_a_shared_child_fails_the_pool() {
     let spawner = Spawner::start().unwrap();
     let (pool, board) = async_pool(&spawner, 1, shared_config(shell(&script), init));
 
-    assert_eq!(failure_of(&board).await, PoolFailure::ChildHookFailed);
+    let failure = failure_of(&board).await;
+    assert!(
+        matches!(failure, PoolFailure::ChildHookFailed { .. }),
+        "{failure:?}"
+    );
     stop_shared(pool, spawner).await;
 }
 
@@ -607,7 +485,7 @@ async fn a_task_after_the_stop_began_is_not_sent_to_a_shared_child() {
 /// Python `TestStartAndStop::test_isolated_and_shared_slots_serve_side_by_side`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn isolated_and_shared_slots_serve_side_by_side() {
-    let isolated_task = task(1, ExecutionClass::Isolated);
+    let isolated_task = task(1, ExecutionMode::Isolated);
     let shared = shared_task(2);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(1, 1, 0)));
@@ -623,7 +501,7 @@ async fn isolated_and_shared_slots_serve_side_by_side() {
         isolated_config(shell(&isolated_script)),
         Arc::clone(&board),
         spawner.handle(),
-        crate::worker::runner_beats::LiveDispatches::default(),
+        crate::worker::cancel_router::LiveDispatches::default(),
     );
     let shared_script = format!(
         "{}{}",
@@ -687,11 +565,8 @@ async fn the_stuck_backstop_kills_a_child_frozen_after_its_last_cancel() {
     let returned_answer = submit_shared(&pool, &returned_task, short_work());
 
     assert_eq!(
-        answer_of(second_answer).await,
-        timed_out(
-            RetryPlacement::SameClass,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(second_answer).await, &second),
+        SeatEndCode::StuckChildKilled
     );
     assert!(started.elapsed() >= Duration::from_secs(21));
     assert_eq!(answer_of(returned_answer).await, reported(2));
@@ -742,12 +617,12 @@ async fn a_stuck_run_keeps_its_seat_at_the_stuck_backstop() {
         }
     );
     assert_eq!(
-        answer_of(stuck_answer).await,
-        timed_out(
-            RetryPlacement::Isolated,
-            TimeoutCancel::Ended(CancelEnd::KilledWithChild)
-        )
+        seat_end_of(&answer_of(stuck_answer).await, &stuck),
+        SeatEndCode::WorkerShutdownDrainBound
     );
-    let _ = crash_reason(answer_of(neighbour_answer).await);
+    assert_eq!(
+        seat_end_of(&answer_of(neighbour_answer).await, &neighbour),
+        SeatEndCode::WorkerShutdownDrainBound
+    );
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

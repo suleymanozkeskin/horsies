@@ -12,9 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import { X } from 'lucide-react';
-
-import { cn } from '@/lib/utils';
+import { CircleCheck, CircleMinus, CircleX, Info, X, type LucideIcon } from 'lucide-react';
 
 export type ToastTone = 'success' | 'error' | 'warning' | 'info';
 
@@ -25,7 +23,8 @@ export interface ToastAction {
 
 export interface ToastInput {
   tone: ToastTone;
-  message: string;
+  title: string;
+  detail?: string;
   action?: ToastAction;
   /** Milliseconds before auto-dismiss. Omit for a sticky toast. */
   durationMs?: number;
@@ -55,6 +54,13 @@ const TONE_COLOR: Record<ToastTone, string> = {
   error: 'var(--error)',
   warning: 'var(--warning-dark)',
   info: 'var(--info)',
+};
+
+const TONE_ICON: Record<ToastTone, LucideIcon> = {
+  success: CircleCheck,
+  error: CircleX,
+  warning: CircleMinus,
+  info: Info,
 };
 
 const DEFAULT_DURATION_MS = 6_000;
@@ -93,16 +99,19 @@ export function ToastProvider({ children }: { children: ReactNode }): ReactNode 
         role="region"
         aria-label="Notifications"
       >
-        {toasts.map(toast => (
+        {toasts.map(toast => {
+          const Icon = TONE_ICON[toast.tone];
+          return (
           <div
             key={toast.id}
             role="status"
-            className={cn(
-              'glass-menu pointer-events-auto flex items-start gap-3 rounded-xl p-3 text-sm'
-            )}
-            style={{ borderLeftColor: TONE_COLOR[toast.tone], borderLeftWidth: 3 }}
+            className="glass-menu pointer-events-auto flex items-start gap-3 rounded-xl p-3 text-sm"
           >
-            <span className="min-w-0 flex-1 break-words">{toast.message}</span>
+            <Icon className="mt-0.5 size-4 shrink-0" style={{ color: TONE_COLOR[toast.tone] }} aria-hidden />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+              <b className="font-semibold">{toast.title}</b>
+              {toast.detail !== undefined && <span className="text-muted-foreground">{toast.detail}</span>}
+            </span>
             {toast.action && (
               <button
                 type="button"
@@ -124,7 +133,8 @@ export function ToastProvider({ children }: { children: ReactNode }): ReactNode 
               <X className="size-3.5" />
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

@@ -1,24 +1,47 @@
 [workspace]
 resolver = "2"
 members = [
-    "clients/rust/horsies",
-    "clients/python/codegen",
-    "clients/typescript/codegen",
     "core",
     "core/derive",
-    "tools/contract-check",
+    "core/check-rules",
+    "clients/rust/perennial",
     "clients/rust/macros",
+    "core/tests/outside-client",
     "clients/python/bridge",
+    "clients/python/codegen",
     "clients/typescript/bridge",
+    "clients/typescript/codegen",
+    "tools/contract-check",
+]
+# Crates on disk that the workspace does not build: the Rust examples and the Rust docs check.
+exclude = [
+    "clients/rust/tests/surface",
+    "clients/rust/tests/programs",
+    "clients/rust/tests/acme-billing",
+    "clients/rust/tests/heldout",
+    "clients/rust/tests/program-support",
+    "clients/rust/tests/support",
+    "clients/rust/tests/arbitrary-precision",
+    "clients/rust/tests/worker",
+    "clients/rust/tests/e2e",
+    "clients/rust/tests/ended-spans",
     "clients/rust/examples",
     "clients/rust/examples/showcase",
-    "clients/rust/tests/arbitrary-precision",
     "clients/rust/tests/docs-check",
-    "clients/rust/tests/parity",
-    "clients/rust/tests/support",
-    "clients/rust/tests/worker",
-    "clients/rust/tests/queue_mismatch",
 ]
+
+# The one version of the published crates (`perennial-core`, `perennial-core-derive`, `perennial-check-rules`,
+# `perennial-engine`, `perennial-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
+# dependency between them is the same text; `clients/python/tests/unit/test_release_metadata.py` checks that every
+# version agrees.
+[workspace.package]
+version = "0.9.0"
+
+# The builds that ship: the Python wheel and the addon of the npm packages. A program of a user that builds the Rust
+# client has the profile of its own workspace. The symbols stay in the file, so that a backtrace names its functions.
+[profile.release]
+codegen-units = 1
+lto = "thin"
 
 [workspace.lints.rust]
 unused_must_use = "deny"

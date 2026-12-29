@@ -10,9 +10,9 @@ use super::scripted::{
     STATE_WAIT,
 };
 use super::*;
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::runner_beats::LiveDispatches;
 
 /// Python `test_a_slot_that_goes_down_holds_no_task`: the child of one slot
 /// dies in its task, and its replacement cannot boot for a cause that can
@@ -21,8 +21,8 @@ use crate::worker::runner_beats::LiveDispatches;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slot_that_goes_down_holds_no_task() {
     let dir = TestDir::new();
-    let lost = task(1, ExecutionClass::Isolated);
-    let running = task(2, ExecutionClass::Isolated);
+    let lost = task(1, ExecutionMode::Isolated);
+    let running = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     // The first two children serve: the lost task ends its child, the
     // running task holds its child. Every later child is short of
@@ -63,7 +63,7 @@ async fn a_slot_that_goes_down_holds_no_task() {
 
     let lost_end = answer_of(submit_isolated(&pool, &lost, IsolatedDeadline::NoDeadline)).await;
     assert!(
-        matches!(lost_end, AttemptEnd::Crashed { .. }),
+        matches!(lost_end, AttemptEnd::LostWithChild(_)),
         "{lost_end:?}"
     );
     until(

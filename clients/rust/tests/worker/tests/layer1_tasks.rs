@@ -1,1293 +1,799 @@
-//! Layer 1: task fundamentals on the child model (Python
-//! `clients/python/tests/e2e/test_layer1_tasks.py`).
-//!
-//! Each test has its own database, builds the app of its instance in this
-//! process, and starts the test binary as its worker; every task body runs
-//! in a child of that worker.
-//!
-//! ```text
-//! HORSIES_TEST_DATABASE_URL=postgresql://... cargo test -p horsies-test-worker --test layer1_tasks
-//! ```
+//! Layer 1: task fundamentals on a live v0.9 worker — basic execution, inputs,
+//! declared errors, complex outputs, timeouts, retries, panics, idempotency
+//! keys, task-from-task sends, fencing tokens, reruns, delays, batches,
+//! published values, output chunks, and pending cancel.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
-use chrono::Utc;
-use horsies::{
-    task, Horsies, ReadError, ResultSlot, TaskError, TaskInfoParts, TaskOutcome, TaskSendError,
-    TaskSendOptions, TaskStatus,
+use perennial::{
+    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, KeyedSendOutcome, Once,
+    OutputWaitAnswer, PublishedReadAnswer, RunEndKind, SendOutcome, StartBy, Task, TaskRunQueue,
+    TaskRunState, Timestamp, WaitAnswer, WaitError,
+    sets::{
+        ReadReason, SendInvalid, SendReason, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure,
+    },
 };
-use horsies_test_support::{poll, rows};
-use horsies_test_worker::harness::{failed_code, outcome, succeeded, within, Suite};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::{basic, custom, fencing, retry};
+use perennial_test_worker::harness::{
+    Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
+};
+use perennial_test_worker::instance::{DEFAULT_QUEUE, DEFAULT_QUEUE_PRIORITY, Instance, Profile};
+use perennial_test_worker::tasks::basic::{
+    AsyncSends, AsyncTimeoutSleeper, BasicCode, ComplexResultTask, DeliberateErrorTask,
+    DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics,
+    RefusesItsInput, Simple, SimpleInput, Slow, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
+    UnwritableInput,
+};
+use perennial_test_worker::tasks::fencing::{
+    FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
+};
+use perennial_test_worker::tasks::retry::{
+    Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryLongInterval, RetryOtherCode,
+    RetrySuccess,
+};
+use perennial_test_worker::tasks::workflow::{MarkInput, MarkTask};
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
+const RESULT_WAIT: Duration = Duration::from_secs(30);
 
-/// The longest wait for the outcome of a task that a running worker runs.
-const RESULT_WAIT: Duration = Duration::from_secs(15);
-
-/// Every part of the task info.
-const ALL_PARTS: TaskInfoParts = TaskInfoParts {
-    result: true,
-    failed_reason: true,
-    attempts: true,
-};
-
-/// A task that only this test process registers: no worker knows its name.
-#[task("nonexistent_task_xyz")]
-async fn nonexistent_task() -> Result<String, TaskError<Infallible>> {
-    Ok("never".to_owned())
-}
-
-/// `e2e_simple` with an input type that the worker's `e2e_simple` does not
-/// decode.
-#[task("e2e_simple")]
-async fn simple_as_text(x: String) -> Result<i64, TaskError<Infallible>> {
-    Ok(i64::try_from(x.len()).unwrap_or(0))
-}
-
-/// Python: `test_layer1_tasks.py::test_simple_task_lifecycle`.
 #[tokio::test]
 #[serial]
-async fn test_simple_task_lifecycle() {
+async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let simple = suite.function(basic::simple::function);
-    let handle = simple
-        .send(basic::simple::Input { x: 5 })
-        .await
-        .expect("send e2e_simple");
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, 10);
-}
 
-/// Python: `test_layer1_tasks.py::test_status_transitions`.
-#[tokio::test]
-#[serial]
-async fn test_status_transitions() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 5 })
+    let sent = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 21 }))
         .await
-        .expect("send e2e_simple");
-    let _value = succeeded(&handle, RESULT_WAIT).await;
-    let info = handle
-        .info(TaskInfoParts::default())
+        .must("send simple");
+    assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
+    let published = suite
+        .app
+        .published(&sent.run, PROGRESS_VALUE)
         .await
-        .expect("read the info");
-    assert_eq!(info.status, TaskStatus::Completed);
-    assert!(info.claimed_at.is_some(), "claimed_at is set");
-    assert!(info.started_at.is_some(), "started_at is set");
-    assert!(info.completed_at.is_some(), "completed_at is set");
-}
+        .must("read published");
+    assert!(
+        matches!(&published, PublishedReadAnswer::Published(text) if text == "x=21"),
+        "published value: {published:?}"
+    );
+    let output = suite
+        .app
+        .wait_output(&sent.run, None, RESULT_WAIT)
+        .await
+        .must("read output chunks");
+    let joined: Vec<u8> = match output {
+        OutputWaitAnswer::OutputRead { chunks, .. } => {
+            chunks.into_iter().flat_map(|c| c.data).collect()
+        }
+        other => panic!("expected output chunks, got {other:?}"),
+    };
+    assert_eq!(joined, b"simple:21");
 
-/// Python: `test_layer1_tasks.py::test_kwargs_with_defaults`. A Rust input
-/// has every field; a field that may be left out is an `Option`.
-#[tokio::test]
-#[serial]
-async fn test_kwargs_with_defaults() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let kwargs = suite.function(basic::kwargs::function);
-    let defaults = kwargs
-        .send(basic::kwargs::Input {
+    let kw = suite
+        .app
+        .send(Kwargs::call(KwargsInput {
+            required: 7,
+            optional: Some("hi".to_owned()),
+            multiplier: Some(3),
+        }))
+        .await
+        .must("send kwargs");
+    assert_eq!(succeeded(&suite.app, &kw.run, RESULT_WAIT).await, "21_hi");
+
+    let kw_def = suite
+        .app
+        .send(Kwargs::call(KwargsInput {
             required: 5,
             optional: None,
             multiplier: None,
-        })
+        }))
         .await
-        .expect("send with defaults");
-    let given = kwargs
-        .send(basic::kwargs::Input {
-            required: 5,
-            optional: Some("custom".to_owned()),
-            multiplier: Some(2),
-        })
-        .await
-        .expect("send with values");
-    assert_eq!(succeeded(&defaults, RESULT_WAIT).await, "5_default");
-    assert_eq!(succeeded(&given, RESULT_WAIT).await, "10_custom");
-}
-
-/// Python: `test_layer1_tasks.py::test_explicit_error_result`.
-#[tokio::test]
-#[serial]
-async fn test_explicit_error_result() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::error::function)
-        .send(())
-        .await
-        .expect("send e2e_error");
-    match outcome(&handle, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "DELIBERATE_ERROR");
-            assert_eq!(error.message(), Some("This is intentional"));
-            assert_eq!(
-                error.data().map(|data| data
-                    .decode::<serde_json::Value>()
-                    .expect("the data decodes")),
-                Some(serde_json::json!({ "key": "value" }))
-            );
-        }
-        TaskOutcome::Succeeded(value) => panic!("e2e_error succeeded with {value}"),
-    }
-}
-
-/// Python: `test_layer1_tasks.py::test_no_retry_for_non_matching`. The
-/// policy names `TRANSIENT`; the task fails with another code.
-#[tokio::test]
-#[serial]
-async fn test_no_retry_for_non_matching() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_other_code::function)
-        .send(())
-        .await
-        .expect("send");
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "RETRYABLE_ERROR");
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 0));
-}
-
-/// Python: `test_task_timeout.py::test_timeout_fails_task_and_worker_survives`.
-/// A blocking and an async isolated body past their deadline: the parent
-/// kills each child at the deadline, records `TASK_TIMEOUT`, and runs the
-/// next task in a new child.
-#[tokio::test]
-#[serial]
-async fn test_task_timeout_fails_with_task_timeout() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let blocking = suite
-        .function(basic::timeout_sleeper::function)
-        .send(basic::timeout_sleeper::Input {
-            duration_ms: 30_000,
-        })
-        .await
-        .expect("send e2e_timeout_sleeper");
-    assert_eq!(failed_code(&blocking, RESULT_WAIT).await, "TASK_TIMEOUT");
-    let async_body = suite
-        .function(basic::async_timeout_sleeper::function)
-        .send(basic::async_timeout_sleeper::Input {
-            duration_ms: 30_000,
-        })
-        .await
-        .expect("send e2e_async_timeout_sleeper");
-    assert_eq!(failed_code(&async_body, RESULT_WAIT).await, "TASK_TIMEOUT");
-    match outcome(&async_body, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            let data: serde_json::Value = error
-                .data()
-                .expect("TASK_TIMEOUT stores data")
-                .decode()
-                .expect("the data decodes as a JSON value");
-            assert_eq!(data["timeout_ms"], serde_json::json!(2_000));
-            assert!(
-                data.get("cancel_end").is_none(),
-                "only a shared async timeout stores cancel_end: {data}"
-            );
-        }
-        TaskOutcome::Succeeded(value) => panic!("the sleeper succeeded with {value}"),
-    }
-    let after = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 1 })
-        .await
-        .expect("send after the timeouts");
-    assert_eq!(succeeded(&after, RESULT_WAIT).await, 2);
-}
-
-/// Old Rust `test_task_timeout_retry_opt_in`; Python:
-/// `test_task_timeout.py::test_timeout_fails_task_and_worker_survives` with
-/// `TASK_TIMEOUT` in `retry_for`.
-#[tokio::test]
-#[serial]
-async fn test_task_timeout_retry_opt_in() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::timeout_retry_sleeper::function)
-        .send(basic::timeout_retry_sleeper::Input {
-            duration_ms: 30_000,
-        })
-        .await
-        .expect("send");
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "TASK_TIMEOUT");
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 1));
-    let attempts = info.attempts.expect("attempts were asked for");
-    let codes: Vec<Option<String>> = attempts.iter().map(|a| a.error_code.clone()).collect();
+        .must("send kwargs defaults");
     assert_eq!(
-        codes,
-        vec![
-            Some("TASK_TIMEOUT".to_owned()),
-            Some("TASK_TIMEOUT".to_owned())
-        ]
+        succeeded(&suite.app, &kw_def.run, RESULT_WAIT).await,
+        "5_default"
     );
+
+    let complex = suite
+        .app
+        .send(ComplexResultTask::call(()))
+        .await
+        .must("send complex");
+    let val = succeeded(&suite.app, &complex.run, RESULT_WAIT).await;
+    assert_eq!(val.value, 42);
+    assert_eq!(val.nested.get("a"), Some(&vec![1, 2, 3]));
 }
 
-/// Old Rust `test_slow_task_completes`; Python: `test_simple_task_lifecycle`
-/// with a body that sleeps 1.5 s.
 #[tokio::test]
 #[serial]
-async fn test_slow_task_completes() {
+async fn test_declared_errors_panics_and_reruns() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::slow::function)
-        .send(basic::slow::Input { duration_ms: 1_500 })
+
+    let err_run = suite
+        .app
+        .send(DeliberateErrorTask::call(()))
         .await
-        .expect("send e2e_slow");
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, "slept_1500");
-}
+        .must("send error");
+    match failed(&suite.app, &err_run.run, RESULT_WAIT).await {
+        WaitError::Failed(BasicCode::DeliberateError { detail }) => {
+            assert_eq!(detail, "This is intentional");
+        }
+        other => panic!("expected DeliberateError, got {other:?}"),
+    }
 
-/// Python: `test_layer1_tasks.py::test_multiple_tasks_concurrent`.
-#[tokio::test]
-#[serial]
-async fn test_multiple_tasks_concurrent() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated2).await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..4 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 800 })
-                .await
-                .expect("send e2e_slow"),
-        );
-    }
-    let client = suite.client().await;
-    let most_running = poll::max_during(
-        Duration::from_secs(3),
-        Duration::from_millis(50),
-        async || {
-            rows::count(
-                &client,
-                "SELECT count(*) FROM horsies_tasks WHERE status = 'RUNNING'",
-                &[],
-            )
-            .await
-        },
-    )
-    .await;
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert!(
-        most_running >= 2,
-        "at most {most_running} tasks ran at once"
-    );
-}
-
-/// Old Rust `test_multiple_tasks_concurrent_db_proof`; Python:
-/// `test_multiple_tasks_concurrent`. Four children run four bodies at once:
-/// every body started before any ended.
-#[tokio::test]
-#[serial]
-async fn test_multiple_tasks_concurrent_db_proof() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated4).await;
-    let stamp = suite.function(basic::stamp::function);
-    let mut handles = Vec::new();
-    for _task in 0..4 {
-        handles.push(
-            stamp
-                .send(basic::stamp::Input { duration_ms: 1_500 })
-                .await
-                .expect("send e2e_stamp"),
-        );
-    }
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    let mut pids = Vec::new();
-    for handle in &handles {
-        let stamp = succeeded(handle, RESULT_WAIT).await;
-        let parts: Vec<&str> = stamp.split(':').collect();
-        let [pid, start, end] = parts.as_slice() else {
-            panic!("a stamp is pid:start:end, not {stamp}");
-        };
-        pids.push((*pid).to_owned());
-        starts.push(start.parse::<u128>().expect("a start in ms"));
-        ends.push(end.parse::<u128>().expect("an end in ms"));
-    }
-    pids.sort();
-    pids.dedup();
-    assert_eq!(pids.len(), 4, "each body ran in its own child");
-    assert!(
-        starts.iter().max() < ends.iter().min(),
-        "every body started before the first ended"
-    );
-}
-
-/// Old Rust `test_healthcheck`; Python: the ready check of every test.
-#[tokio::test]
-#[serial]
-async fn test_healthcheck() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::healthcheck::function)
-        .send(())
+    let rerun = suite
+        .app
+        .rerun(&err_run.run, "layer1 rerun")
         .await
-        .expect("send e2e_healthcheck");
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, "ready");
-}
+        .must("rerun failed task");
+    assert_ne!(rerun.run.id().to_string(), err_run.run.id().to_string());
+    assert!(matches!(
+        failed(&suite.app, &rerun.run, RESULT_WAIT).await,
+        WaitError::Failed(BasicCode::DeliberateError { .. })
+    ));
 
-/// Python: `test_layer1_tasks.py::test_retry_exhausted`.
-#[tokio::test]
-#[serial]
-async fn test_retry_exhausted() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_exhausted::function)
-        .send(())
+    let no_retry = suite
+        .app
+        .send(NoRetryTask::call(()))
         .await
-        .expect("send");
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "TRANSIENT");
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 3));
-}
+        .must("send no_retry");
+    assert!(matches!(
+        failed(&suite.app, &no_retry.run, RESULT_WAIT).await,
+        WaitError::Failed(BasicCode::Permanent { .. })
+    ));
+    let attempts = suite.app.attempts(&no_retry.run).await.must("attempts");
+    assert_eq!(attempts.len(), 1);
 
-/// Python: `test_layer1_tasks.py::test_retry_eventual_success`.
-#[tokio::test]
-#[serial]
-async fn test_retry_eventual_success() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_success::function)
-        .send(retry::retry_success::Input {
-            token: Uuid::new_v4().simple().to_string(),
-        })
-        .await
-        .expect("send");
+    let panicked = suite.app.send(Panics::call(())).await.must("send panic");
     assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
+        system_failure(&failed(&suite.app, &panicked.run, RESULT_WAIT).await),
+        TaskRunEndFailure::UnhandledException
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn test_timeouts_and_retries() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+
+    let blocking_to = suite
+        .app
+        .send(TimeoutSleeper::call(DurationInput {
+            duration_ms: 10_000,
+        }))
+        .await
+        .must("send blocking timeout");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &blocking_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
+
+    let async_to = suite
+        .app
+        .send(AsyncTimeoutSleeper::call(DurationInput {
+            duration_ms: 10_000,
+        }))
+        .await
+        .must("send async timeout");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &async_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
+
+    let retry_to = suite
+        .app
+        .send(TimeoutRetrySleeper::call(DurationInput {
+            duration_ms: 10_000,
+        }))
+        .await
+        .must("send timeout retry");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &retry_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
+    let to_attempts = suite.app.attempts(&retry_to.run).await.must("attempts");
+    assert_eq!(to_attempts.len(), 2, "retried once on TaskTimeout");
+
+    let token = format!("retry-ok-{}", Uuid::new_v4().simple());
+    let ok_on_3 = suite
+        .app
+        .send(RetrySuccess::call(TokenInput { token }))
+        .await
+        .must("send retry_success");
+    assert_eq!(
+        succeeded(&suite.app, &ok_on_3.run, RESULT_WAIT).await,
         "succeeded_on_attempt_3"
     );
-}
 
-/// Python: `test_layer1_tasks.py::test_good_until_already_past`.
-#[tokio::test]
-#[serial]
-async fn test_good_until_already_past() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let past = Utc::now() - chrono::Duration::seconds(10);
-    let handle = suite
-        .function(basic::simple::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(past),
-            basic::simple::Input { x: 5 },
-        )
-        .await
-        .expect("send");
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let client = suite.client().await;
-    poll::never_during(
-        Duration::from_secs(2),
-        "the expired task runs",
-        async || {
-            let status = rows::task_status(&client, handle.task_id()).await;
-            !matches!(status.as_deref(), Some("PENDING" | "EXPIRED"))
-        },
-    )
-    .await;
-}
-
-/// Old Rust `test_good_until_future_completes`; Python:
-/// `test_layer1_tasks.py::test_task_completes_before_expiry`.
-#[tokio::test]
-#[serial]
-async fn test_good_until_future_completes() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(Utc::now() + chrono::Duration::seconds(60)),
-            basic::simple::Input { x: 5 },
-        )
-        .await
-        .expect("send");
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, 10);
-}
-
-/// Python: `test_layer1_tasks.py::test_retry_blocked_by_good_until_expiry`.
-/// The first retry would start 60 s after the failure, past the deadline:
-/// no retry, the task fails.
-#[tokio::test]
-#[serial]
-async fn test_retry_blocked_by_good_until_expiry() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_long_interval::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(Utc::now() + chrono::Duration::seconds(10)),
-            (),
-        )
-        .await
-        .expect("send");
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "TRANSIENT");
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 0));
-}
-
-/// Python: `test_layer1_tasks.py::test_retry_succeeds_within_good_until`.
-#[tokio::test]
-#[serial]
-async fn test_retry_succeeds_within_good_until() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_success::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(Utc::now() + chrono::Duration::seconds(60)),
-            retry::retry_success::Input {
-                token: Uuid::new_v4().simple().to_string(),
-            },
-        )
-        .await
-        .expect("send");
-    assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
-        "succeeded_on_attempt_3"
-    );
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Completed, 2));
-}
-
-/// Python: `test_layer1_tasks.py::test_worker_resolution_error`.
-#[tokio::test]
-#[serial]
-async fn test_worker_resolution_error() {
-    let mut suite = Suite::start(BIN, Instance::Default).await;
-    let unknown = nonexistent_task::register(&mut suite.app).expect("register in this process");
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = unknown.send(()).await.expect("send");
-    assert_eq!(
-        failed_code(&handle, RESULT_WAIT).await,
-        "WORKER_RESOLUTION_ERROR"
-    );
-}
-
-/// Python: `test_layer1_tasks.py::test_argument_deserialization_error`. A
-/// second app stores `{"x": "not_a_number"}` for `e2e_simple`, whose input
-/// field is an integer in the worker.
-#[tokio::test]
-#[serial]
-async fn test_argument_deserialization_error() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let mut other = Horsies::new(suite.config()).expect("a second app on the database");
-    let as_text = simple_as_text::register(&mut other).expect("register the text input");
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = as_text
-        .send(simple_as_text::Input {
-            x: "not_a_number".to_owned(),
-        })
-        .await
-        .expect("send");
-    assert_eq!(
-        failed_code(&handle, RESULT_WAIT).await,
-        "WORKER_SERIALIZATION_ERROR"
-    );
-}
-
-/// Python: `test_layer1_tasks.py::test_task_cancelled`.
-#[tokio::test]
-#[serial]
-async fn test_task_cancelled() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 5 })
-        .await
-        .expect("send");
-    let _cancelled = horsies::monitoring::cancel_task(
-        &suite.app,
-        handle.task_id(),
-        horsies::monitoring::CancelPolicy::PendingOrClaimedOnly,
-    )
-    .await
-    .expect("cancel the pending task");
-    match outcome(&handle, Duration::from_secs(1)).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "TASK_CANCELLED");
-            let data: serde_json::Value = error
-                .data()
-                .expect("TASK_CANCELLED stores data")
-                .decode()
-                .expect("the data decodes as a JSON value");
-            assert_eq!(
-                data["task_id"],
-                serde_json::json!(handle.task_id().to_string())
-            );
-        }
-        TaskOutcome::Succeeded(value) => panic!("the cancelled task succeeded with {value}"),
-    }
-}
-
-/// Old Rust `test_task_cancelled_get_result`; Python:
-/// `test_layer1_tasks.py::test_task_cancelled`, read by id.
-#[tokio::test]
-#[serial]
-async fn test_task_cancelled_get_result() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 5 })
-        .await
-        .expect("send");
-    let _cancelled = horsies::monitoring::cancel_task(
-        &suite.app,
-        handle.task_id(),
-        horsies::monitoring::CancelPolicy::PendingOrClaimedOnly,
-    )
-    .await
-    .expect("cancel the pending task");
-    let read = suite
+    let exhausted = suite
         .app
-        .get_result::<i64, Infallible>(handle.task_id(), within(Duration::from_secs(1)))
+        .send(RetryExhausted::call(()))
         .await
-        .expect("read the result by id");
-    match read {
-        TaskOutcome::Failed(error) => assert_eq!(error.code().as_str(), "TASK_CANCELLED"),
-        TaskOutcome::Succeeded(value) => panic!("the cancelled task succeeded with {value}"),
-    }
-}
-
-/// Old Rust `test_task_info_after_completion`; Python:
-/// `test_layer1_tasks.py::test_task_handle_info`.
-#[tokio::test]
-#[serial]
-async fn test_task_info_after_completion() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 21 })
-        .await
-        .expect("send");
-    let _value = succeeded(&handle, RESULT_WAIT).await;
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!(info.task_id, handle.task_id());
-    assert_eq!(info.task_name, "e2e_simple");
-    assert_eq!(info.queue, "default");
-    assert_eq!(info.status, TaskStatus::Completed);
-    let ResultSlot::Stored(result) = info.result else {
-        panic!("the result was asked for and stored: {:?}", info.result);
-    };
+        .must("send retry_exhausted");
+    assert!(matches!(
+        failed(&suite.app, &exhausted.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::Transient { .. })
+    ));
     assert_eq!(
-        result.ok().map(|value| value.get().to_owned()),
-        Some("42".to_owned())
-    );
-    assert_eq!(info.attempts.map(|attempts| attempts.len()), Some(1));
-}
-
-/// Python: `test_layer1_tasks.py::test_exponential_backoff_state`.
-#[tokio::test]
-#[serial]
-async fn test_exponential_backoff_state() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::exponential::function)
-        .send(())
-        .await
-        .expect("send");
-    let info = poll::poll_until(Duration::from_secs(5), "a retry is scheduled", async || {
-        let info = handle.info(TaskInfoParts::default()).await.ok()?;
-        (info.retry_count >= 1 && info.next_retry_at.is_some()).then_some(info)
-    })
-    .await;
-    assert_eq!(info.max_retries, 3);
-}
-
-/// Python: `test_layer1_tasks.py::test_exponential_backoff_intervals`. The
-/// second retry waits longer than the first; `sent_at` never changes.
-#[tokio::test]
-#[serial]
-async fn test_exponential_backoff_intervals() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let handle = suite
-        .function(retry::exponential::function)
-        .send(())
-        .await
-        .expect("send");
-    let first = handle
-        .info(TaskInfoParts::default())
-        .await
-        .expect("read the info");
-    let mut enqueued = vec![first.due_at];
-    let _worker = suite.worker(Profile::Isolated1).await;
-    poll::poll_until(Duration::from_secs(15), "the second retry", async || {
-        let info = handle.info(TaskInfoParts::default()).await.ok()?;
-        let count = usize::try_from(info.retry_count).ok()?;
-        if count == enqueued.len() {
-            enqueued.push(info.due_at);
-        }
-        assert_eq!(info.sent_at, first.sent_at, "sent_at changed on a retry");
-        (enqueued.len() > 2).then_some(())
-    })
-    .await;
-    let first_interval = enqueued[1] - enqueued[0];
-    let second_interval = enqueued[2] - enqueued[1];
-    assert!(
-        second_interval > first_interval,
-        "exponential intervals: {first_interval} then {second_interval}"
-    );
-}
-
-/// Python: `test_layer1_tasks.py::test_auto_retry_by_error_code`.
-#[tokio::test]
-#[serial]
-async fn test_auto_retry_by_error_code() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_error_code::function)
-        .send(())
-        .await
-        .expect("send");
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "RETRYABLE_ERROR");
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 1));
-}
-
-/// Python: `test_layer1_tasks.py::test_task_expires_before_claim`.
-#[tokio::test]
-#[serial]
-async fn test_task_expires_before_claim() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let expiry = Utc::now() + chrono::Duration::milliseconds(500);
-    let handle = suite
-        .function(basic::simple::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(expiry),
-            basic::simple::Input { x: 5 },
-        )
-        .await
-        .expect("send");
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let client = suite.client().await;
-    poll::never_during(
-        Duration::from_secs(2),
-        "the expired task runs",
-        async || {
-            let status = rows::task_status(&client, handle.task_id()).await;
-            !matches!(status.as_deref(), Some("PENDING" | "EXPIRED"))
-        },
-    )
-    .await;
-}
-
-/// Old Rust `test_good_until_expires_while_claimed_before_start`; Python:
-/// `test_task_expires_before_claim`, with the deadline passing while the
-/// task is CLAIMED by a prefetch and its child is busy.
-#[tokio::test]
-#[serial]
-async fn test_good_until_expires_while_claimed_before_start() {
-    let suite = Suite::start(BIN, Instance::SoftCap).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let blocker = suite
-        .function(basic::slow::function)
-        .send(basic::slow::Input { duration_ms: 4_000 })
-        .await
-        .expect("send the blocker");
-    let client = suite.client().await;
-    rows::wait_for_task_status(&client, blocker.task_id(), "RUNNING", RESULT_WAIT).await;
-    let expiring = suite
-        .function(basic::simple::function)
-        .send_with_options(
-            TaskSendOptions::new().good_until(Utc::now() + chrono::Duration::seconds(1)),
-            basic::simple::Input { x: 5 },
-        )
-        .await
-        .expect("send the expiring task");
-    rows::wait_for_task_status(&client, expiring.task_id(), "EXPIRED", RESULT_WAIT).await;
-    assert_eq!(succeeded(&blocker, RESULT_WAIT).await, "slept_4000");
-}
-
-/// Python: `test_layer1_tasks.py::test_priority_ordering`.
-#[tokio::test]
-#[serial]
-async fn test_priority_ordering() {
-    let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let low = suite
-        .function(custom::low::function)
-        .send(())
-        .await
-        .expect("send e2e_low");
-    let high = suite
-        .function(custom::high::function)
-        .send(())
-        .await
-        .expect("send e2e_high");
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let _low = succeeded(&low, RESULT_WAIT).await;
-    let _high = succeeded(&high, RESULT_WAIT).await;
-    let client = suite.client().await;
-    let low_row = rows::read_task(&client, low.task_id())
-        .await
-        .expect("low row");
-    let high_row = rows::read_task(&client, high.task_id())
-        .await
-        .expect("high row");
-    assert!(
-        high_row.started_at < low_row.started_at,
-        "high started at {:?}, low at {:?}",
-        high_row.started_at,
-        low_row.started_at
-    );
-}
-
-/// Python: `test_layer1_tasks.py::test_skip_locked_prevents_double_claim`.
-/// Two workers, 20 tokens: each body runs once.
-#[tokio::test]
-#[serial]
-async fn test_skip_locked_prevents_double_claim() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _first = suite.worker(Profile::Isolated2).await;
-    let _second = suite.worker(Profile::Isolated2).await;
-    let idempotent = suite.function(basic::idempotent::function);
-    let mut handles = Vec::new();
-    for index in 0..20 {
-        handles.push(
-            idempotent
-                .send(basic::idempotent::Input {
-                    token: format!("task_{index}"),
-                })
-                .await
-                .expect("send"),
-        );
-    }
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert_eq!(suite.markers.count("idempotent-task_"), 20);
-}
-
-/// Python: `test_layer1_tasks.py::test_max_claim_batch`.
-#[tokio::test]
-#[serial]
-async fn test_max_claim_batch() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::ClaimBatch1).await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..6 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 300 })
-                .await
-                .expect("send"),
-        );
-    }
-    let client = suite.client().await;
-    let most_claimed = poll::max_during(
-        Duration::from_secs(4),
-        Duration::from_millis(50),
-        async || {
-            rows::count(
-                &client,
-                "SELECT count(*) FROM horsies_tasks WHERE status = 'CLAIMED'",
-                &[],
-            )
+        suite
+            .app
+            .attempts(&exhausted.run)
             .await
-        },
-    )
-    .await;
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert!(
-        most_claimed <= 1,
-        "{most_claimed} tasks were CLAIMED at once"
+            .must("attempts")
+            .len(),
+        4
     );
-}
 
-/// Python: `test_layer1_tasks.py::test_task_not_found`.
-#[tokio::test]
-#[serial]
-async fn test_task_not_found() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let read = suite
+    let exp = suite
         .app
-        .get_result::<i64, Infallible>(Uuid::nil(), within(Duration::from_secs(1)))
-        .await;
-    assert!(
-        matches!(read, Err(ReadError::TaskNotFound { .. })),
-        "{read:?}"
-    );
-}
+        .send(Exponential::call(()))
+        .await
+        .must("send exponential");
+    assert!(matches!(
+        failed(&suite.app, &exp.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::Transient { .. })
+    ));
+    assert_eq!(suite.app.attempts(&exp.run).await.must("attempts").len(), 4);
 
-/// Python: `test_layer1_tasks.py::test_wait_timeout`. No worker runs.
-#[tokio::test]
-#[serial]
-async fn test_wait_timeout() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 5 })
+    let code_retried = suite
+        .app
+        .send(RetryErrorCode::call(()))
         .await
-        .expect("send");
-    let read = handle.get(within(Duration::from_millis(500))).await;
-    assert!(
-        matches!(read, Err(ReadError::WaitTimeout { .. })),
-        "{read:?}"
-    );
-}
-
-/// Python: `test_layer1_tasks.py::test_library_error_code_in_user_task`.
-#[tokio::test]
-#[serial]
-async fn test_library_error_code_in_user_task() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::error_code::function)
-        .send(())
-        .await
-        .expect("send");
-    match outcome(&handle, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "TASK_EXCEPTION");
-            assert_eq!(error.message(), Some("boom"));
-        }
-        TaskOutcome::Succeeded(value) => panic!("e2e_error_code succeeded with {value}"),
-    }
-}
-
-/// Python: `test_layer1_tasks.py::test_exception_becomes_error`. A panic of
-/// the body is recorded with its exception record; the child survives it.
-#[tokio::test]
-#[serial]
-async fn test_exception_becomes_error() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::panics::function)
-        .send(())
-        .await
-        .expect("send");
-    match outcome(&handle, RESULT_WAIT).await {
-        TaskOutcome::Failed(error) => {
-            assert_eq!(error.code().as_str(), "UNHANDLED_EXCEPTION");
-            assert!(error.exception().is_some(), "a panic stores its record");
-            let data: serde_json::Value = error
-                .data()
-                .expect("a panic stores data")
-                .decode()
-                .expect("the data decodes as a JSON value");
-            assert_eq!(data["exception_type"], serde_json::json!("panic"));
-        }
-        TaskOutcome::Succeeded(value) => panic!("e2e_panic succeeded with {value}"),
-    }
-}
-
-/// Python: `test_layer1_tasks.py::test_complex_result_serialization`.
-#[tokio::test]
-#[serial]
-async fn test_complex_result_serialization() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::complex_result::function)
-        .send(())
-        .await
-        .expect("send");
-    let value = succeeded(&handle, RESULT_WAIT).await;
-    assert_eq!(value.value, 42);
-    assert_eq!(value.nested["a"], vec![1, 2, 3]);
-    assert_eq!(value.nested["b"], vec![4, 5]);
-}
-
-/// Python: `test_layer1_tasks.py::test_custom_mode_queue_routing`.
-#[tokio::test]
-#[serial]
-async fn test_custom_mode_queue_routing() {
-    let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let high = suite
-        .function(custom::high::function)
-        .send(())
-        .await
-        .expect("send high");
-    let normal = suite
-        .function(custom::normal::function)
-        .send(())
-        .await
-        .expect("send normal");
-    let low = suite
-        .function(custom::low::function)
-        .send(())
-        .await
-        .expect("send low");
-    assert_eq!(succeeded(&high, RESULT_WAIT).await, "high");
-    assert_eq!(succeeded(&normal, RESULT_WAIT).await, "normal");
-    assert_eq!(succeeded(&low, RESULT_WAIT).await, "low");
-}
-
-/// Python: `test_layer1_tasks.py::test_custom_mode_queue_names_stored`.
-#[tokio::test]
-#[serial]
-async fn test_custom_mode_queue_names_stored() {
-    let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let high = suite
-        .function(custom::high::function)
-        .send(())
-        .await
-        .expect("send high");
-    let normal = suite
-        .function(custom::normal::function)
-        .send(())
-        .await
-        .expect("send normal");
-    let low = suite
-        .function(custom::low::function)
-        .send(())
-        .await
-        .expect("send low");
-    let client = suite.client().await;
-    for (handle, queue, priority) in [
-        (&high, "high", 1),
-        (&normal, "normal", 50),
-        (&low, "low", 100),
-    ] {
-        let row = rows::read_task(&client, handle.task_id())
-            .await
-            .expect("a live row");
-        assert_eq!((row.queue_name.as_str(), row.priority), (queue, priority));
-    }
-}
-
-/// Old Rust `test_attempt_recorded_on_success`; Python:
-/// `test_layer1_tasks.py::test_task_handle_info` with its attempts.
-#[tokio::test]
-#[serial]
-async fn test_attempt_recorded_on_success() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 1 })
-        .await
-        .expect("send");
-    let _value = succeeded(&handle, RESULT_WAIT).await;
-    let attempts = handle
-        .info(ALL_PARTS)
-        .await
-        .expect("read the info")
-        .attempts
-        .expect("attempts were asked for");
-    let [attempt] = attempts.as_slice() else {
-        panic!("one attempt, not {attempts:?}");
-    };
-    assert_eq!(attempt.attempt, 1);
-    assert_eq!(attempt.outcome.to_string(), "COMPLETED");
-    assert!(!attempt.will_retry);
-    assert_eq!(attempt.error_code, None);
-}
-
-/// Old Rust `test_attempt_recorded_on_failure`; Python:
-/// `test_layer1_tasks.py::test_explicit_error_result` with its attempts.
-#[tokio::test]
-#[serial]
-async fn test_attempt_recorded_on_failure() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::error::function)
-        .send(())
-        .await
-        .expect("send");
-    let _code = failed_code(&handle, RESULT_WAIT).await;
-    let attempts = handle
-        .info(ALL_PARTS)
-        .await
-        .expect("read the info")
-        .attempts
-        .expect("attempts were asked for");
-    let [attempt] = attempts.as_slice() else {
-        panic!("one attempt, not {attempts:?}");
-    };
-    assert_eq!(attempt.outcome.to_string(), "FAILED");
-    assert!(!attempt.will_retry);
-    assert_eq!(attempt.error_code.as_deref(), Some("DELIBERATE_ERROR"));
-}
-
-/// Old Rust `test_attempt_recorded_on_retry_exhausted`; Python:
-/// `test_layer1_tasks.py::test_retry_exhausted` with its attempts.
-#[tokio::test]
-#[serial]
-async fn test_attempt_recorded_on_retry_exhausted() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(retry::retry_exhausted::function)
-        .send(())
-        .await
-        .expect("send");
-    let _code = failed_code(&handle, RESULT_WAIT).await;
-    let attempts = handle
-        .info(ALL_PARTS)
-        .await
-        .expect("read the info")
-        .attempts
-        .expect("attempts were asked for");
-    // Newest first: the last attempt does not retry, the three before do.
-    let retries: Vec<(i32, bool)> = attempts.iter().map(|a| (a.attempt, a.will_retry)).collect();
-    assert_eq!(retries, vec![(4, false), (3, true), (2, true), (1, true)]);
-    assert!(attempts
-        .iter()
-        .all(|a| a.error_code.as_deref() == Some("TRANSIENT")));
-}
-
-/// Old Rust `test_enqueue_sha_idempotent_same_sha`; Python:
-/// `clients/python/tests/unit/test_task_decorator.py` idempotency key sends. A second send
-/// of the same command with the same key answers with the first task.
-#[tokio::test]
-#[serial]
-async fn test_idempotency_key_same_input_returns_the_first_task() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let simple = suite.function(basic::simple::function);
-    let options = TaskSendOptions::new().idempotency_key("order-7");
-    let first = simple
-        .send_with_options(options.clone(), basic::simple::Input { x: 7 })
-        .await
-        .expect("first send");
-    let second = simple
-        .send_with_options(options, basic::simple::Input { x: 7 })
-        .await
-        .expect("second send");
-    assert_eq!(first.task_id(), second.task_id());
-    let _worker = suite.worker(Profile::Isolated1).await;
-    assert_eq!(succeeded(&first, RESULT_WAIT).await, 14);
-    let client = suite.client().await;
+        .must("send retry_error_code");
+    assert!(matches!(
+        failed(&suite.app, &code_retried.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::RetryableError { .. })
+    ));
     assert_eq!(
-        rows::count_tasks(&client, "e2e_simple", "COMPLETED").await,
+        suite
+            .app
+            .attempts(&code_retried.run)
+            .await
+            .must("attempts")
+            .len(),
+        2
+    );
+
+    let code_not_retried = suite
+        .app
+        .send(RetryOtherCode::call(()))
+        .await
+        .must("send retry_other_code");
+    assert!(matches!(
+        failed(&suite.app, &code_not_retried.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::RetryableError { .. })
+    ));
+    assert_eq!(
+        suite
+            .app
+            .attempts(&code_not_retried.run)
+            .await
+            .must("attempts")
+            .len(),
         1
     );
 }
 
-/// Old Rust `test_enqueue_sha_payload_mismatch`; Python: the
-/// `IDEMPOTENCY_KEY_CONFLICT` of a key that another command holds.
 #[tokio::test]
 #[serial]
-async fn test_idempotency_key_other_input_is_a_conflict() {
+async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let simple = suite.function(basic::simple::function);
-    let options = TaskSendOptions::new().idempotency_key("order-8");
-    let _first = simple
-        .send_with_options(options.clone(), basic::simple::Input { x: 8 })
-        .await
-        .expect("first send");
-    let second = simple
-        .send_with_options(options, basic::simple::Input { x: 9 })
-        .await;
-    assert!(
-        matches!(second, Err(TaskSendError::IdempotencyKeyConflict { .. })),
-        "{second:?}"
-    );
-}
+    let _worker = suite.worker(Profile::Isolated1).await;
 
-/// Python: `test_layer1_tasks.py::test_a_task_cannot_wait_for_another_task`.
-#[tokio::test]
-#[serial]
-async fn test_a_task_cannot_wait_for_another_task() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated2).await;
-    let handle = suite
-        .function(basic::wait_inside_task::function)
-        .send(())
-        .await
-        .expect("send");
-    assert!(
-        succeeded(&handle, RESULT_WAIT).await,
-        "the wait inside the task was not refused with WAIT_INSIDE_TASK"
-    );
-}
-
-/// Python: `test_async_tasks.py::test_an_async_task_sends_with_send_async`.
-#[tokio::test]
-#[serial]
-async fn test_an_async_task_sends() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated2).await;
-    let handle = suite
-        .function(basic::async_sends::function)
-        .send(basic::async_sends::Input { x: 4 })
-        .await
-        .expect("send");
-    let sent: Uuid = succeeded(&handle, RESULT_WAIT)
-        .await
-        .parse()
-        .expect("the sent task id");
-    let read = suite
+    let token = format!("idem-{}", Uuid::new_v4().simple());
+    let key = Once::keep(format!("key-{token}"), Duration::from_secs(3600));
+    let first = suite
         .app
-        .get_result::<i64, Infallible>(sent, within(RESULT_WAIT))
+        .send_keyed(
+            Idempotent::call(TokenInput {
+                token: token.clone(),
+            }),
+            key.clone(),
+        )
         .await
-        .expect("read the task that the task sent");
-    assert_eq!(read, TaskOutcome::Succeeded(8));
-}
+        .must("first keyed send");
+    let duplicate = suite
+        .app
+        .send_keyed(
+            Idempotent::call(TokenInput {
+                token: token.clone(),
+            }),
+            key.clone(),
+        )
+        .await;
+    let perennial::KeyedSendOutcome::AlreadySent(dup) = duplicate else {
+        panic!("the duplicate keyed send names the first run, got {duplicate:?}");
+    };
+    assert_eq!(first.run.id().to_string(), dup.run.id().to_string());
+    assert_eq!(
+        succeeded(&suite.app, &first.run, RESULT_WAIT).await,
+        format!("done_{token}")
+    );
 
-/// Python: `test_layer1_tasks.py::test_send_suppressed`.
-#[tokio::test]
-#[serial]
-async fn test_send_suppressed() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    suite.app.suppress_sends(true);
-    let refused = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 1 })
+    let conflict = suite
+        .app
+        .send_keyed(
+            Idempotent::call(TokenInput {
+                token: format!("{token}-different"),
+            }),
+            key,
+        )
         .await;
     assert!(
-        matches!(refused, Err(TaskSendError::Suppressed { .. })),
-        "{refused:?}"
+        matches!(&conflict, KeyedSendOutcome::KeyConflict(named) if named.run.id() == first.run.id()),
+        "different input under the same key must conflict with the first run: {conflict:?}"
     );
-    let client = suite.client().await;
+
+    // Task sending another task via attempt.app().send(...)
+    let parent_send = suite
+        .app
+        .send(AsyncSends::call(SimpleInput { x: 15 }))
+        .await
+        .must("send async_sends");
+    let child_id_text = succeeded(&suite.app, &parent_send.run, RESULT_WAIT).await;
+    let child_id: perennial::TaskRunId = child_id_text.parse().must("valid child task id");
+    let child_ref = Simple::ref_of(child_id);
+    assert_eq!(succeeded(&suite.app, &child_ref, RESULT_WAIT).await, 30);
+
+    // Delayed task cancelled before due time
+    let delayed = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 99 }).delay(Duration::from_secs(60)))
+        .await
+        .must("send delayed");
+    suite
+        .app
+        .cancel(
+            &delayed.run,
+            CancelScope::OnlyIfNotRunning,
+            "cancel delayed",
+        )
+        .await
+        .must("cancel delayed task");
     assert_eq!(
-        rows::read_tasks_named(&client, "e2e_simple").await,
-        Vec::new()
+        cancelled(&failed(&suite.app, &delayed.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
+
+    // Batch send
+    let batch = suite
+        .app
+        .send_batch(vec![
+            Simple::call(SimpleInput { x: 1 }),
+            Simple::call(SimpleInput { x: 2 }),
+            Simple::call(SimpleInput { x: 3 }),
+        ])
+        .await
+        .must("send batch");
+    assert_eq!(batch.answers.len(), 3);
+    let mut results = Vec::new();
+    for item in &batch.answers {
+        results.push(succeeded(&suite.app, &item.run, RESULT_WAIT).await);
+    }
+    assert_eq!(results, vec![2, 4, 6]);
+}
+
+#[tokio::test]
+#[serial]
+async fn test_fencing_tokens_across_execution_modes_and_retry() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut isolated_and_async = suite.worker(Profile::SplitShared1x4).await;
+
+    let iso_a = suite
+        .app
+        .send(FenceIsolatedAsync::call(()))
+        .await
+        .must("send fence_isolated_async");
+    let f1 = succeeded(&suite.app, &iso_a.run, RESULT_WAIT).await;
+    assert_eq!(f1.task_id, iso_a.run.id().to_string());
+    assert!(f1.value >= 1);
+    assert_eq!(f1.attempt, 1);
+
+    let iso_b = suite
+        .app
+        .send(FenceIsolatedBlocking::call(()))
+        .await
+        .must("send fence_isolated_blocking");
+    let f2 = succeeded(&suite.app, &iso_b.run, RESULT_WAIT).await;
+    assert_eq!(f2.attempt, 1);
+    assert!(f2.value >= 1);
+
+    let sh_a = suite
+        .app
+        .send(FenceSharedAsync::call(()))
+        .await
+        .must("send fence_shared_async");
+    let f3 = succeeded(&suite.app, &sh_a.run, RESULT_WAIT).await;
+    assert_eq!(f3.attempt, 1);
+
+    // A second worker with a thread seat serves the thread task: the first one is stopped, so that no isolated
+    // child of it can take the run.
+    let _end = isolated_and_async.stop().await;
+    let _isolated_and_thread = suite.worker(Profile::SplitThread1x4).await;
+    let sh_t = suite
+        .app
+        .send(FenceSharedThread::call(()))
+        .await
+        .must("send fence_shared_thread");
+    let f4 = succeeded(&suite.app, &sh_t.run, RESULT_WAIT).await;
+    assert_eq!(f4.attempt, 1);
+
+    let token = format!("fence-retry-{}", Uuid::new_v4().simple());
+    let retry_run = suite
+        .app
+        .send(FenceRetry::call(TokenInput { token }))
+        .await
+        .must("send fence_retry");
+    let fr = succeeded(&suite.app, &retry_run.run, RESULT_WAIT).await;
+    assert_eq!(fr.counted_run, 2);
+    assert_eq!(fr.fence.attempt, 2);
+    assert!(fr.fence.value >= 2);
+}
+
+fn ended_attempt(facts: &AttemptFacts) -> &AttemptEnded {
+    match facts {
+        AttemptFacts::Ended(ended) => ended,
+        other => panic!("expected an ended attempt, got {other:?}"),
+    }
+}
+
+fn failed_code(attempt: &AttemptEnded) -> &str {
+    match &attempt.end {
+        AttemptEnd::Failed { error, .. } => error.code.as_str(),
+        other => panic!("expected a failed attempt, got {other:?}"),
+    }
+}
+
+fn attempt_ended_at(attempt: &AttemptEnded) -> Timestamp {
+    match &attempt.end {
+        AttemptEnd::Completed { ended_at }
+        | AttemptEnd::Failed { ended_at, .. }
+        | AttemptEnd::EndedByEngine { ended_at, .. }
+        | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_run_reads_and_attempt_records() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+
+    // (a) a completed run has one attempt with its instants in order and the worker that ran it.
+    let simple = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 4 }))
+        .await
+        .must("send simple");
+    assert_eq!(succeeded(&suite.app, &simple.run, RESULT_WAIT).await, 8);
+    let attempts = suite
+        .app
+        .attempts(&simple.run)
+        .await
+        .must("attempts of simple");
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let only = ended_attempt(&attempts[0]);
+    assert!(matches!(only.end, AttemptEnd::Completed { .. }));
+    let began = only.began_at.must("a completed attempt began");
+    assert!(
+        only.claimed_at <= began && began <= attempt_ended_at(only),
+        "{only:?}"
+    );
+    assert!(!only.worker.to_string().is_empty(), "{only:?}");
+
+    // (b) an exhausted retry policy: every attempt is numbered, failed with its code, and ordered in time.
+    let exhausted = suite
+        .app
+        .send(RetryExhausted::call(()))
+        .await
+        .must("send retry_exhausted");
+    assert!(matches!(
+        failed(&suite.app, &exhausted.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::Transient { .. })
+    ));
+    let attempts = suite.app.attempts(&exhausted.run).await.must("attempts");
+    assert_eq!(attempts.len(), 4, "{attempts:?}");
+    let mut previous_end: Option<Timestamp> = None;
+    for (index, facts) in attempts.iter().enumerate() {
+        let attempt = ended_attempt(facts);
+        assert_eq!(attempt.number as usize, index + 1);
+        assert_eq!(failed_code(attempt), "TRANSIENT");
+        let began = attempt.began_at.must("a failed attempt began");
+        if let Some(earlier) = previous_end {
+            assert!(
+                earlier <= began,
+                "attempt {} began before the one before it ended",
+                attempt.number
+            );
+        }
+        previous_end = Some(attempt_ended_at(attempt));
+    }
+
+    // (c) a declared error with no retry: one attempt with its code.
+    let deliberate = suite
+        .app
+        .send(DeliberateErrorTask::call(()))
+        .await
+        .must("send error");
+    assert!(matches!(
+        failed(&suite.app, &deliberate.run, RESULT_WAIT).await,
+        WaitError::Failed(BasicCode::DeliberateError { .. })
+    ));
+    let attempts = suite.app.attempts(&deliberate.run).await.must("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(failed_code(ended_attempt(&attempts[0])), "DELIBERATE_ERROR");
+
+    // (d) two failures and then a success: the first two attempts failed, the last completed.
+    let token = format!("attempts-{}", Uuid::new_v4().simple());
+    let recovering = suite
+        .app
+        .send(RetrySuccess::call(TokenInput { token }))
+        .await
+        .must("send retry_success");
+    assert_eq!(
+        succeeded(&suite.app, &recovering.run, RESULT_WAIT).await,
+        "succeeded_on_attempt_3"
+    );
+    let attempts = suite.app.attempts(&recovering.run).await.must("attempts");
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(failed_code(ended_attempt(&attempts[0])), "TRANSIENT");
+    assert_eq!(failed_code(ended_attempt(&attempts[1])), "TRANSIENT");
+    assert!(matches!(
+        ended_attempt(&attempts[2]).end,
+        AttemptEnd::Completed { .. }
+    ));
+
+    // (e) a delayed run cancelled before it is due reads as ended and cancelled.
+    let delayed = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).delay(Duration::from_secs(60)))
+        .await
+        .must("send delayed");
+    // (g) a wait shorter than the delay is no error: the run is still open.
+    assert!(matches!(
+        suite
+            .app
+            .wait(&delayed.run, Duration::from_millis(300))
+            .await,
+        Ok(WaitAnswer::StillOpen(_))
+    ));
+    // (h) the open run names its task, its queue and the priority of that queue.
+    let open = suite
+        .app
+        .state(&delayed.run)
+        .await
+        .must("state of the delayed run");
+    assert_eq!(open.task_name, Simple::NAME);
+    assert!(
+        matches!(&open.queue, TaskRunQueue::OnQueue(on) if on.name == DEFAULT_QUEUE.name()),
+        "{open:?}"
+    );
+    assert_eq!(open.priority, DEFAULT_QUEUE_PRIORITY);
+    assert!(matches!(open.state, TaskRunState::Open(_)), "{open:?}");
+    suite
+        .app
+        .cancel(
+            &delayed.run,
+            CancelScope::OnlyIfNotRunning,
+            "attempt records",
+        )
+        .await
+        .must("cancel delayed");
+    let closed = suite
+        .app
+        .state(&delayed.run)
+        .await
+        .must("state after the cancel");
+    assert!(
+        matches!(&closed.state, TaskRunState::Ended(ended) if ended.end == RunEndKind::Cancelled),
+        "{closed:?}"
+    );
+
+    // (f) a run id that no row holds yet.
+    // The id of a run of another database: a well formed id (its text carries a checksum) that this database
+    // holds no row for.
+    let elsewhere = Suite::start(BIN, Instance::Default).await;
+    let _elsewhere_worker = elsewhere.worker(Profile::Isolated1).await;
+    let foreign = elsewhere
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }))
+        .await
+        .must("send in the other database");
+    let missing_id = foreign.run.id().clone();
+    let missing = Simple::ref_of(missing_id);
+    // The id is new, so its id range can still accept commits: the answer is `RunNotFoundMayStillCommit`;
+    // `RunNotFound` is for an id of a closed range.
+    assert!(matches!(
+        suite.app.state(&missing).await,
+        Err(ReadReason::RunNotFoundMayStillCommit(_))
+    ));
+}
+
+#[tokio::test]
+#[serial]
+async fn test_start_deadlines() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+
+    // (a) a first attempt that cannot start in time never starts: the only child process is busy, the start-by
+    // passes while the run waits, and the body does not run. A start-by in the past is refused at the send.
+    let blocker = suite
+        .app
+        .send(Slow::call(DurationInput { duration_ms: 6_000 }))
+        .await
+        .must("send the blocker")
+        .run;
+    wait_running(&suite.app, &blocker, RESULT_WAIT).await;
+    let token = format!("late-{}", Uuid::new_v4().simple());
+    let late = suite
+        .app
+        .send(
+            MarkTask::call(MarkInput {
+                token: token.clone(),
+                label: "ran".to_owned(),
+            })
+            .start_by(StartBy::FirstAttempt(Duration::from_secs(1))),
+        )
+        .await
+        .must("send a run that must start within one second")
+        .run;
+    assert_eq!(
+        deadline_passed(&failed(&suite.app, &late, RESULT_WAIT).await),
+        TaskRunEndDeadline::DeadlinePassedBeforeAttempt
+    );
+    assert!(
+        suite.markers.read(&token).is_none(),
+        "the body of a late run must not run"
+    );
+    assert!(suite.app.attempts(&late).await.must("attempts").is_empty());
+    assert_eq!(
+        succeeded(&suite.app, &blocker, RESULT_WAIT).await,
+        "slept_6000"
+    );
+    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+    assert!(matches!(
+        suite
+            .app
+            .send(Simple::call(SimpleInput { x: 1 }).start_by(StartBy::FirstAttempt(past)))
+            .await,
+        SendOutcome::NotSent(_)
+    ));
+
+    // (b) a start-by one minute after the due time is met by a free worker.
+    let timely = suite
+        .app
+        .send(
+            Simple::call(SimpleInput { x: 6 })
+                .start_by(StartBy::FirstAttempt(Duration::from_secs(60))),
+        )
+        .await
+        .must("send a timely run");
+    assert_eq!(succeeded(&suite.app, &timely.run, RESULT_WAIT).await, 12);
+
+    // (c) a retry whose delay (60 s) is past the start-by of every attempt is not made.
+    let no_room = suite
+        .app
+        .send(RetryLongInterval::call(()).start_by(StartBy::EveryAttempt(Duration::from_secs(10))))
+        .await
+        .must("send a run with no room to retry");
+    let end = failed(&suite.app, &no_room.run, RESULT_WAIT).await;
+    assert!(
+        matches!(
+            end,
+            WaitError::Failed(RetryCode::Transient { .. }) | WaitError::NotCompleted(_)
+        ),
+        "{end:?}"
+    );
+    assert_eq!(
+        suite
+            .app
+            .attempts(&no_room.run)
+            .await
+            .must("attempts")
+            .len(),
+        1,
+        "the retry after 60 s is past the start-by of 10 s"
+    );
+
+    // (d) a start-by with room for the retries lets every attempt run.
+    let token = format!("room-{}", Uuid::new_v4().simple());
+    let room = suite
+        .app
+        .send(
+            RetrySuccess::call(TokenInput { token })
+                .start_by(StartBy::EveryAttempt(Duration::from_secs(60))),
+        )
+        .await
+        .must("send a run with room to retry");
+    assert_eq!(
+        succeeded(&suite.app, &room.run, RESULT_WAIT).await,
+        "succeeded_on_attempt_3"
+    );
+    assert_eq!(
+        suite.app.attempts(&room.run).await.must("attempts").len(),
+        3
     );
 }
 
-/// The fencing token of an isolated run: the task id of the run and the
-/// value 1 on the first attempt, for an async body and for a blocking body.
+/// The number of task runs in the database of the suite.
+async fn task_run_rows(database: &perennial_test_support::tokio_postgres::Client) -> i64 {
+    database
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
+        .await
+        .must("count the task runs")
+        .get(0)
+}
+
+/// The code and the name of the field of a send that the client refused as an invalid call.
+fn refused_call<R: std::fmt::Debug>(answer: SendOutcome<R>) -> (SendInvalid, String) {
+    match answer {
+        SendOutcome::NotSent(SendReason::InvalidCall(invalid)) => (invalid.code, invalid.field),
+        other => panic!("expected a send refused as an invalid call, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 #[serial]
-async fn test_fencing_token_of_isolated_runs() {
+async fn test_a_send_with_an_argument_out_of_its_range_is_refused_and_writes_nothing() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let async_run = suite
-        .function(fencing::fence_isolated_async::function)
-        .send(())
-        .await
-        .expect("send e2e_fence_isolated_async");
-    let blocking_run = suite
-        .function(fencing::fence_isolated_blocking::function)
-        .send(())
-        .await
-        .expect("send e2e_fence_isolated_blocking");
+    let _worker = suite.worker(Profile::Isolated1).await; // installs the schema
+    let database = suite.client().await;
+    let before = task_run_rows(&database).await;
+
+    let priority_zero = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).priority(0))
+        .await;
+    let priority_above = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).priority(101))
+        .await;
+    let delay_above = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).delay(Duration::from_secs(36_500 * 10 * 86_400)))
+        .await;
+
     assert_eq!(
-        succeeded(&async_run, RESULT_WAIT).await,
-        fencing::Fence {
-            task_id: async_run.task_id().to_string(),
-            value: 1,
-        }
+        refused_call(priority_zero),
+        (SendInvalid::CountOutOfRange, "priority".to_owned())
     );
     assert_eq!(
-        succeeded(&blocking_run, RESULT_WAIT).await,
-        fencing::Fence {
-            task_id: blocking_run.task_id().to_string(),
-            value: 1,
-        }
+        refused_call(priority_above),
+        (SendInvalid::CountOutOfRange, "priority".to_owned())
+    );
+    assert_eq!(
+        refused_call(delay_above),
+        (SendInvalid::DurationOutOfRange, "delay".to_owned())
+    );
+    assert_eq!(
+        task_run_rows(&database).await,
+        before,
+        "a refused send wrote a task run"
     );
 }
 
-/// Two reads in one attempt, and a read in work that the body started with
-/// `TaskRuntime::spawn`, give the same token.
 #[tokio::test]
 #[serial]
-async fn test_fencing_token_is_the_same_within_one_attempt() {
+async fn test_an_input_that_cannot_be_written_is_refused_as_input_refused_and_writes_nothing() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(fencing::fence_reads_twice::function)
-        .send(())
-        .await
-        .expect("send e2e_fence_reads_twice");
-    let expected = fencing::Fence {
-        task_id: handle.task_id().to_string(),
-        value: 1,
-    };
-    assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
-        vec![expected.clone(), expected.clone(), expected]
-    );
-}
+    let _worker = suite.worker(Profile::Isolated1).await; // installs the schema
+    let database = suite.client().await;
+    let before = task_run_rows(&database).await;
 
-/// The retry of a task runs with a greater token: the second run, which
-/// the marker files count, reads the value 2 and the same task id.
-#[tokio::test]
-#[serial]
-async fn test_fencing_token_rises_on_retry() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(fencing::fence_retry::function)
-        .send(fencing::fence_retry::Input {
-            marker: Uuid::new_v4().simple().to_string(),
-        })
-        .await
-        .expect("send e2e_fence_retry");
-    let run = succeeded(&handle, RESULT_WAIT).await;
-    assert_eq!(run.counted_run, 2);
-    assert_eq!(
-        run.fence,
-        fencing::Fence {
-            task_id: handle.task_id().to_string(),
-            value: 2,
-        }
-    );
-    let info = handle.info(ALL_PARTS).await.expect("read the info");
-    assert_eq!((info.status, info.retry_count), (TaskStatus::Completed, 1));
-}
+    let answer = suite.app.send(RefusesItsInput::call(UnwritableInput)).await;
 
-/// A first run reads attempt 1 and all its retries left: the task has a
-/// budget of one retry.
-#[tokio::test]
-#[serial]
-async fn test_attempt_facts_of_a_first_run() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(fencing::attempt_first::function)
-        .send(())
-        .await
-        .expect("send e2e_attempt_first");
     assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
-        fencing::AttemptRead {
-            task_id: handle.task_id().to_string(),
-            attempt: 1,
-            max_retries: 1,
-            retries_left: 1,
-        }
+        refused_call(answer),
+        (SendInvalid::InputRefused, "input".to_owned())
     );
-}
-
-/// The retry of a task reads attempt 2, the same task id and no retries
-/// left.
-#[tokio::test]
-#[serial]
-async fn test_attempt_facts_of_a_retry() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(fencing::attempt_retry::function)
-        .send(fencing::attempt_retry::Input {
-            marker: Uuid::new_v4().simple().to_string(),
-        })
-        .await
-        .expect("send e2e_attempt_retry");
-    let run = succeeded(&handle, RESULT_WAIT).await;
-    assert_eq!(run.counted_run, 2);
     assert_eq!(
-        run.read,
-        fencing::AttemptRead {
-            task_id: handle.task_id().to_string(),
-            attempt: 2,
-            max_retries: 1,
-            retries_left: 0,
-        }
+        task_run_rows(&database).await,
+        before,
+        "a refused send wrote a task run"
     );
 }

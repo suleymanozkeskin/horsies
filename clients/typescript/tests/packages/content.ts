@@ -1,22 +1,21 @@
 // The content checks of the packed tarballs: the files that each one holds and the manifest that it carries. Each
 // check gives the list of its problems; an empty list passes.
 
-import { isArray, isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import { PACKAGE_SKILL_FOLDER, SKILL_FILE_NAMES } from "../../horsies/src/tools/skills.ts";
-import type { ParsedJson } from "../public-api/package.ts";
+import { isArray, isPlainObject, isString } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
 import { NAPI_CROSS_GLIBC_FLOOR } from "./glibc-floor.ts";
 import type { JsonObject } from "./manifest.ts";
 import { platformPackageOf } from "./platforms.ts";
 import type { CLibrary, NpmBuild, ReleasePlatform } from "./platforms.ts";
 
-/** The folder of the skill files in the package: the folder that `horsies skills install` copies from. */
-export const SKILL_FOLDER: string = PACKAGE_SKILL_FOLDER;
+/** The folder of the skill files in the package (`files` of `perennial/package.json`). */
+export const SKILL_FOLDER = ".agents/skills/perennial";
 
-/** The skill files that the Python and the Rust packages ship, by name: the files that `skills install` copies. */
-export const SKILL_FILES: readonly string[] = SKILL_FILE_NAMES;
+/** The skill files that the Python and the Rust packages ship, by name. */
+export const SKILL_FILES: readonly string[] = ["SKILL.md", "configs.md", "monitoring.md", "tasks.md", "workflows.md"];
 
-/** The command that the `bin` field of `horsies` names: the tool with `get-docs` and `skills install`. */
-export const BIN_NAME = "horsies";
+/** The command that the `bin` field of `perennial-engine` names: the tool with `get-docs` and `skills install`. */
+export const BIN_NAME = "perennial";
 
 /** The skill folder of the package source: missing, or the names of its files. The package ships the folder always. */
 export type SkillFolder = { readonly kind: "missing" } | { readonly kind: "found"; readonly files: readonly string[] };
@@ -45,7 +44,7 @@ export function exportTargets(exportsMap: ParsedJson | undefined): readonly stri
 }
 
 /**
- * The import specifiers of the entry points of an exports map: `horsies` for `.`, `horsies/zod` for `./zod`. The
+ * The import specifiers of the entry points of an exports map: `perennial-engine` for `.`, `perennial-engine/<name>` for `./<name>`. The
  * `./package.json` member is not an entry point. Pure.
  */
 export function entryPointSpecifiers(exportsMap: ParsedJson | undefined): readonly string[] {
@@ -55,11 +54,11 @@ export function entryPointSpecifiers(exportsMap: ParsedJson | undefined): readon
 
   return Object.keys(exportsMap)
     .filter((key) => key !== "./package.json")
-    .map((key) => `horsies${key.slice(1)}`);
+    .map((key) => `perennial-engine${key.slice(1)}`);
 }
 
-/** The problems of the paths that the `horsies` tarball holds. Pure. */
-export function horsiesFileProblems(files: readonly string[], targets: readonly string[], skills: SkillFolder): readonly string[] {
+/** The problems of the paths that the `perennial-engine` tarball holds. Pure. */
+export function perennialFileProblems(files: readonly string[], targets: readonly string[], skills: SkillFolder): readonly string[] {
   const problems = [
     ...targets.filter((target) => !files.includes(target)).map((target) => `the manifest names ${target}, which is not packed`),
     ...files.filter((file) => file.endsWith(".node")).map((file) => `holds the addon file ${file}`),
@@ -96,7 +95,7 @@ function skillProblems(files: readonly string[], skills: SkillFolder): readonly 
 }
 
 /**
- * The problems of the `bin` field of the packed manifest: it must name the command `horsies`, and the tarball must hold
+ * The problems of the `bin` field of the packed manifest: it must name the command `perennial`, and the tarball must hold
  * the file that it names. Pure.
  */
 export function binFileProblems(files: readonly string[], binField: ParsedJson | undefined): readonly string[] {
@@ -132,8 +131,8 @@ function sortedJson(value: ParsedJson | undefined): ParsedJson | undefined {
   return value;
 }
 
-/** The problems of the manifest that the `horsies` tarball carries. Pure. */
-export function horsiesManifestProblems(
+/** The problems of the manifest that the `perennial-engine` tarball carries. Pure. */
+export function perennialManifestProblems(
   manifest: JsonObject,
   version: string,
   optionalDependencies: Readonly<Record<string, string>>,
@@ -195,9 +194,9 @@ export function glibcFloorOf(build: NpmBuild): GlibcFloor {
   }
 }
 
-/** The binary file name of a platform: `horsies.<platform>.node` (`napi.binaryName` of `bridge/package.json`). Pure. */
+/** The binary file name of a platform: `perennial.<platform>.node` (`napi.binaryName` of `bridge/package.json`). Pure. */
 export function binaryFileOf(row: ReleasePlatform): string {
-  return `horsies.${row.platform}.node`;
+  return `perennial.${row.platform}.node`;
 }
 
 function osAndLibcOf(cLibrary: CLibrary): Pick<PlatformExpectation, "os" | "libc"> {
@@ -255,7 +254,7 @@ export function platformManifestProblems(manifest: JsonObject, expected: Platfor
 }
 
 /** The npm name of the lint package. */
-export const LINT_PACKAGE_NAME = "@horsies/eslint-plugin";
+export const LINT_PACKAGE_NAME = "eslint-plugin-perennial";
 
 /** The files that the lint tarball holds besides its `exports` targets. */
 const LINT_REQUIRED_FILES: readonly string[] = ["package.json", "README.md", "LICENSE"];

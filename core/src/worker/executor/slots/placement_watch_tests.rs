@@ -22,7 +22,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 /// `ISOLATED`, once, before the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
-    let routed = task(1, ExecutionClass::SharedAsync);
+    let routed = task(1, ExecutionMode::SharedAsync);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -31,25 +31,36 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     let spawner = Spawner::start().unwrap();
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let pid = serving(&board, 0).await;
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let before = tokio::time::Instant::now();
 
-    let answer = queued(pool.submit_watched(
-        &routed,
-        input(),
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::CooperativeOnly,
-        watch,
-    ));
+    let answer = queued(
+        pool.submit_watched(
+            &routed,
+            input(),
+            IsolatedRunPlan {
+                work: IsolatedWork::Run {
+                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    )
+                    .expect("default grace"),
+                },
+                deadline: IsolatedDeadline::NoDeadline,
+                cancel_stop: IsolatedCancelStop::CooperativeOnly,
+                child: ChildOfRun::AnyChild,
+            },
+            watch,
+        ),
+    );
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())
         .await
-        .expect("the placement is told within the test wait");
+        .expect("the placement is told within the test wait")
+        .placement();
 
     match placement {
         ChildPlacement::Placed(placed) => {
             assert_eq!(placed.child_pid, pid);
-            assert_eq!(placed.child_execution, ExecutionClass::Isolated);
+            assert_eq!(placed.child_execution, ExecutionMode::Isolated);
             assert!(placed.at >= before);
         }
         other => panic!("the child took the task, not {other:?}"),
@@ -62,7 +73,7 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
 /// placement is `NotPlaced`, at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_that_reaches_no_child_is_not_placed() {
-    let refused = task(1, ExecutionClass::Isolated);
+    let refused = task(1, ExecutionMode::Isolated);
     let spawner = Spawner::start().unwrap();
     let (pool, board) = start_isolated(
         &spawner,
@@ -70,14 +81,22 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         isolated_config(shell(&idle_child(&isolated_init()))),
     );
     board.begin_stop();
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
 
     let submitted = pool.submit_watched(
         &refused,
         input(),
-        IsolatedWork::Run,
-        IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::CooperativeOnly,
+        IsolatedRunPlan {
+            work: IsolatedWork::Run {
+                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("default grace"),
+            },
+            deadline: IsolatedDeadline::NoDeadline,
+            cancel_stop: IsolatedCancelStop::CooperativeOnly,
+            child: ChildOfRun::AnyChild,
+        },
         watch,
     );
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())
@@ -91,43 +110,6 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         ),
         "{submitted:?}"
     );
-    assert_eq!(placement, ChildPlacement::NotPlaced);
+    assert_eq!(placement.placement(), ChildPlacement::NotPlaced);
     stop_pool(pool, spawner).await;
-}
-
-/// A placed task gives its attempt row the slot wait from the read of the
-/// claim result to the placement.
-#[test]
-fn a_placed_task_gives_its_attempt_the_slot_wait_from_the_read() {
-    use crate::broker::claims::ClaimRead;
-    use crate::core::lifecycle::{AttemptPlacement, SlotWait};
-    use crate::worker::executor::protocol::ProcessId;
-    let read = ClaimRead::now();
-    let placed = Placed {
-        child_pid: ProcessId::new(4242).unwrap(),
-        child_execution: ExecutionClass::Isolated,
-        at: read.at + Duration::from_micros(2_500),
-        wall: read.wall,
-    };
-
-    let placement = ChildPlacement::Placed(placed).attempt_placement(read);
-
-    assert_eq!(
-        placement,
-        AttemptPlacement::Placed {
-            slot_wait: SlotWait::between(read.at, placed.at),
-        }
-    );
-    assert_eq!(placement.slot_wait_us(), Some(2_500));
-}
-
-/// A task that reached no child gives its attempt row no placement.
-#[test]
-fn a_task_that_reached_no_child_gives_no_attempt_placement() {
-    use crate::broker::claims::ClaimRead;
-    use crate::core::lifecycle::AttemptPlacement;
-    assert_eq!(
-        ChildPlacement::NotPlaced.attempt_placement(ClaimRead::now()),
-        AttemptPlacement::NotObserved
-    );
 }

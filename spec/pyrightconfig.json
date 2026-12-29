@@ -1,0 +1,21 @@
+{
+  "include": [
+    "python",
+    "programs/python",
+    "tests/python"
+  ],
+  "exclude": [
+    "tests/python/negative"
+  ],
+  "stubPath": "python",
+  "extraPaths": [
+    "programs/python/_third_party",
+    "programs/python/acme_billing/src",
+    "tests/python"
+  ],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "strict",
+  "reportUnusedCallResult": "error",
+  "reportUnusedCoroutine": "error",
+  "reportMissingModuleSource": "none"
+}

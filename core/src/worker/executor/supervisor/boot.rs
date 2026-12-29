@@ -50,7 +50,13 @@ pub enum MismatchSeen {
 pub enum BootFailureCause {
     /// Repeats: the app or a task module could not be imported.
     AppLoadFailed,
-    /// Repeats: the child could not set up its connection pool.
+    /// Repeats: the program of the child serves another app than the worker.
+    /// A program that serves two apps, and files that changed under a running
+    /// worker, give this; the detail names the definitions that differ.
+    AnotherAppServed,
+    /// Repeats: the child could not set up its connection pool. Can clear
+    /// after the first start while another child of its execution class
+    /// serves (`kind_at_failure`).
     ChildPoolSetupFailed,
     /// Repeats: the child could not create the event loop for async tasks.
     TaskLoopCreateFailed,
@@ -60,8 +66,13 @@ pub enum BootFailureCause {
     /// Repeats: the child ended before its ready frame and sent no boot
     /// failure frame.
     LostBeforeReady { loss: LossCause, exit: ChildExit },
+    /// Repeats: a child was ready and ended by itself before it took any work,
+    /// as the child before it on the slot did.
+    DiedAgainWhileIdle { exit: ChildExit },
     /// Repeats: no frame within the ready bound of the child
-    /// ([`CHILD_READY_TIMEOUT`] for a slot's child).
+    /// ([`CHILD_READY_TIMEOUT`] for a slot's child). Can clear after the
+    /// first start while another child of its execution class serves
+    /// (`kind_at_failure`).
     NotReadyInTime,
     /// Repeats: the child speaks another protocol version. A package upgrade
     /// under a running worker gives this; the process supervisor restarts the
@@ -84,25 +95,15 @@ impl BootFailureCause {
     pub fn kind(self) -> CauseKind {
         match self {
             Self::AppLoadFailed
+            | Self::AnotherAppServed
             | Self::ChildPoolSetupFailed
             | Self::TaskLoopCreateFailed
             | Self::SpawnFailed
             | Self::LostBeforeReady { .. }
+            | Self::DiedAgainWhileIdle { .. }
             | Self::NotReadyInTime
             | Self::ProtocolMismatch(_) => CauseKind::Repeats,
             Self::ResourceShortage(_) | Self::ThreadStartRefused => CauseKind::CanClear,
-        }
-    }
-}
-
-impl From<ReportedBootCause> for BootFailureCause {
-    fn from(cause: ReportedBootCause) -> Self {
-        match cause {
-            ReportedBootCause::AppLoadFailed => Self::AppLoadFailed,
-            ReportedBootCause::ChildPoolSetupFailed => Self::ChildPoolSetupFailed,
-            ReportedBootCause::ResourceShortage(errno) => Self::ResourceShortage(errno),
-            ReportedBootCause::TaskLoopCreateFailed => Self::TaskLoopCreateFailed,
-            ReportedBootCause::ThreadStartRefused => Self::ThreadStartRefused,
         }
     }
 }
@@ -111,6 +112,9 @@ impl fmt::Display for BootFailureCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AppLoadFailed => f.write_str("the app or a task module could not be imported"),
+            Self::AnotherAppServed => {
+                f.write_str("the program of the child serves another app than the worker")
+            }
             Self::ChildPoolSetupFailed => {
                 f.write_str("the child could not set up its database connection pool")
             }
@@ -121,6 +125,9 @@ impl fmt::Display for BootFailureCause {
             // The cause names no loss: the detail of the boot failure carries
             // the loss and the exit.
             Self::LostBeforeReady { .. } => f.write_str("the child ended before it was ready"),
+            Self::DiedAgainWhileIdle { .. } => {
+                f.write_str("the child died before it took any work, as the child before it did")
+            }
             Self::NotReadyInTime => f.write_str("the child was not ready in time"),
             Self::ProtocolMismatch(MismatchSeen::ReadyNamed(received)) => write!(
                 f,
@@ -181,27 +188,48 @@ pub enum BootEnd {
     /// The pool decides with the restart rules.
     Failed(BootFailure),
     /// A start hook of the child failed or hung: the pool fails at once,
-    /// with no restart loop.
-    ChildHookFailed,
+    /// with no restart loop. `detail` is the cause that the child reported,
+    /// or the end of the child when no report came.
+    ChildHookFailed { detail: BootFailureDetail },
 }
 
 /// Name the cause of a boot that ended with `reply` in place of a ready
-/// frame (Python `boot_failure_of`). A child with no frame is read by its
-/// exit code: the hook code fails the pool, the reparent code is a spawn
-/// failure, the mismatch code is a protocol mismatch, and any other end is
+/// frame (Python `boot_failure_of`). A child that reports a failed start
+/// hook fails the pool. A child with no frame is read by its exit code: the
+/// hook code fails the pool, the reparent code is a spawn failure, the mismatch code
+/// is a protocol mismatch, and any other end is
 /// `LostBeforeReady`.
 pub fn boot_end_of(reply: BootReply) -> BootEnd {
     match reply {
-        BootReply::BootFailed(frame) => BootEnd::Failed(BootFailure::new(
-            frame.cause.into(),
-            &format!("{}: {}", frame.error_name, frame.detail),
-        )),
+        BootReply::BootFailed(frame) => boot_end_of_report(&frame),
         BootReply::NotReadyInTime { bound } => BootEnd::Failed(BootFailure::new(
             BootFailureCause::NotReadyInTime,
             &format!("no ready frame after {}s", bound.as_secs_f64()),
         )),
         BootReply::Lost(lost) => boot_end_of_loss(&lost),
     }
+}
+
+/// The end of a boot that the child reported. The detail of a failed start
+/// hook is the text of the report alone: its error name says nothing more.
+fn boot_end_of_report(frame: &BootFailedFrame) -> BootEnd {
+    let cause = match frame.cause {
+        ReportedBootCause::StartHookFailed => {
+            return BootEnd::ChildHookFailed {
+                detail: BoundedText::cut(frame.detail.as_str()),
+            }
+        }
+        ReportedBootCause::AppLoadFailed => BootFailureCause::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed => BootFailureCause::AnotherAppServed,
+        ReportedBootCause::ChildPoolSetupFailed => BootFailureCause::ChildPoolSetupFailed,
+        ReportedBootCause::ResourceShortage(errno) => BootFailureCause::ResourceShortage(errno),
+        ReportedBootCause::TaskLoopCreateFailed => BootFailureCause::TaskLoopCreateFailed,
+        ReportedBootCause::ThreadStartRefused => BootFailureCause::ThreadStartRefused,
+    };
+    BootEnd::Failed(BootFailure::new(
+        cause,
+        &format!("{}: {}", frame.error_name, frame.detail),
+    ))
 }
 
 /// The detail of the failure is the text of `lost`. A forked child that did
@@ -220,7 +248,11 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
             BootFailureCause::ProtocolMismatch(MismatchSeen::ReadyNamed(received)),
             &loss,
         ),
-        (_, Some(ChildExitCode::ChildHookFailed)) => return BootEnd::ChildHookFailed,
+        (_, Some(ChildExitCode::ChildHookFailed)) => {
+            return BootEnd::ChildHookFailed {
+                detail: BoundedText::cut(&loss),
+            }
+        }
         (_, Some(ChildExitCode::ReparentFailed)) => BootFailure::new(
             BootFailureCause::SpawnFailed,
             &format!("the forked child did not reach the worker: {loss}"),
@@ -238,7 +270,10 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
                 | ChildExitCode::StoppedWithExecutorThreads
                 | ChildExitCode::BootFailed
                 | ChildExitCode::CoreStopped
-                | ChildExitCode::MemoryLimit,
+                | ChildExitCode::MemoryLimit
+                | ChildExitCode::RunLeaseEnded
+                | ChildExitCode::EnginePanicked
+                | ChildExitCode::SeatLost,
             )
             | None,
         ) => BootFailure::new(
@@ -275,6 +310,9 @@ pub struct PoolAtFailure {
     pub first_generation_in: bool,
     /// Another slot holds a ready child (idle, busy, open or closing).
     pub another_child_serves: bool,
+    /// Another slot of the same execution class holds a ready child: a
+    /// child with the same settings (the same pool of its kind).
+    pub another_child_of_its_class_serves: bool,
     /// Every other slot is down.
     pub every_other_slot_down: bool,
 }
@@ -344,7 +382,8 @@ impl BootCounts {
                 wait: outside_kill_delay(self.outside_kills),
             };
         }
-        let counts = match cause.kind() {
+        let kind = kind_at_failure(cause, pool);
+        let counts = match kind {
             CauseKind::Repeats => true,
             CauseKind::CanClear => pool.every_other_slot_down,
         };
@@ -354,7 +393,7 @@ impl BootCounts {
         };
         let exhausted = self.counted >= CHILD_BOOT_ATTEMPTS;
         let failed_boots = NonZeroU32::MIN.saturating_add(failed_boots_while_down);
-        match (exhausted, cause.kind()) {
+        match (exhausted, kind) {
             (true, CauseKind::Repeats) => BootDecision::Exhausted {
                 attempts: self.counted,
                 last: LastRecord::AttemptFailed,
@@ -379,16 +418,85 @@ impl BootCounts {
     }
 }
 
+/// The kind of `cause` at a failed boot of one slot while the rest of the
+/// pool is `pool`. Pure.
+///
+/// A pool setup that failed and a ready frame that did not come in time can
+/// clear after the first start while another child of the same execution
+/// class serves: that child booted the same code with the same settings
+/// (the pool of its kind), so the cause is the moment (a connection limit of
+/// the database, a CPU spike), not the code. The slot goes down and boots
+/// again after the slot-down wait; the worker and its other slots go on.
+/// They repeat when only a child of another class serves (its settings
+/// differ, so a broken class must fail where the supervisor sees it), and
+/// at the first start (a deploy that breaks a class reports no start), as
+/// an outside kill does. Every other cause has its own kind
+/// ([`BootFailureCause::kind`]).
+fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
+    match cause {
+        BootFailureCause::ChildPoolSetupFailed | BootFailureCause::NotReadyInTime => {
+            match (
+                pool.first_generation_in,
+                pool.another_child_of_its_class_serves,
+            ) {
+                (true, true) => CauseKind::CanClear,
+                (true, false) => CauseKind::Repeats,
+                (false, _) => CauseKind::Repeats,
+            }
+        }
+        BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
+        | BootFailureCause::TaskLoopCreateFailed
+        | BootFailureCause::SpawnFailed
+        | BootFailureCause::LostBeforeReady { .. }
+        | BootFailureCause::DiedAgainWhileIdle { .. }
+        | BootFailureCause::ProtocolMismatch(_)
+        | BootFailureCause::ResourceShortage(_)
+        | BootFailureCause::ThreadStartRefused => cause.kind(),
+    }
+}
+
 /// A `SIGKILL` from outside says nothing about the code, so it does not stop
 /// a worker with healthy tasks. It still counts at the first start, and
 /// when no other child serves: then a worker that does no work must fail
-/// where its supervisor sees it.
+/// where its supervisor sees it. Only a child that died by itself was killed
+/// from outside: after every other loss the `SIGKILL` came from the worker,
+/// for a cause of its own (a broken protocol, a closed channel, an init frame
+/// that the child did not take), and that cause counts.
 fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
     match cause {
         BootFailureCause::LostBeforeReady {
+            loss: LossCause::ChildDied,
             exit: ChildExit::Reaped(exit),
-            ..
+        }
+        | BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::Reaped(exit),
         } => exit.is_sigkill() && pool.first_generation_in && pool.another_child_serves,
-        _ => false,
+        BootFailureCause::LostBeforeReady {
+            loss:
+                LossCause::ChannelLost
+                | LossCause::ProtocolViolation
+                | LossCause::ProtocolMismatch(_)
+                | LossCause::KilledByParent
+                | LossCause::SlotDefect
+                | LossCause::SpawnerStopped,
+            exit: ChildExit::Reaped(_),
+        }
+        | BootFailureCause::LostBeforeReady {
+            exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
+            ..
+        }
+        | BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
+        }
+        | BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
+        | BootFailureCause::ChildPoolSetupFailed
+        | BootFailureCause::TaskLoopCreateFailed
+        | BootFailureCause::SpawnFailed
+        | BootFailureCause::NotReadyInTime
+        | BootFailureCause::ProtocolMismatch(_)
+        | BootFailureCause::ResourceShortage(_)
+        | BootFailureCause::ThreadStartRefused => false,
     }
 }

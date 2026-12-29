@@ -1,512 +1,603 @@
-//! The fleet check and the class report against PostgreSQL. Python
-//! reference: `clients/python/tests/integration/test_class_coverage.py`.
-//!
-//! - A pending (queue, class) is served, served without capacity, or
-//!   unserved, from the live snapshots' queues and budgets.
-//! - A snapshot older than the live window does not serve anything.
-//! - A live snapshot with unreadable budgets fails the read and names the
-//!   worker.
-//! - The report gives the wait of each stream's oldest due row and the load
-//!   of each budget of each live worker, counted as the claim counts it.
-//! - The stream and head parts probe `horsies_tasks_claim_pending`.
-//!
-//! Each test has a database of its own: both reads cover the whole fleet.
+//! PostgreSQL 18.2 integration tests for 0.9.0 fleet execution-class coverage.
 
-use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::{json, Value};
-use uuid::Uuid;
-
-use crate::broker::class_coverage::{
-    BudgetLoad, StreamCoverage, StreamCoverageState, StreamWait, WorkerExecutionClassLoad,
+use crate::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
 };
-use crate::broker::class_coverage_reads::{CLASS_COVERAGE_SQL, CLASS_REPORT_SQL};
-use crate::broker::monitoring_test_database::MonitoringTestDatabase;
-use crate::broker::result_types::DatabaseErrorCode;
+use crate::broker::class_coverage::StreamCoverageState;
+use crate::broker::class_coverage_reads::{
+    read_class_coverage, CLASS_COVERAGE_STMT, LIVE_SNAPSHOT_ROW_LIMIT, PENDING_STREAM_LIMIT,
+};
+use crate::broker::core_rows::{ReadUnit, StatementLog};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::ExecutionMode;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
-use crate::core::task::Execution;
-use crate::test_support::sql::{self, TestPool};
+use crate::core::history::enqueue::TaskSendDue;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use std::time::Duration;
 
-const ISOLATED: Execution = Execution::Isolated;
-const ASYNC: Execution = Execution::SharedAsync;
-const THREAD: Execution = Execution::SharedThread;
-
-fn isolated_children() -> Value {
-    json!({"ISOLATED": {"capacity": 4, "serves": ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]}})
-}
-
-fn async_children_only() -> Value {
-    json!({"SHARED_ASYNC": {"capacity": 40, "serves": ["SHARED_ASYNC"]}})
-}
-
-/// One worker snapshot on `queues`, `age_s` seconds old in database time.
-async fn snapshot(
-    pool: &TestPool,
-    worker_id: &str,
-    class_capacity: Value,
-    queues: &[&str],
-    age_s: f64,
+async fn insert_worker_state(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    queue_ids: &[i16],
+    seats_isolated: i32,
+    seats_shared_async: i32,
+    seats_shared_thread: i32,
+    seats_down: i32,
 ) {
-    let queues: Vec<String> = queues.iter().map(|queue| (*queue).to_owned()).collect();
-    sql::query(
-        "INSERT INTO horsies_worker_states (
-            worker_id, snapshot_at, hostname, pid, processes,
-            max_claim_batch, max_claim_per_worker, queues,
-            queue_priorities, queue_max_concurrency, recovery_config,
-            tasks_running, tasks_claimed, worker_started_at,
-            slots_down, class_capacity, telemetry
-        ) VALUES (
-            $1, now() - make_interval(secs => $2::double precision), 'itest-host', 4242, 4,
-            0, 4, $3::text[],
-            '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
-            0, 0, now() - interval '1 hour',
-            '[]'::jsonb, $4, jsonb_build_object('endpoint', jsonb_build_object('state', 'off'))
-        )",
-    )
-    .bind(worker_id)
-    .bind(age_s)
-    .bind(queues)
-    .bind(class_capacity)
-    .execute(pool)
-    .await
-    .expect("insert a worker snapshot");
-}
-
-/// The lifecycle state of a seeded live row.
-enum Seeded {
-    /// `due_in_s` sets `enqueued_at` relative to `now()`.
-    Pending {
-        priority: i32,
-        due_in_s: f64,
-    },
-    /// `lease_s` sets `claim_expires_at` relative to `now()`.
-    Claimed {
-        owner: &'static str,
-        lease_s: f64,
-    },
-    Running {
-        owner: &'static str,
-    },
-}
-
-/// A pending row due 10 s ago at priority 100.
-const DUE: Seeded = Seeded::Pending {
-    priority: 100,
-    due_in_s: -10.0,
-};
-
-async fn task(pool: &TestPool, queue: &str, execution: Execution, seeded: Seeded) {
-    let (status, priority, due_in_s, owner, lease_s) = match seeded {
-        Seeded::Pending { priority, due_in_s } => ("PENDING", priority, due_in_s, None, None),
-        Seeded::Claimed { owner, lease_s } => ("CLAIMED", 100, -10.0, Some(owner), Some(lease_s)),
-        Seeded::Running { owner } => ("RUNNING", 100, -10.0, Some(owner), None),
-    };
-    sql::query(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, execution, retention_class_key,
-            sent_at, created_at, command_fingerprint_version, command_fingerprint,
-            status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
-            started_at, retry_count, max_retries, is_workflow_task, updated_at,
-            retain_rerun_input
-        ) VALUES (
-            $1, 'class_task', $2, $3, 'null', $4, 'forever',
-            now(), now(), 1, decode(repeat('0c', 32), 'hex'),
-            $5, now() + make_interval(secs => $6::double precision),
-            CASE WHEN $7::text IS NULL THEN NULL ELSE now() END,
-            $7::text,
-            CASE WHEN $8::double precision IS NULL THEN NULL
-                 ELSE now() + make_interval(secs => $8::double precision) END,
-            CASE WHEN $5::text = 'RUNNING' THEN now() ELSE NULL END,
-            0, 0, FALSE, now(), FALSE
-        )",
-    )
-    .bind(Uuid::new_v4())
-    .bind(queue)
-    .bind(priority)
-    .bind(execution.as_str())
-    .bind(status)
-    .bind(due_in_s)
-    .bind(owner)
-    .bind(lease_s)
-    .execute(pool)
-    .await
-    .expect("insert a task row");
-}
-
-fn served(workers: usize, capacity: u64) -> StreamCoverageState {
-    StreamCoverageState::Served { workers, capacity }
-}
-
-fn stream(queue: &str, execution: Execution, state: StreamCoverageState) -> StreamCoverage {
-    StreamCoverage {
-        queue: queue.to_owned(),
-        execution,
-        coverage: state,
-    }
+    let empty_i32: Vec<i32> = Vec::new();
+    let empty_i16: Vec<i16> = Vec::new();
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_worker_states ( \
+                 worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
+                 pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
+                 seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
+                 child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
+                 child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen, \
+                 app_databases_without_listen_since \
+             ) VALUES ( \
+                 $1, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, \
+                 9001, NULL, 0, 0, 0, \
+                 $2, $3, $4, $5, \
+                 0, 0, 1, 1, $6, \
+                 $7, $8, $8, $8, $8, \
+                 '{}', '{}', \
+                 $7, 'test-worker-host', NULL, '{}', '{}' \
+             )",
+            &[
+                &worker_id,
+                &seats_isolated,
+                &seats_shared_async,
+                &seats_shared_thread,
+                &seats_down,
+                &queue_ids,
+                &empty_i32,
+                &empty_i16,
+            ],
+        )
+        .await
+        .expect("insert worker state snapshot");
 }
 
 #[tokio::test]
-async fn each_coverage_state_from_the_live_snapshots() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    snapshot(pool, "w-iso", isolated_children(), &["a"], 5.0).await;
-    let down = json!({"ISOLATED": {"capacity": 0, "serves": ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]}});
-    snapshot(pool, "w-down", down, &["b"], 5.0).await;
-    task(pool, "a", ASYNC, DUE).await;
-    task(pool, "b", ISOLATED, DUE).await;
-    task(pool, "c", THREAD, DUE).await;
+async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
 
-    let coverage = database
-        .broker()
-        .get_execution_class_coverage()
+    let default_qid = fx.ids.queues["default"];
+
+    // Send 2 waiting tasks on `default`: one Isolated (`plain_task`) and one SharedAsync (`shared_task`),
+    // plus 1 Isolated task on `capped` (`capped_task`).
+    for (task_name, body) in [
+        ("plain_task", br#"{"m":1}"#.as_slice()),
+        ("shared_task", br#"{"m":2}"#.as_slice()),
+        ("capped_task", br#"{"m":3}"#.as_slice()),
+    ] {
+        let item = TaskSendItem::new(task_name, fx.period_14d_class, body.to_vec());
+        let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+        let _ = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
         .await
-        .expect("the fleet check answers");
+        .unwrap();
+    }
 
-    assert_eq!(coverage.live_workers, 2);
+    // Worker 1 serves ONLY `default`, with 2 isolated seats: they run its shared work too.
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+
+    let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage");
+    assert_eq!(cov.live_workers, 1);
+    assert_eq!(cov.streams.len(), 3);
+
+    let find = |q: &str, ex: ExecutionMode| {
+        cov.streams
+            .iter()
+            .find(|s| s.queue == q && s.execution == ex)
+            .expect("stream present")
+            .coverage
+    };
     assert_eq!(
-        coverage.streams,
+        find("default", ExecutionMode::Isolated),
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
+    );
+    assert_eq!(
+        find("default", ExecutionMode::SharedAsync),
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
+    );
+    assert_eq!(
+        find("capped", ExecutionMode::Isolated),
+        StreamCoverageState::Unserved
+    );
+
+    // Marking worker 1 dead excludes it from live workers even though its snapshot is fresh.
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .unwrap();
+    let after_dead = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage after dead");
+    assert_eq!(after_dead.live_workers, 0);
+    assert!(after_dead
+        .streams
+        .iter()
+        .all(|s| s.coverage == StreamCoverageState::Unserved));
+}
+
+#[tokio::test]
+async fn a_stopped_worker_serves_nothing_although_its_snapshot_is_fresh() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+    let before = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage");
+    assert_eq!(before.live_workers, 1);
+    client
+        .execute(
+            "UPDATE perennial.perennial_workers SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .unwrap();
+    let after = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage after the stop");
+    assert_eq!(after.live_workers, 0);
+    assert!(after
+        .streams
+        .iter()
+        .all(|s| s.coverage == StreamCoverageState::Unserved));
+}
+
+/// The seats out of service of a snapshot are of a mode with no child process
+/// that serves: a worker whose shared async child was killed with its exit not
+/// seen serves the isolated stream, and has no capacity for the shared one.
+#[tokio::test]
+async fn the_seats_out_of_service_are_of_the_mode_with_no_serving_child() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    send_on_default(&fx, "shared_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 1, 8, 0, 8).await;
+    client
+        .execute(
+            "UPDATE perennial.perennial_worker_states \
+             SET child_process_count = 2, child_pids = '{41, 42}', child_modes = '{1, 2}', \
+                 child_states = '{1, 3}', child_occupants = '{0, 5}', child_stuck = '{0, 0}'",
+            &[],
+        )
+        .await
+        .expect("name the children of the snapshot");
+
+    let coverage = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage");
+
+    let states: Vec<(ExecutionMode, StreamCoverageState)> = coverage
+        .streams
+        .iter()
+        .map(|stream| (stream.execution, stream.coverage))
+        .collect();
+    assert_eq!(
+        states,
         [
-            stream("a", ASYNC, served(1, 4)),
-            stream(
-                "b",
-                ISOLATED,
+            (
+                ExecutionMode::Isolated,
+                StreamCoverageState::Served {
+                    workers: 1,
+                    capacity: 1,
+                }
+            ),
+            (
+                ExecutionMode::SharedAsync,
                 StreamCoverageState::NoCapacity { workers: 1 }
             ),
-            stream("c", THREAD, StreamCoverageState::Unserved),
         ]
     );
-    database.drop().await;
+}
+
+async fn send_on_default(fx: &TaskSendFixture, task_name: &str, due: TaskSendDue) -> uuid::Uuid {
+    let item = TaskSendItem {
+        due,
+        ..TaskSendItem::new(task_name, fx.period_14d_class, b"{}".to_vec())
+    };
+    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap();
+    match sent.item {
+        crate::broker::enqueue_task::SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
 }
 
 #[tokio::test]
 async fn a_snapshot_older_than_the_live_window_serves_nothing() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
     let gone = WORKER_STATE_LIVE_WINDOW_SECONDS as f64 + 5.0;
-    snapshot(pool, "w-gone", isolated_children(), &["a"], gone).await;
-    task(pool, "a", ISOLATED, DUE).await;
-
-    let coverage = database
-        .broker()
-        .get_execution_class_coverage()
-        .await
-        .expect("the fleet check answers");
-
-    assert_eq!(coverage.live_workers, 0);
-    assert_eq!(
-        coverage.streams,
-        [stream("a", ISOLATED, StreamCoverageState::Unserved)]
-    );
-    database.drop().await;
-}
-
-/// A worker whose slots went down after an earlier snapshot.
-#[tokio::test]
-async fn only_the_latest_snapshot_of_a_worker_counts() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    snapshot(pool, "w1", isolated_children(), &["a"], 60.0).await;
-    let down = json!({"ISOLATED": {"capacity": 0, "serves": ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]}});
-    snapshot(pool, "w1", down, &["a"], 1.0).await;
-    task(pool, "a", ISOLATED, DUE).await;
-
-    let coverage = database
-        .broker()
-        .get_execution_class_coverage()
-        .await
-        .expect("the fleet check answers");
-
-    assert_eq!(coverage.live_workers, 1);
-    assert_eq!(
-        coverage.streams[0].coverage,
-        StreamCoverageState::NoCapacity { workers: 1 }
-    );
-    database.drop().await;
-}
-
-/// The shared task went back to the queue as ISOLATED; every live worker
-/// runs only SHARED_ASYNC children.
-#[tokio::test]
-async fn an_isolated_retry_of_a_shared_task_is_unserved_without_isolated_children() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    snapshot(pool, "w-async", async_children_only(), &["a"], 5.0).await;
-    task(pool, "a", ASYNC, DUE).await;
-    task(pool, "a", ISOLATED, DUE).await;
-
-    let coverage = database
-        .broker()
-        .get_execution_class_coverage()
-        .await
-        .expect("the fleet check answers");
-
-    assert_eq!(
-        coverage.streams,
-        [
-            stream("a", ISOLATED, StreamCoverageState::Unserved),
-            stream("a", ASYNC, served(1, 40)),
-        ]
-    );
-    database.drop().await;
-}
-
-/// A row due later still needs a worker of its class; rows that are not
-/// PENDING make no stream.
-#[tokio::test]
-async fn a_delayed_row_is_pending_and_a_running_row_is_not() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    let delayed = Seeded::Pending {
-        priority: 100,
-        due_in_s: 3600.0,
-    };
-    task(pool, "a", ISOLATED, delayed).await;
-    task(pool, "b", ISOLATED, Seeded::Running { owner: "w-gone" }).await;
-
-    let coverage = database
-        .broker()
-        .get_execution_class_coverage()
-        .await
-        .expect("the fleet check answers");
-
-    assert_eq!(
-        coverage.streams,
-        [stream("a", ISOLATED, StreamCoverageState::Unserved)]
-    );
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn a_live_snapshot_with_unreadable_budgets_fails_both_reads() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    let odd = json!({"EXCLUSIVE": {"capacity": 1, "serves": []}});
-    snapshot(pool, "w-odd", odd, &["a"], 5.0).await;
-    task(pool, "a", ISOLATED, DUE).await;
-    let broker = database.broker();
-
-    let coverage = broker
-        .get_execution_class_coverage()
-        .await
-        .expect_err("refused");
-    let report = broker
-        .get_execution_class_report()
-        .await
-        .expect_err("refused");
-
-    for error in [coverage, report] {
-        assert_eq!(error.code(), DatabaseErrorCode::MonitoringQueryFailed);
-        assert!(!error.retryable());
-        assert!(error.message().contains("w-odd"), "{}", error.message());
-        assert!(
-            error.message().contains("class_capacity is unreadable"),
-            "{}",
-            error.message()
-        );
-    }
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn the_oldest_due_row_across_priorities_is_the_wait() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    snapshot(pool, "w1", isolated_children(), &["a"], 5.0).await;
-    for (priority, due_in_s) in [(1, -30.0), (50, -300.0), (50, -100.0), (90, 600.0)] {
-        task(pool, "a", ISOLATED, Seeded::Pending { priority, due_in_s }).await;
-    }
-    let async_later = Seeded::Pending {
-        priority: 100,
-        due_in_s: 120.0,
-    };
-    task(pool, "a", ASYNC, async_later).await;
-
-    let report = database
-        .broker()
-        .get_execution_class_report()
-        .await
-        .expect("the report answers");
-
-    let oldest: DateTime<Utc> = sql::query_scalar(
-        "SELECT min(enqueued_at) FROM horsies_tasks WHERE execution = 'ISOLATED'",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("oldest isolated row");
-    let next_due: DateTime<Utc> =
-        sql::query_scalar("SELECT enqueued_at FROM horsies_tasks WHERE execution = 'SHARED_ASYNC'")
-            .fetch_one(pool)
-            .await
-            .expect("the shared row");
-    let [isolated, shared] = report.streams.as_slice() else {
-        panic!("two streams: {:?}", report.streams);
-    };
-    assert_eq!(
-        (isolated.queue.as_str(), isolated.execution),
-        ("a", ISOLATED)
-    );
-    assert_eq!(
-        isolated.wait,
-        StreamWait::Due {
-            oldest_due_at: oldest,
-            wait: report.checked_at - oldest,
-        }
-    );
-    assert!(report.checked_at - oldest >= TimeDelta::seconds(300));
-    assert_eq!(isolated.coverage, served(1, 4));
-    assert_eq!(
-        shared.wait,
-        StreamWait::NoneDue {
-            next_due_at: next_due
-        }
-    );
-    database.drop().await;
-}
-
-/// RUNNING and live CLAIMED rows count; a CLAIMED row with an expired lease
-/// and another worker's rows do not.
-#[tokio::test]
-async fn budget_load_counts_rows_as_the_claim_does() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    let two_budgets = json!({
-        "ISOLATED": {"capacity": 4, "serves": ["ISOLATED", "SHARED_THREAD"]},
-        "SHARED_ASYNC": {"capacity": 40, "serves": ["SHARED_ASYNC"]},
-    });
-    snapshot(pool, "w1", two_budgets, &["a"], 5.0).await;
-    task(pool, "a", ISOLATED, Seeded::Running { owner: "w1" }).await;
-    let live_lease = Seeded::Claimed {
-        owner: "w1",
-        lease_s: 60.0,
-    };
-    task(pool, "a", THREAD, live_lease).await;
-    let expired_lease = Seeded::Claimed {
-        owner: "w1",
-        lease_s: -60.0,
-    };
-    task(pool, "a", THREAD, expired_lease).await;
-    task(pool, "a", ASYNC, Seeded::Running { owner: "w1" }).await;
-    task(pool, "a", ASYNC, Seeded::Running { owner: "w9" }).await;
-
-    let report = database
-        .broker()
-        .get_execution_class_report()
-        .await
-        .expect("the report answers");
-
-    let [worker] = report.workers.as_slice() else {
-        panic!("one live worker: {:?}", report.workers);
-    };
-    assert_eq!(
-        *worker,
-        WorkerExecutionClassLoad {
-            worker_id: "w1".to_owned(),
-            snapshot_at: worker.snapshot_at,
-            budgets: vec![
-                BudgetLoad {
-                    budget: ISOLATED,
-                    capacity: 4,
-                    serves: vec![ISOLATED, THREAD],
-                    in_flight: 2,
-                },
-                BudgetLoad {
-                    budget: ASYNC,
-                    capacity: 40,
-                    serves: vec![ASYNC],
-                    in_flight: 1,
-                },
-            ],
-        }
-    );
-    let free: Vec<u64> = worker.budgets.iter().map(BudgetLoad::free).collect();
-    assert_eq!(free, [2, 39]);
-    database.drop().await;
-}
-
-#[tokio::test]
-async fn rows_of_a_class_the_worker_does_not_serve_fail_the_report() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    snapshot(pool, "w1", async_children_only(), &["a"], 5.0).await;
-    task(pool, "a", ISOLATED, Seeded::Running { owner: "w1" }).await;
-
-    let error = database
-        .broker()
-        .get_execution_class_report()
-        .await
-        .expect_err("the report is refused");
-
-    assert_eq!(error.code(), DatabaseErrorCode::MonitoringQueryFailed);
-    assert!(!error.retryable());
-    assert!(error.message().contains("w1"), "{}", error.message());
-    assert!(error.message().contains("ISOLATED"), "{}", error.message());
-    database.drop().await;
-}
-
-/// Whether a JSON plan has a node of `node_type` on `relation`. A plan tree
-/// is a few levels deep; the walk stops at `depth` 64.
-fn plan_has_node(plan: &Value, node_type: &str, relation: &str, depth: usize) -> bool {
-    assert!(depth < 64, "plan deeper than 64 levels");
-    match plan {
-        Value::Array(values) => values
-            .iter()
-            .any(|value| plan_has_node(value, node_type, relation, depth + 1)),
-        Value::Object(fields) => {
-            let this = fields.get("Node Type").and_then(Value::as_str) == Some(node_type)
-                && fields.get("Relation Name").and_then(Value::as_str) == Some(relation);
-            this || fields
-                .values()
-                .any(|value| plan_has_node(value, node_type, relation, depth + 1))
-        }
-        _ => false,
-    }
-}
-
-/// Python `TestClassReadsUseTheClaimIndex`: with 20,000 PENDING rows over 4
-/// queues, 3 classes and 100 priorities, the planner picks the claim index
-/// for the stream and head parts on its own, and reads no task row by a
-/// sequential scan.
-#[tokio::test]
-async fn the_stream_and_head_parts_probe_the_pending_class_index() {
-    let database = MonitoringTestDatabase::create().await;
-    let pool = &database.pool;
-    sql::query(
-        "INSERT INTO horsies_tasks (
-            id, task_name, queue_name, priority, input, execution, retention_class_key,
-            sent_at, created_at, command_fingerprint_version, command_fingerprint,
-            status, enqueued_at, retry_count, max_retries, is_workflow_task, updated_at,
-            retain_rerun_input
+    client
+        .execute(
+            "UPDATE perennial.perennial_worker_states \
+             SET snapshot_at = perennial.perennial_now() - make_interval(secs => $1::double precision)",
+            &[&gone],
         )
-        SELECT gen_random_uuid(), 'class_task', 'q' || (g % 4), 1 + (g % 100), 'null',
-               (ARRAY['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD'])[1 + g % 3], 'forever',
-               now(), now(), 1, sha256(convert_to(CAST(g AS text), 'UTF8')),
-               'PENDING', now() - g * interval '1 ms', 0, 0, FALSE, now(), FALSE
-        FROM generate_series(1, 20000) AS g",
-    )
-    .execute(pool)
-    .await
-    .expect("seed the pending rows");
-    sql::query("ANALYZE horsies_tasks")
-        .execute(pool)
         .await
-        .expect("analyze the task table");
+        .expect("age the snapshot");
 
-    for statement in [CLASS_COVERAGE_SQL, CLASS_REPORT_SQL] {
-        let literal = statement
-            .replace("$1", &WORKER_STATE_LIVE_WINDOW_SECONDS.to_string())
-            .replace("$2", "20001")
-            .replace("$3", "11");
-        let plan: Value = sql::query_scalar(&format!("EXPLAIN (FORMAT JSON) {literal}"))
-            .fetch_one(pool)
-            .await
-            .expect("explain the class read");
-        assert!(
-            plan.to_string().contains("horsies_tasks_claim_pending"),
-            "{plan}"
-        );
-        assert!(
-            !plan_has_node(&plan, "Seq Scan", "horsies_tasks", 0),
-            "{plan}"
-        );
+    let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage");
+
+    assert_eq!(cov.live_workers, 0);
+    assert_eq!(cov.streams.len(), 1);
+    assert_eq!(cov.streams[0].coverage, StreamCoverageState::Unserved);
+}
+
+/// A row that no worker can claim yet needs none: a delayed send is no pending
+/// stream until it is due. A claimed row is none either.
+#[tokio::test]
+async fn a_row_that_is_not_due_and_a_claimed_row_are_not_pending() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    let async_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM perennial.perennial_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 2",
+            &[&default_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    send_on_default(
+        &fx,
+        "plain_task",
+        TaskSendDue::AfterDelay(Duration::from_secs(3600)),
+    )
+    .await;
+    let claimed = send_on_default(&fx, "shared_task", TaskSendDue::Immediate).await;
+    let pass = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id: async_route,
+                queue_id: default_qid,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::SharedAsync,
+            }],
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
+        },
+    )
+    .await
+    .expect("claim the shared row");
+    assert_eq!(pass.claimed[0].task_run_id, claimed);
+
+    let before_the_due_time = pending_streams(&fx).await;
+    let _now = fx.advance_clock(Duration::from_secs(3600)).await;
+    let at_the_due_time = pending_streams(&fx).await;
+
+    assert!(before_the_due_time.is_empty(), "{before_the_due_time:?}");
+    assert_eq!(
+        at_the_due_time,
+        [("default".to_owned(), ExecutionMode::Isolated)]
+    );
+}
+
+/// The queue and the class of each pending stream of one read.
+async fn pending_streams(fx: &TaskSendFixture) -> Vec<(String, ExecutionMode)> {
+    read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage")
+        .streams
+        .into_iter()
+        .map(|stream| (stream.queue, stream.execution))
+        .collect()
+}
+
+async fn coverage_of_the_one_stream(fx: &TaskSendFixture) -> StreamCoverageState {
+    let read = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage");
+    let [stream] = read.streams.as_slice() else {
+        panic!("one pending stream, not {:?}", read.streams);
+    };
+    stream.coverage
+}
+
+/// A worker with a drain request claims nothing more: it serves no stream,
+/// although it is live and its snapshot is fresh.
+#[tokio::test]
+async fn a_worker_with_a_drain_request_serves_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+
+    let before = coverage_of_the_one_stream(&fx).await;
+    let requested = client
+        .execute(
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = gen_random_uuid() \
+             WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("request a drain");
+    let after = coverage_of_the_one_stream(&fx).await;
+
+    assert_eq!(requested, 1);
+    assert_eq!(
+        before,
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
+    );
+    assert_eq!(after, StreamCoverageState::Unserved);
+}
+
+/// Stores `count` snapshots of the fixture worker, one millisecond apart, before
+/// its oldest stored snapshot, or before now when it has none: all inside the live
+/// window, and no two at the same time.
+async fn insert_older_snapshots(client: &tokio_postgres::Client, worker_id: i32, count: i64) {
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_worker_states ( \
+                 worker_id, snapshot_at, worker_started_at, pid, attempts_running, attempts_claimed, \
+                 wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
+                 child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
+                 queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, app_databases_without_listen, \
+                 app_databases_without_listen_since \
+             ) SELECT $1, oldest.snapshot_at - g * interval '1 millisecond', perennial.perennial_now(), 9001, \
+                 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', \
+                 'h', '{}', '{}' \
+               FROM (SELECT coalesce(min(s.snapshot_at), perennial.perennial_now()) AS snapshot_at \
+                     FROM perennial.perennial_worker_states s WHERE s.worker_id = $1) AS oldest \
+               CROSS JOIN generate_series(1, $2::bigint) AS g",
+            &[&worker_id, &count],
+        )
+        .await
+        .expect("insert snapshots");
+}
+
+#[tokio::test]
+async fn the_snapshot_bound_refuses_one_row_past_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    insert_older_snapshots(&client, fx.ids.worker_id, LIVE_SNAPSHOT_ROW_LIMIT as i64).await;
+
+    let at_bound = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("a read at the bound answers");
+    assert_eq!(at_bound.live_workers, 1);
+
+    insert_older_snapshots(&client, fx.ids.worker_id, 1).await;
+    let past = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a read past the bound is refused");
+    match past {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
+            assert!(
+                reason.contains(&format!("bound of {LIVE_SNAPSHOT_ROW_LIMIT}")),
+                "{reason}"
+            );
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
     }
-    database.drop().await;
+}
+
+/// Stores one waiting entry on each of `queues` queues and each of the three
+/// classes, with no send: the stream read decides on the route and the
+/// waiting state only.
+async fn insert_waiting_streams(
+    client: &tokio_postgres::Client,
+    queues: i32,
+    task_name_id: i32,
+    retention_class_id: i16,
+) {
+    client
+        .batch_execute(
+            "INSERT INTO perennial.perennial_queues (queue_id, priority, permit_cap_kind, name) \
+             SELECT 1000 + g, 50, 1, 'bulk_' || g FROM generate_series(1, 1000) g",
+        )
+        .await
+        .expect("insert queues");
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
+             SELECT 100000 + g * 3 + m, 1000 + g, 1, m \
+             FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues],
+        )
+        .await
+        .expect("insert routes");
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
+             SELECT 100000 + g * 3 + m, 50 \
+             FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues],
+        )
+        .await
+        .expect("insert the priorities of the routes");
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), perennial.perennial_now(), 100000 + g * 3 + m, $2, 50, 1, 1, 0, \
+                 1, 0, $3 \
+               FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues, &task_name_id, &retention_class_id],
+        )
+        .await
+        .expect("insert waiting entries");
+}
+
+#[tokio::test]
+async fn the_stream_bound_refuses_one_stream_past_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_name_id: i32 = client
+        .query_one(
+            "SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("task name id")
+        .get(0);
+    let queues = (PENDING_STREAM_LIMIT / 3) as i32;
+    insert_waiting_streams(&client, queues, task_name_id, fx.period_14d_class).await;
+
+    let at_bound = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("a read at the bound answers");
+    assert_eq!(at_bound.streams.len(), PENDING_STREAM_LIMIT);
+
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    let past = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a read past the bound is refused");
+    match past {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
+            assert!(
+                reason.contains(&format!("bound of {PENDING_STREAM_LIMIT}")),
+                "{reason}"
+            );
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_stored_class_outside_the_check_refuses_the_read() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    crate::test_support::broken_rows::lift_checks(
+        &client,
+        "perennial_claim_routes",
+        &["perennial_claim_routes_mode_known"],
+    )
+    .await;
+    client
+        .batch_execute(
+            "UPDATE perennial.perennial_claim_routes SET execution_mode = 9 WHERE route_id IN \
+                 (SELECT route_id FROM perennial.perennial_attempt_queue)",
+        )
+        .await
+        .expect("store a class outside the check");
+
+    let refused = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a class outside the enum is refused");
+
+    match refused {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
+            assert!(reason.contains("has the execution mode 9"), "{reason}");
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
+    }
+}
+
+/// With 20,000 waiting entries over the routes of the fixture, the planner
+/// picks the claim index for the stream part on its own and reads no entry
+/// by a sequential scan.
+#[tokio::test]
+async fn the_stream_part_probes_the_pending_class_index() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_name_id: i32 = client
+        .query_one(
+            "SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("task name id")
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO perennial.perennial_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), perennial.perennial_now() - g * interval '1 millisecond', \
+                 r.route_id, $1, 1 + (g % 100)::int, 1, 1, 0, 1, 0, $2 \
+               FROM generate_series(1, 20000) g \
+               JOIN (SELECT route_id, row_number() OVER (ORDER BY route_id) - 1 AS n \
+                     FROM perennial.perennial_claim_routes WHERE kind = 1) r ON r.n = g % 9",
+            &[&task_name_id, &fx.period_14d_class],
+        )
+        .await
+        .expect("seed the waiting entries");
+    client
+        .batch_execute("ANALYZE perennial.perennial_attempt_queue")
+        .await
+        .expect("analyze");
+
+    let literal = CLASS_COVERAGE_STMT
+        .sql()
+        .replace("$1", &WORKER_STATE_LIVE_WINDOW_SECONDS.to_string())
+        .replace("$2", "20001")
+        .replace("$3", "3001");
+    let plan_text: String = client
+        .query(&format!("EXPLAIN {literal}"), &[])
+        .await
+        .expect("explain the class read")
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        plan_text.contains("perennial_attempt_queue_claim"),
+        "{plan_text}"
+    );
+    assert!(
+        !plan_text.contains("Seq Scan on perennial_attempt_queue"),
+        "{plan_text}"
+    );
 }

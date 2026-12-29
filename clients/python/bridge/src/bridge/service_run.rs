@@ -27,13 +27,16 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use pyo3::panic::PanicException;
+use perennial_core::refusal::{
+    BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
+};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use tokio::task::JoinError;
 
 use super::blocking::SIGNAL_CHECK_SLICE;
 use super::{guard, guarded_into_result, Guarded};
+use crate::defect::defect_py_err;
 use crate::errors::NotMainThread;
 use crate::logging::RecordLevel;
 use crate::process_core::Core;
@@ -127,9 +130,15 @@ where
         // `guard` catches the panics of the run, and the runtime lives for
         // the process, so the task cannot end without its outcome.
         Err(join_error) => {
-            return Err(PanicException::new_err(format!(
-                "the run {subject} ended without an outcome: {join_error}"
-            )))
+            let defect = PerennialDefect {
+                subject: DefectSubject::Component(CoreComponent::Dispatch),
+                cause: DefectCause::CorePanicked {
+                    message: BoundedText::new(&format!(
+                        "the run {subject} ended without an outcome: {join_error}"
+                    )),
+                },
+            };
+            return Err(defect_py_err(py, &defect));
         }
     };
     match interrupt {
@@ -143,7 +152,7 @@ where
             );
             Err(interrupt)
         }
-        None => guarded_into_result(subject, guarded)?.into_py_any(py),
+        None => guarded_into_result(py, subject, guarded)?.into_py_any(py),
     }
 }
 
@@ -177,7 +186,7 @@ mod tests {
     /// run needs the Python main thread and the core of a process, so each
     /// test runs in a child process of the test binary, where the test
     /// thread initializes Python and so is its main thread.
-    const CHILD_TEST_ENV: &str = "HORSIES_SERVICE_RUN_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_SERVICE_RUN_CHILD_TEST";
 
     /// A Python handler of `SIGUSR1` that raises `KeyboardInterrupt`.
     const INTERRUPT_ON_SIGUSR1: &std::ffi::CStr = c"import signal

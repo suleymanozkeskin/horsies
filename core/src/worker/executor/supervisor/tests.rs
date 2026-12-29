@@ -7,10 +7,12 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::time::Duration;
 
+use super::channel::KillMark;
 use super::*;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
-    ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading, ShortageErrno,
+    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildExitCode,
+    ChildFrame, ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading,
+    ShortageErrno,
 };
 
 fn pid() -> ProcessId {
@@ -37,19 +39,37 @@ fn killed() -> ChildExit {
 fn cause_of(end: BootEnd) -> BootFailureCause {
     match end {
         BootEnd::Failed(failure) => failure.cause,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     }
 }
 
 const POOL_ALONE_AT_START: PoolAtFailure = PoolAtFailure {
     first_generation_in: false,
     another_child_serves: false,
+    another_child_of_its_class_serves: false,
     every_other_slot_down: true,
 };
 
 const POOL_SERVING: PoolAtFailure = PoolAtFailure {
     first_generation_in: true,
     another_child_serves: true,
+    another_child_of_its_class_serves: true,
+    every_other_slot_down: false,
+};
+
+/// After the first start, only a child of another execution class serves.
+const POOL_SERVING_ANOTHER_CLASS_ONLY: PoolAtFailure = PoolAtFailure {
+    first_generation_in: true,
+    another_child_serves: true,
+    another_child_of_its_class_serves: false,
+    every_other_slot_down: false,
+};
+
+/// At the first start, a child of the same class is ready already.
+const POOL_SERVING_AT_START: PoolAtFailure = PoolAtFailure {
+    first_generation_in: false,
+    another_child_serves: true,
+    another_child_of_its_class_serves: true,
     every_other_slot_down: false,
 };
 
@@ -60,7 +80,7 @@ const POOL_SERVING: PoolAtFailure = PoolAtFailure {
 /// A Python child closes its task loop after the stop frame within 7 s:
 /// `LOOP_CLOSE_TIMEOUT_S` (5 s), then `ASYNCGEN_SHUTDOWN_MIN_TIMEOUT_S` and
 /// `EXECUTOR_SHUTDOWN_MIN_TIMEOUT_S` (1 s each) of
-/// `clients/python/horsies/core/worker/task_loop.py`. The Python test
+/// `clients/python/perennial/core/worker/task_loop.py`. The Python test
 /// `clients/python/tests/unit/test_task_loop.py::TestClose::test_close_steps_end_before_the_parent_kills_the_child`
 /// pins that sum. The parent waits longer for the exit, so it does not kill
 /// a child that is still closing.
@@ -163,15 +183,35 @@ fn a_boot_failure_frame_names_its_cause() {
             assert_eq!(failure.detail.as_str(), "OSError: too many open files");
             assert_eq!(failure.cause.kind(), CauseKind::CanClear);
         }
-        BootEnd::ChildHookFailed => panic!("expected a boot failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure"),
     }
+}
+
+/// A child that reports a failed start hook ends its boot by no restart rule,
+/// and the detail is the text of the report alone.
+#[test]
+fn a_reported_start_hook_failure_is_no_boot_failure_and_names_its_cause() {
+    let text = "it panicked: no cache";
+    let end = boot_end_of(BootReply::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::new("StartHookFailed".to_owned()).unwrap(),
+        detail: BootDetail::new(text.to_owned()).unwrap(),
+    }));
+    assert_eq!(
+        end,
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut(text),
+        }
+    );
 }
 
 #[test]
 fn a_child_without_a_frame_is_read_by_its_exit() {
     assert_eq!(
         boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(173)))),
-        BootEnd::ChildHookFailed
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut("child died: exit code 173"),
+        }
     );
     assert_eq!(
         cause_of(boot_end_of(BootReply::Lost(lost(
@@ -213,7 +253,7 @@ fn a_child_without_a_frame_is_read_by_its_exit() {
 fn a_child_lost_before_ready_names_its_loss_once() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(1)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(
@@ -234,7 +274,7 @@ fn a_child_lost_before_ready_names_its_loss_once() {
 fn a_forked_child_that_did_not_reach_the_worker_names_the_reparent_failure() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(76)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(failure.cause, BootFailureCause::SpawnFailed);
@@ -272,6 +312,7 @@ fn a_ready_frame_of_another_version_is_a_protocol_mismatch() {
 fn a_cause_that_repeats_counts_up_to_the_bound() {
     let mut counts = BootCounts::default();
     let cause = BootFailureCause::AppLoadFailed;
+    assert_eq!(BootFailureCause::AnotherAppServed.kind(), cause.kind());
     assert_eq!(
         counts.after_failure(cause, POOL_ALONE_AT_START, 0),
         BootDecision::Retry {
@@ -345,7 +386,7 @@ fn a_cause_that_can_clear_counts_when_every_other_slot_is_down() {
 fn a_spared_attempt_starts_the_count_again() {
     let mut counts = BootCounts::default();
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
     assert!(matches!(
@@ -353,9 +394,128 @@ fn a_spared_attempt_starts_the_count_again() {
         BootDecision::SlotDown { counted: 0, .. }
     ));
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
+}
+
+/// A pool setup that failed and a ready frame that did not come in time
+/// put only the slot down while another child serves: the slot boots again
+/// after the slot-down wait, the count starts again, and the pool never
+/// fails for them.
+#[test]
+fn a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        let mut counts = BootCounts::default();
+        for failed_before in 0..10_u32 {
+            let failed_boots = NonZeroU32::new(failed_before + 1).unwrap();
+            assert_eq!(
+                counts.after_failure(cause, POOL_SERVING, failed_before),
+                BootDecision::SlotDown {
+                    counted: 0,
+                    failed_boots,
+                    wait: slot_down_delay(failed_boots),
+                },
+                "{cause}"
+            );
+        }
+    }
+}
+
+/// With no other child serving, a pool setup that failed and a ready frame
+/// that did not come in time repeat: each counts one attempt, and the last
+/// one fails the pool.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves() {
+    let no_other_child = PoolAtFailure {
+        first_generation_in: true,
+        another_child_serves: false,
+        another_child_of_its_class_serves: false,
+        every_other_slot_down: true,
+    };
+    for pool in [POOL_ALONE_AT_START, no_other_child] {
+        for cause in [
+            BootFailureCause::ChildPoolSetupFailed,
+            BootFailureCause::NotReadyInTime,
+        ] {
+            let mut counts = BootCounts::default();
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 1, .. }
+            ));
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 2, .. }
+            ));
+            assert_eq!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Exhausted {
+                    attempts: CHILD_BOOT_ATTEMPTS,
+                    last: LastRecord::AttemptFailed,
+                },
+                "{cause}"
+            );
+        }
+    }
+}
+
+/// The three failures of `cause` on `pool`: two counted retries, then the
+/// pool fails.
+fn assert_counts_to_the_bound(cause: BootFailureCause, pool: PoolAtFailure) {
+    let mut counts = BootCounts::default();
+    assert!(
+        matches!(
+            counts.after_failure(cause, pool, 0),
+            BootDecision::Retry { counted: 1, .. }
+        ),
+        "{cause}"
+    );
+    assert!(
+        matches!(
+            counts.after_failure(cause, pool, 0),
+            BootDecision::Retry { counted: 2, .. }
+        ),
+        "{cause}"
+    );
+    assert_eq!(
+        counts.after_failure(cause, pool, 0),
+        BootDecision::Exhausted {
+            attempts: CHILD_BOOT_ATTEMPTS,
+            last: LastRecord::AttemptFailed,
+        },
+        "{cause}"
+    );
+}
+
+/// An isolated slot whose pool setup fails, or whose ready frame does not
+/// come in time, while only a shared child serves: the serving child has
+/// other settings (the pool of its kind), so the cause repeats, counts each
+/// attempt, and the third failure fails the pool. A worker whose isolated
+/// class is broken fails where its supervisor sees it.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_when_only_a_child_of_another_class_serves() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        assert_counts_to_the_bound(cause, POOL_SERVING_ANOTHER_CLASS_ONLY);
+    }
+}
+
+/// At the first start these causes repeat also while a child of the same
+/// class is ready: a deploy that breaks a class reports no start, as for an
+/// outside kill.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_at_the_first_start() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        assert_counts_to_the_bound(cause, POOL_SERVING_AT_START);
+    }
 }
 
 #[test]
@@ -383,12 +543,37 @@ fn an_outside_kill_is_spared_only_while_another_child_serves() {
     let no_other_child = PoolAtFailure {
         first_generation_in: true,
         another_child_serves: false,
+        another_child_of_its_class_serves: false,
         every_other_slot_down: true,
     };
     assert!(matches!(
         no_other.after_failure(killed_before_ready, no_other_child, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
+}
+
+/// The worker itself kills a booting child that broke the protocol, closed
+/// its channel or did not take its init frame. The exit is the same `SIGKILL`
+/// as after a kill from outside, but the cause is the child's: it counts,
+/// also while another child serves.
+#[test]
+fn the_kill_of_a_booting_child_by_its_worker_is_no_outside_kill() {
+    for loss in [
+        LossCause::ProtocolViolation,
+        LossCause::ChannelLost,
+        LossCause::KilledByParent,
+    ] {
+        let mut counts = BootCounts::default();
+        let cause = BootFailureCause::LostBeforeReady {
+            loss,
+            exit: killed(),
+        };
+        let decision = counts.after_failure(cause, POOL_SERVING, 0);
+        assert!(
+            matches!(decision, BootDecision::Retry { counted: 1, .. }),
+            "{loss}: {decision:?}"
+        );
+    }
 }
 
 #[test]
@@ -404,11 +589,15 @@ fn waits_grow_and_stay_bounded() {
 }
 
 #[test]
-fn the_mailbox_holds_four_frames_per_seat_and_two() {
-    assert_eq!(MailboxBound::for_seats(NonZeroUsize::MIN).get(), 6);
+fn the_mailbox_holds_five_frames_per_seat_and_two() {
+    assert_eq!(MailboxBound::for_seats(NonZeroUsize::MIN).get(), 7);
+    assert_eq!(
+        MailboxBound::for_seats(NonZeroUsize::new(16).unwrap()).get(),
+        82
+    );
     assert_eq!(
         MailboxBound::for_seats(NonZeroUsize::new(1000).unwrap()).get(),
-        4002
+        5002
     );
 }
 
@@ -502,7 +691,7 @@ async fn the_child_gets_its_socket_end_and_the_buffer_sizes() {
 
 /// Set only in the process that the standard stream tests start: the name
 /// of its [`ProbeForm`].
-const STANDARD_STREAMS_PROBE_ENV: &str = "HORSIES_TEST_SPAWNER_STANDARD_STREAMS_PROBE";
+const STANDARD_STREAMS_PROBE_ENV: &str = "PERENNIAL_TEST_SPAWNER_STANDARD_STREAMS_PROBE";
 const STANDARD_STREAMS_PROBE_TEST: &str =
     "worker::executor::supervisor::tests::standard_streams_probe";
 /// The lines that the child of the probe writes to its standard output and
@@ -816,7 +1005,7 @@ async fn a_child_does_not_hold_the_waker_pipe_of_the_spawner() {
 async fn a_program_that_does_not_exist_is_a_spawn_failure() {
     let spawner = Spawner::start().unwrap();
     let command = ChildCommand {
-        program: "/nonexistent/horsies-child".into(),
+        program: "/nonexistent/perennial-child".into(),
         args: Vec::new(),
     };
     assert!(matches!(
@@ -1103,6 +1292,63 @@ async fn an_eof_with_a_live_child_kills_it_after_the_grace() {
     stop(spawner);
 }
 
+/// The slot of the child drops its wait for a frame and starts it again, each
+/// time long before the grace of a closed channel passes. The grace counts from
+/// the first wait that saw the channel closed, so the child is killed and lost
+/// all the same.
+#[tokio::test]
+async fn a_wait_that_starts_again_does_not_start_the_grace_of_a_closed_channel_again() {
+    let spawner = Spawner::start().unwrap();
+    let mut child = channel(&spawner, r#"eval "exec $0>&-"; exec sleep 60"#).await;
+
+    let lost = tokio::time::timeout(TEST_WAIT, async {
+        loop {
+            let wait = child.await_frame(None);
+            let waited = tokio::time::timeout(CHANNEL_LOST_GRACE / 10, wait).await;
+            if let Ok(FrameWait::Lost(lost)) = waited {
+                return lost;
+            }
+        }
+    })
+    .await
+    .expect("the grace of the closed channel ends");
+
+    assert_eq!(lost.exit, killed());
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+/// The child wrote a frame and closed its socket before the worker sends it a
+/// notice. The notice is no failure, and the next wait gives the frame.
+#[tokio::test]
+async fn a_notice_to_a_child_that_closed_its_socket_is_no_failure() {
+    use crate::worker::executor::protocol::{CancelRunCause, CancelTarget, ParentFrame};
+    let spawner = Spawner::start().unwrap();
+    let bytes = encode_child_frame(&ready_frame()).unwrap().to_bytes();
+    let script = format!(
+        r#"dd bs=1 count={} <&"$0" 2>/dev/null >&"$0"; exit 0"#,
+        bytes.len()
+    );
+    let mut child = channel(&spawner, &script).await;
+    child.send_raw(&bytes).await.unwrap();
+    assert_eq!(child.wait_exit(TEST_WAIT).await, exited(0));
+
+    let notice = ParentFrame::CancelRun {
+        target: CancelTarget::Isolated {
+            task_id: uuid::Uuid::from_u128(1),
+        },
+        cause: CancelRunCause::WorkerDraining,
+    };
+    assert_eq!(child.send_notice(&notice).await, Ok(()));
+
+    assert_eq!(
+        child.await_frame(Some(TEST_WAIT)).await,
+        FrameWait::Frame(ready_frame())
+    );
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
 #[tokio::test]
 async fn retire_sends_the_stop_frame_and_waits_for_the_exit() {
     let spawner = Spawner::start().unwrap();
@@ -1128,4 +1374,186 @@ async fn a_dropped_channel_kills_its_child() {
 
     assert_eq!(wait_for_exit(&mut exit, TEST_WAIT).await, killed());
     stop(spawner);
+}
+
+/// Spawns a child whose socket reader waits on `gate`, waits until the child
+/// is already reaped, starts `await_frame`, holds the reader past the old
+/// `3 × 20 ms = 60 ms` quiet-pass cut, then releases the reader and asserts
+/// that `expected` wins over the exit.
+async fn assert_frame_wins_with_delayed_reader(expected: ChildFrame, exit_code: i32) {
+    let spawner = Spawner::start().unwrap();
+    let bytes = encode_child_frame(&expected).unwrap().to_bytes();
+    let script = format!(
+        r#"dd bs=1 count={} <&"$0" 2>/dev/null >&"$0"; exit {exit_code}"#,
+        bytes.len()
+    );
+    let spawned = spawner.handle().spawn(shell(&script)).await.unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mut child = ChildChannel::attach_with_reader_gate_for_test(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+        release_rx,
+    )
+    .unwrap();
+    let mut exit_watch = child.exit_watch();
+    child.send_raw(&bytes).await.unwrap();
+    assert_eq!(
+        wait_for_exit(&mut exit_watch, TEST_WAIT).await,
+        exited(exit_code)
+    );
+    let waiting = tokio::spawn(async move {
+        let got = child.await_frame(Some(TEST_WAIT)).await;
+        (got, child)
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let _released = release_tx.send(());
+    let (got, child) = waiting.await.unwrap();
+    assert_eq!(got, FrameWait::Frame(expected));
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+#[tokio::test]
+async fn a_boot_failed_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
+    let boot_failed = ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::ChildPoolSetupFailed,
+        error_name: BootErrorName::cut("OperationalError"),
+        detail: BootDetail::cut("connection refused"),
+    });
+    assert_frame_wins_with_delayed_reader(boot_failed, 75).await;
+}
+
+#[tokio::test]
+async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
+    let started = chrono::DateTime::from_timestamp(0, 0).expect("epoch");
+    let result = ChildFrame::Result(crate::worker::executor::protocol::ResultFrame {
+        task_id: uuid::Uuid::from_u128(1),
+        end: crate::worker::executor::protocol::RunEnd::Result(
+            crate::worker::executor::protocol::ReportedResult::of_envelope_text(
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
+            ),
+        ),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started,
+        },
+        rss: RssReading::Unreadable,
+        task_loop: crate::worker::executor::protocol::NoLeftWork::NoTaskLoop,
+        child: crate::worker::executor::protocol::ChildAfterFrame::ServesOn,
+    });
+    assert_frame_wins_with_delayed_reader(result, 0).await;
+}
+
+/// A closed channel whose child dies by itself while the kill runs is a
+/// death of the child: a reaped child at the kill, an exit code, or a
+/// signal death found after the kill. The parent's kill mark still names a
+/// kill by the parent.
+#[test]
+fn a_closed_channel_reports_how_the_child_died() {
+    use super::channel::channel_lost_cause;
+
+    let cases = [
+        (
+            KillMark::KilledByParent,
+            KillOutcome::Sent,
+            killed(),
+            LossCause::KilledByParent,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::SentToReapedSession,
+            exited(1),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::SessionGone,
+            ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGSEGV)),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::PidReused,
+            ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGKILL)),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::Sent,
+            exited(1),
+            LossCause::ChildDied,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::Sent,
+            killed(),
+            LossCause::ChannelLost,
+        ),
+        (
+            KillMark::NotKilled,
+            KillOutcome::NotPermitted,
+            ChildExit::ExitUnknown,
+            LossCause::ChannelLost,
+        ),
+    ];
+    for (mark, kill, exit, expected) in cases {
+        assert_eq!(
+            channel_lost_cause(mark, kill, exit),
+            expected,
+            "{mark:?} {kill:?} {exit:?}"
+        );
+    }
+}
+
+/// A child that closes its socket and then dies by itself while the kill
+/// of its closed channel waits: the loss is the death of a child, with its
+/// reaped exit. A test gate holds the kill after the grace passed until the
+/// spawner has published the exit, so host load decides nothing.
+#[tokio::test]
+async fn a_death_after_a_closed_channel_and_the_grace_reports_the_child_died() {
+    let spawner = Spawner::start().unwrap();
+    let script = r#"eval "exec $0>&-"; sleep 0.6; exit 1"#;
+    let spawned = spawner.handle().spawn(shell(script)).await.unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mut child = ChildChannel::attach_with_past_grace_gate_for_test(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+        release_rx,
+    )
+    .unwrap();
+    let mut exit_watch = child.exit_watch();
+    let waiting = tokio::spawn(async move {
+        let got = child.await_frame(Some(TEST_WAIT)).await;
+        (got, child)
+    });
+    assert_eq!(wait_for_exit(&mut exit_watch, TEST_WAIT).await, exited(1));
+    let _released = release_tx.send(());
+    let (got, child) = waiting.await.unwrap();
+    assert_eq!(
+        got,
+        FrameWait::Lost(ChildLost {
+            cause: LossCause::ChildDied,
+            exit: exited(1),
+            partial: PartialFrame::NoneAtHand,
+            pid: child.pid(),
+        })
+    );
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+/// The drain deadline is counted once from the observed exit: returning a
+/// frame after the exit does not move the bound.
+#[tokio::test(start_paused = true)]
+async fn the_drain_deadline_is_counted_once_from_the_observed_exit() {
+    let mut drain = super::channel::DrainDeadline::default();
+    drain.observed();
+    let first = drain.until();
+    tokio::time::advance(super::channel::DRAIN_DEADLINE / 2).await;
+    assert_eq!(drain.until(), first);
+    tokio::time::advance(super::channel::DRAIN_DEADLINE / 2 + Duration::from_millis(1)).await;
+    assert_eq!(drain.until(), first);
 }

@@ -36,8 +36,8 @@ fn child_script(before_boot: &str, after_ready: &str) -> ChildCommand {
 fn answer_ok(claimed: &ClaimedTask) -> String {
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
-        end: RunEnd::Result(ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+        end: RunEnd::Result(ReportedResult::of_envelope_text(
+            r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -58,9 +58,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
 /// The end of [`answer_ok`]: its result, with the start of its frame.
 fn ok_end() -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
-        ),
+        result: ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#),
         start: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -89,7 +87,12 @@ async fn end_of(
     let receiver = match pool.submit(
         claimed,
         TaskInputText::new("{}".to_owned()),
-        IsolatedWork::Run,
+        IsolatedWork::Run {
+            cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
+                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+            )
+            .expect("default grace"),
+        },
         deadline,
     ) {
         Submitted::Queued(receiver) => receiver,
@@ -109,13 +112,13 @@ async fn end_of(
 /// for its slot, then runs inside its deadline and reports its result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_starts_when_the_child_takes_the_task() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let after_ready = format!(
         r#"{run}{answer}"#,
         run = drop_bytes(ScriptCount::Known(run_frame_bytes(&claimed).len())),
         answer = answer_ok(&claimed),
     );
-    let deadline = IsolatedDeadline::After(TaskTimeoutMs::new(1_000).unwrap());
+    let deadline = IsolatedDeadline::After(TaskTimeoutMicros::new(1_000_000).unwrap());
     assert_eq!(
         end_of(&claimed, child_script("sleep 1.5;", &after_ready), deadline).await,
         ok_end()
@@ -125,8 +128,8 @@ async fn the_deadline_starts_when_the_child_takes_the_task() {
 /// Python `TestAwaitSlotOutcome::test_a_result_inside_the_limit_needs_no_timeout_handler`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_inside_the_deadline_is_the_end_of_the_task() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
-    let deadline = IsolatedDeadline::After(TaskTimeoutMs::new(10_000).unwrap());
+    let claimed = task(ExecutionMode::Isolated, "{}");
+    let deadline = IsolatedDeadline::After(TaskTimeoutMicros::new(10_000_000).unwrap());
     assert_eq!(
         end_of(
             &claimed,
@@ -156,8 +159,12 @@ fn compare_run_frame(claimed: &ClaimedTask, expected: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_run_frame_carries_the_claim_fields() {
     let claimed = ClaimedTask {
-        kind: TaskKind::WorkflowTask,
-        ..task(ExecutionClass::Isolated, "{}")
+        workflow: RunWorkflow::InWorkflow {
+            workflow_id: uuid::Uuid::from_u128(0x57),
+            step_seq: crate::events::StepNumber::SMALLEST,
+            root_workflow_id: uuid::Uuid::from_u128(0x58),
+        },
+        ..task(ExecutionMode::Isolated, "{}")
     };
     let expected = run_frame_bytes(&claimed);
     assert_eq!(
@@ -171,7 +178,7 @@ async fn the_run_frame_carries_the_claim_fields() {
     );
 
     let other_generation = ClaimedTask {
-        claimed_at: claimed.claimed_at + chrono::Duration::seconds(1),
+        claim_generation: claimed.claim_generation + 1,
         ..claimed.clone()
     };
     let not_sent = run_frame_bytes(&other_generation);
@@ -182,7 +189,8 @@ async fn the_run_frame_carries_the_claim_fields() {
     )
     .await
     {
-        AttemptEnd::Crashed { reason } => {
+        AttemptEnd::LostWithChild(share) => {
+            let reason = share.exit().loss.clone();
             assert!(reason.as_str().contains("exit code 9"), "{reason}");
         }
         other => panic!("expected the frame of another generation to differ, got {other:?}"),
@@ -191,12 +199,13 @@ async fn the_run_frame_carries_the_claim_fields() {
 
 /// Python `TestFinalizeAfterSlotOutcome::test_lost_child_reason_names_the_exit`
 /// and `_finalize_child_loss`: a child that dies by `SIGKILL` with a task
-/// gives the crash path, its reason starts with `Worker child lost: ` and
-/// names the signal, and the write carries that reason as the attempt's
-/// message and failed reason.
+/// ends it as an occupant of the report of its exit, whose loss text starts
+/// with `Worker child lost: ` and names the signal (the end of each
+/// occupant carries it as its message: the builder test
+/// `a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_child_names_its_exit_in_the_crash_reason() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let reason = match end_of(
         &claimed,
         scripted_child(&claimed, "kill -9 $$"),
@@ -204,7 +213,7 @@ async fn a_lost_child_names_its_exit_in_the_crash_reason() {
     )
     .await
     {
-        AttemptEnd::Crashed { reason } => reason,
+        AttemptEnd::LostWithChild(share) => share.exit().loss.clone(),
         other => panic!("expected the crash path, got {other:?}"),
     };
     assert!(reason.as_str().contains("signal 9 (SIGKILL)"), "{reason}");
@@ -214,23 +223,4 @@ async fn a_lost_child_names_its_exit_in_the_crash_reason() {
             .starts_with(crate::worker::executor::slots::dispatch::LOST_CHILD_REASON_PREFIX),
         "{reason}"
     );
-
-    let write = killed_child_write(
-        &claimed,
-        "worker-1",
-        OperationalCode::WorkerCrashed.into(),
-        reason.as_str().to_owned(),
-        RetryPlacement::SameClass,
-        crate::core::lifecycle::AttemptPlacement::NotObserved,
-    );
-    assert_eq!(write.error_code.as_deref(), Some("WORKER_CRASHED"));
-    assert_eq!(
-        write.attempt.error_message.as_deref(),
-        Some(reason.as_str())
-    );
-    assert_eq!(
-        write.attempt.failed_reason.as_deref(),
-        Some(reason.as_str())
-    );
-    assert!(write.result_json.contains("signal 9 (SIGKILL)"));
 }

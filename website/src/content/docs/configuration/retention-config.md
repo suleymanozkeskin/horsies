@@ -1,357 +1,108 @@
 ---
 title: Retention Config
 section: shared
-summary: How long records live, and how their storage is kept ahead.
-related: [recovery-config, app-config, ../../tasks/sending-tasks]
-tags: [configuration, retention, partitions]
+summary: How long Perennial keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records.
+related: [app-config, ../workers/worker-architecture, ../operations/autovacuum-tuning]
+tags: [configuration, retention, partitions, cluster]
 ---
 
-## Overview
+# Retention Config
 
-`AppConfig.retention` answers one question: **how long does a record
-survive, and how is its storage prepared and reclaimed?**
+A retention says how long the record of a run is kept: its input, its attempts, its outcome and, for a workflow, its steps.
 
-That is a different question from recovery. Recovery is about work that
-went wrong — stale claims, dead runners, the thresholds for noticing.
-Retention is about work that went right and is now history. A knob that
-decides when a record is deleted was never a recovery knob, so as of
-this release it no longer lives on `RecoveryConfig`.
+## Client Forms
 
-The API is on the client pages: [Retention Configuration](/horsies/configuration/app-config/#retention-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust), and [Retention](/horsies/typescript/configuration/app-config/#retention) (TypeScript).
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Days | `Retention.days(count)` | `Retention.days(count)` | `Retention::days(count)` |
+| Forever | `Retention.forever()` | `Retention.forever()` | `Retention::forever()` |
+| On a task | `@perennial.task(..., retention=)` | `retention:` in the options of the task | `.retention(retention)` on the spec of the task |
+| On a durable function or graph | `retention=` | `retention:` | `.retention(retention)` |
+| Default of the registry | `Definitions(..., default_retention=)` | `defaultRetention:` in `Definitions` | `Definitions::default_retention(retention)` |
+| Repeat records | `Cluster(repeat_records=timedelta(days=n))` | `Definitions({ cluster: { repeatRecords } })` | `Cluster::new().repeat_records(..)` |
+| Worker snapshots | `Cluster(worker_snapshots=)` | `Definitions({ cluster: { workerSnapshots } })` | `Cluster::new().worker_snapshots(..)` |
+| Incident records | `Cluster(incident_records=)` | `Definitions({ cluster: { incidentRecords } })` | `Cluster::new().incident_records(..)` |
+| Read the health checks | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 
-## Retention per queue
+The text and the code examples of this page are Python.
 
-`queue_retention` maps a queue name to how long a task sent on it keeps
-its history record, or to `None` to keep it forever. It is the setting
-most deployments want: retention usually varies by what the work *is*,
-and the queue already says that. For example: `emails` 7 days (noisy,
-short-lived), `reports` 90 days, `audit` forever. The Python example is in
-[Retention per Queue](/horsies/configuration/app-config/#retention-per-queue).
+## Values
 
-A queue with no entry is unchanged: its tasks take the 30-day default
-class.
+| Value | Meaning |
+|-------|---------|
+| `Retention.days(count)` | Whole days, 1 to 18,250. |
+| `Retention.forever()` | The record is kept forever. It is never dropped and never purged. |
 
-A period is **whole days, from 1 to 1825** (five years). The config
-refuses any other value when it loads: a fractional day such as
-36 hours, zero, or more than 1825 days. History partitions
-are daily, so a finer period would only make another set of partitions
-with the same behaviour. It is refused, never rounded.
+## Where It Is Set
 
-Any configured queue name can be mapped, whatever its length or its
-characters.
+1. The definition: `@perennial.task(..., retention=...)`, `@perennial.durable_function(..., retention=...)`, `@perennial.graph(..., retention=...)`.
+2. The registry: `Definitions(..., default_retention=...)`. The default is 7 days. It is the retention of each definition that names none.
 
-### A class is its period
+The core resolves the retention of a run. A send or start that names no retention (`retention=None` or no `retention=` argument) carries none; the core takes the class of the registered definition: its `retention`, else the `default_retention` of `Definitions`. A call that names a `retention` uses that class for the run. The class must be registered: a registration or call that names a class with no registered worker returns the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 
-A retention class is identified by its period, and its key is
-`standard_<days>d`:
+A schedule has its own `retention=`. A schedule that names none uses the retention class of its target.
 
-| Period | Class key |
-|---|---|
-| 7 days | `standard_7d` |
-| 30 days (the default) | `standard_30d` |
-| 365 days | `standard_365d` |
+A workflow run, its steps, its child runs and the runs of its end hooks are one tree. Every run of the tree has the retention of the root workflow run. The `retention` of a step task or of a child workflow applies only when that definition is sent or started on its own (`app.send`, `app.start`, `ctx.send`, `ctx.start`).
 
-Queues mapped to the same period share one class: `emails` and `alerts`,
-both mapped to 7 days, stamp `standard_7d`. You see the key in monitoring, in the
-`retention_class_key` column, and in partition names
-(`horsies_task_history_standard_7d_...`).
+When a worker registers an existing workflow name and version with another declared `retention`, the stored class of that version becomes the new declared class for new runs. Open runs keep the class they started with.
 
-The key is a function of the period, so a key always means one duration.
-Two processes cannot disagree about it, and a changed period cannot
-change a class that already holds rows.
+```python
+from datetime import timedelta
 
-### Which class a send gets
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, Retention, TaskResult
 
-Highest precedence first:
 
-1. **What the send asks for** — the retention option of the send. Choosing
-   30 days explicitly is a choice and beats the mapping.
-2. **The queue's mapping**, if it has one.
-3. **`standard_30d`**, the 30-day default.
+@perennial.task(
+    "charge",
+    execution=Execution.SHARED,
+    timeout=timedelta(seconds=30),
+    retention=Retention.days(90),
+)
+async def charge(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
+    return Ok(f"charged {input}")
 
-Omitting the argument therefore means "the queue's mapping if there is
-one" — not 30 days unconditionally.
 
-The same precedence applies wherever a task is enqueued: a send, a
-delayed send, a schedule firing on its cron, and a workflow node's
-backing task. A cron fire
-resolves from the scheduler process's own configuration, and a workflow
-node from the queue its node runs on. The class is chosen at enqueue in
-every case.
-
-For example, a send on the mapped `emails` queue keeps its record 7 days;
-a send on the same queue that asks for 30 days keeps its record 30 days.
-The send API is on the client pages:
-[Send With a Listed Retention Period](/horsies/tasks/sending-tasks/#send-with-a-listed-retention-period)
-(Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust), and [Send Options](/horsies/typescript/tasks/sending-tasks/#send-options) (TypeScript).
-
-An explicit finite period must be one this process registers: the
-default, a mapped period, or one in `retention_periods`. Any other period
-is refused at the send call, before anything is written. `None` keeps the
-record forever.
-
-### Editing a mapping
-
-A changed period is another class:
-
-| Time | `queue_retention['emails']` | New sends land in | Older records |
-|---|---|---|---|
-| Monday | 7 days | `standard_7d` | — |
-| Friday | 14 days | `standard_14d` | still in `standard_7d`, dropped on their 7-day promise |
-
-The class is decided **when the task is sent** and recorded on the row. A
-resend replays the class its original send chose, so editing the map
-governs later sends and never reaches a task already in flight.
-
-### What each class costs
-
-Each class has its own parent table, one daily table for each day it
-keeps plus the days kept ahead (`history_leaf_horizon_days`), and two
-indexes on each daily table. All of them are created ahead and checked on
-every maintenance pass. At the default horizon of 3 days, a 7-day class
-keeps about 11 daily tables, a 365-day class about 369, and a 1825-day
-class about 1,830. Queues with one period share them, so the cost grows
-with the number of distinct periods, not with the number of queues.
-
-### Migrating from `queue_terminal_record_retention_hours`
-
-`queue_retention` is the direct successor. The mapping is the same idea
-with a duration instead of an hour count, and it now drops partitions
-rather than deleting rows:
-
-| 0.4.x | Here |
-|---|---|
-| `queue_terminal_record_retention_hours={'emails': 168}` | `queue_retention={'emails': timedelta(days=7)}` |
-| `{'audit': None}` (no pruning) | `{'audit': None}` (forever) |
-| Row delete, space returned by autovacuum | Partition drop, space returned at once |
-
-## What ages by what
-
-Three categories age by three mechanisms, and only one of them is a row
-delete:
-
-| Category | Mechanism | Setting |
-|---|---|---|
-| Terminal **task** records | **Partition drop** — records live in `horsies_task_history`, partitioned by the retention class assigned at enqueue; a partition past its class's window is dropped whole | `queue_retention` per queue, or `retention` per send |
-| Heartbeats | **Partition drop** — hourly partitions drop whole | `heartbeat_leaf_horizon_hours` (the window, and the coverage ahead) |
-| Terminal **workflow** records | **Row delete** in batches | `terminal_record_retention_hours` |
-| Worker states | **Row delete**, same sweep | `worker_state_retention_hours` |
-
-A partition drop returns its space to the filesystem at once. A row
-delete marks tuples dead and returns nothing until autovacuum reaches
-them, so the two are not interchangeable — which is why terminal task
-records use the first.
-
-## Guarantees That End with Retention
-
-A guarantee that reads a record holds only while the record exists. The
-table gives each such guarantee, the record that it reads, when the record
-ends, and the setting that moves the end.
-
-| Guarantee | Record | Ends | Setting |
-|---|---|---|---|
-| A repeat of a keyed send returns the first task, or a conflict that names it | The key reservation | It holds while the task is live. It ends when the reservation window has passed after the end of the task: 24 hours by default, at most 30 days | The reservation window; see [Make the Send Repeatable](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key) |
-| A start with the same workflow id returns the first workflow | The workflow row | At least `terminal_record_retention_hours` after the end of the workflow: 720 hours (30 days) by default. The next retention sweep deletes it. A workflow that has a live task keeps its row | `terminal_record_retention_hours`; `None` keeps the rows |
-| A read of a finished task: its status, result, error and attempts. A rerun of the task | The task history record. The attempts are archived in it | At least the period of its retention class after the end of the task: 30 days by default. See [Retention classes](#retention-classes) | `queue_retention`, or the retention of the send; `None` keeps the record |
-| A read of the heartbeats of a task | The hourly heartbeat partition | At least `heartbeat_leaf_horizon_hours` after the end of its UTC hour: 6 hours by default, 2 to 48. The next maintenance pass drops it | `heartbeat_leaf_horizon_hours` |
-
-For a longer dedupe or audit horizon, raise the setting, or keep your own
-record of the key or of the outcome.
-
-The records end independently. A key reservation can outlive the history
-record of its task: a repeat of the send then returns the id of a task
-whose record is gone.
-
-## Retention classes
-
-Every task carries a retention class, assigned at enqueue and
-snapshotted on the row; its window cannot be changed afterwards. Which
-class it gets follows the precedence above: what the send asks for, then
-the queue's `queue_retention` mapping, then the immutable 30-day class.
-An explicit `None` keeps the record forever. See
-[Sending Tasks](../../tasks/sending-tasks#keep-a-terminal-record-forever).
-
-### Periods a send chooses
-
-A send can choose a finite period that no queue maps. List it in
-`retention_periods`, so that the maintenance owner registers its class,
-for example 365 days and 2 days. The Python example is in
-[Periods a Send Chooses](/horsies/configuration/app-config/#periods-a-send-chooses).
-
-A listed period follows the same rule as a mapped one: whole days from 1
-to 1825. A period listed twice is refused.
-
-**A period is a minimum.** History partitions span one day and drop only
-once the whole day is past the period, so a row survives between the
-period and the period plus one day.
-
-**Validation is per-process.** The periods a send may choose come from
-this process's config, so the send-time check costs no database round
-trip. A process whose config omits a period refuses it, even if another
-process registered its class in the same database. The worker fleet's
-config must contain every period that producers send: the maintenance
-owner registers the classes of its own config, and a task whose class is
-not registered has no partition to move into when it finishes.
-
-### Classes from earlier versions
-
-Classes made before 0.6.1 stay registered: the `q_<queue>_<duration>`
-classes of `queue_retention`, and the classes declared by name in the
-removed `retention_classes`. Their rows are deleted on their own
-durations, and new sends never stamp them. Nothing needs to be removed.
-
-A class declared by name before 0.6.1 can hold a key of the form
-`standard_<n>d` with another duration, for example `standard_14d` with
-7 days. A process that maps or lists 14 days then refuses to initialize
-its broker, and the error names the key and both durations. Choose
-another number of days for that period.
-
-## Partition coverage
-
-| Setting | Default | Controls |
-|---|---|---|
-| `history_leaf_horizon_days` | 3 | complete future daily history partitions kept ahead of writes (2–14) |
-| `heartbeat_leaf_horizon_hours` | 6 | complete future hourly heartbeat partitions kept ahead, and the hours that a heartbeat partition is kept after its hour ends (2–48) |
-| `partition_maintenance_interval_seconds` | 900 | seconds between coverage and pruning passes (60–3600) |
-
-`history_leaf_horizon_days` decides how far **ahead** storage is
-prepared, not how long records live. Raising `history_leaf_horizon_days`
-does not keep tasks longer. `heartbeat_leaf_horizon_hours` decides both:
-the hourly partitions kept ahead, and the hours that a heartbeat partition
-is kept after its hour ends.
-
-The same pass that creates partitions ahead also drops those past their
-horizon. A refused drop — recovery evidence still pinning it, or a
-reader holding the detach past its timeout — is skipped, reported with
-its reason on the worker health surface, and retried each pass until the
-blocker clears.
-
-A class that cannot be served is contained to itself. Its failure is
-recorded against its own key, the remaining classes still get their
-partitions, and the pass reports the refusal naming every class that
-failed. Two properties follow, and both are the point:
-
-- **The failure cannot spread.** Classes are served in key order, so an
-  unbounded failure would deny partitions to every class sorting after
-  it — a problem with one class becoming a coverage gap across the
-  deployment.
-- **The health surface goes red.** A refusal is a value the pass
-  returns and the health surface reports. Coverage health tells you
-  whether the owner could run, so a pass that cannot do its job must
-  never read the same as one that succeeded.
-
-### A partition dropped outside the library
-
-Dropping a history partition directly — `DROP TABLE` against a leaf, or
-a teardown that removes relations before the readers stop naming them —
-leaves the leaf catalog saying the partition is attached while the
-relation is gone. The next maintenance pass detects the divergence,
-regenerates the readers without that partition, and reports it:
-
-```
-Partition coverage: cataloged leaves have no relation and were excluded
-from the staged readers: horsies_task_history_standard_30d_2026_08_11.
-Reads and terminalization are restored; the records those leaves held
-are gone. The catalog rows are kept as evidence and resolving them is
-an operator decision.
+DEFINITIONS = Definitions(tasks=(charge,), default_retention=Retention.days(14))
 ```
 
-The name also appears under `absent_leaves` on the coverage health
-surface.
+## How Records Are Dropped
 
-What the pass does and does not restore:
+The storage groups the records of one retention into leaves. A leaf holds the runs that were created in a window of `leaf_days` days, with
 
-| | State |
-|---|---|
-| Reads and terminalization | Restored automatically on the next pass |
-| Records the partition held | Gone; they were in the dropped relation |
-| Every other retention class | Unaffected |
-
-One case needs the operator before coverage resumes. A partition inside
-the coverage horizon — today's, or one of the next
-`history_leaf_horizon_days` — cannot be recreated while its catalog row
-survives, because the row and the database disagree about whether the
-partition exists. That class stops gaining new partitions until the
-disagreement is resolved. A partition older than the horizon is outside
-what coverage creates, so nothing is blocked.
-
-The library never resolves the disagreement on its own: a partition that
-vanished unexpectedly is a fact an operator needs to see, and repairing
-the catalog silently would destroy the evidence.
-
-To resume coverage for the class, confirm the loss was intended, then
-delete the catalog row for the leaf whose relation is gone:
-
-```sql
-DELETE FROM horsies_task_history_leaf_catalog
-WHERE leaf_name = 'horsies_task_history_standard_30d_2026_08_11';
+```text
+leaf_days = max(1, ceil(retention_days / 16))
 ```
 
-The next pass creates the class's partitions again from its horizon.
-Records that lived in the dropped partition are not recoverable.
+1. A leaf closes when its window has passed and no run of it is open.
+2. The storage drops a closed leaf as a whole, with a `DETACH PARTITION ... CONCURRENTLY`, when the retention has passed since the leaf closed.
 
-To remove partitions without entering this state, delete the catalog
-rows first, let the readers republish, and drop the relations last.
+So the record of an ended run lives at least its retention after the end of the run. When no run of its leaf stays open, it is dropped at most `leaf_days` later: a retention of 90 days keeps a record for 90 to 96 days, and a retention of 7 days keeps it for 7 to 8 days.
 
-## Row-delete sweep
+A run that stays open pins its leaf: the leaf does not close. When the retention has passed since the window of a pinned leaf, Perennial purges the leaf row by row. The ended runs go when their own retention has passed. The open run stays, and so does every run of its tree. The health check `PINNED_RANGES` of `app.ops.health()` reports the id windows that open runs pin, and the oldest open run.
 
-| Setting | Default | Controls |
-|---|---|---|
-| `terminal_record_retention_hours` | 720 | terminal **workflow** rows; `None` disables |
-| `worker_state_retention_hours` | 168 | worker-state snapshots; `None` disables |
-| `retention_sweep_interval_seconds` | 300 | seconds between sweeps (30–86400) |
-| `retention_delete_batch_size` | 500 | rows per DELETE batch (50–10000), one commit each |
+## Cluster Retention
 
-Deleting a workflow also removes any unconsumed crashed-worker
-progression evidence still waiting in the outbox, so retention is never
-held up by a stalled consumer.
+`Cluster` holds the retention of the records that do not belong to a run. It is a part of the definitions, and it holds for the whole database.
 
-A workflow batch counts the node rows and the event rows
-(`horsies_workflow_events`) of its workflows against
-`retention_delete_batch_size`, and deletes them with their workflows. The
-first workflow of a batch always goes, so a workflow with more rows than
-the batch size is deleted alone.
+| Setting | Default | Bound | Record |
+|---------|---------|-------|--------|
+| `repeat_records` | 1 day | days, 1 to 1,825 | The request records of unkeyed sends and starts. `app.repeat` needs them to repair a lost reply. |
+| `worker_snapshots` | 7 days | days, 1 to 1,825 | The snapshots of workers that `app.ops.health()` reads. |
+| `incident_records` | 30 days | days, 1 to 1,825 | The records of child process incidents. |
 
-Deleting a terminal workflow row frees its `workflow_id`. A later start with
-that id starts a new workflow, with no compare of the start command. See
-[Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
+```python
+from datetime import timedelta
+from perennial import Cluster
 
-The events of a run live as long as its workflow record, and the history
-record of each task lives as long as its retention class. When a class is
-shorter than `terminal_record_retention_hours`, the history record of a
-moved task goes first: the `TASK_MOVED` event of the run then points to a
-record that no longer exists.
-
-## Paused-workflow expiry
-
-| Setting | Default | Controls |
-|---|---|---|
-| `paused_workflow_cancel_after` | `None` | age past which a PAUSED workflow is expired by policy (`WorkflowStatus.EXPIRED`); a positive duration of at most 365,000 days |
-
-`None` disables the sweep, so no deployment changes behaviour without
-declaring the rule.
-
-The age is at most 365,000 days (1,000 years of
-365 days). The expiry selects the workflows whose last update is before
-`now()` minus the age, and PostgreSQL's lowest timestamp is
-4714-11-24 BC. With this bound, `now()` minus the age stays inside the
-timestamp range for any `now()` from year 1 AD on, so the sweep cannot
-fail on the age. A longer age is refused when the config is built, with
-`CONFIG_INVALID_RETENTION` (HRS-216). This lives here rather than under recovery because
-expiring a workflow that has sat paused past a declared age is a policy
-about how long a record stays actionable — data lifecycle, not a
-response to a crash.
-
-## Moved from RecoveryConfig
-
-These fields previously lived on `RecoveryConfig`. Setting one there now
-fails at construction, naming its new home; there is no alias and no
-deprecation shim, per the pre-1.0 posture.
-
-```
-error[HRS-204]: terminal_record_retention_hours moved to AppConfig.retention
-   = note: it governs how long records live, not how stalled work is detected
-   = help: set AppConfig.retention.terminal_record_retention_hours
+cluster = Cluster(repeat_records=timedelta(days=2), worker_snapshots=timedelta(days=7), incident_records=timedelta(days=30))
 ```
 
-Every misplaced field is reported at once, so one edit fixes the config.
+Pass the value to the definitions: `Definitions(..., cluster=cluster)`.
+
+`perennial check` and `AsyncPerennial.create` refuse a value outside the bound with `VALUE_OUT_OF_BOUND`. A part of a day is refused with `DURATION_NOT_WHOLE_DAYS`.
+
+## Next Steps
+
+- [App Configuration](/perennial/configuration/app-config/)
+- [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/)

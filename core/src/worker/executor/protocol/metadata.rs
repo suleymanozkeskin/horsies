@@ -79,6 +79,11 @@ pub enum MalformedFrame {
         kind: &'static str,
         body_bytes: usize,
     },
+    /// The body of a value is not the text of a user value.
+    #[error("the value in the frame body is refused: {0}")]
+    ValueRefused(StrictJsonError),
+    #[error("the error in the frame body does not read: {detail}")]
+    ErrorNotReadable { detail: String },
     #[error("field '{field}': {rule}")]
     BrokenRule { field: String, rule: &'static str },
     #[error("the body of an events frame is not strict JSON: {0}")]
@@ -223,6 +228,11 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The names of the fields, for an object whose names are data.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &'a str> {
+        self.map.keys().map(String::as_str)
+    }
+
     /// Refuse every field outside `allowed`.
     pub(super) fn only(&self, allowed: &[&str]) -> Result<(), MalformedFrame> {
         match self.map.keys().find(|key| !allowed.contains(&key.as_str())) {
@@ -244,7 +254,11 @@ impl<'a> Fields<'a> {
     pub(super) fn text(&self, key: &str) -> Result<&'a str, MalformedFrame> {
         match self.value(key)? {
             Value::String(text) => Ok(text.as_str()),
-            _ => Err(self.wrong_type(key, ExpectedType::Text)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Text)),
         }
     }
 
@@ -279,7 +293,11 @@ impl<'a> Fields<'a> {
                 (None, true) => Err(self.out_of_bounds(key)),
                 (None, false) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
             },
-            _ => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::WholeNumber)),
         }
     }
 
@@ -297,7 +315,11 @@ impl<'a> Fields<'a> {
     pub(super) fn flag(&self, key: &str) -> Result<bool, MalformedFrame> {
         match self.value(key)? {
             Value::Bool(flag) => Ok(*flag),
-            _ => Err(self.wrong_type(key, ExpectedType::Flag)),
+            Value::Null
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::Flag)),
         }
     }
 
@@ -309,7 +331,11 @@ impl<'a> Fields<'a> {
             .iter()
             .map(|item| match item {
                 Value::String(text) => Ok(text.clone()),
-                _ => Err(self.wrong_type(key, ExpectedType::ListOfText)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::Array(_)
+                | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfText)),
             })
             .collect()
     }
@@ -334,7 +360,9 @@ impl<'a> Fields<'a> {
                 Some(rss) => Ok(RssReading::Mb(rss)),
                 None => Err(self.out_of_bounds(key)),
             },
-            _ => Err(self.wrong_type(key, ExpectedType::Number)),
+            Value::Bool(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+                Err(self.wrong_type(key, ExpectedType::Number))
+            }
         }
     }
 
@@ -362,7 +390,11 @@ impl<'a> Fields<'a> {
                     map,
                     path: format!("{}[{index}]", self.field_path(key)),
                 }),
-                _ => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
             })
             .collect()
     }
@@ -371,7 +403,11 @@ impl<'a> Fields<'a> {
     pub(super) fn list_len(&self, key: &str) -> Result<usize, MalformedFrame> {
         match self.value(key)? {
             Value::Array(items) => Ok(items.len()),
-            _ => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_) => Err(self.wrong_type(key, ExpectedType::ListOfObjects)),
         }
     }
 
@@ -382,7 +418,118 @@ impl<'a> Fields<'a> {
                 map,
                 path: self.field_path(key),
             }),
-            _ => Err(self.wrong_type(key, ExpectedType::Object)),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => Err(self.wrong_type(key, ExpectedType::Object)),
+        }
+    }
+
+    /// An optional object in field `key`: `null` gives `None`, an object gives `Some`.
+    pub(super) fn optional_object(&self, key: &str) -> Result<Option<Fields<'a>>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Object(map) => Ok(Some(Fields {
+                map,
+                path: self.field_path(key),
+            })),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                Err(self.wrong_type(key, ExpectedType::Object))
+            }
+        }
+    }
+
+    /// A strictly positive signed 64-bit integer (`>= 1`).
+    pub(super) fn positive_i64(&self, key: &str) -> Result<i64, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i64::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// A strictly positive signed 32-bit integer (`>= 1`).
+    pub(super) fn positive_i32(&self, key: &str) -> Result<i32, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i32::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// A strictly positive signed 16-bit integer (`>= 1`).
+    pub(super) fn positive_i16(&self, key: &str) -> Result<i16, MalformedFrame> {
+        let raw = self.whole(key)?;
+        if raw == 0 {
+            return Err(self.out_of_bounds(key));
+        }
+        i16::try_from(raw).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// A non-negative signed 16-bit integer (`>= 0`).
+    pub(super) fn non_negative_i16(&self, key: &str) -> Result<i16, MalformedFrame> {
+        i16::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// An optional RFC 3339 time (`null` or a time).
+    pub(super) fn optional_time(&self, key: &str) -> Result<Option<DateTime<Utc>>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.time(key)?)),
+        }
+    }
+
+    /// A non-negative signed 32-bit integer (`>= 0`).
+    pub(super) fn non_negative_i32(&self, key: &str) -> Result<i32, MalformedFrame> {
+        i32::try_from(self.whole(key)?).map_err(|_| self.out_of_bounds(key))
+    }
+
+    /// An optional strictly positive signed 64-bit integer (`null` or `>= 1`).
+    pub(super) fn optional_positive_i64(&self, key: &str) -> Result<Option<i64>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.positive_i64(key)?)),
+        }
+    }
+
+    /// An optional strictly positive signed 32-bit integer (`null` or `>= 1`).
+    pub(super) fn optional_positive_i32(&self, key: &str) -> Result<Option<i32>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.positive_i32(key)?)),
+        }
+    }
+
+    /// Whether the member `key` is `null`.
+    pub(super) fn is_null(&self, key: &str) -> Result<bool, MalformedFrame> {
+        Ok(matches!(self.value(key)?, Value::Null))
+    }
+
+    /// An optional dispatch number (`null` or `>= 1`).
+    pub(super) fn optional_dispatch(
+        &self,
+        key: &str,
+    ) -> Result<Option<DispatchNumber>, MalformedFrame> {
+        match self.value(key)? {
+            Value::Null => Ok(None),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => Ok(Some(self.dispatch(key)?)),
         }
     }
 }

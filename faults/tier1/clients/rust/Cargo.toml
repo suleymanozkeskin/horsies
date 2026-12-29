@@ -1,0 +1,35 @@
+[workspace]
+
+[package]
+name = "perennial-fault-worker"
+version = "0.1.0-alpha.1"
+edition = "2021"
+description = "Rust worker and black-box control CLI for the Tier 1 fault harness (L15, L37, L47, L48)"
+publish = false
+
+[[bin]]
+name = "perennial-fault-rust"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+perennial-engine = { path = "../../../../clients/rust/perennial", features = ["sqlx", "tokio-postgres"] }
+perennial-core = { path = "../../../../core", features = ["web"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+too_many_lines = "allow"

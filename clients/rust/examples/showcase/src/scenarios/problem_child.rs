@@ -1,14 +1,13 @@
-//! Deliberate business failures and return flow.
+//! Deliberate business failures, and returns of which some wait for a person.
 
-use chrono::Utc;
-
-use super::{
-    bullet, heading, load_catalog, register_runtime, reserve_order_id, start_order, store_order,
-    ScenarioResult,
-};
 use crate::settings::resolve_database_settings;
 use crate::store::Store;
 use crate::{simulate, tuning};
+
+use super::{
+    bullet, heading, is_damaged, load_catalog, register_runtime, reserve_order_id, run_url,
+    start_order, start_return, store_order, ScenarioResult,
+};
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — problem child");
@@ -17,7 +16,7 @@ pub async fn run() -> ScenarioResult<()> {
         .await
         .map_err(|error| error.to_string())?;
     let catalog = load_catalog(&store).await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
+    let app = register_runtime(settings.sqlx_url())?;
     for index in 0..tuning::PROBLEM_CHILD_DECLINES {
         let declined = reserve_order_id(&store, |id| {
             simulate::draw(tuning::CARD_DECLINE_RATE, &[id, "card"])
@@ -25,7 +24,7 @@ pub async fn run() -> ScenarioResult<()> {
         .await?
         .ok_or_else(|| "no card-decline identity found".to_owned())?;
         let order = store_order(&store, &declined, &catalog).await?;
-        let _declined = start_order(&showcase.workflows, order).await?;
+        let _declined = start_order(&app, order).await?;
         bullet(format!(
             "declined order {}/{}: {declined}",
             index + 1,
@@ -38,7 +37,7 @@ pub async fn run() -> ScenarioResult<()> {
     .await?
     .ok_or_else(|| "no stock-shortfall identity found".to_owned())?;
     let order = store_order(&store, &shortfall, &catalog).await?;
-    let _short = start_order(&showcase.workflows, order).await?;
+    let _short = start_order(&app, order).await?;
     bullet(format!("stock-shortfall order: {shortfall}"));
     let returns = store
         .list_returnable_orders(tuning::PROBLEM_CHILD_RETURNS as i64)
@@ -48,28 +47,19 @@ pub async fn run() -> ScenarioResult<()> {
         bullet("no captured orders available for returns; run steady first");
     }
     for (order_id, sku, quantity) in returns {
-        let order_label = order_id.clone();
-        let return_id = format!(
-            "RET-{}",
-            store
-                .next_return_number()
-                .await
-                .map_err(|error| error.to_string())?
-        );
-        store
-            .open_return(&crate::domain::ReturnCase {
-                return_id: return_id.clone(),
-                order_id,
-                sku,
-                quantity,
-                status: "opened".to_owned(),
-                condition: None,
-                created_at: Utc::now(),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        bullet(format!("return opened: {return_id} for {order_label}"));
+        let started = start_return(&app, &store, order_id.clone(), sku, quantity).await?;
+        let condition = if is_damaged(&started.return_id) {
+            "damaged: it waits for a person, see decide-returns"
+        } else {
+            "resellable"
+        };
+        bullet(format!(
+            "return {} of {order_id} ({condition})  ->  {}",
+            started.return_id,
+            run_url(&started.run_id)
+        ));
     }
     store.close().await;
+    app.close().await;
     Ok(())
 }

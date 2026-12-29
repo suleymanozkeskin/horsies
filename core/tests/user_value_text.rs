@@ -10,7 +10,7 @@
 //! `&RawValue`) or decode the asked type from the text.
 //!
 //! The scan lexes each production module of `core/src` and
-//! `clients/rust/horsies/src` into token trees (`proc-macro2`): `lib.rs`, then each
+//! `clients/rust/perennial/src` into token trees (`proc-macro2`): `lib.rs`, then each
 //! file that a `mod name;` declares, and skips each item that `#[cfg(test)]`
 //! gates. A site is one of [`SiteKind`]. A site is keyed by its file, its
 //! enclosing item (`module::Type::function`) and its kind, with a count. The
@@ -147,65 +147,90 @@ struct Known {
 }
 
 const CORE: &str = "core/src/";
-const CLIENT: &str = "clients/rust/horsies/src/";
 
-/// Every read into `Value` of the production modules, with its reason.
+/// Every read into `Value` of the active production modules of `perennial-core`,
+/// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
-        file: "core/src/broker/class_coverage_reads.rs",
-        item: "LiveEntry",
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "ObservedFactMeta",
         kind: SiteKind::DeserializeField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the class capacity of a live worker"),
+        count: 7,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
     },
     Known {
-        file: "core/src/broker/class_coverage_reads.rs",
-        item: "decoded_part",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue("a part of the class coverage read"),
-    },
-    Known {
-        file: "core/src/broker/class_coverage_reads.rs",
-        item: "coverage_row_from",
-        kind: SiteKind::RowDecoderField,
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "RecordedReadMeta",
+        kind: SiteKind::DeserializeField,
         count: 2,
         allowed: Allowed::NotUserValue(
-            "the live workers and the pending streams of the class coverage read",
+            "the codec role and the codec root of a published value, in the metadata of a journal frame; the value is a binary slot of the frame",
         ),
     },
     Known {
-        file: "core/src/broker/class_coverage_reads.rs",
-        item: "PostgresBroker::report_row",
-        kind: SiteKind::RowDecoderField,
-        count: 3,
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredChangeAnswer::decode_member_answer",
+        kind: SiteKind::FromValue,
+        count: 1,
         allowed: Allowed::NotUserValue(
-            "the live workers, the pending heads and the rows in flight of the class report",
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
     },
     Known {
-        file: "core/src/broker/core_rows.rs",
-        item: "stored_worker_state",
-        kind: SiteKind::RowDecoderField,
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedRead::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedWaitAnswer::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "TaskStateMeta",
+        kind: SiteKind::DeserializeField,
         count: 5,
         allowed: Allowed::NotUserValue(
-            "the queue priorities, the queue concurrency limits, the recovery config, the down \
-             slots and the class capacity of a worker state",
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
     },
     Known {
-        file: "core/src/broker/postgres.rs",
-        item: "decode_pong",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue("the payload of a worker pong"),
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "WorkflowEndMeta",
+        kind: SiteKind::DeserializeField,
+        count: 3,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
     },
     Known {
-        file: "core/src/broker/postgres.rs",
-        item: "decode_pong",
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "WorkflowStateMeta",
+        kind: SiteKind::DeserializeField,
+        count: 2,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "decode_framed",
         kind: SiteKind::TypedLetParse,
         count: 1,
-        allowed: Allowed::NotUserValue("the payload of a worker pong"),
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
     },
     Known {
         file: "core/src/core/config/broker.rs",
@@ -222,20 +247,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the broker config"),
     },
     Known {
-        file: "core/src/core/config/recovery.rs",
-        item: "RecoveryConfig::deserialize",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue("the recovery config"),
-    },
-    Known {
-        file: "core/src/core/config/recovery.rs",
-        item: "RecoveryConfig::deserialize",
-        kind: SiteKind::ValueDeserialize,
-        count: 1,
-        allowed: Allowed::NotUserValue("the recovery config"),
-    },
-    Known {
         file: "core/src/core/config/retention.rs",
         item: "RetentionConfig::deserialize",
         kind: SiteKind::FromValue,
@@ -248,13 +259,6 @@ const KNOWN_SITES: &[Known] = &[
         kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue("the retention config"),
-    },
-    Known {
-        file: "core/src/core/history/archive/attempts.rs",
-        item: "decode_payload",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue("the attempt archive of a history row, before its version decodes"),
     },
     Known {
         file: "core/src/core/history/enqueue.rs",
@@ -266,11 +270,13 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/history/reads/aggregates.rs",
-        item: "plan_rows_from_explain_text",
+        file: "core/src/core/history/identity/key_text.rs",
+        item: "canonical_key_text",
         kind: SiteKind::TypedLetParse,
         count: 1,
-        allowed: Allowed::NotUserValue("the EXPLAIN output of a statement"),
+        allowed: Allowed::NotUserValue(
+            "a run limit key: the value is a JSON string or a signed 64-bit integer, which a `Value` holds exactly, and every other value is refused (`KeyTextRefusal::Kind`); the canonical key text is written from the value, not the value itself",
+        ),
     },
     Known {
         file: "core/src/core/history/rerun/input_envelope.rs",
@@ -284,20 +290,6 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/lifecycle/attempt_outcomes.rs",
-        item: "shared_columns",
-        kind: SiteKind::RowDecoderField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the guard evidence of an outcome row"),
-    },
-    Known {
-        file: "core/src/core/lifecycle/outcomes.rs",
-        item: "raw_outcome_row",
-        kind: SiteKind::RowDecoderField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the guard evidence of an outcome row"),
-    },
-    Known {
         file: "core/src/core/task/error.rs",
         item: "TaskErrorCode::deserialize",
         kind: SiteKind::FromValue,
@@ -312,46 +304,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/monitoring/fleet/decode.rs",
-        item: "LiveSlotsEntry",
-        kind: SiteKind::DeserializeField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the down slots of a live worker"),
-    },
-    Known {
-        file: "core/src/monitoring/fleet/decode.rs",
-        item: "oldest_pending_row",
-        kind: SiteKind::RowDecoderField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the pending heads of the fleet read"),
-    },
-    Known {
-        file: "core/src/monitoring/fleet/decode.rs",
-        item: "workers_row",
-        kind: SiteKind::RowDecoderField,
-        count: 2,
-        allowed: Allowed::NotUserValue("the live workers and the rows in flight of the fleet read"),
-    },
-    Known {
-        file: "core/src/worker/execution.rs",
-        item: "parse::WorkflowCtxPayload",
-        kind: SiteKind::DeserializeField,
-        count: 2,
-        allowed: Allowed::NotUserValue(
-            "the task names of the context, and each stored summary as a JSON string, which \
-             holds the summary text as it is",
-        ),
-    },
-    Known {
-        file: "core/src/web/request_body.rs",
-        item: "parse_action_body",
-        kind: SiteKind::TurbofishValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "a web action request body; read as a JSON object only to name an unknown key before the typed parse",
-        ),
-    },
-    Known {
         file: "core/src/worker/executor/protocol/metadata.rs",
         item: "parse_metadata",
         kind: SiteKind::TurbofishValue,
@@ -361,25 +313,46 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/worker/finalize_batch/statement.rs",
-        item: "raw_outcome",
-        kind: SiteKind::RowDecoderField,
-        count: 1,
-        allowed: Allowed::NotUserValue("the guard evidence of an outcome row"),
-    },
-    Known {
-        file: "core/src/workflow_engine/args_merge.rs",
-        item: "read_args_from",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue("the args_from map of a node: kwarg name to node index"),
-    },
-    Known {
-        file: "clients/rust/horsies/src/workflow/handle.rs",
-        item: "node_info",
+        file: "core/src/operations/caller/values.rs",
+        item: "read",
         kind: SiteKind::FromValue,
         count: 1,
-        allowed: Allowed::NotUserValue("the stored status text of a node"),
+        allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
+    },
+    Known {
+        file: "core/src/operations/caller/values.rs",
+        item: "read_opt",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
+    },
+    Known {
+        file: "core/src/operations/wire/families/attempts/relayed.rs",
+        item: "read_reply",
+        kind: SiteKind::TypedLetParse,
+        count: 2,
+        allowed: Allowed::NotUserValue("the metadata document of the reply of an attempt call: a user value is a slot of the value area and is read from its bytes"),
+    },
+    Known {
+        file: "core/src/operations/wire/families/commands/schedules.rs",
+        item: "PatternDocument::read",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("the schedule pattern is a document of the core, decoded into its own `SchedulePattern`"),
+    },
+    Known {
+        file: "core/src/operations/wire/run.rs",
+        item: "parse_meta",
+        kind: SiteKind::TurbofishValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("the metadata of a call: `op` and `args` members of the wire, and a user value of the args is a slot of the value area"),
+    },
+    Known {
+        file: "core/src/web/limit_keys.rs",
+        item: "key_value",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue("the key member of a stored input: a JSON string or a signed 64-bit integer, which a `Value` holds exactly; the view shows it only when its digest is the digest of the key, and shows no other member"),
     },
 ];
 
@@ -1260,15 +1233,13 @@ fn crate_files(root: &Path, src: &str, row_types: &mut RowTypes) -> Vec<ModuleFi
     files
 }
 
-/// The sites of every production module of the core and the Rust client,
-/// keyed from the repository root `root`: a first pass collects the module
-/// files and their row types, a second pass finds the sites.
-fn scan_crates(root: &Path) -> BTreeMap<SiteKey, usize> {
+/// The sites of every active production module of `perennial-core`, keyed from
+/// the repository root `root`: a first pass collects the module files and their
+/// row types, a second pass finds the sites.
+fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
     let mut row_types = RowTypes::default();
-    let mut files = Vec::new();
-    for src in [CORE, CLIENT] {
-        files.extend(crate_files(root, src.trim_end_matches('/'), &mut row_types));
-    }
+    let files = crate_files(root, CORE.trim_end_matches('/'), &mut row_types);
+    let scanned_files: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
     let mut sites = BTreeMap::new();
     for file in &files {
         for ((item, kind), count) in scan_source(&file.source, &row_types).sites {
@@ -1280,13 +1251,23 @@ fn scan_crates(root: &Path) -> BTreeMap<SiteKey, usize> {
             *sites.entry(key).or_insert(0) += count;
         }
     }
-    sites
+    (scanned_files, sites)
 }
 
 #[test]
-fn every_read_into_value_of_the_core_and_the_rust_client_is_listed() {
+fn every_read_into_value_of_active_core_modules_is_listed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let found = scan_crates(&root);
+    let (scanned_files, found) = scan_crates(&root);
+    assert!(
+        scanned_files.contains("core/src/core/value_codec.rs"),
+        "core/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
+    );
+    assert!(
+        !found
+            .keys()
+            .any(|k| k.file == "core/src/core/value_codec.rs"),
+        "core/src/core/value_codec.rs must never route user values through serde_json::Value"
+    );
     let known: BTreeMap<SiteKey, usize> = KNOWN_SITES
         .iter()
         .map(|site| {
@@ -1316,15 +1297,11 @@ fn every_read_into_value_of_the_core_and_the_rust_client_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 30);
+    assert_eq!(KNOWN_SITES.len(), 25);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
-        assert!(
-            site.file.starts_with(CORE) || site.file.starts_with(CLIENT),
-            "{}",
-            site.file
-        );
+        assert!(site.file.starts_with(CORE), "{}", site.file);
     }
 }
 

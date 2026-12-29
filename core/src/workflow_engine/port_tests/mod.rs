@@ -1,33 +1,42 @@
-//! Core tests ported from the Python workflow engine suite.
-//!
-//! Each file ports one Python test file (or a group of small ones) of the test
-//! map; each test names its Python test in its doc comment.
+//! Live PostgreSQL integration suites for the 0.9.0 graph wake-up engine:
+//! first-wake-up shape build, offline `check_inputs`, joins, skip propagation,
+//! dataflow between nodes, stored values under a codec and their size, durable
+//! sleeps and signal waits, child workflows, pause/resume/cancel/ending drain,
+//! leaf-named step reads, and the parity with the durable engine.
 
-mod support;
+pub(crate) mod dropped_leaf;
+pub(crate) mod support;
 
-mod claim_filter;
-mod completion_branches;
-mod completion_edges;
+mod child_cascades;
+mod codec_root;
 mod completion_path;
+mod cut_durable_slices;
+mod cut_slices;
 mod dataflow;
+mod engine_parity;
 mod error_handling;
+mod failure_reasons;
+mod gated_wake_ups;
+mod graph_inputs;
+mod graph_shapes;
 mod handle_reads;
 mod joins_and_patterns;
-mod node_dependents;
-mod node_finalize;
+mod leaf_gone;
+mod limit_key_locks;
+mod limit_key_paths;
+mod nested_joins;
 mod output_skipped;
 mod parent_propagation;
 mod pause_resume_cancel;
-mod promotion_branches;
-mod promotion_rows;
-mod recovery_cases;
-mod recovery_limit_pass;
-mod round_trips;
-// The stack margin is a statement about debug builds.
-#[cfg(debug_assertions)]
-mod stack_margin;
-mod start_and_handle_branches;
-mod start_rows;
+mod refused_starts;
+mod released_children;
+mod run_end_rules;
+pub(crate) mod run_end_support;
+mod run_state_notices;
+mod step_events;
+mod stop_notices;
+mod stored_values;
 mod subworkflow_lifecycle;
 mod subworkflow_matrix;
-mod subworkflow_rows;
+mod values_on_demand;
+mod waiting_wake_up_ends;

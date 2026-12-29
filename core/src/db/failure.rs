@@ -17,8 +17,11 @@ use std::time::Duration;
 
 use tokio_postgres::error::{DbError, Severity, SqlState};
 
+use super::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
+use crate::catalog::{DeployCode, TransientCode};
+use crate::core::history::rerun::SqlStateOf;
 use crate::process_runtime::ProcessRuntimeRefusal;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
@@ -26,6 +29,74 @@ use crate::process_runtime::ProcessRuntimeRefusal;
 /// resources (53), object not in prerequisite state (55) and operator
 /// intervention (57).
 pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"];
+
+/// The SQLSTATE `internal_error` (`XX000`): the server failed inside, and the
+/// same request may succeed later. The other codes of class XX (`XX001`
+/// `data_corrupted`, `XX002` `index_corrupted`) stay until an operator
+/// repairs the data.
+pub(crate) const INTERNAL_ERROR_SQLSTATE: &str = "XX000";
+
+/// The SQLSTATE of a statement that the server refuses because its
+/// transaction is aborted (`in_failed_sql_transaction`). Only a transaction
+/// whose statements a caller writes reaches it: the transaction of the
+/// caller, and the transaction of a database step. Every other transaction of
+/// the core ends at its first failed statement.
+pub(crate) const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
+
+/// The SQLSTATEs of a permanent class that a server answers for its own
+/// state, not for the statement: the same statement can succeed once the
+/// state of the server clears, with no change to the statement, the schema
+/// or the configuration. The one table of every catalog:
+/// [`sqlstate_code_transience`] reads each of them as transient (so the
+/// start of a claimed task reads them as unconfirmed, not refused), and a
+/// pool discards a connection whose server takes no writes.
+///
+/// A refused login (`28000`, `28P01`) is not in the table: the connection
+/// plan reads the password and the TLS files once, when the process
+/// starts, so a retry in the process cannot pick up a rotated secret. It
+/// stays permanent: the process ends, and its supervisor starts it again
+/// with the new secret.
+const SERVER_STATE_SQLSTATES: [(&str, ServerState); 3] = [
+    ("25006", ServerState::TakesNoWrites),
+    ("25P03", ServerState::IdleSessionEnded),
+    ("58030", ServerState::StorageFailed),
+];
+
+/// The state of a server that a SQLSTATE of [`SERVER_STATE_SQLSTATES`]
+/// reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServerState {
+    /// `read_only_sql_transaction` (25006): the server takes no writes. A
+    /// standby, or a primary whose transactions are read-only, that a
+    /// pooler, a DNS name or a URL of several hosts still leads to during a
+    /// failover. Every later write on the same session meets it again.
+    TakesNoWrites,
+    /// `idle_in_transaction_session_timeout` (25P03): the server ended a
+    /// session whose transaction stayed idle past the server's setting.
+    IdleSessionEnded,
+    /// `io_error` (58030): the storage of the server failed.
+    StorageFailed,
+}
+
+/// What a SQLSTATE answers for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SqlStateSubject {
+    /// The state of the server ([`SERVER_STATE_SQLSTATES`]).
+    ServerState(ServerState),
+    /// The statement, the session or the request: the class of the code
+    /// decides its transience.
+    Request,
+}
+
+/// What the five-character SQLSTATE `code` answers for. Pure.
+pub(crate) fn sqlstate_subject(code: &str) -> SqlStateSubject {
+    SERVER_STATE_SQLSTATES
+        .iter()
+        .find(|(listed, _)| *listed == code)
+        .map_or(SqlStateSubject::Request, |(_, state)| {
+            SqlStateSubject::ServerState(*state)
+        })
+}
 
 /// The deepest `source()` chain walked to find a TLS certificate error.
 const MAX_ERROR_CHAIN_DEPTH: usize = 8;
@@ -52,17 +123,138 @@ impl Transience {
     }
 }
 
-/// The transience of a server error, by its SQLSTATE class.
+/// Whether a PostgreSQL SQLSTATE maps to a transient failure, a deployment
+/// failure, an unknown commit outcome, or an unrecognized application/domain code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlStateClassification {
+    Transient(TransientCode),
+    Deploy(DeployCode),
+    OutcomeUnknown,
+    Unrecognized,
+}
+
+/// Whether `sqlstate` is PostgreSQL `undefined_table` (`42P01`), used to detect
+/// a leaf partition dropped concurrently with a read.
+pub fn is_undefined_table(sqlstate: Option<&str>) -> bool {
+    matches!(sqlstate, Some("42P01"))
+}
+
+/// Classify a PostgreSQL SQLSTATE (or absence of one on transport loss) into
+/// [`TransientCode`], [`DeployCode`], [`SqlStateClassification::OutcomeUnknown`],
+/// or [`SqlStateClassification::Unrecognized`].
+///
+/// - `40003` (`statement_completion_unknown`) maps to
+///   [`TransientCode::DatabaseStatementCompletionUnknown`] on read-only calls
+///   and [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - `08007` (`transaction_resolution_unknown`) maps to
+///   [`TransientCode::DatabaseTransactionResolutionUnknown`] on reads and
+///   [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - `None` (transport lost without a SQLSTATE) maps to
+///   [`TransientCode::DatabaseConnectionLost`] on reads and
+///   [`SqlStateClassification::OutcomeUnknown`] on writes.
+/// - An unknown SQLSTATE is [`SqlStateClassification::Unrecognized`]; its
+///   class does not choose a known cause.
+pub fn classify_transient_or_deploy(
+    sqlstate: Option<&str>,
+    is_read_only: bool,
+) -> SqlStateClassification {
+    let Some(code) = sqlstate else {
+        return match is_read_only {
+            true => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+            false => SqlStateClassification::OutcomeUnknown,
+        };
+    };
+
+    match code {
+        "40003" => match is_read_only {
+            true => {
+                SqlStateClassification::Transient(TransientCode::DatabaseStatementCompletionUnknown)
+            }
+            false => SqlStateClassification::OutcomeUnknown,
+        },
+        "08007" => match is_read_only {
+            true => SqlStateClassification::Transient(
+                TransientCode::DatabaseTransactionResolutionUnknown,
+            ),
+            false => SqlStateClassification::OutcomeUnknown,
+        },
+        "40001" | CLAIM_OF_CALL_LOCKED_SQLSTATE => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        }
+        "40P01" => SqlStateClassification::Transient(TransientCode::DatabaseDeadlockDetected),
+        "40000" => SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack),
+        "40002" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionIntegrityViolation)
+        }
+        "55P03" => SqlStateClassification::Transient(TransientCode::DatabaseLockWaitTimedOut),
+        "57014" => SqlStateClassification::Transient(TransientCode::DatabaseStatementTimedOut),
+        "57P01" => SqlStateClassification::Transient(TransientCode::DatabaseServerAdminShutdown),
+        "57P02" => SqlStateClassification::Transient(TransientCode::DatabaseServerCrashShutdown),
+        "57P03" => SqlStateClassification::Transient(TransientCode::DatabaseServerUnavailable),
+        "55000" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseObjectNotInPrerequisiteState)
+        }
+        "55006" => SqlStateClassification::Transient(TransientCode::DatabaseObjectInUse),
+        "53300" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLimitReached),
+        "53200" => SqlStateClassification::Transient(TransientCode::DatabaseServerOutOfMemory),
+        "53100" => SqlStateClassification::Deploy(DeployCode::DatabaseServerDiskFull),
+        "53400" => SqlStateClassification::Deploy(DeployCode::DatabaseConfigurationLimitReached),
+        "53000" => {
+            SqlStateClassification::Transient(TransientCode::DatabaseServerResourcesExhausted)
+        }
+        "58030" => SqlStateClassification::Transient(TransientCode::DatabaseStorageFailed),
+        "08000" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionException),
+        "08001" => SqlStateClassification::Transient(TransientCode::DatabaseUnreachable),
+        "08003" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionClosed),
+        "08004" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionRejected),
+        "08006" => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
+        "08P01" => SqlStateClassification::Transient(TransientCode::DatabaseProtocolViolation),
+        "25P03" => SqlStateClassification::Transient(
+            TransientCode::DatabaseIdleInTransactionSessionTimeout,
+        ),
+        "25006" => SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly),
+        "28000" => {
+            SqlStateClassification::Deploy(DeployCode::DatabaseAuthorizationSpecificationInvalid)
+        }
+        "28P01" => SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused),
+        "42501" => SqlStateClassification::Deploy(DeployCode::DatabasePermissionDenied),
+        "42P01" => SqlStateClassification::Deploy(DeployCode::DatabaseTableMissing),
+        "42703" => SqlStateClassification::Deploy(DeployCode::DatabaseColumnMissing),
+        "42883" => SqlStateClassification::Deploy(DeployCode::DatabaseFunctionMissing),
+        "3F000" => SqlStateClassification::Deploy(DeployCode::DatabaseSchemaMissing),
+        "3D000" => SqlStateClassification::Deploy(DeployCode::DatabaseDropped),
+        INTERNAL_ERROR_SQLSTATE => {
+            SqlStateClassification::Transient(TransientCode::DatabaseServerInternalError)
+        }
+        "XX001" | "XX002" => SqlStateClassification::Deploy(DeployCode::DatabaseDataCorrupted),
+        _ => SqlStateClassification::Unrecognized,
+    }
+}
+
+/// The transience of a server error, by its SQLSTATE
+/// ([`sqlstate_code_transience`]).
 pub fn sqlstate_transience(code: &SqlState) -> Transience {
     sqlstate_code_transience(code.code())
 }
 
-/// The transience of a five-character SQLSTATE code, by its class (the first
-/// two characters). A code shorter than two characters is permanent.
+/// The transience of a five-character SQLSTATE code: a code that the
+/// server answers for its own state (`25006`, `25P03`, `58030`) is
+/// transient, and so is a claim that another transaction holds
+/// ([`CLAIM_OF_CALL_LOCKED_SQLSTATE`]); any other code by its class (the first two characters,
+/// [`TRANSIENT_SQLSTATE_CLASSES`]). A code shorter than two characters is
+/// permanent. Pure.
 pub fn sqlstate_code_transience(code: &str) -> Transience {
-    match code.get(..2) {
-        Some(class) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => Transience::Transient,
-        Some(_) | None => Transience::Permanent,
+    match (sqlstate_subject(code), code.get(..2)) {
+        (SqlStateSubject::ServerState(_), _) => Transience::Transient,
+        (SqlStateSubject::Request, _)
+            if code == INTERNAL_ERROR_SQLSTATE || code == CLAIM_OF_CALL_LOCKED_SQLSTATE =>
+        {
+            Transience::Transient
+        }
+        (SqlStateSubject::Request, Some(class)) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => {
+            Transience::Transient
+        }
+        (SqlStateSubject::Request, Some(_) | None) => Transience::Permanent,
     }
 }
 
@@ -170,7 +362,32 @@ pub enum ConnectFailure {
     /// authentication, or too many connections).
     #[error("the server refused the connection: {}", DbErrorText(.0))]
     ServerRefused(Box<DbError>),
-    /// The socket, the TLS handshake or the protocol failed.
+    /// The server asked for a password, and the connection plan has none. The
+    /// driver stopped before the server answered, so there is no SQLSTATE.
+    /// The text holds the kind of the driver error only.
+    #[error(
+        "the server asks for a password and the connection has none ({0}); set the password \
+         in the URL, in PGPASSWORD or in ~/.pgpass"
+    )]
+    PasswordMissing(tokio_postgres::Error),
+    /// The client could not complete the login exchange the server asked for:
+    /// a login method that the driver does not have, a channel binding that
+    /// the URL requires and the server does not use, or a wrong SCRAM proof
+    /// of the server. The text holds the kind of the driver error only.
+    #[error(
+        "the client could not complete the login exchange the server asked for ({0}); check \
+         the login method of the server and the channel_binding of the URL, and check the \
+         identity of the server and the password"
+    )]
+    AuthenticationFailedInClient(tokio_postgres::Error),
+    /// The driver refused its connection configuration for another reason
+    /// than a missing password.
+    #[error("the driver refused the connection settings ({0})")]
+    SettingsRefusedByDriver(tokio_postgres::Error),
+    /// The socket, the TLS handshake or the protocol failed, or the driver
+    /// refused a server that takes no writes for a connection that asks for
+    /// one (`target_session_attrs=read-write`: "database does not allow
+    /// writes").
     #[error("the connection could not be made: {}", DriverErrorText(.0))]
     TransportFailed(tokio_postgres::Error),
     /// The connection opened, and its session setting statement failed. The
@@ -186,25 +403,80 @@ pub enum ConnectFailure {
     RuntimeUnavailable(ProcessRuntimeRefusal),
 }
 
+/// Whether the driver configuration of an attempt holds a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConfiguredPassword {
+    Present,
+    Absent,
+}
+
+/// The kinds of a driver error that have their own cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DriverErrorKind {
+    Authentication,
+    InvalidConfiguration,
+    Other,
+}
+
+/// The kind of `error`. tokio-postgres keeps its kind private, and its
+/// `Display` writes one fixed text for each kind, never the cause. This is the
+/// one place that reads that text; the driver version is pinned, and the tests
+/// of each cause fail when a text changes. The cause of the error is not read.
+/// Pure.
+fn driver_error_kind(error: &tokio_postgres::Error) -> DriverErrorKind {
+    match error.to_string().as_str() {
+        "authentication error" => DriverErrorKind::Authentication,
+        "invalid configuration" => DriverErrorKind::InvalidConfiguration,
+        _ => DriverErrorKind::Other,
+    }
+}
+
+/// The cause of a driver error that carries no server error. With no password,
+/// "invalid configuration" is the missing password: the driver gives it also for
+/// host and port lists of unequal length, and the connection plan sets one host
+/// and one port. Pure.
+fn client_side_cause(password: ConfiguredPassword, error: tokio_postgres::Error) -> ConnectFailure {
+    match (driver_error_kind(&error), password) {
+        (DriverErrorKind::Authentication, _) => ConnectFailure::AuthenticationFailedInClient(error),
+        (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Absent) => {
+            ConnectFailure::PasswordMissing(error)
+        }
+        (DriverErrorKind::InvalidConfiguration, ConfiguredPassword::Present) => {
+            ConnectFailure::SettingsRefusedByDriver(error)
+        }
+        (DriverErrorKind::Other, _) => ConnectFailure::TransportFailed(error),
+    }
+}
+
 impl ConnectError {
-    /// Classifies a driver error of a connection attempt.
-    pub(crate) fn from_driver(masked_url: MaskedUrl, error: tokio_postgres::Error) -> Self {
+    /// Classifies a driver error of a connection attempt whose configuration
+    /// holds `password`.
+    pub(crate) fn from_driver(
+        masked_url: MaskedUrl,
+        password: ConfiguredPassword,
+        error: tokio_postgres::Error,
+    ) -> Self {
         let server_error = error.as_db_error().cloned();
         let cause = match server_error {
             Some(server_error) => ConnectFailure::ServerRefused(Box::new(server_error)),
-            None => ConnectFailure::TransportFailed(error),
+            None => client_side_cause(password, error),
         };
         ConnectError { masked_url, cause }
     }
 
     /// Whether the failure may clear. A refused server certificate is
-    /// permanent; other transport failures are transient; a server refusal
-    /// and a failed session setup follow the SQLSTATE class (a setup failure
-    /// with no server error is transient).
+    /// permanent, and so are a missing password, a login that the client
+    /// cannot complete and settings that the driver refuses; other transport
+    /// failures are transient; a server refusal and a failed session setup
+    /// follow the SQLSTATE class (a setup failure with no server error is
+    /// transient).
     pub fn transience(&self) -> Transience {
         match &self.cause {
             ConnectFailure::TimedOut { .. } => Transience::Transient,
             ConnectFailure::ServerRefused(error) => sqlstate_transience(error.code()),
+            ConnectFailure::PasswordMissing(_)
+            | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::SettingsRefusedByDriver(_) => Transience::Permanent,
             ConnectFailure::TransportFailed(error) => match tls_failure(error) {
                 TlsFailure::CertificateRefused => Transience::Permanent,
                 TlsFailure::OtherTls | TlsFailure::NotTls => Transience::Transient,
@@ -231,6 +503,9 @@ impl ConnectError {
                 TlsFailure::NotTls => PlainRetry::NotAllowed,
             },
             ConnectFailure::TimedOut { .. }
+            | ConnectFailure::PasswordMissing(_)
+            | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::SettingsRefusedByDriver(_)
             | ConnectFailure::SessionSetupFailed { .. }
             | ConnectFailure::RuntimeUnavailable(_) => PlainRetry::NotAllowed,
         }
@@ -345,7 +620,9 @@ pub enum StatementFailure {
         cause: NotSentCause,
     },
     /// The server refused the statement with an ERROR. Nothing of the
-    /// statement committed, and the connection stays usable.
+    /// statement committed. The connection stays usable, except after
+    /// `read_only_sql_transaction` (25006): its server takes no writes, so
+    /// the pool discards it.
     #[error("statement `{statement}` was refused: {cause}")]
     StatementRefused {
         statement: &'static str,
@@ -379,7 +656,82 @@ impl StatementFailure {
             StatementFailure::OutcomeUnknown { .. } => Transience::Transient,
         }
     }
+
+    /// Whether the statement was not sent because the pool was closed on
+    /// purpose: the worker or the handle stops, and no later statement of
+    /// that pool can run. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        matches!(
+            self,
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed { .. }),
+                ..
+            }
+        )
+    }
+
+    /// Whether the server said that the statement waited: it answered
+    /// `query_canceled` after the bound of the statement, or gave up its wait
+    /// for a lock (`55P03`). The server works, and the statement did not end.
+    /// Pure.
+    pub fn waited_in_the_server(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => match cause {
+                RefusalCause::CancelledAfterBound { .. } => true,
+                RefusalCause::Server(error) => *error.code() == SqlState::LOCK_NOT_AVAILABLE,
+            },
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
+    /// Whether the database answered and the same send can work: the statement
+    /// waited in the server ([`Self::waited_in_the_server`]), or PostgreSQL
+    /// ended its transaction to break a deadlock (`40P01`) or for a
+    /// serialization failure (`40001`). No other code of class 40 is in the
+    /// answer: after `40003` the outcome of the statement is unknown. Pure.
+    pub fn database_answered_and_same_send_can_work(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => {
+                self.waited_in_the_server()
+                    || *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED
+                    || *cause.server_error().code() == SqlState::T_R_SERIALIZATION_FAILURE
+            }
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
+    /// Whether the server refused the statement because it names a function
+    /// or a table that the database does not have (SQLSTATE `42883` or
+    /// `42P01`), or names it in a schema that the database does not have
+    /// (`3F000`). Pure.
+    pub fn names_a_missing_object(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => {
+                MISSING_OBJECT_SQLSTATES.contains(&cause.server_error().code().code())
+            }
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
+    /// Whether the statement was not sent because the deadline of its unit of
+    /// work had passed before it: the steps before it used up the time. (A
+    /// checkout that found no free connection waited for a time above zero.)
+    /// Pure.
+    pub fn deadline_had_passed(&self) -> bool {
+        matches!(
+            self,
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { waited, .. }),
+                ..
+            } if waited.is_zero()
+        )
+    }
 }
+
+/// SQLSTATEs of a statement that names a function or a table that the
+/// database does not have: `undefined_function`, `undefined_table`, and
+/// `invalid_schema_name` for a name in a schema that does not exist.
+const MISSING_OBJECT_SQLSTATES: [&str; 3] = ["42883", "42P01", "3F000"];
 
 /// Why nothing reached the server.
 #[derive(Debug, thiserror::Error)]
@@ -397,10 +749,72 @@ pub enum NotSentCause {
     /// transaction); nothing more runs on it. Check out another connection.
     #[error("the connection was discarded after an earlier failure; check out another one")]
     ConnectionDiscarded,
-    /// A statement of the transaction failed, so the transaction can only roll
-    /// back. Nothing of it committed.
-    #[error("the transaction is aborted: statement `{failed_statement}` failed in it")]
-    TransactionAborted { failed_statement: &'static str },
+    /// The transaction can only roll back. Nothing of it committed.
+    #[error("the transaction is aborted: {by}")]
+    TransactionAborted { by: AbortedBy },
+}
+
+/// What made a transaction able only to roll back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbortedBy {
+    /// The server refused the statement `name` of the transaction, with the
+    /// SQLSTATE `state`.
+    Statement {
+        name: &'static str,
+        state: SqlStateOf,
+    },
+    /// A call of Perennial in the transaction was refused, so the writes of the
+    /// transaction must not commit without the call.
+    RefusedCall,
+}
+
+/// The SQLSTATE class `transaction_rollback`: the server rolled the transaction
+/// back for a conflict with another one (a deadlock, a serialization failure).
+const TRANSACTION_ROLLBACK_CLASS: &str = "40";
+
+impl AbortedBy {
+    /// Whether the server aborted the transaction for a conflict with another
+    /// one: the same transaction can commit when it runs again. Pure.
+    pub(crate) fn is_a_conflict(self) -> bool {
+        match self {
+            Self::Statement {
+                state: SqlStateOf::Database(code),
+                ..
+            } => code.as_str().starts_with(TRANSACTION_ROLLBACK_CLASS),
+            Self::Statement {
+                state:
+                    SqlStateOf::DatabaseCodeAbsent
+                    | SqlStateOf::DatabaseCodeMalformed
+                    | SqlStateOf::ConnectionLost
+                    | SqlStateOf::NotADatabaseError,
+                ..
+            }
+            | Self::RefusedCall => false,
+        }
+    }
+}
+
+impl fmt::Display for AbortedBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Statement {
+                name,
+                state: SqlStateOf::Database(code),
+            } => write!(
+                f,
+                "the server refused its statement `{name}` with the SQLSTATE {code}"
+            ),
+            Self::Statement {
+                name,
+                state:
+                    SqlStateOf::DatabaseCodeAbsent
+                    | SqlStateOf::DatabaseCodeMalformed
+                    | SqlStateOf::ConnectionLost
+                    | SqlStateOf::NotADatabaseError,
+            } => write!(f, "the server refused its statement `{name}`"),
+            Self::RefusedCall => f.write_str("a call of Perennial was refused in it"),
+        }
+    }
 }
 
 impl NotSentCause {
@@ -414,7 +828,10 @@ impl NotSentCause {
                 None => Transience::Transient,
             },
             NotSentCause::ConnectionDiscarded => Transience::Transient,
-            NotSentCause::TransactionAborted { .. } => Transience::Permanent,
+            NotSentCause::TransactionAborted { by } => match by.is_a_conflict() {
+                true => Transience::Transient,
+                false => Transience::Permanent,
+            },
         }
     }
 }
@@ -476,6 +893,15 @@ pub enum UnknownOutcomeCause {
         grace: Duration,
         cancel: CancelRequestOutcome,
     },
+    /// The reply was success, and before it the server warned that it
+    /// cancelled the wait for synchronous replication (a cancel request
+    /// reached the statement during that wait). The statement committed on
+    /// the primary and may not be on a standby; a failover can lose it.
+    #[error(
+        "the server cancelled the wait for synchronous replication: the statement committed \
+         on the primary and may not be on a standby"
+    )]
+    ReplicationWaitCancelled,
 }
 
 /// What happened to the cancel request sent after a statement bound.
@@ -614,7 +1040,7 @@ mod tests {
     #[test]
     fn other_classes_are_permanent() {
         for code in [
-            "23505", "42P01", "42883", "28P01", "3D000", "0A000", "22P02", "XX000",
+            "23505", "42P01", "42883", "28P01", "3D000", "0A000", "22P02", "XX001", "XX002",
         ] {
             assert_eq!(
                 sqlstate_code_transience(code),
@@ -622,6 +1048,66 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    /// A server that takes no writes (25006), a session that the server
+    /// ended for an idle transaction (25P03) and a failed storage (58030)
+    /// are answers of the server for its own state: transient, although
+    /// their classes are permanent. The other codes of their classes stay
+    /// permanent.
+    #[test]
+    fn the_server_state_codes_are_transient_and_their_classes_stay_permanent() {
+        for code in ["25006", "25P03", "58030"] {
+            assert!(
+                matches!(sqlstate_subject(code), SqlStateSubject::ServerState(_)),
+                "{code}"
+            );
+            assert_eq!(
+                sqlstate_code_transience(code),
+                Transience::Transient,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            sqlstate_subject("25006"),
+            SqlStateSubject::ServerState(ServerState::TakesNoWrites)
+        );
+        assert_eq!(
+            sqlstate_transience(&SqlState::READ_ONLY_SQL_TRANSACTION),
+            Transience::Transient
+        );
+        for code in ["25001", "25P02", "58000", "58P01"] {
+            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
+            assert_eq!(
+                sqlstate_code_transience(code),
+                Transience::Permanent,
+                "{code}"
+            );
+        }
+    }
+
+    /// A refused login stays permanent: the connection plan reads the
+    /// password and the TLS files once, when the process starts, so a retry
+    /// in the process sends the same secret. The process ends, and its
+    /// supervisor starts it again with the rotated secret.
+    #[test]
+    fn a_refused_login_stays_permanent() {
+        for code in ["28000", "28P01"] {
+            assert_eq!(sqlstate_subject(code), SqlStateSubject::Request, "{code}");
+            assert_eq!(
+                sqlstate_code_transience(code),
+                Transience::Permanent,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            sqlstate_transience(&SqlState::INVALID_PASSWORD),
+            Transience::Permanent
+        );
+        assert_eq!(
+            sqlstate_transience(&SqlState::INVALID_AUTHORIZATION_SPECIFICATION),
+            Transience::Permanent
+        );
     }
 
     #[test]
@@ -695,5 +1181,158 @@ mod tests {
         };
         assert_eq!(failure.transience(), Transience::Transient);
         assert_eq!(failure.statement(), "probe");
+    }
+
+    /// A statement that the server refused with the SQLSTATE `code`.
+    async fn refused_with(code: &str) -> StatementFailure {
+        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        StatementFailure::StatementRefused {
+            statement: "probe",
+            cause: RefusalCause::Server(Box::new(error)),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict() {
+        let canceled = crate::test_support::raised_server_error("57014", "canceled").await;
+        let cancelled_after_bound = StatementFailure::StatementRefused {
+            statement: "probe",
+            cause: RefusalCause::CancelledAfterBound {
+                bound: Duration::from_secs(1),
+                error: Box::new(canceled),
+            },
+        };
+        assert!(cancelled_after_bound.database_answered_and_same_send_can_work());
+        for (code, can_work) in [
+            ("55P03", true),
+            ("40P01", true),
+            ("40001", true),
+            ("40003", false),
+            ("23505", false),
+        ] {
+            assert_eq!(
+                refused_with(code)
+                    .await
+                    .database_answered_and_same_send_can_work(),
+                can_work,
+                "{code}"
+            );
+        }
+        let not_sent = StatementFailure::NotSent {
+            statement: "probe",
+            cause: NotSentCause::ConnectionClosed,
+        };
+        assert!(!not_sent.database_answered_and_same_send_can_work());
+        let outcome_unknown = StatementFailure::OutcomeUnknown {
+            statement: "probe",
+            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+        };
+        assert!(!outcome_unknown.database_answered_and_same_send_can_work());
+    }
+
+    /// The begin of a wake-up chooses its give-back by this question: a
+    /// deadlock is not a wait.
+    #[tokio::test]
+    async fn a_deadlock_is_not_a_wait_in_the_server() {
+        assert!(!refused_with("40P01").await.waited_in_the_server());
+    }
+
+    #[test]
+    fn classify_transient_or_deploy_maps_key_sqlstates() {
+        assert_eq!(
+            classify_transient_or_deploy(Some("40003"), true),
+            SqlStateClassification::Transient(TransientCode::DatabaseStatementCompletionUnknown)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40003"), false),
+            SqlStateClassification::OutcomeUnknown
+        );
+        assert_eq!(
+            classify_transient_or_deploy(None, true),
+            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(None, false),
+            SqlStateClassification::OutcomeUnknown
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53200"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseServerOutOfMemory)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53100"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseServerDiskFull)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53300"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseConnectionLimitReached)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("53400"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseConfigurationLimitReached)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("55P03"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseLockWaitTimedOut)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("57014"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseStatementTimedOut)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40001"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("40P01"), false),
+            SqlStateClassification::Transient(TransientCode::DatabaseDeadlockDetected)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("25006"), false),
+            SqlStateClassification::Deploy(DeployCode::DatabaseReadOnly)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("28P01"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseAuthenticationRefused)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("42501"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabasePermissionDenied)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("42P01"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseTableMissing)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("3D000"), true),
+            SqlStateClassification::Deploy(DeployCode::DatabaseDropped)
+        );
+        assert_eq!(
+            classify_transient_or_deploy(Some("23505"), false),
+            SqlStateClassification::Unrecognized
+        );
+        assert!(is_undefined_table(Some("42P01")));
+        assert!(!is_undefined_table(Some("42P02")));
+        assert!(!is_undefined_table(None));
+    }
+
+    #[test]
+    fn class_xx_is_an_internal_error_that_may_clear_or_corrupted_data_that_does_not() {
+        for is_read_only in [true, false] {
+            assert_eq!(
+                classify_transient_or_deploy(Some("XX000"), is_read_only),
+                SqlStateClassification::Transient(TransientCode::DatabaseServerInternalError)
+            );
+            for corrupted in ["XX001", "XX002"] {
+                assert_eq!(
+                    classify_transient_or_deploy(Some(corrupted), is_read_only),
+                    SqlStateClassification::Deploy(DeployCode::DatabaseDataCorrupted),
+                    "{corrupted}"
+                );
+            }
+        }
+        assert_eq!(sqlstate_code_transience("XX000"), Transience::Transient);
+        assert_eq!(sqlstate_code_transience("XX001"), Transience::Permanent);
+        assert_eq!(sqlstate_code_transience("XX002"), Transience::Permanent);
     }
 }

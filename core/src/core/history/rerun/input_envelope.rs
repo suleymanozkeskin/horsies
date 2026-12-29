@@ -251,7 +251,7 @@ pub fn decode_input_envelope(
 
 /// The input and options texts that a version-1 rerun envelope frames.
 ///
-/// The move to history writes the envelope with `horsies_encode_rerun_input`
+/// The move to history writes the envelope with `perennial_encode_rerun_input`
 /// (baseline migration): `{"input":<input>,"options":<task_options or null>}`,
 /// the stored texts framed byte for byte. A rerun takes both spans as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,10 +473,10 @@ mod tests {
     #[test]
     fn framed_envelope_yields_the_exact_input_and_options_spans() {
         let decoded =
-            decode_framed(br#"{"input":{"b": 1, "a":[1e-07]},"options":{"timeout_ms":5}}"#)
+            decode_framed(br#"{"input":{"b": 1, "a":[1e-07]},"options":{"timeout_micros":5}}"#)
                 .unwrap();
         assert_eq!(decoded.input, r#"{"b": 1, "a":[1e-07]}"#);
-        assert_eq!(decoded.options.as_deref(), Some(r#"{"timeout_ms":5}"#));
+        assert_eq!(decoded.options.as_deref(), Some(r#"{"timeout_micros":5}"#));
 
         let long =
             decode_framed(br#"{"input":123456789012345678901234567890,"options":null}"#).unwrap();

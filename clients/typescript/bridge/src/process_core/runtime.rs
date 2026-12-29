@@ -4,7 +4,7 @@
 //! - Loading the addon starts nothing: no runtime, no thread, no connection.
 //!   A pure function never starts the core.
 //! - The first core call of the process starts the log bridge and the core's
-//!   process runtime (`horsies_core::process_runtime`, shaped here: two
+//!   process runtime (`perennial_core::process_runtime`, shaped here: two
 //!   workers, the log dispatch on each thread), and stamps them with the
 //!   process id. The core's pools and listener drive their connections on
 //!   that runtime.
@@ -27,18 +27,21 @@
 
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use horsies_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
-use horsies_core::process_runtime::{
+use napi_derive::napi;
+use perennial_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
+use perennial_core::host::default_child_runtime_shape;
+use perennial_core::process_runtime::{
     process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
 };
-use napi_derive::napi;
 use tokio::sync::watch;
 
-use horsies_core::{HostCoreState, HostCoreStop};
+use perennial_core::host::{HostCoreState, HostCoreStop};
 
-use crate::call::thrown::{NativeThrown, StateAfter};
+use crate::call::guard::sync_call;
+use crate::call::thrown::{Envelope, NativeThrown, StateAfter};
 use crate::child::exit::child_process_exit;
 use crate::logging::bridge::{make_thread_default, started_log, LogBridge};
 use crate::process_core::panic_rule::{
@@ -63,7 +66,7 @@ pub const RUNTIME_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(1
 };
 
 /// Name of the runtime worker threads.
-pub const RUNTIME_THREAD_NAME: &str = "horsies-core";
+pub const RUNTIME_THREAD_NAME: &str = "perennial-core";
 
 /// Why the core could not start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +147,24 @@ pub struct Core {
 
 static CORE: OnceLock<Core> = OnceLock::new();
 static START_LOCK: Mutex<()> = Mutex::new(());
+/// Whether the preloaded launcher of a child process took the child marker. A child starts the core with the shape
+/// of a child of the core host, never with the shape of a producer process.
+static CHILD_PROCESS: AtomicBool = AtomicBool::new(false);
+
+/// Tell the addon that this process is a worker child (the preloaded launcher took the child marker): the first core
+/// call uses a child runtime shape. Starts nothing.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn mark_child_process() -> Envelope<()> {
+    sync_call("mark_child_process", || {
+        CHILD_PROCESS.store(true, Ordering::Release);
+        Envelope::Value(())
+    })
+}
+
+/// Whether this process is a worker child. Pure read.
+fn is_child_process() -> bool {
+    CHILD_PROCESS.load(Ordering::Acquire)
+}
 
 /// The first panic of a core background task before the core started (the
 /// log forwarder starts first). The core then starts stopped with it.
@@ -258,12 +279,16 @@ pub fn refused_call_line(report: &PanicReport) -> String {
 /// log forwarder may be the task that panicked), then the child exits with
 /// code 80 and runs no exit handler.
 fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
-    let _write_failure_ignored =
-        writeln!(std::io::stderr(), "horsies: {}", refused_call_line(report));
+    let _write_failure_ignored = writeln!(
+        std::io::stderr(),
+        "perennial: {}",
+        refused_call_line(report)
+    );
     child_process_exit().end(CORE_STOPPED_EXIT_CODE)
 }
 
 /// The state of the core in this process. Starts nothing.
+#[cfg(test)]
 pub fn core_status() -> CoreStatus {
     match CORE.get() {
         None => match PANIC_BEFORE_START.get() {
@@ -296,7 +321,7 @@ pub fn stop_after_background_panic(report: PanicReport) {
 fn write_stop_line(pid: u32, report: &PanicReport) {
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: the core stopped in process {pid}: panic in {}: {}",
+        "perennial: the core stopped in process {pid}: panic in {}: {}",
         report.subject,
         report.cause
     );
@@ -339,15 +364,19 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
 
 /// Shape the core's runtime of the process and start it. A runtime that runs
 /// already (the child host shaped it, or an earlier start failed after it)
-/// keeps its shape.
+/// keeps its shape. A child process that knows it is a child before its first
+/// core call starts with the shape of a child of the core host.
 fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, StartFailure> {
-    let shape = RuntimeShape {
-        worker_threads: RUNTIME_WORKER_THREADS,
-        max_blocking_threads: RUNTIME_MAX_BLOCKING_THREADS,
-        thread_name: RUNTIME_THREAD_NAME,
-        on_thread_start: ThreadStart::Run(Arc::new(move || {
-            make_thread_default(&dispatch);
-        })),
+    let shape = match is_child_process() {
+        true => default_child_runtime_shape(),
+        false => RuntimeShape {
+            worker_threads: RUNTIME_WORKER_THREADS,
+            max_blocking_threads: RUNTIME_MAX_BLOCKING_THREADS,
+            thread_name: RUNTIME_THREAD_NAME,
+            on_thread_start: ThreadStart::Run(Arc::new(move || {
+                make_thread_default(&dispatch);
+            })),
+        },
     };
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped | ShapeOutcome::AlreadyRunning => {}

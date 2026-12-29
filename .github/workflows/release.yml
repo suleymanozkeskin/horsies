@@ -1,19 +1,38 @@
 name: Release
 
+# A start with no input publishes nothing: every publish switch is off by default.
+# Name each input in every start, so that the command shows what it publishes.
+#
+# Dry run, on the release candidate: it builds and checks every package.
+#   gh workflow run release.yml --ref <candidate branch> \
+#     -f publish_pypi=false -f publish_crates=false \
+#     -f publish_npm=false -f publish_npm_musl=false
+#   Then the jobs publish, publish-perennial-core-derive, publish-perennial-core,
+#   publish-perennial-derive, publish-perennial and publish-npm must be "skipped".
+#
+# Release, on main after the release commit is merged:
+#   gh workflow run release.yml --ref main \
+#     -f publish_pypi=true \
+#     -f publish_crates=true -f crates_auth=<trusted or token> \
+#     -f publish_npm=true -f npm_auth=<token or trusted> \
+#     -f publish_npm_musl=<true or false>
+#   A registry that this release leaves out gets false. The workflow makes no
+#   git tag and no GitHub release.
 on:
   workflow_dispatch:
     inputs:
-      # Each registry has its own input. With publish_pypi off, the Python
-      # jobs still build and check the source distribution and every wheel.
+      # Each registry has its own input. Off unless the dispatch turns it on.
+      # With publish_pypi off, the Python jobs still build and check the source
+      # distribution and every wheel.
       publish_pypi:
         description: Publish the built distributions to PyPI
         required: true
-        default: true
+        default: false
         type: boolean
       # Off unless the dispatch turns it on. With it off, the crate jobs
       # still package and verify the four crates, and publish nothing.
       publish_crates:
-        description: Publish horsies-core-derive, horsies-core, horsies-macros and horsies to crates.io
+        description: Publish perennial-core-derive, perennial-core, perennial-derive and perennial-engine to crates.io
         required: true
         default: false
         type: boolean
@@ -36,7 +55,7 @@ on:
       # still builds, packs and checks every npm package, and publish-npm
       # does not run.
       publish_npm:
-        description: Publish the npm packages (each platform package, horsies, @horsies/eslint-plugin) to the npm registry
+        description: Publish the npm packages (each platform package, perennial, eslint-plugin-perennial) to the npm registry
         required: true
         default: false
         type: boolean
@@ -78,12 +97,12 @@ env:
 
 jobs:
   # The wheel, every published crate and every npm package carry one
-  # version: pyproject.toml, horsies-core-derive, horsies-core,
-  # horsies-macros and horsies, each version requirement of one of these
-  # crates on another, the npm packages horsies and @horsies/eslint-plugin,
-  # and each committed optional dependency of horsies. The npm platform
+  # version: pyproject.toml, perennial-core-derive, perennial-core,
+  # perennial-derive and perennial-engine, each version requirement of one of these
+  # crates on another, the npm packages perennial-engine and eslint-plugin-perennial,
+  # and each committed optional dependency of perennial-engine. The npm platform
   # packages have no committed manifest: tests/packages/stage.ts writes each
-  # one with the version of horsies, and the pack step of
+  # one with the version of perennial-engine, and the pack step of
   # typescript-packages.yml checks it. Every build and publish job reads the
   # version here. The Python build jobs also read the Rust
   # toolchain that rust-toolchain.toml pins here, and give it to
@@ -120,19 +139,19 @@ jobs:
               ("clients/python/pyproject.toml", ("project", "version")),
               ("core/derive/Cargo.toml", ("package", "version")),
               ("core/Cargo.toml", ("package", "version")),
-              ("core/Cargo.toml", ("dependencies", "horsies-core-derive", "version")),
+              ("core/Cargo.toml", ("dependencies", "perennial-core-derive", "version")),
               ("clients/rust/macros/Cargo.toml", ("package", "version")),
-              ("clients/rust/horsies/Cargo.toml", ("package", "version")),
-              ("clients/rust/horsies/Cargo.toml", ("dependencies", "horsies-core", "version")),
-              ("clients/rust/horsies/Cargo.toml", ("dependencies", "horsies-macros", "version")),
+              ("clients/rust/perennial/Cargo.toml", ("package", "version")),
+              ("clients/rust/perennial/Cargo.toml", ("dependencies", "perennial-core", "version")),
+              ("clients/rust/perennial/Cargo.toml", ("dependencies", "perennial-derive", "version")),
           )
           JSON_SOURCES = (
-              ("clients/typescript/horsies/package.json", ("version",)),
+              ("clients/typescript/perennial/package.json", ("version",)),
               ("clients/typescript/eslint-plugin/package.json", ("version",)),
           )
           # Each value of the optionalDependencies of this manifest, when it
           # has the field, must equal the one version too.
-          OPTIONAL_DEPENDENCIES_FILE = "clients/typescript/horsies/package.json"
+          OPTIONAL_DEPENDENCIES_FILE = "clients/typescript/perennial/package.json"
 
           def lookup(document, file, keys):
               value = document
@@ -143,10 +162,17 @@ jobs:
                   value = value[key]
               return value
 
+          # `version.workspace = true` of a crate stands for the version of the
+          # workspace, in the Cargo.toml at the repository root.
+          WORKSPACE_FILE = "Cargo.toml"
+          WORKSPACE_VERSION = ("workspace", "package", "version")
+
           values = {}
           for file, keys in TOML_SOURCES:
-              document = tomllib.loads(Path(file).read_text())
-              values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
+              value = lookup(tomllib.loads(Path(file).read_text()), file, keys)
+              if value == {"workspace": True}:
+                  value = lookup(tomllib.loads(Path(WORKSPACE_FILE).read_text()), WORKSPACE_FILE, WORKSPACE_VERSION)
+              values[f"{file} {'.'.join(keys)}"] = value
           for file, keys in JSON_SOURCES:
               document = json.loads(Path(file).read_text())
               values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
@@ -167,7 +193,7 @@ jobs:
           version = next(iter(values.values()))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"version={version}\n")
-          print(f"horsies {version}: the wheel, horsies-core-derive, horsies-core, horsies-macros, horsies, the npm packages horsies and @horsies/eslint-plugin")
+          print(f"perennial {version}: the wheel, perennial-core-derive, perennial-core, perennial-derive, perennial-engine, the npm packages perennial-engine and eslint-plugin-perennial")
           PY
 
       # One wheel row per platform of the list whose release is publish; a
@@ -254,21 +280,23 @@ jobs:
           print(f"Rust toolchain {channel}")
           PY
 
-  # The publish gate is the full suite — both PostgreSQL majors, every e2e
-  # file, PgBouncer, and the measurement-harness control — run against the
-  # exact commit being published. Calling the reusable workflow keeps one
-  # authoritative definition instead of a copied subset that drifts.
+  # The publish gate is the full suite: every job of tests.yml, the supported
+  # PostgreSQL majors, the end-to-end files of the Python client and PgBouncer,
+  # run against the exact commit being published. Calling the reusable workflow
+  # keeps one definition instead of a copied subset that drifts.
   tests:
     needs: metadata
     permissions:
       contents: read
+      # tests-full.yml asks for it, and a called workflow gets no more than its caller has.
+      actions: write
     uses: ./.github/workflows/tests-full.yml
 
-  # The contract check (tools/contract-check) at the release commit: rules
-  # 1 to 3 against the merge base with main, and rule 4: a patch release keeps
-  # the release line of the previous release tag. build-sdist and build-crates
-  # need it, and every wheel, crate and npm publish job needs one of them, so a
-  # failed check stops every registry.
+  # The contract check (tools/contract-check) at the release commit: the
+  # committed snapshot is the one of this build, and a patch release keeps the
+  # contract of the previous release tag. build-sdist and build-crates need it,
+  # and every wheel, crate and npm publish job needs one of them, so a failed
+  # check stops every registry.
   contract-check:
     needs: metadata
     runs-on: ubuntu-latest
@@ -277,7 +305,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -306,10 +334,8 @@ jobs:
       - name: Check the contract
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
-          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
-        run: |
-          base="$(git merge-base origin/main HEAD)"
-          .github/scripts/contract-check.sh "$base" "$VERSION" HEAD
+          PERENNIAL_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: .github/scripts/contract-check.sh "$VERSION" HEAD
 
   # The native addon of every platform, the npm packages and their checks,
   # at the release commit. The called workflow uploads the checked tarballs
@@ -318,7 +344,7 @@ jobs:
   #
   # Each publish job needs the builds of every registry: publish (PyPI)
   # needs build-wheels, build-crates and typescript-packages;
-  # publish-horsies-core-derive needs the same three, and each later crate
+  # publish-perennial-core-derive needs the same three, and each later crate
   # publish job needs the one before it; publish-npm needs all three too.
   # So one failed or skipped build or check stops every registry.
   typescript-packages:
@@ -360,12 +386,12 @@ jobs:
       - name: Upload the source distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-dist-sdist-${{ needs.metadata.outputs.version }}
+          name: perennial-dist-sdist-${{ needs.metadata.outputs.version }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
   # One wheel per platform, built from the source distribution with the
-  # pinned Rust toolchain. horsies._core uses the CPython 3.13 stable ABI
+  # pinned Rust toolchain. perennial._core uses the CPython 3.13 stable ABI
   # (PyO3 feature abi3-py313 in clients/python/bridge/Cargo.toml), so each
   # wheel is tagged cp313-abi3 and serves CPython 3.13 and later.
   #
@@ -398,11 +424,11 @@ jobs:
       matrix: ${{ fromJSON(needs.metadata.outputs.wheel_matrix) }}
     env:
       # The import check. -I keeps the working folder off sys.path, so that
-      # horsies comes from the installed wheel.
+      # perennial comes from the installed wheel.
       IMPORT_CHECK: |
-        import horsies._core
-        import horsies
-        print(f'OK: horsies {horsies.__version__} imports horsies._core from {horsies._core.__file__}')
+        import perennial._core
+        import perennial
+        print(f'OK: perennial {perennial.__version__} imports perennial._core from {perennial._core.__file__}')
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -416,7 +442,7 @@ jobs:
       - name: Download the source distribution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dist-sdist-${{ needs.metadata.outputs.version }}
+          name: perennial-dist-sdist-${{ needs.metadata.outputs.version }}
           path: sdist
 
       # The job has no checkout: no Cargo workspace or rust-toolchain.toml of
@@ -478,83 +504,78 @@ jobs:
               sys.exit(1)
           name = wheels[0].name
           parts = name.removesuffix(".whl").split("-")
-          if parts[0] != "horsies" or len(parts) not in (5, 6) or "-".join(parts[-3:]) != expected:
+          if parts[0] != "perennial_engine" or len(parts) not in (5, 6) or "-".join(parts[-3:]) != expected:
               print(f"::error::{name} does not carry the tags {expected}")
               sys.exit(1)
           print(f"OK: {name} carries the tags {expected}")
           PY
 
-      - name: Verify the wheel serves the web UI from horsies._core
+      - name: Verify the wheel serves the web UI from perennial._core
         if: ${{ matrix.web_ui_check }}
-        # horsies._core embeds core/webui-dist. The installed
+        # perennial._core embeds core/webui-dist. The installed
         # wheel serves the page and its script with no database: a wheel
         # whose page answers 503 installs cleanly and then fails every
         # dashboard, so this is release-blocking rather than advisory.
         run: |
           set -euo pipefail
-          wheel=$(ls dist/horsies-*.whl)
+          wheel=$(ls dist/perennial_engine-*.whl)
           echo "Inspecting $wheel"
           uv venv --python 3.13 /tmp/wheel-check
           uv pip install --python /tmp/wheel-check/bin/python \
-            "horsies[web] @ file://${PWD}/${wheel}" httpx
+            "perennial-engine[web] @ file://${PWD}/${wheel}" httpx
           /tmp/wheel-check/bin/python - <<'PY'
           import asyncio
           import re
 
           from httpx import ASGITransport, AsyncClient
-          from pydantic import SecretStr
 
-          from horsies.core.app import Horsies
-          from horsies.core.models.app import AppConfig
-          from horsies.core.models.broker import PostgresConfig
-          from horsies.web import AllowAll, create_monitoring_app
+          import perennial
 
 
           async def main() -> None:
-              app = Horsies(
-                  AppConfig(
-                      database=PostgresConfig(
-                          database_url=SecretStr('postgresql://check:none@127.0.0.1:1/none'),
-                      ),
-                  ),
+              created = perennial.AsyncPerennial.create(
+                  perennial.Definitions(),
+                  database=perennial.Database(url='postgresql://check:none@127.0.0.1:1/none'),
               )
-              web = create_monitoring_app(app, authorization_policy=AllowAll())
+              assert isinstance(created, perennial.Ok), created
+              app = created.value
+              web = app.ops.web_ui(allow_commands=False)
               transport = ASGITransport(app=web)
               async with AsyncClient(transport=transport, base_url='http://check') as client:
                   page = await client.get('/')
                   assert page.status_code == 200, f'GET / answered {page.status_code}'
-                  assert '__HORSIES_UI__' in page.text, 'the page has no injected config'
+                  assert '__PERENNIAL_UI__' in page.text, 'the page has no injected config'
                   script = re.search(r'(assets/[^"]+[.]js)', page.text)
                   assert script is not None, 'the page names no script asset'
                   asset = await client.get(f'/{script.group(1)}')
                   assert asset.status_code == 200, f'the script answered {asset.status_code}'
-              await web.state.events.close()
-              print('OK: the wheel serves the web UI from horsies._core')
+              await app.close()
+              print('OK: the wheel serves the web UI from perennial._core')
 
 
           asyncio.run(main())
           PY
 
       - name: Verify the wheel carries the agent skill folder
-        # `horsies skills install` copies this folder from the installed
+        # `perennial skills install` copies this folder from the installed
         # package. A wheel without it installs cleanly and the command then
         # fails for every user, so this is release-blocking. grep reads a
         # here-string, not a pipe: with `set -o pipefail`, a `grep -q` that
         # exits before the writer ends can fail the pipe on a match.
         run: |
           set -euo pipefail
-          wheel=$(ls dist/horsies-*.whl)
+          wheel=$(ls dist/perennial_engine-*.whl)
           contents=$(unzip -l "$wheel")
           for name in SKILL.md tasks.md workflows.md configs.md monitoring.md; do
-            grep -q "horsies/.agents/skills/horsies/$name" <<< "$contents" \
-              || { echo "FAIL: horsies/.agents/skills/horsies/$name missing from wheel"; exit 1; }
+            grep -q "perennial/.agents/skills/perennial/$name" <<< "$contents" \
+              || { echo "FAIL: perennial/.agents/skills/perennial/$name missing from wheel"; exit 1; }
           done
           echo 'OK: wheel carries the agent skill folder'
 
-      # horsies imports psycopg, and psycopg needs libpq. The check installs
+      # perennial imports psycopg, and psycopg needs libpq. The check installs
       # the pg-binary extra, which brings libpq, so that the result does not
       # depend on the libpq of the image or the runner. A wheel that installs
-      # and then fails `import horsies` fails every user of its platform, so
+      # and then fails `import perennial` fails every user of its platform, so
       # this is release-blocking.
       #
       # Linux: in a container of the row's image, so that a musllinux row
@@ -569,7 +590,7 @@ jobs:
             echo "::error::the matrix row ${{ matrix.name }} has no import_image"
             exit 1
           fi
-          wheel=$(cd dist && ls horsies-*.whl)
+          wheel=$(cd dist && ls perennial_engine-*.whl)
           docker run --rm \
             --volume "$PWD/dist:/dist:ro" \
             --env WHEEL="$wheel" \
@@ -577,7 +598,7 @@ jobs:
             "$IMPORT_IMAGE" \
             sh -euc '
               python -m venv /tmp/import-check
-              /tmp/import-check/bin/python -m pip install --quiet --disable-pip-version-check "horsies[pg-binary] @ file:///dist/$WHEEL"
+              /tmp/import-check/bin/python -m pip install --quiet --disable-pip-version-check "perennial-engine[pg-binary] @ file:///dist/$WHEEL"
               /tmp/import-check/bin/python -I -c "$IMPORT_CHECK"
             '
 
@@ -586,16 +607,16 @@ jobs:
         if: ${{ runner.os == 'macOS' }}
         run: |
           set -euo pipefail
-          wheel=$(ls dist/horsies-*.whl)
+          wheel=$(ls dist/perennial_engine-*.whl)
           uv venv --python 3.13 "$RUNNER_TEMP/import-check"
           uv pip install --python "$RUNNER_TEMP/import-check/bin/python" \
-            "horsies[pg-binary] @ file://${PWD}/${wheel}"
+            "perennial-engine[pg-binary] @ file://${PWD}/${wheel}"
           "$RUNNER_TEMP/import-check/bin/python" -I -c "$IMPORT_CHECK"
 
       - name: Upload the wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-dist-wheel-${{ matrix.name }}-${{ needs.metadata.outputs.version }}
+          name: perennial-dist-wheel-${{ matrix.name }}-${{ needs.metadata.outputs.version }}
           path: dist/*.whl
           if-no-files-found: error
 
@@ -613,7 +634,7 @@ jobs:
       - name: Download the source distribution and every wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: horsies-dist-*-${{ needs.metadata.outputs.version }}
+          pattern: perennial-dist-*-${{ needs.metadata.outputs.version }}
           merge-multiple: true
           path: dist
 
@@ -640,34 +661,33 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # Packages the four crates in dependency order (horsies-core-derive,
-      # horsies-core, horsies-macros, horsies) and builds each package. A
+      # Packages the four crates in dependency order (perennial-core-derive,
+      # perennial-core, perennial-derive, perennial-engine) and builds each package. A
       # build resolves the crates of this release from the packages made in
       # this step, so a new version needs nothing on crates.io yet. Cargo
-      # leaves the path-only dev-dependency of horsies-macros on horsies out of
+      # leaves the path-only dev-dependency of perennial-derive on perennial-engine out of
       # the packaged manifest. A version that is already on crates.io is a
       # warning here and an error in the publish jobs.
       - name: Package and verify the crates
-        run: cargo publish --dry-run -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
+        run: cargo publish --dry-run -p perennial-core-derive -p perennial-core -p perennial-derive -p perennial-engine
 
       # The dry run above does not leave the .crate files in target/package/
       # (Cargo 1.95). The checks below and the artifact read them there, and
       # each publish job compares its own `cargo package --no-verify` with
       # them, so they are made here the same way.
       - name: Write the crate files to target/package
-        run: cargo package --no-verify -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
+        run: cargo package --no-verify -p perennial-core-derive -p perennial-core -p perennial-derive -p perennial-engine
 
-      # horsies-core compiles in the SQL files of the migration chain
-      # (core/baseline/ and core/migrations/, include_str!) and, with the
-      # `web` feature, the web UI build (include_dir!). A package without them
-      # does not build or does not serve the web UI. The client crate has its
-      # own copy of none of them.
-      - name: Verify which crate carries the migration SQL files and the web UI build
+      # perennial-core compiles in the SQL files of the schema (core/baseline/,
+      # include_str!) and, with the `web` feature, the web UI build
+      # (include_dir!). A package without them does not build or does not serve
+      # the web UI. The client crate has its own copy of none of them.
+      - name: Verify which crate carries the schema SQL files and the web UI build
         run: |
           set -euo pipefail
-          core="target/package/horsies-core-${VERSION}.crate"
-          core_files="$(tar -tzf "$core" | sed "s|^horsies-core-${VERSION}/||")"
-          for folder in baseline migrations webui-dist; do
+          core="target/package/perennial-core-${VERSION}.crate"
+          core_files="$(tar -tzf "$core" | sed "s|^perennial-core-${VERSION}/||")"
+          for folder in baseline webui-dist; do
             expected="$(git ls-files -- "core/$folder" | sed 's|^core/||' | LC_ALL=C sort)"
             actual="$(printf '%s\n' "$core_files" | { grep "^$folder/" || true; } | LC_ALL=C sort)"
             if [ -z "$expected" ]; then
@@ -681,31 +701,31 @@ jobs:
             fi
             echo "OK: $core holds the $(printf '%s\n' "$expected" | wc -l | tr -d ' ') tracked files of core/$folder/"
           done
-          client="target/package/horsies-${VERSION}.crate"
-          client_files="$(tar -tzf "$client" | sed "s|^horsies-${VERSION}/||")"
-          for folder in baseline migrations webui-dist; do
+          client="target/package/perennial-engine-${VERSION}.crate"
+          client_files="$(tar -tzf "$client" | sed "s|^perennial-engine-${VERSION}/||")"
+          for folder in baseline webui-dist; do
             carried="$(printf '%s\n' "$client_files" | { grep "^$folder/" || true; })"
             if [ -n "$carried" ]; then
               echo "::error::$client carries $folder/; the core owns it"
               exit 1
             fi
           done
-          echo "OK: $client carries no baseline/, migrations/ or webui-dist/"
+          echo "OK: $client carries no baseline/ or webui-dist/"
 
       - name: Upload verified crates
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-crates-${{ needs.metadata.outputs.version }}
+          name: perennial-crates-${{ needs.metadata.outputs.version }}
           path: |
-            target/package/horsies-core-derive-${{ needs.metadata.outputs.version }}.crate
-            target/package/horsies-core-${{ needs.metadata.outputs.version }}.crate
-            target/package/horsies-macros-${{ needs.metadata.outputs.version }}.crate
-            target/package/horsies-${{ needs.metadata.outputs.version }}.crate
+            target/package/perennial-core-derive-${{ needs.metadata.outputs.version }}.crate
+            target/package/perennial-core-${{ needs.metadata.outputs.version }}.crate
+            target/package/perennial-derive-${{ needs.metadata.outputs.version }}.crate
+            target/package/perennial-engine-${{ needs.metadata.outputs.version }}.crate
           if-no-files-found: error
 
   # One job per crate, in dependency order, so that "Re-run failed jobs"
   # after a failed publish does not publish a crate again.
-  publish-horsies-core-derive:
+  publish-perennial-core-derive:
     if: ${{ inputs.publish_crates }}
     needs: [metadata, build-crates, build-wheels, typescript-packages]
     runs-on: ubuntu-latest
@@ -743,7 +763,7 @@ jobs:
       - name: Download verified crates
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-crates-${{ needs.metadata.outputs.version }}
+          name: perennial-crates-${{ needs.metadata.outputs.version }}
           path: ${{ runner.temp }}/verified-crates
 
       # cargo publish uploads a package that it makes itself. Packaging is
@@ -752,8 +772,8 @@ jobs:
       - name: Check the package against the verified crate
         run: |
           set -euo pipefail
-          cargo package -p horsies-core-derive --no-verify
-          name="horsies-core-derive-${VERSION}.crate"
+          cargo package -p perennial-core-derive --no-verify
+          name="perennial-core-derive-${VERSION}.crate"
           built="$(sha256sum "target/package/$name" | cut -d' ' -f1)"
           verified="$(sha256sum "$RUNNER_TEMP/verified-crates/$name" | cut -d' ' -f1)"
           if [ "$built" != "$verified" ]; then
@@ -770,23 +790,23 @@ jobs:
         if: ${{ inputs.crates_auth == 'trusted' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish horsies-core-derive with the trusted publishing token
+      - name: Publish perennial-core-derive with the trusted publishing token
         if: ${{ inputs.crates_auth == 'trusted' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
-        run: cargo publish -p horsies-core-derive
+        run: cargo publish -p perennial-core-derive
 
       # crates_auth=token: the secret CARGO_REGISTRY_TOKEN of the crates-io
       # environment, which the first step of the job checks.
-      - name: Publish horsies-core-derive with the CARGO_REGISTRY_TOKEN secret
+      - name: Publish perennial-core-derive with the CARGO_REGISTRY_TOKEN secret
         if: ${{ inputs.crates_auth == 'token' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p horsies-core-derive
+        run: cargo publish -p perennial-core-derive
 
-  publish-horsies-core:
+  publish-perennial-core:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-horsies-core-derive]
+    needs: [metadata, publish-perennial-core-derive]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -822,17 +842,17 @@ jobs:
       - name: Download verified crates
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-crates-${{ needs.metadata.outputs.version }}
+          name: perennial-crates-${{ needs.metadata.outputs.version }}
           path: ${{ runner.temp }}/verified-crates
 
-      # The package now resolves horsies-core-derive from crates.io. The
-      # sha256 matches the verified crate only when the horsies-core-derive on
+      # The package now resolves perennial-core-derive from crates.io. The
+      # sha256 matches the verified crate only when the perennial-core-derive on
       # crates.io is the verified one.
       - name: Check the package against the verified crate
         run: |
           set -euo pipefail
-          cargo package -p horsies-core --no-verify
-          name="horsies-core-${VERSION}.crate"
+          cargo package -p perennial-core --no-verify
+          name="perennial-core-${VERSION}.crate"
           built="$(sha256sum "target/package/$name" | cut -d' ' -f1)"
           verified="$(sha256sum "$RUNNER_TEMP/verified-crates/$name" | cut -d' ' -f1)"
           if [ "$built" != "$verified" ]; then
@@ -846,21 +866,21 @@ jobs:
         if: ${{ inputs.crates_auth == 'trusted' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish horsies-core with the trusted publishing token
+      - name: Publish perennial-core with the trusted publishing token
         if: ${{ inputs.crates_auth == 'trusted' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
-        run: cargo publish -p horsies-core
+        run: cargo publish -p perennial-core
 
-      - name: Publish horsies-core with the CARGO_REGISTRY_TOKEN secret
+      - name: Publish perennial-core with the CARGO_REGISTRY_TOKEN secret
         if: ${{ inputs.crates_auth == 'token' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p horsies-core
+        run: cargo publish -p perennial-core
 
-  publish-horsies-macros:
+  publish-perennial-derive:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-horsies-core]
+    needs: [metadata, publish-perennial-core]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -896,14 +916,14 @@ jobs:
       - name: Download verified crates
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-crates-${{ needs.metadata.outputs.version }}
+          name: perennial-crates-${{ needs.metadata.outputs.version }}
           path: ${{ runner.temp }}/verified-crates
 
       - name: Check the package against the verified crate
         run: |
           set -euo pipefail
-          cargo package -p horsies-macros --no-verify
-          name="horsies-macros-${VERSION}.crate"
+          cargo package -p perennial-derive --no-verify
+          name="perennial-derive-${VERSION}.crate"
           built="$(sha256sum "target/package/$name" | cut -d' ' -f1)"
           verified="$(sha256sum "$RUNNER_TEMP/verified-crates/$name" | cut -d' ' -f1)"
           if [ "$built" != "$verified" ]; then
@@ -917,21 +937,21 @@ jobs:
         if: ${{ inputs.crates_auth == 'trusted' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish horsies-macros with the trusted publishing token
+      - name: Publish perennial-derive with the trusted publishing token
         if: ${{ inputs.crates_auth == 'trusted' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
-        run: cargo publish -p horsies-macros
+        run: cargo publish -p perennial-derive
 
-      - name: Publish horsies-macros with the CARGO_REGISTRY_TOKEN secret
+      - name: Publish perennial-derive with the CARGO_REGISTRY_TOKEN secret
         if: ${{ inputs.crates_auth == 'token' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p horsies-macros
+        run: cargo publish -p perennial-derive
 
-  publish-horsies:
+  publish-perennial:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-horsies-macros]
+    needs: [metadata, publish-perennial-derive]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -967,18 +987,18 @@ jobs:
       - name: Download verified crates
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-crates-${{ needs.metadata.outputs.version }}
+          name: perennial-crates-${{ needs.metadata.outputs.version }}
           path: ${{ runner.temp }}/verified-crates
 
-      # The packaged Cargo.lock records the checksums of horsies-core-derive,
-      # horsies-core and horsies-macros as crates.io serves them. The sha256
+      # The packaged Cargo.lock records the checksums of perennial-core-derive,
+      # perennial-core and perennial-derive as crates.io serves them. The sha256
       # matches the verified crate only when the three crates on crates.io are
       # the verified ones.
       - name: Check the package against the verified crate
         run: |
           set -euo pipefail
-          cargo package -p horsies --no-verify
-          name="horsies-${VERSION}.crate"
+          cargo package -p perennial-engine --no-verify
+          name="perennial-engine-${VERSION}.crate"
           built="$(sha256sum "target/package/$name" | cut -d' ' -f1)"
           verified="$(sha256sum "$RUNNER_TEMP/verified-crates/$name" | cut -d' ' -f1)"
           if [ "$built" != "$verified" ]; then
@@ -992,21 +1012,21 @@ jobs:
         if: ${{ inputs.crates_auth == 'trusted' }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish horsies with the trusted publishing token
+      - name: Publish perennial-engine with the trusted publishing token
         if: ${{ inputs.crates_auth == 'trusted' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
-        run: cargo publish -p horsies
+        run: cargo publish -p perennial-engine
 
-      - name: Publish horsies with the CARGO_REGISTRY_TOKEN secret
+      - name: Publish perennial-engine with the CARGO_REGISTRY_TOKEN secret
         if: ${{ inputs.crates_auth == 'token' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p horsies
+        run: cargo publish -p perennial-engine
 
   # Publishes the tarballs that typescript-packages packed and checked:
-  # each platform package first, then horsies (its optional dependencies
-  # are the platform packages), then @horsies/eslint-plugin. A musl
+  # each platform package first, then perennial-engine (its optional dependencies
+  # are the platform packages), then eslint-plugin-perennial. A musl
   # platform package is published only with publish_npm_musl. Before each
   # publish, the job reads the dist.integrity of <name>@<version> from the
   # registry: equal to the local tarball, the package is skipped; not
@@ -1089,7 +1109,7 @@ jobs:
       # The plan: one line per package to publish, in publish order, with
       # the file and the sha512 integrity of the local tarball. The step
       # refuses an index.json that does not hold exactly one tarball per
-      # platform row, horsies and @horsies/eslint-plugin, a tarball of
+      # platform row, perennial-engine and eslint-plugin-perennial, a tarball of
       # another version, and a tarball whose integrity is not the one that
       # index.json records.
       - name: Make the publish plan
@@ -1103,8 +1123,8 @@ jobs:
           from pathlib import Path
 
           PLATFORMS_FILE = ".github/release-platforms.json"
-          PLATFORM_PACKAGE_PREFIX = "@horsies/native-"
-          MAIN_PACKAGES = ("horsies", "@horsies/eslint-plugin")
+          PLATFORM_PACKAGE_PREFIX = "perennial-engine-"
+          MAIN_PACKAGES = ("perennial-engine", "eslint-plugin-perennial")
           packages_dir = Path(os.environ["NPM_PACKAGES_DIR"])
           version = os.environ["VERSION"]
           publish_musl = os.environ["PUBLISH_NPM_MUSL"] == "true"
@@ -1126,7 +1146,7 @@ jobs:
               every_platform_package.append(name)
               match (row["release"], row["c_library"], publish_musl):
                   case ("publish", "musl", False):
-                      refuse(f"horsies lists the musl platform package {name} (release publish in {PLATFORMS_FILE}); publish it with publish_npm_musl, or set its row to hold")
+                      refuse(f"perennial lists the musl platform package {name} (release publish in {PLATFORMS_FILE}); publish it with publish_npm_musl, or set its row to hold")
                   case ("publish", _, _) | ("hold", "musl", True):
                       print(f"plan: {name} (row {row['name']}, release {row['release']})")
                       platform_packages.append(name)

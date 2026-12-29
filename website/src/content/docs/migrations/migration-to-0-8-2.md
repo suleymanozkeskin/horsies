@@ -2,11 +2,11 @@
 title: Migrating to 0.8.2
 section: site
 summary: What to change to upgrade from 0.8.1 to 0.8.2 - the upgrade order (stop every process, drain tasks and workflows, three database migrations), then the renamed names by area - errors and codes, results and reads, tasks and sends, retry policy, workflows, config, health reads, monitoring and the web mount, schedules, reruns and events - and the stored rows that fail closed.
-related: [../changelog, migration-to-0-8-0, ../tasks/error-types, ../tasks/errors, ../configuration/app-config, ../monitoring/web-ui-mount, ../concepts/workflows/workflow-api]
+related: [../changelog, migration-to-0-8-0, ../tasks/errors, ../configuration/app-config, ../monitoring/web-ui-mount]
 tags: [migration, 0.8.2, breaking-changes, renames, database-migrations, drain, fail-closed]
 ---
 
-0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. An old name fails at import, at call or at parse. This page lists each rename by area, then the stored rows that fail closed, then the database migrations. The full list of changes is in the [Changelog](/horsies/changelog/).
+0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. An old name fails at import, at call or at parse. This page lists each rename by area, then the stored rows that fail closed, then the database migrations. The full list of changes is in the [Changelog](/perennial/changelog/).
 
 ## Upgrade order
 

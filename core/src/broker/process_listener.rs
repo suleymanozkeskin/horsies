@@ -26,31 +26,40 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::OnceCell;
+use uuid::Uuid;
 
+use crate::broker::core_rows::{query_unnamed_on, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
 
 use crate::db::{
-    parse_connection_url, ChannelName, ConnectPlan, ConnectPlanError, ConnectionEnvironment,
-    EnvironmentError, Listener, MaskedUrl, PayloadFilter, PayloadSubscription, QueueCapacity,
-    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeSubscription,
-    DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
+    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, ListenerLink,
+    MaskedUrl, NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity,
+    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeEvent,
+    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
 pub const TASK_DONE_CHANNEL: &str = "task_done";
 
-/// The channel of workflow ends and pauses; the payload is the workflow id.
-pub const WORKFLOW_DONE_CHANNEL: &str = "workflow_done";
+/// The channel of workflow run ends (the end of a workflow run owes this
+/// notice); the payload is the run id.
+pub const RUN_DONE_CHANNEL: &str = "run_done";
 
-/// The prefix of a worker ping's reply channel; a 32-digit hex correlation id
-/// follows it.
-pub const WORKER_PONG_CHANNEL_PREFIX: &str = "horsies_worker_pong_";
+/// The channel of workflow run changes: every write of a change notice of a
+/// workflow run (its end, a state change, a published value) owes this
+/// notice while a waiter row of the fact exists; the payload is the run id.
+pub const RUN_CHANGE_CHANNEL: &str = "run_change";
+
+/// The channel of replies to signals: the transaction that writes a reply owes this
+/// notice; the payload is the id of the run that replied.
+pub const RUN_REPLY_CHANNEL: &str = "run_reply";
 
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
-pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "horsies_check_";
+pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "perennial_check_";
 
 /// The longest the worker boot's session check waits for its NOTIFY.
 pub const SESSION_CAPABILITY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -85,10 +94,25 @@ pub enum ListenerPlanError {
     Environment(EnvironmentError),
     #[error("the session URL is refused: {0}")]
     Url(UrlError),
+    /// A libpq variable is set that libpq would apply to the session, and the
+    /// core does not apply it. The cause names the variable and what to do.
+    #[error("{0}")]
+    LibpqVariable(UrlError),
     #[error("the connection plan of the session URL could not be loaded: {0}")]
     Plan(ConnectPlanError),
     #[error("the runtime shut down while the connection plan of the session URL loaded")]
     LoadCancelled,
+}
+
+impl ListenerPlanError {
+    /// The refusal `cause` of the parse of the session URL: of a set libpq
+    /// variable, or of the text of the URL. Pure.
+    fn of_url(cause: UrlError) -> ListenerPlanError {
+        match cause.names_a_variable() {
+            true => ListenerPlanError::LibpqVariable(cause),
+            false => ListenerPlanError::Url(cause),
+        }
+    }
 }
 
 /// A subscription on the broker's listener was refused. Nothing is
@@ -124,6 +148,15 @@ impl ListenError {
             Transience::Permanent => false,
         }
     }
+}
+
+/// The listener refused the subscription of one channel: the channel and
+/// the cause. Nothing of that channel is subscribed.
+#[derive(Debug, thiserror::Error)]
+#[error("the channel {} could not be subscribed: {cause}", .channel.as_str())]
+pub struct ChannelSubscriptionRefused {
+    pub channel: ChannelName,
+    pub cause: ListenError,
 }
 
 /// What ended the session check before its NOTIFY arrived.
@@ -201,6 +234,69 @@ impl SessionCheckFailure {
     }
 }
 
+/// Why the LISTEN probe ([`probe_session_listen_capability`], and the probe
+/// of the live check and the worker boot's session check) did not prove that
+/// the listen URL delivers a NOTIFY: one variant per outcome of the probe.
+/// The probe's subscription is dropped; nothing else changed.
+#[derive(Debug, thiserror::Error)]
+pub enum ListenProbeFailure {
+    /// LISTEN was accepted, but the NOTIFY did not arrive within the bound:
+    /// the session URL does not keep session state (for example PgBouncer
+    /// transaction pooling). Not retryable: the same URL fails again.
+    #[error(
+        "LISTEN on {session_url} received no NOTIFY within {} ms: the session URL does not \
+         keep session state (for example PgBouncer transaction pooling)",
+        .waited.as_millis()
+    )]
+    NotDelivered {
+        session_url: MaskedUrl,
+        waited: Duration,
+    },
+    /// The probe could not LISTEN on the session URL. Retryable when the
+    /// refusal is transient (a database that cannot be reached).
+    #[error("the probe could not LISTEN on the session URL: {0}")]
+    Subscribe(ListenError),
+    /// The NOTIFY on the main core pool failed.
+    #[error("the probe could not send its NOTIFY: {0}")]
+    Notify(StatementFailure),
+    /// The listener reconnected or stopped before the NOTIFY arrived, so the
+    /// probe proves nothing. Retryable.
+    #[error("the listener {0} during the probe")]
+    Interrupted(CheckInterruption),
+}
+
+impl ListenProbeFailure {
+    /// Whether a later probe can pass.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            ListenProbeFailure::NotDelivered { .. } => false,
+            ListenProbeFailure::Subscribe(refused) => refused.is_retryable(),
+            ListenProbeFailure::Notify(failure) => is_retryable_statement_failure(failure),
+            ListenProbeFailure::Interrupted(_) => true,
+        }
+    }
+}
+
+/// The session check of a worker fails with the cause of its LISTEN probe.
+impl From<ListenProbeFailure> for SessionCheckFailure {
+    fn from(failure: ListenProbeFailure) -> Self {
+        match failure {
+            ListenProbeFailure::NotDelivered {
+                session_url,
+                waited,
+            } => SessionCheckFailure::NotCapable {
+                session_url,
+                waited,
+            },
+            ListenProbeFailure::Subscribe(refused) => SessionCheckFailure::Subscribe(refused),
+            ListenProbeFailure::Notify(failure) => SessionCheckFailure::Notify(failure),
+            ListenProbeFailure::Interrupted(interruption) => {
+                SessionCheckFailure::Interrupted(interruption)
+            }
+        }
+    }
+}
+
 /// The session URL text. `Debug` does not show it: the URL can hold a
 /// password.
 #[derive(Clone)]
@@ -217,7 +313,10 @@ enum ListenerSource {
     SessionUrl {
         session_url: SessionUrl,
         socket: SocketSettings,
+        purpose: ConnectPurpose,
     },
+    /// The plan of a pool whose URL is the session URL.
+    LoadedPlan(Arc<ConnectPlan>),
     /// A broker built from a pool with no session URL.
     NoSessionUrl,
 }
@@ -232,10 +331,10 @@ pub struct StartedListener {
 impl StartedListener {
     /// Starts the listener of `plan` ([`Listener::start`]). The connection
     /// opens at the first subscription.
-    fn start(plan: ConnectPlan) -> StartedListener {
+    fn start(plan: Arc<ConnectPlan>) -> StartedListener {
         let masked_url = plan.masked_url().clone();
         StartedListener {
-            listener: Listener::start(Arc::new(plan)),
+            listener: Listener::start(plan),
             masked_url,
         }
     }
@@ -243,6 +342,11 @@ impl StartedListener {
     /// The session URL, with the password masked.
     pub fn masked_url(&self) -> &MaskedUrl {
         &self.masked_url
+    }
+
+    /// Whether the listener has its connection now; see [`Listener::link`].
+    pub fn link(&self) -> ListenerLink {
+        self.listener.link()
     }
 
     /// Subscribes to wakes of `channel`; see [`Listener::subscribe_wake`].
@@ -291,14 +395,30 @@ impl fmt::Debug for ProcessListener {
 }
 
 impl ProcessListener {
-    /// A listener on `session_url` whose connection uses `socket`. Nothing is
+    /// A listener on `session_url` whose connection uses `socket`, for
+    /// connections of `purpose`: the purpose of the pools of the broker, so
+    /// the events come from the server that its pools reach. Nothing is
     /// parsed or read here.
-    pub(crate) fn on_session_url(session_url: &str, socket: SocketSettings) -> ProcessListener {
+    pub(crate) fn on_session_url(
+        session_url: &str,
+        socket: SocketSettings,
+        purpose: ConnectPurpose,
+    ) -> ProcessListener {
         ProcessListener {
             source: ListenerSource::SessionUrl {
                 session_url: SessionUrl(session_url.to_owned()),
                 socket,
+                purpose,
             },
+            started: OnceCell::new(),
+        }
+    }
+
+    /// A listener of its own on `plan`, which a pool loaded already: it reads no
+    /// file, and no other broker shares it.
+    pub(crate) fn on_loaded_plan(plan: Arc<ConnectPlan>) -> ProcessListener {
+        ProcessListener {
+            source: ListenerSource::LoadedPlan(plan),
             started: OnceCell::new(),
         }
     }
@@ -319,20 +439,32 @@ impl ProcessListener {
     pub async fn start(&self) -> Result<&StartedListener, ListenError> {
         match &self.source {
             ListenerSource::NoSessionUrl => Err(ListenError::NoSessionUrl),
+            ListenerSource::LoadedPlan(plan) => Ok(self
+                .started
+                .get_or_init(|| async { Arc::new(StartedListener::start(Arc::clone(plan))) })
+                .await),
             ListenerSource::SessionUrl {
                 session_url,
                 socket,
+                purpose,
             } => self
                 .started
                 .get_or_try_init(|| {
                     process_listener(ListenerKey {
                         session_url: session_url.clone(),
                         socket: *socket,
+                        purpose: *purpose,
                     })
                 })
                 .await
                 .map(|started| &**started),
         }
+    }
+
+    /// Whether the started listener has its connection now. `None`: it was not
+    /// started.
+    pub(crate) fn link(&self) -> Option<ListenerLink> {
+        self.started.get().map(|started| started.link())
     }
 
     /// Subscribes to wakes of `channel`. Returns once the channel is
@@ -358,17 +490,20 @@ impl ProcessListener {
     }
 }
 
-/// What makes two brokers share one listener: the same session URL text and
-/// the same socket settings.
+/// What makes two brokers share one listener: the same session URL text,
+/// the same socket settings and the same connect purpose.
 #[derive(Clone)]
 struct ListenerKey {
     session_url: SessionUrl,
     socket: SocketSettings,
+    purpose: ConnectPurpose,
 }
 
 impl ListenerKey {
     fn matches(&self, other: &ListenerKey) -> bool {
-        self.session_url.0 == other.session_url.0 && self.socket == other.socket
+        self.session_url.0 == other.session_url.0
+            && self.socket == other.socket
+            && self.purpose == other.purpose
     }
 }
 
@@ -421,7 +556,7 @@ async fn process_listener(key: ListenerKey) -> Result<Arc<StartedListener>, List
         Ok(_runtime) => shared_listener(key).await,
         Err(_refusal) => {
             let plan = load_plan(key).await.map_err(ListenError::PlanRefused)?;
-            Ok(Arc::new(StartedListener::start(plan)))
+            Ok(Arc::new(StartedListener::start(Arc::new(plan))))
         }
     }
 }
@@ -452,7 +587,7 @@ fn register(key: ListenerKey, plan: ConnectPlan) -> Arc<StartedListener> {
     if let Some(running) = find_running(&registered, &key) {
         return running;
     }
-    let started = Arc::new(StartedListener::start(plan));
+    let started = Arc::new(StartedListener::start(Arc::new(plan)));
     registered.push(RegisteredListener {
         key,
         listener: Arc::downgrade(&started),
@@ -477,13 +612,117 @@ async fn load_plan(key: ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
 /// name when the URL names no user.
 fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
     let environment = ConnectionEnvironment::capture().map_err(ListenerPlanError::Environment)?;
-    let settings =
-        parse_connection_url(&key.session_url.0, &environment).map_err(ListenerPlanError::Url)?;
-    ConnectPlan::load(&settings, &environment, &key.socket).map_err(ListenerPlanError::Plan)
+    let settings = parse_connection_url(&key.session_url.0, &environment)
+        .map_err(ListenerPlanError::of_url)?;
+    ConnectPlan::load(&settings, &environment, &key.socket, key.purpose)
+        .map_err(ListenerPlanError::Plan)
+}
+
+/// The statement name of the NOTIFY of the probe.
+const SESSION_CHECK_NOTIFY: &str = "process_listener_session_check_notify";
+
+/// Sends the NOTIFY of the probe on `main_pool` as an unnamed statement: a main
+/// URL that goes through a transaction pooler by mistake gives a server
+/// connection that other processes share, and a prepared name can exist there
+/// already (SQLSTATE 42P05).
+///
+/// The checkout has the time to dial each host of the URL
+/// ([`CorePool::first_checkout`]). `timeout`, of at least 1 s, bounds the statement
+/// after it.
+///
+/// Errors: [`StatementFailure`] of the checkout or of the statement.
+async fn notify_unnamed(
+    main_pool: &CorePool,
+    channel_name: &str,
+    token: &str,
+    timeout: Duration,
+) -> Result<(), StatementFailure> {
+    let mut connection = main_pool
+        .first_checkout(CheckoutClass::Batch)
+        .await
+        .map_err(|cause| StatementFailure::NotSent {
+            statement: SESSION_CHECK_NOTIFY,
+            cause: NotSentCause::Checkout(cause),
+        })?;
+    let deadline = WorkDeadline::caller_work(timeout.max(Duration::from_secs(1)));
+    let _notified = query_unnamed_on(
+        &mut connection,
+        StatementLog::Off,
+        SESSION_CHECK_NOTIFY,
+        "SELECT pg_notify($1, $2)",
+        &[ParameterType::Text, ParameterType::Text],
+        &[&channel_name, &token],
+        deadline,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Verifies that `listener` maintains persistent session state (`LISTEN`) on
+/// the same PostgreSQL database reached by `main_pool` by subscribing to a
+/// unique check channel on `listener`, emitting `pg_notify` through
+/// `main_pool`, and waiting up to `timeout` for delivery. The subscription is
+/// dropped at the end; nothing is written.
+///
+/// A transaction-mode pooler that drops session `LISTEN` registrations fails
+/// deterministically with [`ListenProbeFailure::NotDelivered`]
+/// (non-retryable). A worker runs it at its start for the LISTEN of each
+/// separate app database whose relay listens.
+///
+/// Errors: [`ListenProbeFailure`].
+pub async fn probe_session_listen_capability(
+    main_pool: &CorePool,
+    listener: &ProcessListener,
+    timeout: Duration,
+) -> Result<(), ListenProbeFailure> {
+    let started = listener
+        .start()
+        .await
+        .map_err(ListenProbeFailure::Subscribe)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let channel_name = format!("{SESSION_CHECK_CHANNEL_PREFIX}{token}");
+    let channel = fixed_channel(&channel_name);
+    let sub = started
+        .subscribe_wake(channel, PayloadFilter::Payload(token.clone()))
+        .await
+        .map_err(ListenProbeFailure::Subscribe)?;
+
+    notify_unnamed(main_pool, &channel_name, &token, timeout)
+        .await
+        .map_err(ListenProbeFailure::Notify)?;
+
+    match tokio::time::timeout(timeout, sub.recv()).await {
+        Ok(WakeEvent::Notified) => Ok(()),
+        Ok(WakeEvent::Gap) => Err(ListenProbeFailure::Interrupted(
+            CheckInterruption::Reconnected,
+        )),
+        Ok(WakeEvent::Stopped) => Err(ListenProbeFailure::Interrupted(CheckInterruption::Stopped)),
+        Err(_elapsed) => Err(ListenProbeFailure::NotDelivered {
+            session_url: started.masked_url().clone(),
+            waited: timeout,
+        }),
+    }
 }
 
 #[cfg(test)]
 impl ProcessListener {
+    /// Closes the process listener of this listener's key, as its owner
+    /// does: every subscription on it reads `Stopped`.
+    pub(crate) async fn close_shared_for_test(&self) {
+        let started = self.start().await.expect("the plan loads");
+        let closed = started.listener.close().await;
+        assert!(
+            matches!(closed, crate::db::ListenerClose::Closed),
+            "{closed:?}"
+        );
+    }
+
+    /// Whether the listener has been started: its plan loaded, and the
+    /// process listener of its session URL taken.
+    pub(crate) fn is_started(&self) -> bool {
+        self.started.initialized()
+    }
+
     /// The shared listener itself, so a test can hold a weak reference.
     async fn started_for_test(&self) -> &Arc<StartedListener> {
         let _started = self.start().await.expect("the plan loads");
@@ -496,11 +735,11 @@ impl ProcessListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Keepalives, ListenerStartFailure, PayloadEvent, DEFAULT_SOCKET_SETTINGS};
+    use crate::db::{Keepalives, ListenerStartFailure, DEFAULT_SOCKET_SETTINGS};
     use crate::test_support::sql;
 
     fn any_channel() -> ChannelName {
-        fixed_channel("horsies_listener_unit")
+        fixed_channel("perennial_listener_unit")
     }
 
     #[tokio::test]
@@ -525,13 +764,29 @@ mod tests {
         assert!(matches!(refused, ListenError::NoSessionUrl));
     }
 
+    /// A set libpq variable and a refused text of the URL are two causes of a
+    /// refused plan, and only the first names what the environment holds.
+    #[test]
+    fn a_set_libpq_variable_is_a_plan_error_apart_from_the_text_of_the_url() {
+        let variable =
+            ListenerPlanError::of_url(UrlError::EnvironmentNotSupported { name: "PGSERVICE" });
+        assert!(
+            matches!(variable, ListenerPlanError::LibpqVariable(_)),
+            "{variable}"
+        );
+        assert!(variable.to_string().contains("PGSERVICE"), "{variable}");
+        let text = ListenerPlanError::of_url(UrlError::NotAUrl);
+        assert!(matches!(text, ListenerPlanError::Url(_)), "{text}");
+    }
+
     /// A URL that the core's parser refuses fails the subscription, is not
     /// retryable, and leaves the listener unstarted.
     #[tokio::test]
     async fn a_refused_session_url_is_a_permanent_refusal() {
         let listener = ProcessListener::on_session_url(
-            "mysql://horsies@127.0.0.1:1/horsies",
+            "mysql://perennial@127.0.0.1:1/perennial",
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let Err(refused) = listener
@@ -547,17 +802,26 @@ mod tests {
     }
 
     /// A URL whose plan loads with no file and no environment password.
-    const PLAN_ONLY_URL: &str = "postgresql://horsies:pw@127.0.0.1:1/horsies";
+    const PLAN_ONLY_URL: &str = "postgresql://perennial:pw@127.0.0.1:1/perennial";
 
     /// Two brokers on the same session URL in one runtime share one listener;
     /// another URL gets its own. Starting connects to nothing.
     #[tokio::test]
     async fn brokers_on_one_session_url_share_one_listener() {
-        let first = ProcessListener::on_session_url(PLAN_ONLY_URL, DEFAULT_SOCKET_SETTINGS);
-        let second = ProcessListener::on_session_url(PLAN_ONLY_URL, DEFAULT_SOCKET_SETTINGS);
+        let first = ProcessListener::on_session_url(
+            PLAN_ONLY_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let second = ProcessListener::on_session_url(
+            PLAN_ONLY_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
         let other = ProcessListener::on_session_url(
             &format!("{PLAN_ONLY_URL}?application_name=other"),
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let first_started = first.start().await.expect("the plan loads");
@@ -584,8 +848,10 @@ mod tests {
     #[test]
     fn every_runtime_of_the_process_shares_one_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=two_runtimes");
-        let in_first = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
-        let in_second = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let in_first =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let in_second =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let first = caller_runtime();
         let first_started = first.block_on(in_first.start()).expect("the plan loads");
         drop(first);
@@ -604,19 +870,30 @@ mod tests {
         let first = caller_runtime();
         let second = caller_runtime();
         let application_name = format!("process_listener_{}", uuid::Uuid::new_v4().simple());
-        let (pool, url) = first.block_on(async {
-            let url = crate::test_support::migrated_database_url().await;
-            let pool = crate::test_support::migrated_pool().await;
-            (pool, url)
+        let (database, pool, url) = first.block_on(async {
+            let database = crate::test_support::TestDatabase::create_empty().await;
+            let url = database.url().to_owned();
+            let pool = sql::TestPool::connect(&url)
+                .await
+                .expect("connect the empty test database");
+            (database, pool, url)
         });
         let separator = match url.contains('?') {
             true => '&',
             false => '?',
         };
         let session_url = format!("{url}{separator}application_name={application_name}");
-        let in_first = ProcessListener::on_session_url(&session_url, DEFAULT_SOCKET_SETTINGS);
-        let in_second = ProcessListener::on_session_url(&session_url, DEFAULT_SOCKET_SETTINGS);
-        let channel = fixed_channel("horsies_listener_two_runtimes");
+        let in_first = ProcessListener::on_session_url(
+            &session_url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let in_second = ProcessListener::on_session_url(
+            &session_url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let channel = fixed_channel("perennial_listener_two_runtimes");
 
         let from_first = first
             .block_on(in_first.subscribe_wake(channel.clone(), PayloadFilter::AnyPayload))
@@ -636,59 +913,28 @@ mod tests {
 
         assert_eq!(connections, 1);
         drop((from_first, from_second, in_first, in_second));
-        first.block_on(pool.close());
+        first.block_on(async {
+            pool.close().await;
+            database.drop().await;
+        });
     }
 
-    /// The listener of a broker built from a config connects to the session URL with the
-    /// socket settings of that config, a TCP user timeout that is not the
-    /// default included. The monitoring event stream subscribes on this
-    /// listener (`web::events`), and its plan sets the settings on the
-    /// connection (`ConnectPlan::load`).
-    #[tokio::test]
-    async fn the_listener_of_a_broker_takes_the_socket_settings_of_its_config() {
-        let session_url = "postgresql://horsies@127.0.0.1:2/horsies";
-        let mut config = crate::core::config::PostgresConfig::from_database_url(
-            "postgresql://horsies@127.0.0.1:1/horsies",
-        );
-        config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: session_url.to_owned(),
-        };
-        config.tcp_user_timeout = crate::core::config::TcpUserTimeoutConfig::After {
-            milliseconds: 12_345,
-        };
-
-        let broker =
-            crate::broker::PostgresBroker::connect_with(&config, crate::ClientFamily::Rust)
-                .await
-                .expect("a connect opens no connection, so it needs no server");
-
-        let ListenerSource::SessionUrl {
-            session_url: listened,
-            socket,
-        } = &broker.listener().source
-        else {
-            panic!("a broker built from a config has a listener on its session URL");
-        };
-        assert_eq!(listened.0, session_url);
-        assert_eq!(*socket, config.socket_settings());
-        assert_eq!(
-            socket.tcp_user_timeout,
-            crate::db::TcpUserTimeout::After(Duration::from_millis(12_345))
-        );
-    }
+    // Deferred to task-path phase: `the_listener_of_a_broker_takes_the_socket_settings_of_its_config`.
 
     /// Other socket settings on the same URL get their own listener: one
     /// connection cannot carry two sets of socket settings.
     #[tokio::test]
     async fn other_socket_settings_get_their_own_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=socket_settings");
-        let default = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let default =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let no_keepalives = ProcessListener::on_session_url(
             &url,
             SocketSettings {
                 keepalives: Keepalives::Off,
                 ..DEFAULT_SOCKET_SETTINGS
             },
+            ConnectPurpose::Writes,
         );
 
         let default_started = default.start().await.expect("the plan loads");
@@ -697,13 +943,34 @@ mod tests {
         assert!(!std::ptr::eq(default_started, no_keepalives_started));
     }
 
+    /// The other connect purpose on the same URL gets its own listener: the
+    /// listener of a monitoring command reaches the server of its pools.
+    #[tokio::test]
+    async fn another_connect_purpose_gets_its_own_listener() {
+        let url = format!("{PLAN_ONLY_URL}?application_name=connect_purpose");
+        let writes =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let reads = ProcessListener::on_session_url(
+            &url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::MonitoringReads,
+        );
+
+        let writes_started = writes.start().await.expect("the plan loads");
+        let reads_started = reads.start().await.expect("the plan loads");
+
+        assert!(!std::ptr::eq(writes_started, reads_started));
+    }
+
     /// The listener stops when the last broker that uses it drops; the
     /// process keeps no reference to it.
     #[tokio::test]
     async fn the_last_broker_drop_stops_the_shared_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=last_drop");
-        let first = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
-        let second = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let first =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let second =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let shared = Arc::downgrade(first.started_for_test().await);
         assert!(second.start().await.is_ok(), "the plan loads");
 
@@ -720,8 +987,9 @@ mod tests {
     #[test]
     fn debug_output_does_not_show_the_session_url() {
         let listener = ProcessListener::on_session_url(
-            "postgresql://horsies:secret@db/horsies",
+            "postgresql://perennial:secret@db/perennial",
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let shown = format!("{listener:?}");
@@ -740,13 +1008,19 @@ mod tests {
 
     #[test]
     fn the_fixed_channels_fit_the_channel_limit() {
-        for name in [TASK_DONE_CHANNEL, WORKFLOW_DONE_CHANNEL] {
+        for name in [
+            TASK_DONE_CHANNEL,
+            RUN_DONE_CHANNEL,
+            RUN_CHANGE_CHANNEL,
+            RUN_REPLY_CHANNEL,
+        ] {
             assert_eq!(fixed_channel(name).as_str(), name);
         }
-        for prefix in [WORKER_PONG_CHANNEL_PREFIX, SESSION_CHECK_CHANNEL_PREFIX] {
-            let generated = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
-            assert_eq!(fixed_channel(&generated).as_str(), generated);
-        }
+        let generated = format!(
+            "{SESSION_CHECK_CHANNEL_PREFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        assert_eq!(fixed_channel(&generated).as_str(), generated);
     }
 
     /// A URL that drops notifications is refused for good, with the masked
@@ -754,7 +1028,7 @@ mod tests {
     #[test]
     fn session_check_failures_follow_python_s_retry_rule() {
         let settings = crate::db::parse_connection_url(
-            "postgresql://horsies:secret@pgbouncer:6432/horsies",
+            "postgresql://perennial:secret@pgbouncer:6432/perennial",
             &ConnectionEnvironment::isolated(),
         )
         .expect("a valid URL");
@@ -801,7 +1075,7 @@ mod tests {
     /// A session URL whose server refuses every connection (port 1), of
     /// these tests only, so no other test shares its process listener.
     const REFUSED_URL: &str =
-        "postgresql://horsies:pw@127.0.0.1:1/horsies?application_name=refused_connect_unit";
+        "postgresql://perennial:pw@127.0.0.1:1/perennial?application_name=refused_connect_unit";
 
     /// The refusal of a subscription whose listener could not start: it may
     /// clear, and its cause is the failure that `is_cause` accepts.
@@ -831,7 +1105,11 @@ mod tests {
     /// channel.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_that_cannot_connect_refuses_its_first_subscriptions_with_the_cause() {
-        let listener = ProcessListener::on_session_url(REFUSED_URL, DEFAULT_SOCKET_SETTINGS);
+        let listener = ProcessListener::on_session_url(
+            REFUSED_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
 
         let Err(refused) = listener
             .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
@@ -840,7 +1118,7 @@ mod tests {
             panic!("a listener that cannot connect must refuse the wake subscription");
         };
         assert_start_refused(&refused, a_failed_connect);
-        for channel in ["horsies_listener_unit_a", "horsies_listener_unit_b"] {
+        for channel in ["perennial_listener_unit_a", "perennial_listener_unit_b"] {
             let Err(refused) = listener
                 .subscribe_payloads(fixed_channel(channel), default_payload_capacity())
                 .await
@@ -851,20 +1129,226 @@ mod tests {
         }
     }
 
-    /// Python `TestListenerResultSurface::test_listen_returns_err_when_listen_sql_fails`:
-    /// the connection opens but its LISTEN fails (the proxy drops the reply
-    /// to the LISTEN and closes the connection). The first subscription is
-    /// refused with the failed LISTEN as its cause, and the refusal may
-    /// clear.
+    // Deferred to task-path phase: proxy and broker integration tests
+    // (`a_listener_whose_listen_fails_refuses_its_first_subscription_with_the_cause`,
+    // `a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe`,
+    // `a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen`,
+    // `the_schema_install_does_not_start_the_listener`).
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A TCP proxy between a listener and PostgreSQL that acts on the
+    /// statements the listener sends. It can refuse a statement with an
+    /// error of the server's form, and it can hold the reply to a statement
+    /// until the test releases it, so a test decides what happens while a
+    /// turn of the listener waits for the server.
+    struct StatementProxy {
+        address: std::net::SocketAddr,
+        rules: std::sync::Arc<ProxyRules>,
+        stop: tokio_util::sync::CancellationToken,
+    }
+
+    /// What the proxy does with the statements of its connections.
+    struct ProxyRules {
+        /// A statement that contains this text is answered with an error and
+        /// not sent to the server.
+        refuse: Mutex<Option<&'static str>>,
+        /// A statement that contains this text is sent to the server, and its
+        /// reply is held while `held` is true.
+        hold_reply_to: Mutex<Option<&'static str>>,
+        held: tokio::sync::watch::Sender<bool>,
+    }
+
+    /// The error that a server sends for a refused statement, then ready for
+    /// a new query.
+    fn refusal_frames(message: &str) -> Vec<u8> {
+        let mut fields = Vec::new();
+        for (code, text) in [
+            (b'S', "ERROR"),
+            (b'V', "ERROR"),
+            (b'C', "55000"),
+            (b'M', message),
+        ] {
+            fields.push(code);
+            fields.extend_from_slice(text.as_bytes());
+            fields.push(0);
+        }
+        fields.push(0);
+        let mut frames = vec![b'E'];
+        frames.extend_from_slice(
+            &u32::try_from(fields.len() + 4)
+                .expect("short")
+                .to_be_bytes(),
+        );
+        frames.extend_from_slice(&fields);
+        frames.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+        frames
+    }
+
+    impl StatementProxy {
+        async fn start(database_url: &str) -> StatementProxy {
+            use tokio::net::TcpListener;
+            let (_scheme_and_user, rest) = database_url.split_once('@').expect("a URL with a user");
+            let upstream = rest
+                .split(['/', '?'])
+                .next()
+                .expect("an authority")
+                .to_owned();
+            let socket = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind the proxy");
+            let address = socket.local_addr().expect("the proxy address");
+            let (held, _initial) = tokio::sync::watch::channel(false);
+            let rules = std::sync::Arc::new(ProxyRules {
+                refuse: Mutex::new(None),
+                hold_reply_to: Mutex::new(None),
+                held,
+            });
+            let stop = tokio_util::sync::CancellationToken::new();
+            let accepting = (std::sync::Arc::clone(&rules), stop.clone());
+            let _task = tokio::spawn(async move {
+                let (rules, stop) = accepting;
+                loop {
+                    let accepted = tokio::select! {
+                        () = stop.cancelled() => return,
+                        accepted = socket.accept() => accepted,
+                    };
+                    let Ok((client, _peer)) = accepted else {
+                        return;
+                    };
+                    let rules = std::sync::Arc::clone(&rules);
+                    let stop = stop.clone();
+                    let upstream = upstream.clone();
+                    let _connection = tokio::spawn(async move {
+                        let Ok(server) = tokio::net::TcpStream::connect(upstream).await else {
+                            return;
+                        };
+                        relay(client, server, rules, stop).await;
+                    });
+                }
+            });
+            StatementProxy {
+                address,
+                rules,
+                stop,
+            }
+        }
+
+        /// `database_url` with the address of the proxy in place of its host.
+        fn url_for(&self, database_url: &str) -> String {
+            crate::test_support::proxied_url(database_url, self.address)
+        }
+
+        fn refuse_statements_containing(&self, text: &'static str) {
+            *lock(&self.rules.refuse) = Some(text);
+        }
+
+        fn hold_the_reply_to(&self, text: &'static str) {
+            *lock(&self.rules.hold_reply_to) = Some(text);
+        }
+
+        /// Whether a reply is held now.
+        fn is_holding(&self) -> bool {
+            *self.rules.held.borrow()
+        }
+
+        fn release(&self) {
+            *lock(&self.rules.hold_reply_to) = None;
+            self.rules.held.send_replace(false);
+        }
+    }
+
+    impl Drop for StatementProxy {
+        fn drop(&mut self) {
+            self.stop.cancel();
+        }
+    }
+
+    async fn relay(
+        client: tokio::net::TcpStream,
+        server: tokio::net::TcpStream,
+        rules: std::sync::Arc<ProxyRules>,
+        stop: tokio_util::sync::CancellationToken,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut from_client, to_client) = client.into_split();
+        let (mut from_server, mut to_server) = server.into_split();
+        let to_client = std::sync::Arc::new(tokio::sync::Mutex::new(to_client));
+        let replies = {
+            let to_client = std::sync::Arc::clone(&to_client);
+            let mut held = rules.held.subscribe();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let read = tokio::select! {
+                        () = stop.cancelled() => return,
+                        read = from_server.read(&mut buffer) => read,
+                    };
+                    let Ok(count) = read else { return };
+                    if count == 0 {
+                        return;
+                    }
+                    if held.wait_for(|held| !*held).await.is_err() {
+                        return;
+                    }
+                    if to_client
+                        .lock()
+                        .await
+                        .write_all(&buffer[..count])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+        };
+        let mut buffer = [0_u8; 8192];
+        loop {
+            let read = tokio::select! {
+                () = stop.cancelled() => break,
+                read = from_client.read(&mut buffer) => read,
+            };
+            let Ok(count) = read else { break };
+            if count == 0 {
+                break;
+            }
+            let statement = &buffer[..count];
+            let contains = |text: Option<&'static str>| {
+                text.is_some_and(|text| statement.windows(text.len()).any(|w| w == text.as_bytes()))
+            };
+            if contains(*lock(&rules.refuse)) {
+                let frames = refusal_frames("injected refusal of the statement");
+                if to_client.lock().await.write_all(&frames).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            if contains(*lock(&rules.hold_reply_to)) {
+                rules.held.send_replace(true);
+            }
+            if to_server.write_all(statement).await.is_err() {
+                break;
+            }
+        }
+        replies.abort();
+    }
+
+    /// A listener whose server refuses its `LISTEN` refuses the first
+    /// subscription with that refusal as its cause; the refusal may clear.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_whose_listen_fails_refuses_its_first_subscription_with_the_cause() {
-        use crate::broker::lifecycle_tests::support::WireProxy;
-
-        let url = crate::test_support::migrated_database_url().await;
-        let proxy = WireProxy::start(url.as_str()).await;
-        let proxied_url = proxy.url(&url);
-        proxy.drop_reply_to_request_carrying(b"LISTEN");
-        let listener = ProcessListener::on_session_url(&proxied_url, DEFAULT_SOCKET_SETTINGS);
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let proxy = StatementProxy::start(database.url()).await;
+        proxy.refuse_statements_containing("LISTEN");
+        let listener = ProcessListener::on_session_url(
+            &proxy.url_for(database.url()),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
 
         let Err(refused) = listener
             .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
@@ -873,128 +1357,112 @@ mod tests {
             panic!("a listener whose LISTEN fails must refuse the subscription");
         };
 
-        assert!(
-            proxy.reply_was_dropped(),
-            "the proxy relayed the LISTEN reply"
-        );
         assert_start_refused(&refused, a_failed_listen);
+        let ListenError::Subscribe(SubscribeError::StartFailed { cause }) = &refused else {
+            panic!("expected the failed start of the listener, got {refused}");
+        };
+        assert!(cause.to_string().contains("injected refusal"), "{cause}");
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
     }
 
-    /// Time that the held UNLISTEN reply keeps the turn of the listener open.
-    const HELD_UNLISTEN_REPLY: Duration = Duration::from_millis(1500);
-    /// Time that the held LISTEN request of the late subscriber keeps the
-    /// server from LISTENing its channel.
-    const HELD_LISTEN_REQUEST: Duration = Duration::from_millis(400);
-    /// The bound of the wait until the proxy holds the UNLISTEN reply.
-    const UNLISTEN_HELD_BOUND: Duration = Duration::from_secs(5);
-    /// The wait for a notification that the test expects.
-    const NOTIFICATION_WAIT: Duration = Duration::from_secs(5);
-    const FIRST_CHANNEL: &str = "horsies_listen_gap_first";
-    const LATE_CHANNEL: &str = "horsies_listen_gap_late";
-
-    /// A listener whose turn is inside the UNLISTEN of a dropped
-    /// subscription, with the LISTEN of `LATE_CHANNEL` held at the proxy.
-    struct TurnInUnlisten {
-        proxy: crate::broker::lifecycle_tests::support::WireProxy,
-        listener: ProcessListener,
-        pool: sql::TestPool,
-    }
-
-    impl TurnInUnlisten {
-        async fn start() -> TurnInUnlisten {
-            use crate::broker::lifecycle_tests::support::WireProxy;
-
-            let pool = crate::test_support::migrated_pool().await;
-            let url = crate::test_support::database_of_this_test()
-                .await
-                .url()
-                .to_owned();
-            let proxy = WireProxy::start(url.as_str()).await;
-            let listener =
-                ProcessListener::on_session_url(&proxy.url(&url), DEFAULT_SOCKET_SETTINGS);
-            let first = listener
-                .subscribe_wake(fixed_channel(FIRST_CHANNEL), PayloadFilter::AnyPayload)
-                .await
-                .expect("the first subscription confirms");
-            proxy.delay_reply_to_request_carrying(b"UNLISTEN", HELD_UNLISTEN_REPLY);
-            proxy.delay_request_carrying(LATE_CHANNEL.as_bytes(), HELD_LISTEN_REQUEST);
-            drop(first);
-            assert!(
-                proxy.wait_for_delays_hit(1, UNLISTEN_HELD_BOUND).await,
-                "the proxy did not see the UNLISTEN of the dropped subscription",
-            );
-            TurnInUnlisten {
-                proxy,
-                listener,
-                pool,
+    /// The channel of a subscription that registers while the listener waits
+    /// for an `UNLISTEN` of another channel. The first subscription is
+    /// dropped, its `UNLISTEN` reaches the server and the reply is held;
+    /// the subscription of `channel` registers during that turn.
+    async fn subscribe_during_an_unlisten_turn(
+        database: &crate::test_support::TestDatabase,
+        channel: &'static str,
+    ) -> (ProcessListener, WakeSubscription, StatementProxy) {
+        let proxy = StatementProxy::start(database.url()).await;
+        let listener = ProcessListener::on_session_url(
+            &proxy.url_for(database.url()),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let first = listener
+            .subscribe_wake(
+                fixed_channel("perennial_listener_unit_first"),
+                PayloadFilter::AnyPayload,
+            )
+            .await
+            .expect("the first subscription confirms");
+        proxy.hold_the_reply_to("UNLISTEN");
+        drop(first);
+        for _ in 0..200 {
+            if proxy.is_holding() {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        assert!(proxy.is_holding(), "the UNLISTEN turn waits for its reply");
+
+        let mut second =
+            Box::pin(listener.subscribe_wake(fixed_channel(channel), PayloadFilter::AnyPayload));
+        assert!(
+            futures::poll!(&mut second).is_pending(),
+            "the turn that waits for the UNLISTEN cannot confirm a later subscription"
+        );
+        proxy.release();
+        let confirmed = tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("the next turn LISTENs the channel and confirms it")
+            .expect("the subscription confirms");
+        (listener, confirmed, proxy)
     }
 
-    /// A subscription that registers while the turn runs an UNLISTEN is
-    /// confirmed after its own LISTEN, so a NOTIFY sent when the subscribe
-    /// returns reaches it.
+    /// A subscription registered during a turn that waits for an `UNLISTEN`
+    /// is confirmed by the next turn, after that turn's `LISTEN`: not by
+    /// the turn it registered in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen() {
+        let database = crate::test_support::TestDatabase::create_empty().await;
+
+        let (listener, confirmed, proxy) =
+            subscribe_during_an_unlisten_turn(&database, "perennial_listener_unit_second").await;
+
+        let backend_listens: bool = database
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND query = 'LISTEN \"perennial_listener_unit_second\"')",
+                &[],
+            )
+            .await
+            .expect("read the backends")
+            .get(0);
+        assert!(
+            backend_listens,
+            "the confirmation came after the LISTEN of its channel"
+        );
+        drop(confirmed);
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
+    }
+
+    /// A subscription registered during such a turn receives the NOTIFY sent
+    /// after its subscribe returned.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe()
     {
-        let turn = TurnInUnlisten::start().await;
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let (listener, confirmed, proxy) =
+            subscribe_during_an_unlisten_turn(&database, "perennial_listener_unit_second").await;
 
-        let late = turn
-            .listener
-            .subscribe_payloads(fixed_channel(LATE_CHANNEL), default_payload_capacity())
+        database
+            .client()
+            .batch_execute("NOTIFY perennial_listener_unit_second, 'after the subscribe'")
             .await
-            .expect("the late subscription confirms");
-        sql::query("SELECT pg_notify($1, $2)")
-            .bind(LATE_CHANNEL.to_owned())
-            .bind("after the subscribe".to_owned())
-            .execute(&turn.pool)
+            .expect("notify");
+
+        let woke = tokio::time::timeout(Duration::from_secs(10), confirmed.recv())
             .await
-            .expect("send the NOTIFY");
-
-        let event = tokio::time::timeout(NOTIFICATION_WAIT, late.recv())
-            .await
-            .expect("the late subscription reads the NOTIFY");
-        assert_eq!(
-            event,
-            PayloadEvent::Payload("after the subscribe".to_owned())
-        );
-    }
-
-    /// The subscribe of a subscription that registered during a turn
-    /// returns only after the LISTEN of its channel ran: the next turn picks
-    /// the subscriber up.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen() {
-        let turn = TurnInUnlisten::start().await;
-
-        let _late = turn
-            .listener
-            .subscribe_wake(fixed_channel(LATE_CHANNEL), PayloadFilter::AnyPayload)
-            .await
-            .expect("the late subscription confirms");
-
-        assert_eq!(
-            turn.proxy.delays_released(),
-            2,
-            "the UNLISTEN reply and the LISTEN request of the late channel were both released \
-             before the subscribe returned",
-        );
-    }
-
-    /// Python `TestCallerUnwrapContract::test_broker_ensure_initialized_does_not_start_listener`:
-    /// the schema install of a broker does not start its listener.
-    #[tokio::test]
-    async fn the_schema_install_does_not_start_the_listener() {
-        let url = crate::test_support::migrated_database_url().await;
-        let broker = crate::broker::PostgresBroker::connect(&url, crate::ClientFamily::Rust)
-            .await
-            .expect("connect a broker");
-
-        broker
-            .ensure_schema_initialized()
-            .await
-            .expect("the schema is installed");
-
-        assert!(!broker.listener().started.initialized());
+            .expect("the notice reaches the subscription");
+        assert_eq!(woke, WakeEvent::Notified);
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
     }
 }

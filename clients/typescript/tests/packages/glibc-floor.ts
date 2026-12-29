@@ -2,9 +2,9 @@
 // of its build (2.17 for the napi cross toolchain; the image's glibc for a manylinux build). A file built against a
 // newer glibc refuses to load on an older system.
 
-import type { Result } from "../../horsies/src/wire/result.ts";
-import { runTool } from "../public-api/tools.ts";
-import type { ToolFailed } from "../public-api/tools.ts";
+import type { Result } from "./json.ts";
+import { runTool } from "./tools.ts";
+import type { ToolFailed } from "./tools.ts";
 
 /** The glibc of the napi cross toolchain (`napi build --use-napi-cross`). */
 export const NAPI_CROSS_GLIBC_FLOOR: readonly number[] = [2, 17];

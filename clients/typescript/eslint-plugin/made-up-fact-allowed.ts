@@ -1,0 +1,33 @@
+// The sites of the modules that decode answers of the core where a literal stays, with the reason of each. A reason that starts with
+// `OPEN:` is not settled: the spec has no form for the absent fact, or the fix is not in this package, and it needs a decision. The
+// text is the source of the expression with each run of white space as one space. `perennial/no-made-up-fact` fails on a site that is
+// not in this list, and on an entry that matches no site, so the list only shrinks.
+
+import type { AllowedMadeUpFact } from "./src/no-made-up-fact.ts";
+
+const API_DEFAULT =
+  "A documented default of an option of the API: a call that leaves the option out gets the default. The core gives no fact here.";
+
+const LOCAL_DETAIL =
+  "The client's own message for an `InvalidCall` that it builds when the core gives none. The message is the client's text, not a fact of the core.";
+
+const NO_ERRORS =
+  "A definition that declares no errors has no `errors` list. The empty list is its true value, not a fact that the core did not give.";
+
+/** The allowed sites of each module, by the path under `perennial/src/`. */
+export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeUpFact[]>> = {
+  "engine/caller_tx.ts": [
+    { text: "params ?? []", reason: API_DEFAULT },
+  ],
+  "engine/context.ts": [
+    { text: "def._signature.errors ?? []", reason: NO_ERRORS },
+    { text: "def?._signature?.errors ?? []", reason: NO_ERRORS },
+    { text: "options?.onSignal ?? []", reason: API_DEFAULT },
+    { text: "out.errorMessage ?? \"recorded value too large\"", reason: LOCAL_DETAIL },
+  ],
+  "engine/results.ts": [
+    { text: "options.runs ?? []", reason: API_DEFAULT },
+  ],
+  "engine/subsurfaces.ts": [],
+  "engine/wire_convert.ts": [],
+};

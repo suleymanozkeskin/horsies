@@ -1,0 +1,3097 @@
+# Revert checks of the next integration group (every check of the group). Format: ci/README.md.
+#
+# Every entry names an existing file and a `find` text that occurs exactly once in it
+# (`.github/scripts/test_revert_checks_apply.py` pins this). The 0.9.0 baseline replaced the migration chain 1030-1037 with
+# `core/baseline/`, and the v10 clients replaced the 0.8.x client files; the entries of the removed mutations
+# (coverage recreation of lost leaves, capability grace, run tables, task origin, run names, bounded errors, attempt span
+# names) mutated text that no longer exists. A new check for a current mechanism is added with the mechanism.
+
+[[check]]
+id = "a-leaf-creation-has-a-lock-wait-for-each-of-its-statements"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(6) {"
+replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
+command = 'cargo test -p perennial-core --lib -- broker::partition_maintenance::tests::the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-leaf-keeps-no-range-check"
+file = "core/src/core/history/partitions/manager.rs"
+find = '''                    &plan.attach,
+                    &plan.drop_check,
+                ];
+'''
+replace = '''                    &plan.attach,
+                ];
+'''
+command = 'cargo test -p perennial-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-wait-for-held-limit-keys-takes-no-session-lock"
+file = "core/src/broker/run_limits.rs"
+find = "                 PERFORM pg_catalog.pg_advisory_xact_lock(1213354828, v_lock_key); \\"
+replace = "                 PERFORM pg_catalog.pg_advisory_lock(1213354828, v_lock_key); \\"
+command = 'cargo test -p perennial-core --lib -- broker::run_limits::held_key_wait_tests::the_wait_for_held_keys_waits_for_each_and_holds_none --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-feed-leaf-keeps-no-range-check"
+file = "core/baseline/0001_schema.sql"
+find = '''    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', v_name, v_name || '_range');
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- broker::partition_maintenance::tests::a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "contract-protocol-holds-the-gap-notice"
+file = "tools/contract-check/src/lib.rs"
+find = '''        .chain(gap_notice)
+'''
+replace = ''
+command = 'cargo test -p perennial-contract-check -- tests::the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "owed-notices-drain-commits-async"
+file = "core/baseline/0003_bookkeeping_helpers.sql"
+find = '''    PERFORM set_config('synchronous_commit', 'off', true);
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::the_drain_commits_with_synchronous_commit_off_and_writes_no_wal --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedasync_" }
+
+[[check]]
+id = "owed-notices-drain-skips-locked-rows"
+file = "core/baseline/0003_bookkeeping_helpers.sql"
+find = 'SELECT h.id FROM perennial_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED'
+replace = 'SELECT h.id FROM perennial_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE'
+command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::two_drains_at_once_take_disjoint_rows --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_owedskip_" }
+
+[[check]]
+id = "owed-notices-drain-refuses-a-written-transaction"
+file = "core/baseline/0003_bookkeeping_helpers.sql"
+find = '    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN'
+replace = '    IF FALSE THEN'
+command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedguard_" }
+
+[[check]]
+id = "owed-notices-refuse-the-empty-payload"
+file = "core/baseline/0003_bookkeeping_helpers.sql"
+find = "    IF p_payload IS NULL OR p_payload = '' THEN"
+replace = '    IF p_payload IS NULL THEN'
+command = 'cargo test -p perennial-core --lib -- sql_tests::notices_after_the_commit::owe_refuses_what_pg_notify_refuses_and_the_empty_payload --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedempty_" }
+
+[[check]]
+id = "the-close-of-a-client-waits-for-a-send"
+file = "core/src/client/client_core/app_call.rs"
+find = '            let _until_the_answer = connected.register_call(&operation.lost_reply());'
+replace = '            let _until_the_answer = connected.register_call(&crate::operations::LostReplyRepair::ReadOnly);'
+command = 'cargo test -p perennial-core --lib -- client::close_tests::the_close_of_a_client_waits_for_a_send_that_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_owedpoke_" }
+
+[[check]]
+id = "owed-notices-close-drains"
+file = "core/src/broker/pools.rs"
+find = '        let drains_end = WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND);'
+replace = '        let drains_end = WorkDeadline::caller_work(Duration::ZERO);'
+command = 'cargo test -p perennial-core --lib -- broker::owed_notices::tests::the_close_of_a_handle_drains_the_owed_notices --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedclose_" }
+
+[[check]]
+id = "owed-notices-watched-commit-pokes"
+file = "core/src/broker/owed_notices.rs"
+find = '''            if committed {
+                Self::poke(&owner);
+            }
+'''
+replace = '''            let _committed = committed;
+'''
+command = 'cargo test -p perennial-core --lib -- broker::owed_notices::tests::a_watched_commit_sends_its_notices_well_within_the_listener_poll --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_owedwatch_" }
+
+[[check]]
+id = "owed-notices-listener-reads-the-gap-notice"
+file = "core/src/db/listener.rs"
+find = '''                sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- db::listener::tests::the_gap_notice_is_a_gap_for_every_subscriber_of_its_channel --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-lists-the-run-done-channel"
+file = "tools/contract-check/src/lib.rs"
+find = '        channel: NotifyChannel::Exact("run_done"),'
+replace = '        channel: NotifyChannel::Exact("workflow_done"),'
+command = 'cargo test -p perennial-contract-check --lib -- tests::every_notice_channel_of_the_schema_and_of_the_core_is_listed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-reads-the-functions-in-force"
+file = "tools/contract-check/src/tests.rs"
+find = '''                    let replaced = live.insert(key.clone(), &text[position..end]);
+'''
+replace = '''                    let replaced = live.get(&key).copied();
+                    live.entry(key.clone()).or_insert(&text[position..end]);
+'''
+command = 'cargo test -p perennial-contract-check --lib -- tests::the_function_scan_keys_each_overload_by_its_argument_types --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "run-names-contract-scan-moves-a-renamed-text"
+file = "tools/contract-check/src/tests.rs"
+find = '''                    let _replaced = live.insert(renamed, body);'''
+replace = '''                    let _replaced = (renamed, body);'''
+command = 'cargo test -p perennial-contract-check --lib -- tests::the_function_scan_follows_creates_renames_and_drops --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Revert-check gate: a helper function that its own migration drops is not stale ----
+# The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
+# helper of the same name.
+[[check]]
+id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
+file = ".github/scripts/group_verify.py"
+find = '''
+    if drops_after(original, bodies, holder, end):
+        match live_before(repository, file, number, holder):
+            case Err(error=verdict):
+                return verdict
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_dropped_in_its_own_migration_is_accepted .github/scripts/test_group_verify.py::test_a_drop_in_a_target_list_is_read_by_name'
+expect = "fail"
+timeout_minutes = 10
+# The mutations below each remove one limit of the helper rule: the drop after the body, the name compare, the
+# live-before walk, the baseline files in that walk, and the line start of a drop statement.
+[[check]]
+id = "gate-helper-drop-must-follow-the-body"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        name in drop.names
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_before_the_body_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-must-name-the-function"
+file = ".github/scripts/group_verify.py"
+find = '''
+        drop.position > position and name in drop.names
+'''
+replace = '''
+        drop.position > position and bool(drop.names)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_of_another_name_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-must-not-be-live-before"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case Ok(value=was_live):
+                if not was_live:
+                    return NotStale()
+'''
+replace = '''
+            case Ok():
+                return NotStale()
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_dropped_overload_of_a_live_function_keeps_the_check_stale'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-reads-the-baseline"
+file = ".github/scripts/group_verify.py"
+find = '''
+        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+'''
+replace = '''
+        for folder in (MIGRATION_DIRECTORY,)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-drop-starts-a-line"
+file = ".github/scripts/group_verify.py"
+find = '''
+    r'^DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+replace = '''
+    r'\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE | re.MULTILINE
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-applies-drops"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case DroppedFunctions(names=dropped):
+                live = live - dropped
+'''
+replace = '''
+            case DroppedFunctions():
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_helper_name_created_and_dropped_earlier_is_not_live'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-follows-renames"
+file = ".github/scripts/group_verify.py"
+find = '''
+                if old_name in live:
+                    live = (live - {old_name}) | {new_name}
+'''
+replace = '''
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-rename-without-argument-list"
+file = ".github/scripts/group_verify.py"
+find = '''
+{_NAME}\s*(?:\([^)]*\))?\s+RENAME'''
+replace = '''
+{_NAME}\s*\([^)]*\)\s+RENAME'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_renamed_without_an_argument_list_and_created_again_is_refused'
+expect = "fail"
+timeout_minutes = 10
+# ---- Contract check: a program commit checks its committed snapshot ----
+# The mutation compiles the contract tool and compares nothing.
+[[check]]
+id = "a-program-commit-checks-its-contract-snapshot"
+file = ".github/workflows/group-verify.yml"
+find = '        run: group-verify-step.sh contract-check .github/scripts/contract-check.sh'
+replace = '        run: group-verify-step.sh contract-check cargo check -p perennial-contract-check'
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_checks_the_snapshot_of_the_commit'
+expect = "fail"
+timeout_minutes = 10
+
+# ---- Exception texts: the cuts, the mark, the least stored size, and the code that an over-bound error keeps ----
+# Each mutation removes one property: the mark inside the bound, the published sizes, the size of the Python and
+# TypeScript closed bounds, the cut at each writer of an exception record, the refused code in the data of the
+# over-bound error, the bound at each Python builder of a result envelope, the end of the attempt span, and the least
+# stored size.
+
+[[check]]
+id = "exception-cut-mark-inside-the-bound"
+file = "core/src/core/task/exception_text.rs"
+find = '''let mut end = limit - EXCEPTION_CUT_MARK.len();'''
+replace = '''let mut end = limit;'''
+command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "exception-text-bounds-are-the-published-sizes"
+file = "core/src/core/task/exception_text.rs"
+find = '''pub const MAX_TRACEBACK_BYTES: usize = 64 * 1024;'''
+replace = '''pub const MAX_TRACEBACK_BYTES: usize = 128 * 1024;'''
+command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "exception-text-bound-traceback-is-the-traceback-size"
+file = "core/src/core/task/exception_text.rs"
+find = '''            Self::Traceback => MAX_TRACEBACK_BYTES,'''
+replace = '''            Self::Traceback => MAX_EXCEPTION_TEXT_BYTES,'''
+command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "panic-hook-cuts-the-panic-text"
+file = "core/src/worker/executor/child_host/panic.rs"
+find = '''text: cut(payload_text(info.payload()), ExceptionTextBound::Text),'''
+replace = '''text: payload_text(info.payload()),'''
+command = '''cargo test -p perennial-core --lib -- child_host::panic::tests::the_hook_cuts_a_long_panic_text_with_the_mark_inside_the_bound'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "panic-backtrace-is-cut"
+file = "core/src/worker/executor/child_host/panic.rs"
+find = '''PanicBacktrace::Captured(cut(text, ExceptionTextBound::Traceback))'''
+replace = '''PanicBacktrace::Captured(text)'''
+command = '''cargo test -p perennial-core --lib -- child_host::panic::tests::a_long_backtrace_keeps_its_head_with_the_mark_inside_the_bound'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-keeps-the-refused-code"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''result_over_bound_end(task_name, &RefusedOutcome::Error { code })'''
+replace = '''result_over_bound_end(task_name, &RefusedOutcome::Value)'''
+command = '''cargo test -p perennial-core --lib -- child_host::tests::an_error_above_the_bound_keeps_its_code_in_the_over_bound_data child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-code-key-is-published"
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_error_code";'''
+replace = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_code";'''
+command = '''cargo test -p perennial-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "over-bound-error-of-a-value-names-a-value"
+file = "core/src/core/task/result_blocks.rs"
+find = '''serde_json::Value::from(REFUSED_OUTCOME_VALUE),'''
+replace = '''serde_json::Value::from(REFUSED_OUTCOME_ERROR),'''
+command = '''cargo test -p perennial-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "least-stored-size-holds-the-largest-library-error"
+file = "core/src/core/task/result_blocks.rs"
+find = '''pub const MIN_STORED_SIZE: u64 = 2 * 1024 * 1024;'''
+replace = '''pub const MIN_STORED_SIZE: u64 = 64 * 1024;'''
+command = '''cargo test -p perennial-core --lib -- child_host::tests::the_largest_panic_envelope_fits_the_least_stored_size'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-check-reads-the-panic-strategy-of-the-build"
+file = "clients/rust/perennial/src/compile.rs"
+find = '''
+    match strategy {
+        PanicStrategy::Unwind => Vec::new(),
+'''
+replace = '''
+    match PanicStrategy::Unwind {
+        PanicStrategy::Unwind => Vec::new(),
+'''
+command = '''cargo test -p perennial-engine --features tokio-postgres,sqlx --lib -- panic_strategy_tests --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-create-and-check-hold-the-panic-strategy-problems"
+file = "clients/rust/perennial/src/compile.rs"
+find = '''
+        panic_strategy_problems(registry, panic_strategy);
+'''
+replace = '''
+        Vec::new();
+'''
+command = '''cargo test -p perennial-engine --features tokio-postgres,sqlx --lib -- panic_strategy_tests::check_refuses_a_build_that_aborts_and_passes_the_same_definitions_in_a_build_that_unwinds panic_strategy_tests::create_refuses_a_build_that_aborts_and_creates_the_client_of_a_build_that_unwinds --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-cli-run-serves-worker-children"
+file = "clients/rust/perennial/src/cli.rs"
+find = '''
+    crate::calls::serve_pending_child(&client.inner);
+'''
+replace = '''
+'''
+command = '''cargo test --manifest-path clients/rust/tests/e2e/Cargo.toml --test cli_01_commands a_worker_of_the_command_runs_a_shared_and_an_isolated_task_in_its_child_processes -- --exact --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "metrics-closed-label-counter-series-start-at-zero"
+file = "core/src/telemetry/registry.rs"
+find = '''
+                        family.make_every_series_at_zero();
+'''
+replace = '''
+'''
+command = '''cargo test -p perennial-core --features web,metrics-endpoint --lib -- telemetry::registry_tests'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "fleet-writes-every-worker-state-with-zero"
+file = "core/src/telemetry/fleet.rs"
+find = '''
+        let count = totals.states[state.position() as usize];
+        let _set = handles.workers.set((state,), count as f64);
+'''
+replace = '''
+        let count = totals.states[state.position() as usize];
+        if count == 0 {
+            continue;
+        }
+        let _set = handles.workers.set((state,), count as f64);
+'''
+command = '''cargo test -p perennial-core --features web,metrics-endpoint --lib -- telemetry::fleet::tests::every_worker_state_is_written_and_a_state_with_no_live_worker_is_zero --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "logs-write-task-run-ids-in-the-api-text-form"
+file = "core/src/telemetry/logs.rs"
+find = '''
+impl ApiText for TaskRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte task run id always encodes inside its text bound")
+    }
+}
+'''
+replace = '''
+impl ApiText for TaskRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte task run id always encodes inside its text bound")
+            .trim_start_matches("tr_")
+            .to_owned()
+    }
+}
+'''
+command = '''cargo test -p perennial-core --lib -- telemetry::logs_tests::a_line_shows_each_run_id_and_the_worker_id_in_the_text_form_of_the_api --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-log-bridge-writes-id-fields-in-the-api-text-form"
+file = "clients/python/bridge/src/logging/subscriber.rs"
+find = '''
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
+'''
+replace = '''
+            fields: read.fields,
+'''
+command = '''cargo test -p perennial-python --lib -- logging::subscriber::tests::each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-log-bridge-writes-id-fields-in-the-api-text-form"
+file = "clients/typescript/bridge/src/logging/subscriber.rs"
+find = '''
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
+'''
+replace = '''
+            fields: read.fields,
+'''
+command = '''cargo test -p perennial-typescript --lib -- logging::subscriber::tests::each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-json-child-starts-its-log-bridge"
+file = "clients/python/bridge/src/child.rs"
+find = '''        Ok(log) => {
+            let _earlier_default_kept =
+                tracing::dispatcher::set_global_default(log.dispatch().clone());
+        }
+'''
+replace = '''        Ok(_log) => {}
+'''
+command = '''cargo test -p perennial-python --lib -- child::tests::a_json_child_writes_the_record_of_a_thread_with_no_dispatcher_as_a_json_line --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-json-worker-writes-core-json-lines"
+file = "clients/python/bridge/src/client.rs"
+find = '''        set_record_output(RecordOutput::of_format(self.client.log_format()));
+        let token = stop_signal.get().token.clone();
+        let token_for_stop = token.clone();
+        let stop = StopSignal::new(move || token_for_stop.cancel());
+        let client = self.client();
+        call_service_async(py, core, "CoreClient.serve_async", stop, async move {
+'''
+replace = '''
+        let token = stop_signal.get().token.clone();
+        let token_for_stop = token.clone();
+        let stop = StopSignal::new(move || token_for_stop.cancel());
+        let client = self.client();
+        call_service_async(py, core, "CoreClient.serve_async", stop, async move {
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_log_format_live.py' '''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-input-read-is-held-prepared-for-its-leaf"
+file = "core/src/broker/claims.rs"
+find = '''    query_leaf_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",'''
+replace = '''    crate::broker::core_rows::query_unnamed_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",'''
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::the_input_read_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-linger-read-is-held-prepared-for-its-leaves"
+file = "core/src/workflow_engine/durable/linger.rs"
+find = "    let rows = match query_leaf_on("
+replace = "    let rows = match crate::broker::core_rows::query_unnamed_on("
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::linger_due_time_tests::the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-linger-read-finds-each-awaited-row-by-its-key"
+file = "core/src/workflow_engine/durable/linger.rs"
+find = '''             CROSS JOIN LATERAL ( \
+                 SELECT st.kind, st.task_run_id, st.child_workflow_run_id \
+                 FROM perennial.{steps_leaf} st \
+                 WHERE st.workflow_run_id = $1 AND st.retention_class_id = $2 \
+                   AND st.step_seq = a.step_seq AND st.state = $5 \
+                 LIMIT 1) s \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM perennial.perennial_attempt_queue e \
+                 WHERE e.task_run_id = s.task_run_id \
+                 LIMIT 1) q ON true \
+             LEFT JOIN LATERAL ( \
+                 SELECT e.state, e.due_at FROM perennial.perennial_wake_up_queue e \
+                 WHERE e.workflow_run_id = s.child_workflow_run_id \
+                 LIMIT 1) w ON true) \
+'''
+replace = '''             JOIN perennial.{steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+                                AND s.step_seq = a.step_seq \
+             LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
+             LEFT JOIN perennial.perennial_wake_up_queue w \
+                    ON w.workflow_run_id = s.child_workflow_run_id \
+             WHERE s.state = $5) \
+'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::linger::tests::the_kept_plan_of_the_linger_read_reads_no_relation_as_a_whole --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-a-list-writes-only-at-read-committed"
+file = "core/src/broker/send_in_one_statement.rs"
+# The statement asks its level at the call lock and again before its writes. Each one alone
+# stops the writes, so the mutation makes the condition true in the whole file.
+find = '''use crate::db::{
+    runs_at_read_committed, CorePool,'''
+replace = '''macro_rules! runs_at_read_committed {
+    () => {
+        "true"
+    };
+}
+use crate::db::{
+    CorePool,'''
+command = 'cargo test -p perennial-core --lib -- broker::send_equivalence_tests::the_form_for_a_list_writes_only_at_read_committed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-one-item-writes-only-at-read-committed"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+# As for the form for a list: the condition is true in the whole file.
+find = '''use crate::db::{
+    runs_at_read_committed, BoundStatement,'''
+replace = '''macro_rules! runs_at_read_committed {
+    () => {
+        "true"
+    };
+}
+use crate::db::{
+    BoundStatement,'''
+command = 'cargo test -p perennial-core --lib -- broker::send_equivalence_tests::the_form_for_one_item_writes_only_at_read_committed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-holds-the-leaf-statement-that-it-prepared"
+file = "core/src/db/pool.rs"
+find = "            self.hold_leaf_statement(sql, parameter_types, statement);"
+replace = "            drop(statement);"
+command = 'cargo test -p perennial-core --lib -- db::pool::leaf_statement_tests::a_leaf_statement_is_prepared_once_for_a_connection_and_then_only_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-leaf-statement-that-leaves-the-held-ones-is-closed"
+file = "core/src/db/pool.rs"
+find = "            Kept::InPlaceOfTheLeastRecent(left) | Kept::InPlaceOfTheSameText(left) => drop(left),"
+replace = "            Kept::InPlaceOfTheLeastRecent(left) | Kept::InPlaceOfTheSameText(left) => std::mem::forget(left),"
+command = 'cargo test -p perennial-core --lib -- db::pool::leaf_statement_tests::a_statement_that_leaves_the_held_ones_is_closed_on_the_server --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-leaf-statement-of-a-missing-relation-leaves-the-held-ones"
+file = "core/src/db/pool.rs"
+find = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            // The statement that leaves is closed on the server when this
+            // handle of it drops.
+            let _gone = self.pooled_mut().leaf_statements.forget(sql);
+        }'''
+replace = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            let _kept = sql;
+        }'''
+command = 'cargo test -p perennial-core --lib -- db::pool::leaf_statement_tests::a_statement_of_a_relation_that_is_gone_is_refused_and_leaves_the_held_ones --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "row-rules-file-is-in-the-install"
+file = "core/src/broker/migrations.rs"
+find = '''
+    "0002_row_rules.sql",
+'''
+replace = '''
+'''
+command = 'cargo test -p perennial-core --lib -- broker::migrations::tests::embedded_baseline_files_match_core_baseline_directory --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-inline-step-reads-no-attempt-before"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            StepAtCall::New => AttemptsBefore::NONE,"
+replace = '''            StepAtCall::New => {
+                match read_attempts_before_in(&mut tx, log, to_begin, deadline).await? {
+                    OpenStepRead::Attempts(before) => before,
+                    OpenStepRead::StopAccepted => return Err(suspend_for_the_stop(req)),
+                }
+            }'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-inline-step-with-no-hook-reads-no-hook-fact"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        (StepAtCall::New, DeclaredEndHooks::NoHooks) => return Ok(None),"
+replace = '''        (StepAtCall::New, DeclaredEndHooks::NoHooks) => {
+            let step = BTreeSet::from([req.step_seq]);
+            read_step_hook_plan_in(tx, log, begun.steps_leaf, run, &step, deadline).await?
+        }'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-final-inline-failure-looks-its-error-code-up-once"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        let step_end = FailedStepEnd {"
+replace = '''        let err_id = lookup_error_code_id_in(&mut tx, log, &failure.error_code, deadline).await?;
+        let step_end = FailedStepEnd {'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-inline-success-end-counts-the-step-once"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' \
+               AND r.id = $27 AND r.retention_class_id = $28 \'''
+replace = '''                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE r.id = $27 AND r.retention_class_id = $28 \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-inline-end-with-a-retry-waits-for-the-next-attempt"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: None,
+            ..
+        } = end_res'''
+replace = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: _,
+            ..
+        } = end_res'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-writes-its-step-row-beside-a-present-task-run"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look WHERE NOT look.stop_accepted \'''
+replace = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look, ins WHERE NOT look.stop_accepted \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::a_begin_of_a_step_whose_task_run_is_there_writes_the_step_and_its_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-row-of-a-new-inline-step-has-the-span-of-its-wake-up"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "let wake_up_span_id = locked.span_of_the_wake_up(req)?;"
+replace = "let wake_up_span_id = locked.span_of_the_wake_up(req)? + 1;"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_row_of_a_new_step_has_the_span_of_its_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
+                 $18, \'''
+replace = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
+                 perennial.perennial_active_wake_up_span_id($1, $2), \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-reads-its-clock-with-its-locks"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        let db_now = locked.locked_at;"
+replace = "        let db_now = crate::workflow_engine::engine_clock::read_run_locked_clock_in(&mut tx, log, deadline).await?;"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-look-for-an-accepted-stop-reads-the-leaf-of-the-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''                                  FROM perennial.{run_leaf} \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )'''
+replace = '''                                  FROM perennial.perennial_workflow_runs \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-a-step-task-run-reads-no-row-of-the-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM perennial.perennial_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-a-child-run-reads-no-row-of-its-parent-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, $20,"
+replace = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM perennial.perennial_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-the-task-runs-of-a-batch-reads-no-row-of-the-run"
+file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, (SELECT w.run_trace_id FROM perennial.perennial_workflow_runs w WHERE w.id = $1 AND w.retention_class_id = $2),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-task-run-of-a-queued-step-has-the-trace-of-its-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, $1,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-run-has-the-trace-of-its-parent-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, $20,"
+replace = "NULL, NULL, NULL, $1,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-task-runs-of-a-batch-have-the-trace-of-their-run"
+file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, u.id,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-step-row-of-a-queued-step-has-the-span-of-its-wake-up"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '&self.wake_up.claimed_span_id("start a queued step"),'
+replace = "&1_i64,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-step-row-of-a-child-run-has-the-span-of-its-wake-up"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '&self.wake_up.claimed_span_id("start a child run"),'
+replace = "&1_i64,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-step-rows-of-a-batch-start-have-the-span-of-their-wake-up"
+file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
+find = '&self.wake_up.claimed_span_id("start the steps of a group"),'
+replace = "&1_i64,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "no-write-of-a-step-row-asks-a-function-for-the-wake-up-span"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''5::smallint, 3::smallint, $7, $8 \'''
+replace = '''5::smallint, 3::smallint, $7, perennial.perennial_active_wake_up_span_id($1, $7) \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::wake_up_span_tests::no_statement_that_writes_a_step_row_asks_a_function_for_the_span_of_its_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-task-root-has-the-trace-of-its-run"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, u.id,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-child-root-has-the-trace-of-its-parent-run"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = "NULL, NULL, NULL, $20,"
+replace = "NULL, NULL, NULL, u.id,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hook-task-run-of-a-run-end-is-under-the-span-of-the-run"
+file = "core/src/workflow_engine/hooks/start.rs"
+find = "ELSE $20 END)"
+replace = "ELSE 1::bigint END)"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::hooks::tests::a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input_and_end_hooks_lists_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hook-workflow-run-of-a-run-end-is-under-the-span-of-the-run"
+file = "core/src/workflow_engine/hooks/start.rs"
+find = "ELSE $21 END)"
+replace = "ELSE 1::bigint END)"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::hooks::tests::a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input_and_end_hooks_lists_them --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-hook-task-run-has-a-carrier-of-the-trace-of-its-owner-run"
+file = "core/src/workflow_engine/hooks/start.rs"
+find = '''                 $19, \'''
+replace = '''                 gen_random_uuid(), \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::hooks::tests::a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-hook-task-runs-reads-no-row-of-a-run"
+file = "core/src/workflow_engine/hooks/start.rs"
+find = "ELSE $20 END)"
+replace = "ELSE (SELECT r.run_span_id FROM perennial.perennial_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $4) END)"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::hooks::start::statement_tests::the_inserts_of_hook_runs_read_no_row_of_a_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-graph-task-roots-reads-no-row-of-the-run"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM perennial.perennial_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $3),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_reads_no_row_of_a_run_for_the_trace_of_its_roots --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-look-for-a-stop-of-a-run-whose-leaf-is-gone-reads-the-inbox"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "            Err(failure) if is_undefined_table(&failure) => {"
+replace = "            Err(failure) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-rolls-back-when-the-leaf-of-its-run-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Ok(InlineBeginStatus::RunAbsent) => {"
+replace = "        Ok(InlineBeginStatus::RunAbsent) if false => {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-ends-when-the-leaf-of-its-attempts-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),"
+replace = "        Err(err) if is_undefined_table(&err) => return Ok(OpenStepRead::Attempts(AttemptsBefore::NONE)),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-inline-lock-statement-reads-its-clock-after-its-locks"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                perennial.perennial_clock_timestamp() AS locked_at \'''
+replace = '''                statement_timestamp() AS locked_at \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_reads_its_clock_after_the_exclusive_lock_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-without-the-claim-waits-for-no-lock-of-its-run"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''            " AND wake_up_state = 2 AND wake_up_worker_id = $4 AND wake_up_generation = $5"
+'''
+replace = '''            ""
+'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_of_a_claimed_run_waits_for_no_lock_without_the_claim --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-update-of-step-attempts-is-held-prepared-for-its-leaf"
+file = "core/src/broker/claims.rs"
+find = "        let result = query_leaf_in("
+replace = "        let result = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::the_begin_update_of_step_attempts_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-update-of-the-ended-steps-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_ends.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_set_tests::the_update_of_the_ended_steps_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-write-that-names-a-leaf-is-held-prepared"
+file = "core/src/broker/core_rows.rs"
+find = "    let run = query_leaf_in("
+replace = "    let run = query_unnamed_in("
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_set_tests::the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-inline-lock-statement-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''    query_leaf_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+replace = '''    query_unnamed_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-puts-the-settings-of-its-session-back"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''        SessionSetup::Ran(script) => {
+            format!(
+                "RESET SESSION AUTHORIZATION; RESET ROLE; {}; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}",
+                reset_all_but_owed_returns!()
+            )
+'''
+replace = '''        SessionSetup::Ran(_script) => {
+            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_session_tests::what_a_body_sets_for_the_session_ends_with_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-gives-back-the-session-locks-of-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}\","
+replace = "                 {script}\","
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_session_tests::a_session_lock_that_a_body_takes_is_gone_after_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-reset-after-a-body-keeps-the-owed-permit-returns"
+file = "core/src/db/transaction.rs"
+find = "             PERFORM pg_catalog.set_config('perennial.permit_returns_owed', v_owed, true); \\"
+replace = "             PERFORM pg_catalog.set_config('perennial.permit_returns_owed', '', true); \\"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_session_tests::the_script_after_the_body_keeps_the_permit_returns_that_the_step_owes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_hooks.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
+file = "core/baseline/0004_task_functions.sql"
+find = "    IF v_n = 1"
+replace = "    IF false AND v_n = 1"
+command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-early-branch-of-a-direct-end-looks-for-a-waiter"
+file = "core/baseline/0004_task_functions.sql"
+find = "            FROM (SELECT v_tid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
+replace = "            FROM (SELECT NULL::uuid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
+command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-early-branch-of-a-direct-end-ends-no-earlier-than-its-begin"
+file = "core/baseline/0004_task_functions.sql"
+find = "            v_direct_ended_at := greatest(v_now, v_direct_begun_at);"
+replace = "            v_direct_ended_at := v_now;"
+command = 'cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-asks-whether-the-first-copy-can-still-commit"
+file = "core/src/broker/repeat.rs"
+find = '''        FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
+'''
+replace = '''        FirstCopy::Unsettled(_) => Err(ended.into()),
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $27::integer > 0 \\"
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-by-a-transaction-holds-the-lock-of-its-call"
+file = "core/src/broker/enqueue_task.rs"
+find = "CallLock::Asked(first.task_run_id)"
+replace = "{ let _id = first.task_run_id; CallLock::NotAsked }"
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_send_by_a_transaction_holds_the_call_lock_until_it_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-waits-for-the-lock-of-its-call-in-its-first-statement"
+file = "core/src/broker/enqueue_task.rs"
+find = "              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \\"
+replace = "              ELSE pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) \\"
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::two_repeats_of_one_call_give_one_run_and_no_false_refusal --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-shared-python-object-is-dropped-after-its-lock"
+file = "clients/python/bridge/src/shared_object.rs"
+find = '''    let earlier = slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(object.clone().unbind());
+    drop(earlier);
+'''
+replace = '''    let mut locked = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    *locked = Some(object.clone().unbind());
+'''
+command = 'cargo test -p perennial-python --lib -- shared_object::tests::the_earlier_object_is_dropped_when_the_lock_is_free --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stopped-thread-body-reports-its-deadline"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = ") => DeadlineFire::AfterStop,"
+replace = ") => DeadlineFire::Lost,"
+command = 'cargo test -p perennial-core --lib -- worker::executor::child_host::cancel_tests::a_shared_thread_body_that_does_not_return_after_a_cancel_reports_its_deadline --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
+file = "clients/python/bridge/src/stop_waits.rs"
+find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+'''
+replace = '''        let held = self.lock();
+        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+        drop(held);
+'''
+command = 'cargo test -p perennial-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stopped-thread-run-with-no-deadline-report-kills-its-child"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),"
+replace = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported() || matches!(report, RunStopReport::CancelReported { .. }),"
+command = 'cargo test -p perennial-core --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-test-runtime-deploy-drops-the-earlier-code-after-its-lock"
+file = "core/src/test_runtime/mod.rs"
+find = '''        let earlier = std::mem::replace(
+            &mut *self.code.lock().unwrap_or_else(PoisonError::into_inner),
+            code,
+        );
+'''
+replace = '''        let mut locked = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = std::mem::replace(&mut *locked, code);
+'''
+command = 'cargo test -p perennial-core --lib -- test_runtime::replay_tests::a_deploy_drops_the_earlier_bodies_after_its_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-kill-request-to-an-ended-spawner-is-refused"
+file = "core/src/worker/executor/supervisor/spawner.rs"
+find = "            queue.intake = Intake::Ended;\n            std::mem::take(&mut queue.requests)"
+replace = "            let _kept = &mut queue;\n            VecDeque::<Request>::new()"
+command = 'cargo test -p perennial-core --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-whose-run-ended-first-gets-a-reply"
+file = "core/src/worker/executor/supervisor/relay.rs"
+find = """                     nothing ran, and the child got a parent defect",
+                );
+                AttemptReply::ParentDefect"""
+replace = """                     nothing ran, and the child got a parent defect",
+                );
+                return;"""
+command = 'cargo test -p perennial-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "each-module-in-a-process-of-its-own-has-its-own-database-tag"
+file = "core/src/workflow_engine/durable/inline_step_count_tests.rs"
+find = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");'''
+replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");'''
+command = 'cargo test -p perennial-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-run-of-another-end"
+file = "core/src/broker/terminalization.rs"
+find = "            Self::AnswerAfter(wait) => Some(i32::try_from(wait.as_millis()).unwrap_or(i32::MAX)),"
+replace = "            Self::AnswerAfter(wait) => i32::try_from(wait.as_millis()).ok().filter(|_| false),"
+command = 'cargo test -p perennial-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_runs_of_other_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-of-a-held-run-waits-for-the-lock-with-its-first-send"
+file = "core/src/worker/finalize_batch.rs"
+find = "            RowBatching::AfterHeldLock => Self::OnlyTry,"
+replace = "            RowBatching::AfterHeldLock => Self::WaitShortly,"
+command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::many_ends_of_a_held_run_hold_up_no_end_of_another_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-limit-key-of-another-end"
+file = "core/baseline/0004_task_functions.sql"
+find = "              AND NOT perennial_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN"
+replace = "              AND pg_advisory_xact_lock(1213354828, v_lock_key) IS NULL THEN"
+command = 'cargo test -p perennial-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_limit_key_of_another_end --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-rolls-back-when-a-leaf-of-its-run-is-gone"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''                        let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                        break (claimed_at, p1, None);'''
+replace = '''                        tx.commit(deadline).await.map_err(BrokerError::from)?;
+                        break (claimed_at, p1, None);'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_run_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/durable/waits/phase1.rs"
+find = '''        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+            return Ok(LeafAnswer::LeafGone)
+        }'''
+replace = '''        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => None,'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-ends-when-the-leaf-of-the-outcomes-is-gone"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''        // The leaf of the outcomes or of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(Vec::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-ends-when-the-leaf-of-the-wake-up-records-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''        // The leaf of the wake-up records is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_wake_ups_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-ends-when-the-leaf-of-the-superseded-attempts-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),"
+replace = "        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(0)),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_superseded_attempts_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-pending-end-rolls-its-own-transaction-back-with-no-run-leaf"
+file = "core/src/workflow_engine/durable/frontier/pending_end.rs"
+find = '''                let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;
+                Ok(LeafAnswer::LeafGone)'''
+replace = '''                tx.commit(deadline).await.map_err(BrokerError::from)?;
+                Ok(LeafAnswer::LeafGone)'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_pending_end_of_a_run_whose_leaf_is_gone_writes_nothing_before_the_call --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-gets-no-transaction-if-its-pending-end-has-no-run-leaf"
+file = "core/src/workflow_engine/durable/context_database.rs"
+find = '''        Ok(LeafAnswer::LeafGone) => {
+            let _rolled_back: Result<(), BrokerError> = roll_back(transaction, deadline).await;
+            return Err(TransactionNotBegun::RunAbsent);
+        }'''
+replace = '''        Ok(LeafAnswer::LeafGone) => {}'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_that_writes_the_pending_end_of_a_run_whose_leaf_is_gone_begins_no_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''        // The leaf of the steps is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(Vec::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_steps_leaf_is_gone_answers_that_the_run_is_gone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-outcomes-is-gone"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''        // The leaf of the outcomes or of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(Vec::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_outcomes_leaf_is_gone_answers_that_the_run_is_gone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "phase-one-ends-when-the-leaf-of-the-task-runs-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''        // The leaf of the task runs is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_task_runs_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-fence-of-a-wait-answers-absent-for-a-run-with-no-leaf"
+file = "core/src/workflow_engine/durable/waits/frontier_record.rs"
+find = '''            LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+                return Err(DurableBodyError::RunAbsent)
+            }'''
+replace = '''            LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+                return Err(DurableBodyError::LostClaim)
+            }'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-version-move-rolls-back-when-its-run-leaf-is-gone"
+file = "core/src/workflow_engine/durable/version_move/replay.rs"
+find = '''            let _rolled_back: Result<(), BrokerError> = tx.roll_back(deadline).await;
+            return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent));'''
+replace = '''            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent));'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_refused_move_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-look-before-phase-one-answers-absent-with-no-steps-leaf"
+file = "core/src/workflow_engine/durable/waits/phase1.rs"
+find = "        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),"
+replace = "        Err(failure) if false && is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_look_before_phase_one_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-pending-end-in-its-own-transaction-finds-no-steps-leaf"
+file = "core/src/workflow_engine/durable/frontier/pending_end.rs"
+find = '''                let read = end_of_failed_unit_on(&mut conn, self.log, error, &self.begun, deadline);
+                match Box::pin(read).await {'''
+replace = '''                let _not_read = end_of_failed_unit_on;
+                match FailedUnit::Failed(error) {'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_pending_end_of_a_run_whose_steps_leaf_is_gone_writes_nothing_before_the_call --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-gets-no-transaction-if-its-pending-end-has-no-steps-leaf"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "Box::pin(end_of_failed_unit(&pool, log, error, begun)).await"
+replace = "{ let _not_read = end_of_failed_unit; FailedUnit::Failed(error) }"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_that_writes_the_pending_end_of_a_run_whose_steps_leaf_is_gone_begins_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-commands-before-a-build-roll-back-with-no-run-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''                LeafAnswer::LeafGone => {
+                    let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;'''
+replace = '''                LeafAnswer::LeafGone => {
+                    tx.commit(deadline).await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_command_before_the_build_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-build-rolls-back-when-the-leaf-of-the-run-is-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''                // The build found a leaf of the run gone: nothing of it is written.
+                Ok(LeafAnswer::LeafGone) => {
+                    let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;'''
+replace = '''                Ok(LeafAnswer::LeafGone) => {
+                    tx.commit(deadline).await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_build_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-slice-rolls-back-when-the-leaf-of-the-run-is-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''            // The slice found a leaf of the run gone: nothing of it is written.
+            Ok(LeafAnswer::LeafGone) => {
+                let _rolled_back: Result<(), BrokerError> = roll_back(tx, deadline).await;'''
+replace = '''            Ok(LeafAnswer::LeafGone) => {
+                tx.commit(deadline).await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_slice_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-signal-match-ends-the-slice-when-its-leaf-is-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the signals is gone: no wait gets this signal.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_signal_whose_leaf_is_gone_at_its_match_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-signal-wait-start-ends-the-slice-with-no-signals-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the signals is gone: the step cannot start.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(false)),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_signal_wait_whose_signals_leaf_is_gone_at_its_start_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-input-ends-the-slice-with-no-signals-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the signals is gone: the input has no payload to take.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(BTreeMap::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_node_that_binds_a_payload_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-output-ends-the-slice-with-no-signals-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the signals is gone: the value of this signal is gone with it.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_whose_output_is_a_payload_with_no_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-limit-key-ends-the-slice-with-no-signals-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the signals is gone: the value of this signal is gone with it.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(None)),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_limit_key_in_a_payload_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-made-with-remembered-options-asks-for-a-new-build"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::a_send_made_with_remembered_options_writes_nothing_where_no_call_builds_it_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-that-builds-again-writes-the-options-of-the-registry"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_finds_the_run_that_was_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-batch-that-builds-again-writes-the-registry-options"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            forget_the_defaults_of(on, site, items)?;
+            Ok(AfterFirstStatement::NewBuild)
+        }
+'''
+replace = '''        RegistryNow::GivesOtherOptions | RegistryNow::RefusesTheCall => {
+            Ok(AfterFirstStatement::Transaction)
+        }
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_batch_finds_the_runs_that_were_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-whose-key-exists-is-not-built-again"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::a_send_with_remembered_options_whose_key_exists_is_answered_by_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-batch-that-the-statement-does-not-serve-is-not-built-again"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "        RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::a_batch_with_remembered_options_that_the_statement_does_not_serve_takes_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-second-try-looks-with-the-options-of-its-first-copy"
+file = "core/src/operations/sends/task_send/send.rs"
+find = '''        let batch = batch_of_one_send(&self.prepared);
+'''
+replace = '''        let mut batch = batch_of_one_send(&self.prepared);
+        let now = crate::operations::wire::families::sends::resolve::task_send_defaults(
+            on,
+            site.call,
+            &self.prepared.task_name,
+            &[],
+        )
+        .await?;
+        batch.items[0].retention_class_id = now
+            .retention_class_id
+            .unwrap_or(batch.items[0].retention_class_id);
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-looks-for-its-first-copy-before-it-reads-the-registry"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''    let looked = look_for_first_copy_of_sends(pool, log, batch)
+        .await
+        .map_err(|error| error.failure(site))?;
+'''
+replace = '''    let _read_first = repeat_write(on, site, &batch.items, options).await?;
+    let looked = look_for_first_copy_of_sends(pool, log, batch)
+        .await
+        .map_err(|error| error.failure(site))?;
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_registry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-inside-its-call-asks-for-a-new-build-if-options-differ"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''        RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        } => Ok(Tried::BuildAgain),
+'''
+replace = '''        outcome @ RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        } => answer_of(outcome).map(Tried::Answered),
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::task_send::made_with::tests::a_repeat_inside_its_call_asks_for_a_new_build_only_when_the_options_differ --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-an-attempt-is-built-with-a-read-of-the-registry"
+file = "core/src/operations/wire/run.rs"
+find = '''        WireHost::Attempt { handle, facts },
+        DefaultsFrom::TheRegistry,
+'''
+replace = '''        WireHost::Attempt { handle, facts },
+        DefaultsFrom::TheMemoryOfThePool,
+'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step_app_tests::the_lost_call_record_of_a_send_of_a_step_names_the_priority_of_its_run_after_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-compares-remembered-options-before-it-writes"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "            Self::GivesOtherOptions => RepeatWrite::OptionsOfDefinitionDiffer,"
+replace = "            Self::GivesOtherOptions => RepeatWrite::Allowed,"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-first-copy-compares-the-facts-that-its-statement-compared"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "                the_compared_facts && holds_the_options_of(items, &made_with.filled, now)"
+replace = "                (the_compared_facts || true) && holds_the_options_of(items, &made_with.filled, now)"
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::the_first_send_after_a_deploy_of_other_stored_options_builds_again_with_no_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wrong-count-of-filled-options-stops-the-writer-of-a-lost-send"
+file = "core/src/broker/repeat.rs"
+find = '''            assert_eq!(
+                filled.len(),
+                items.len(),
+                "the filled options of a lost send are one for each item"
+            );
+            for (item, filled) in items.iter().zip(filled) {
+'''
+replace = '''            for (item, filled) in items.iter().zip(filled) {
+'''
+command = 'cargo test -p perennial-core --lib -- broker::repeat::tests::the_text_of_a_send_with_more_filled_options_than_items_is_a_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-lost-call-record-of-a-send-names-remembered-options"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = "            Some(filled) => OptionsOfLostSend::RememberedNotCompared(filled.to_vec()),"
+replace = "            Some(_) => OptionsOfLostSend::AsTheCallReadThem,"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-by-its-text-knows-that-its-options-were-remembered"
+file = "core/src/operations/sends/task_send/made_with.rs"
+find = '''            OptionsOfLostSend::RememberedNotCompared(filled) => {
+                Self::RememberedByTheLostCall(filled)
+            }
+'''
+replace = '''            OptionsOfLostSend::RememberedNotCompared(_) => Self::ReadForTheCall,
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_options_tests::the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-new-build-after-a-try-that-may-have-written-is-a-defect"
+file = "core/src/operations/repair.rs"
+find = "        (CallCopy::First, WriteReach::MayHaveWritten) => new_build_asked_where_none_follows(),"
+replace = "        (CallCopy::First, WriteReach::MayHaveWritten) => TryEnd::BuildAgain,"
+command = 'cargo test -p perennial-core --lib -- operations::repair::tests::a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-whose-options-differ-sends-nothing"
+file = "core/src/broker/repeat.rs"
+find = '''        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: first_item.task_name.clone(),
+        }),
+'''
+replace = '''        RepeatWrite::OptionsOfDefinitionDiffer => {
+            send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await
+        }
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_that_a_first_copy_with_a_young_id_may_arrive --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-with-other-options-says-no-first-copy-commits"
+file = "core/src/broker/repeat.rs"
+find = '''        true => Ok(RepeatOutcome::RefusedFirstCallNotCommitted {
+            cause: NotCommittedCause::OptionsOfDefinitionDiffer,
+        }),
+'''
+replace = '''        true => Err(refusal.into()),
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_sends::a_repeat_whose_options_differ_says_not_committed_after_the_window_of_the_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-tries-the-call-lock"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             WHEN pg_try_advisory_xact_lock($25::integer, hashtext($1::uuid::text)) \'''
+replace = '''             WHEN true \'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::the_statement_of_a_start_writes_nothing_while_another_copy_holds_the_call_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-takes-the-root-start-lock"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''                 WHEN pg_advisory_xact_lock($21::integer, perennial.perennial_workflow_run_lock_key($1::uuid)) IS NOT NULL \'''
+replace = '''                 WHEN true \'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refused_repeat_of_a_start_waits_for_the_first_copy_that_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-writes-nothing-for-an-id-too-old"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \'''
+replace = '''             AND true \'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-of-a-version-with-a-run-limit-takes-the-transaction"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             ON wv.workflow_id = w.workflow_id AND wv.version = $18::smallint AND wv.run_limit_id IS NULL \'''
+replace = '''             ON wv.workflow_id = w.workflow_id AND wv.version = $18::smallint \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::start_statement::one_statement_tests::a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-with-a-key-that-exists-writes-no-run"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND CASE WHEN $3::uuid IS NULL THEN true ELSE (SELECT count(*) FROM new_key) = 1 END \'''
+replace = '''             AND true \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::start_statement::one_statement_tests::a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-wake-up-entry-of-a-start-has-the-priority-of-the-start"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             NULL, NULL, go.priority, 1::smallint, $11::smallint, \'''
+replace = '''             NULL, NULL, 50::smallint, 1::smallint, $11::smallint, \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::start_statement::one_statement_tests::each_start_leaves_the_same_rows_on_both_ways --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-of-a-start-asks-if-the-first-copy-can-commit"
+file = "core/src/broker/repeat.rs"
+find = '''        FirstCopy::Unsettled(first) => Err(RepeatStartError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
+'''
+replace = '''        FirstCopy::Unsettled(_first) => Err(ended.into()),
+'''
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_is_final_only_when_the_first_copy_is_too_old_to_start --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refusal-of-a-start-that-took-the-transaction-is-final-at-once"
+file = "core/src/broker/repeat.rs"
+find = "        [item] if version_for_the_statement(item, lineage).is_ok() => {"
+replace = "        [item] => {"
+command = 'cargo test -p perennial-core --lib -- sql_tests::v57::races::late_starts::a_refusal_of_a_start_that_took_the_transaction_is_final_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-by-an-app-asks-the-statement-first"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''        start,
+        lineage,
+        compare,
+'''
+replace = '''        start,
+        match lineage {
+            _ => StartLineage::StartedByTaskRun {
+                task_run_id: start.workflow_run_id,
+            },
+        },
+        compare,
+'''
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_that_names_no_retention_with_one_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-by-an-app-takes-the-class-that-the-pool-remembers"
+file = "core/src/operations/wire/families/sends/resolve.rs"
+find = "        Some(class) => Ok((class, DefaultsOrigin::Remembered)),"
+replace = '''        Some(_) => workflow_default_retention_class_id(on, call, workflow_name, version)
+            .await
+            .map(|class| (class, DefaultsOrigin::ReadForThisCall)),
+'''
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_starts_a_run_that_names_no_retention_with_one_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-start-in-one-statement-compares-a-remembered-class"
+file = "core/src/workflow_engine/start_statement/one_statement.rs"
+find = '''             AND wv.retention_class_id = coalesce($26::smallint, wv.retention_class_id) \'''
+replace = '''             AND wv.retention_class_id = coalesce(wv.retention_class_id, $26::smallint) \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::start_statement::one_statement_tests::a_compared_class_is_written_only_when_the_version_has_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-made-with-a-remembered-class-asks-for-a-new-build"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''                forget_the_class_of(on, site, start)?;
+                Ok(AfterFirstStatement::NewBuild)
+'''
+replace = '''                forget_the_class_of(on, site, start)?;
+                Ok(AfterFirstStatement::Transaction)
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::a_start_made_with_a_remembered_class_writes_nothing_where_no_call_builds_it_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-compares-its-class-by-a-read-before-the-transaction"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "        ClassCompare::WithTheRegistry => match registry_now(on, site, start).await? {"
+replace = "        ClassCompare::WithTheRegistry => match RegistryNow::GivesTheOptions {"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_finds_the_run_that_was_written_in_the_class_of_a_deploy --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-whose-key-exists-is-not-built-again"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::Transaction),"
+replace = "            RegistryNow::GivesTheOptions => Ok(AfterFirstStatement::NewBuild),"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::a_start_with_a_remembered_class_whose_key_exists_is_answered_by_its_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-second-try-of-a-start-looks-with-the-class-of-its-first-copy"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''    let batch = batch_of_one_start(start);
+'''
+replace = '''    let mut batch = batch_of_one_start(start);
+    let version = start.version.unwrap_or(1);
+    let name = start.workflow_name.as_str();
+    batch.items[0].retention_class_id =
+        workflow_default_retention_class_id(on, site.call, name, version).await?;
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_second_try_of_a_start_finds_its_run_after_a_deploy_between_the_tries --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-looks-for-its-first-copy-before-the-registry"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+'''
+replace = '''    let _read_first = repeat_write(on, site, start, class).await?;
+    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_registry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-compares-a-remembered-class-before-it-writes"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''            registry_now(on, site, start)
+                .await
+                .map(RegistryNow::repeat_write)
+'''
+replace = '''            registry_now(on, site, start)
+                .await
+                .map(|_now| RepeatWrite::Allowed)
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-of-a-start-whose-class-differs-starts-nothing"
+file = "core/src/broker/repeat.rs"
+find = '''            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
+                workflow_name: first_item.workflow_name.clone(),
+                version: first_item.version,
+            })
+'''
+replace = '''            let _first_item = first_item;
+            start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, mode).await
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-with-another-class-says-no-first-copy-commits"
+file = "core/src/broker/repeat.rs"
+find = "    let options_differ = matches!(ended, StartWorkflowError::OptionsOfDefinitionDiffer { .. });"
+replace = "    let options_differ = false;"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-lost-call-record-of-a-start-names-a-remembered-class"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = '''            Self::Remembered | Self::RememberedByTheLostCall => {
+                LeftOutOptions::RememberedNotCompared
+            }
+'''
+replace = '''            Self::Remembered | Self::RememberedByTheLostCall => LeftOutOptions::AsTheCallReadThem,
+'''
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-start-repeat-by-its-text-knows-that-its-class-was-remembered"
+file = "core/src/operations/sends/workflow_start/class_of_version.rs"
+find = "            LeftOutOptions::RememberedNotCompared => Self::RememberedByTheLostCall,"
+replace = "            LeftOutOptions::RememberedNotCompared => Self::GivenOrRead,"
+command = 'cargo test -p perennial-core --lib -- operations::sends::remembered_class_tests::the_repeat_of_a_lost_start_writes_no_class_that_the_registry_has_no_more --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-text-of-a-lost-start-holds-the-flag-of-its-class"
+file = "core/src/broker/repeat.rs"
+find = '''        buf.push(class.byte());
+'''
+replace = '''        buf.push(match class {
+            LeftOutOptions::AsTheCallReadThem | LeftOutOptions::RememberedNotCompared => {
+                LeftOutOptions::AsTheCallReadThem.byte()
+            }
+        });
+'''
+command = 'cargo test -p perennial-core --lib -- broker::repeat::tests::the_text_of_a_lost_start_says_whether_its_class_was_remembered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-start-with-a-remembered-class-and-no-version-is-refused"
+file = "core/src/broker/repeat.rs"
+find = '''            (LeftOutOptions::RememberedNotCompared, None) => Err(malformed(
+                "a lost start with a remembered retention class names no version",
+            )),
+'''
+replace = '''            (LeftOutOptions::RememberedNotCompared, None) => Ok(Self { start, form, class }),
+'''
+command = 'cargo test -p perennial-core --lib -- broker::repeat::tests::a_lost_start_text_with_a_remembered_class_and_no_version_is_malformed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-statement-is-written-before-its-follower"
+file = "core/src/db/statement.rs"
+find = '''    let ((), followed) = tokio::join!(
+        biased;
+        answer_of_the_statement,
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+    );
+'''
+replace = '''    let (followed, ()) = tokio::join!(
+        biased;
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+        answer_of_the_statement,
+    );
+'''
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::the_first_pair_of_a_connection_runs_in_sequence_and_the_next_in_one_round_trip --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-follower-that-fails-leaves-the-answer-of-its-statement"
+file = "core/src/db/statement.rs"
+find = "        Err(failure) => FollowerAttempt::Failed(failure),"
+replace = "        Err(failure) => return Err(failure),"
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_follower_that_the_server_refuses_in_one_round_trip_leaves_the_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-statement-answers-with-its-rows-when-its-follower-is-silent"
+file = "core/src/db/pool.rs"
+find = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+            BoundedOutcome::CompletedAfterCancel {
+                result: answer,
+                bound,
+            },
+            FollowerOutcome::NoReply { bound, cancel },
+        ),
+'''
+replace = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(_answer)) => (
+            BoundedOutcome::Abandoned { bound, cancel },
+            FollowerOutcome::NotTold,
+        ),
+'''
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::no_answer_of_the_follower_leaves_the_rows_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-statement-keeps-its-refusal-if-its-follower-is-silent"
+file = "core/src/db/pool.rs"
+find = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+'''
+replace = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(Err(_refusal))) => (
+            BoundedOutcome::Abandoned { bound, cancel },
+            FollowerOutcome::NotTold,
+        ),
+        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+'''
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_refused_statement_keeps_its_refusal_when_its_follower_gives_no_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-follower-end-is-sorted-before-its-statement-failure-is-given"
+file = "core/src/db/pool.rs"
+find = '''        let settled = self.settle(name, of_statement);
+        // Before the failure of the statement is given: a follower whose end
+        // leaves the state of the connection unknown discards it.
+        let follower = self.follower_end(follower_name, of_follower);
+        let rows = settled?;
+'''
+replace = '''        let rows = self.settle(name, of_statement)?;
+        let follower = self.follower_end(follower_name, of_follower);
+'''
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_refused_statement_whose_follower_ends_the_session_discards_the_connection --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-holds-a-prepared-follower-after-its-first-pair"
+file = "core/src/db/pool.rs"
+find = '''                self.hold_follower(follower, deadline).await;
+'''
+replace = ""
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::the_first_pair_of_a_connection_runs_in_sequence_and_the_next_in_one_round_trip --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-pool-for-a-transaction-pooler-holds-no-follower"
+file = "core/src/db/pool.rs"
+find = "            StatementProtocol::UnnamedOnly => return,"
+replace = "            StatementProtocol::UnnamedOnly => {}"
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_pool_for_a_transaction_pooler_runs_each_pair_in_two_round_trips --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-that-its-follower-left-discarded-holds-no-follower"
+file = "core/src/db/pool.rs"
+find = "            Disposition::Discard => return,"
+replace = "            Disposition::Discard => {}"
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_connection_that_its_follower_left_discarded_holds_nothing_and_stays_discarded --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-watch-of-the-database-runs-a-statement-and-its-follower-apart"
+file = "core/src/db/pool.rs"
+find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
+replace = "            || self.connect.first_attempt().get_dbname().is_none()"
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_watch_runs_the_pair_at_two_sites_and_can_cut_the_follower --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-doorbell-statement-commits-with-synchronous-commit-off"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''    "SELECT set_config('synchronous_commit', 'off', true), \'''
+replace = '''    "SELECT set_config('synchronous_commit', 'on', true), \'''
+command = 'cargo test -p perennial-core --lib -- broker::send_in_one_statement::one_item::tests::the_statement_that_rings_the_doorbell_commits_with_synchronous_commit_off --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-doorbell-statement-has-the-value-off-in-its-own-transaction"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''    "SELECT set_config('synchronous_commit', 'off', true), \'''
+replace = '''    "SELECT set_config('synchronous_commit', 'on', true), \'''
+command = 'cargo test -p perennial-core --lib -- broker::send_in_one_statement::one_item::tests::the_statement_that_rings_the_doorbell_sets_the_value_for_its_transaction_only --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-one-item-rings-the-doorbell-of-its-waiting-entry"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''     WHERE q.task_run_id = $3::uuid AND q.state = 1",'''
+replace = '''     WHERE q.task_run_id = $3::uuid AND q.state = 0",'''
+command = 'cargo test -p perennial-core --lib -- broker::send_equivalence_tests::each_send_leaves_the_same_rows_on_each_way --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-one-item-rings-no-doorbell-of-another-run"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''     WHERE q.task_run_id = $3::uuid AND q.state = 1",'''
+replace = '''     WHERE (q.task_run_id = $3::uuid OR true) AND q.state = 1",'''
+command = 'cargo test -p perennial-core --lib -- broker::send_equivalence_tests::a_send_of_one_item_that_writes_nothing_rings_no_doorbell --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "no-drain-follows-a-send-of-one-item"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "        Doorbells::RungWithTheSend => drain.told_by_the_write(),"
+replace = "        Doorbells::RungWithTheSend => drain.after_commit(),"
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_sends_with_one_round_trip_and_no_drain --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "one-item-sent-through-a-transaction-pooler-is-one-statement"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "            StatementProtocol::UnnamedOnly => Self::OwedInTheOutbox,"
+replace = "            StatementProtocol::UnnamedOnly => Self::RungWithTheSend,"
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::a_send_of_one_item_for_a_transaction_pooler_is_one_statement_that_owes_its_notice --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-that-owes-its-notice-starts-a-drain"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "        Doorbells::OwedInTheOutbox => drain.after_commit(),"
+replace = "        Doorbells::OwedInTheOutbox => drain.told_by_the_write(),"
+command = 'cargo test -p perennial-core --lib -- broker::round_trip_ceilings::tests::a_send_of_one_item_starts_a_drain_only_when_its_commit_owes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-through-a-transaction-pooler-owes-its-notice"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "            Self::OwedInTheOutbox => true,"
+replace = "            Self::OwedInTheOutbox => false,"
+command = 'cargo test -p perennial-core --lib -- broker::send_equivalence_tests::a_send_of_one_item_on_a_pool_for_a_transaction_pooler_owes_its_notice --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-follower-that-the-pool-cancels-at-its-bound-says-so"
+file = "core/src/db/pool.rs"
+find = "            FollowerOutcome::Ended(attempt, CancelContext::CancelledAfter(bound)),"
+replace = "            FollowerOutcome::Ended(attempt, CancelContext::NotCancelled),"
+command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_follower_that_hangs_is_cancelled_at_the_bound_and_leaves_the_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-whose-second-statement-is-refused-is-claimed-at-the-poll"
+file = "core/src/db/pool.rs"
+find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
+replace = "            || self.connect.first_attempt().get_dbname().is_none()"
+command = 'cargo test -p perennial-core --lib -- worker::from_manifest::claim_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-durable-engine-entry-reads-the-leaves-after-a-failure"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "Box::pin(end_of_failed_unit(&pool, log, error, begun)).await"
+replace = "{ let _not_read = end_of_failed_unit; FailedUnit::Failed(error) }"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-entry-of-the-graph-engine-reads-the-leaves-after-a-failure"
+file = "core/src/workflow_engine/steps.rs"
+find = "match Box::pin(end_of_failed_unit(pool, log, error, begun)).await {"
+replace = "match { let _not_read = end_of_failed_unit; FailedUnit::Failed(error) } {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-unit-with-a-leaf-gone-is-of-an-absent-run"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "            FailedUnit::RunAbsent"
+replace = "            FailedUnit::Failed(error)"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_consumed_signal_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-graph-unit-with-every-leaf-there-keeps-its-failure"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "        Ok(LeavesNow::AllThere) => FailedUnit::Failed(error),"
+replace = "        Ok(LeavesNow::AllThere) => FailedUnit::RunAbsent,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_due_sleep_with_no_feed_table_gives_the_failure_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-durable-call-with-every-leaf-there-keeps-its-failure"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = "        Ok(LeavesNow::AllThere) => FailedUnit::Failed(error),"
+replace = "        Ok(LeavesNow::AllThere) => FailedUnit::RunAbsent,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_with_no_feed_table_gives_the_failure_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-exception-of-the-ending-function-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::RAISE_EXCEPTION,
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_that_enters_its_ending_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-insert-with-no-partition-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::CHECK_VIOLATION,
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_step_with_no_task_runs_leaf_and_no_replies_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-statement-that-names-a-missing-table-asks-for-the-leaves"
+file = "core/src/workflow_engine/leaf_answer.rs"
+find = '''        SqlState::UNDEFINED_TABLE,
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_call_whose_event_has_no_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-slice-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the steps is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(BTreeMap::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_slice_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-build-ends-when-the-leaf-of-the-steps-is-gone"
+file = "core/src/workflow_engine/steps/step_flush.rs"
+find = '''        // The leaf of the steps is gone: the run is not built.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_build_whose_steps_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-input-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(HashMap::new())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_node_that_binds_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-limit-key-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = '''    let LeafAnswer::Answered(()) = outcomes.read_in(tx, ctx, &sources).await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let _read: LeafAnswer<()> = outcomes.read_in(tx, ctx, &sources).await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-output-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/slice_end.rs"
+find = '''    let needed = BTreeSet::from([output_node]);
+    let read = state.outcomes.read_in(tx, &ctx.start, &needed);
+    let LeafAnswer::Answered(()) = read.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let needed = BTreeSet::from([output_node]);
+    let _read: LeafAnswer<()> = state.outcomes.read_in(tx, &ctx.start, &needed).await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_whose_output_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-end-rule-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/slice.rs"
+find = '''                LeafAnswer::Answered(UnmetEndRule::EndsAfterItsOpenSteps) => {}
+                LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                LeafAnswer::Answered(UnmetEndRule::EndsAfterItsOpenSteps) => {}
+                LeafAnswer::LeafGone => {}'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-run-drain-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/drain.rs"
+find = "            LeafAnswer::LeafGone => LeafAnswer::LeafGone,"
+replace = "            LeafAnswer::LeafGone => LeafAnswer::Answered(SliceDecision::GoOn),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-signal-wait-outcome-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone: the end of the step is not written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-wait-with-a-buffered-signal-ends-the-build-with-no-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the outcomes is gone: the end of the step is not written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_buffered_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-step-failed-at-its-start-ends-the-slice-with-no-leaf"
+file = "core/src/workflow_engine/steps.rs"
+find = "            LeafAnswer::LeafGone => Self::LeafGone,"
+replace = "            LeafAnswer::LeafGone => Self::FailedImmediately,"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_step_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-child-output-ends-the-slice-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/steps/inbox.rs"
+find = '''    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };'''
+replace = '''    let _inserted: LeafAnswer<()> = insert.await?;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::the_output_of_a_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-due-graph-sleep-ends-the-slice-when-the-outcomes-leaf-is-gone"
+file = "core/src/workflow_engine/steps/due_waits.rs"
+find = '''        // The leaf of the outcomes is gone: no end of a wait is written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_due_sleep_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-sleep-ended-at-its-start-ends-the-build-with-no-leaf"
+file = "core/src/workflow_engine/steps/due_waits.rs"
+find = '''        // The leaf of the outcomes is gone: no end of a wait is written.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_sleep_that_ends_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-published-graph-task-output-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the published values is gone: the value is not published.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::an_output_published_with_no_published_values_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-published-graph-signal-ends-the-slice-with-its-leaf-gone"
+file = "core/src/workflow_engine/steps.rs"
+find = '''        // The leaf of the published values is gone: the value is not published.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_payload_published_with_no_published_values_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-attempt-end-ends-phase-one-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "                true => Ok(LeafAnswer::LeafGone),"
+replace = "                true => Err(BrokerError::Statement(failure)),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_turn_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-attempt-step-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Err(failure) if is_undefined_table(&failure) => Ok(LeafAnswer::LeafGone),"
+replace = "        Err(failure) if is_undefined_table(&failure) => Ok(LeafAnswer::Answered(())),"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_lost_attempt_whose_step_has_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-completed-child-output-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = '''        // The leaf of the outcomes is gone: no output of a child is stored.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_completed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-failure-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/frontier/phase1.rs"
+find = '''        // The leaf of the outcomes is gone: the failure of the child is not stored.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_failed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-signals-of-an-open-wait-end-phase-one-with-their-leaf-gone"
+file = "core/src/workflow_engine/signals/matching.rs"
+find = '''        // The leaf of the signals is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_for_a_signal_with_no_signals_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-open-wait-answer-ends-phase-one-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/waits/store.rs"
+find = '''        // The leaf of the outcomes is gone: the wait gets no answer.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::Answered(())),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_whose_time_passed_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wait-that-its-call-answers-is-absent-with-no-outcomes-leaf"
+file = "core/src/workflow_engine/durable/waits/frontier_record.rs"
+find = '''        let LeafAnswer::Answered(taken) = written.await? else {
+            return Err(DurableBodyError::RunAbsent);'''
+replace = '''        let LeafAnswer::Answered(taken) = written.await? else {
+            return Err(DurableBodyError::LostClaim);'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_wait_that_its_call_answers_with_no_outcomes_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-child-cause-ends-the-slice-with-no-events-leaf"
+file = "core/src/workflow_engine/child_failure.rs"
+find = "        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "        Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-durable-child-cause-ends-phase-one-with-no-events-leaf"
+file = "core/src/workflow_engine/child_failure.rs"
+find = "        Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "        Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stopped-step-cause-ends-phase-one-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_stopped_step_with_no_task_run_ends_leaf_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-node-cancel-cause-ends-the-slice-with-no-ends-leaf"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::port_tests::leaf_gone::a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-task-run-ends-is-gone"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = '''                // The leaf of the task run ends is gone.
+                Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''                Err(err) if is_undefined_table(&err) => Vec::new(),'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_gone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-dry-replay-ends-when-the-leaf-of-the-events-is-gone"
+file = "core/src/workflow_engine/durable/frontier/cancel_causes.rs"
+find = "                Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {"
+replace = "                Err(BrokerError::Statement(failure)) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::leaf_gone_tests::a_dry_replay_whose_events_leaf_is_gone_answers_that_the_run_is_gone --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wake-up-claim-whose-give-back-failed-is-kept-for-its-next-try"
+file = "core/src/worker/worker.rs"
+find = '''                self.kept_claims
+                    .keep_until(claim, StdInstant::now() + delay);
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_run_wakes_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-stop-of-a-worker-releases-a-kept-wake-up-claim"
+file = "core/src/worker/from_manifest/serve.rs"
+find = "    if !(reconcile_needed || coordinator.keeps_a_wake_up_claim()) {"
+replace = "    if !reconcile_needed {"
+command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::the_stop_of_a_worker_releases_a_claim_whose_give_back_failed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "each-claim-step-gives-the-kept-wake-up-claims-back"
+file = "core/src/worker/from_manifest/serve.rs"
+find = '''    serving
+        .coordinator
+        .give_back_kept_wake_up_claims(stop)
+        .await;
+'''
+replace = ''
+command = 'cargo test -p perennial-core --lib -- worker::from_manifest::kept_claim_tests::a_served_worker_gives_a_kept_claim_back_while_no_seat_is_free --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-sends-of-an-end-ask-whether-the-same-send-can-work"
+file = "core/src/worker/end_write_span.rs"
+find = " error.database_answered_and_same_send_can_work(),"
+replace = " error.send_waited(),"
+command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::what_a_failed_send_says_of_the_database_follows_its_error --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-sends-of-a-held-statement-ask-if-the-same-send-can-work"
+file = "core/src/worker/end_write_span.rs"
+find = " failure.database_answered_and_same_send_can_work(),"
+replace = " failure.waited_in_the_server(),"
+command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-an-end-batch-starts-the-self-stop-time-again"
+file = "core/src/worker/finalize_batch.rs"
+find = "Some(SqlState::T_R_DEADLOCK_DETECTED.code())"
+replace = "Some(SqlState::LOCK_NOT_AVAILABLE.code())"
+command = 'cargo test -p perennial-core --lib -- worker::finalize_batch::tests::the_same_send_of_a_batch_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-an-end-batch-is-an-answer-for-the-ends-behind-it"
+file = "core/src/worker/finalize_batch.rs"
+find = "            if error.database_answered_and_same_send_can_work() {"
+replace = "            if error.send_waited() {"
+command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deadlock-of-a-held-statement-starts-the-self-stop-time-again"
+file = "core/src/db/failure.rs"
+find = "|| *cause.server_error().code() == SqlState::T_R_DEADLOCK_DETECTED"
+replace = "|| *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE"
+command = 'cargo test -p perennial-core --lib -- db::failure::tests::the_same_send_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-task-run-returns-its-permits-as-its-last-lock"
+file = "core/baseline/0004_task_functions.sql"
+find = '''        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+replace = '''        IF v_has_permits THEN
+            PERFORM perennial_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+            v_has_permits := false;
+        END IF;
+
+        -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-wake-up-claim-expiry-pass-returns-its-permits-in-one-call"
+file = "core/baseline/0005_workflow_functions.sql"
+find = '''        v_held_routes := array_append(v_held_routes, v_entry.route_id);
+        v_held_queue_stripes := array_append(v_held_queue_stripes, v_entry.queue_stripe);
+        v_held_cluster_stripes := array_append(v_held_cluster_stripes, v_entry.cluster_stripe);
+'''
+replace = '''        PERFORM perennial_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending_order --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-isolated-route-release-returns-its-permit-as-its-last-lock"
+file = "core/baseline/0004_task_functions.sql"
+find = '''        INSERT INTO perennial_route_priorities (route_id, priority)
+        VALUES (v_route_id, v_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
+    RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
+'''
+replace = '''        PERFORM perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
+        INSERT INTO perennial_route_priorities (route_id, priority)
+        VALUES (v_route_id, v_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
+    RETURN 'RELEASED';
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::permit_return_tests::the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_the_route_priority --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-two-parts-of-the-lease-expiry-pass-are-two-transactions"
+file = "core/src/broker/expiry_and_orphans.rs"
+find = '''    "SELECT perennial.perennial_lease_expiry_pass($1) AS returned",
+'''
+replace = '''    "SELECT perennial.perennial_lease_expiry_pass($1) \
+         + perennial.perennial_wake_up_claim_expiry_pass($1) AS returned",
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::permit_return_tests::the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_those_of_wake_ups --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-commit-command-returns-the-permits-its-transaction-owes"
+file = "core/src/db/transaction.rs"
+find = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                concat!(return_owed_permits!(), "; COMMIT")
+            }
+'''
+replace = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => "COMMIT",
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::an_owing_transaction_locks_no_stripe_before_its_commit_and_then_returns_every_permit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-an-owing-transaction-sets-its-returns-to-owed"
+file = "core/src/db/transaction.rs"
+find = '''        concat!($begin, "; ", owe_permit_returns!())
+'''
+replace = '''        $begin
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-permit-return-is-owed-when-its-transaction-says-so"
+file = "core/baseline/0004_task_functions.sql"
+find = '''    IF coalesce(current_setting('perennial.permit_returns', true), '') <> 'owed' THEN
+'''
+replace = '''    IF true THEN
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-writer-that-can-return-a-permit-does-not-take-the-plain-begin"
+file = "core/src/workflow_engine/durable/frontier/drain.rs"
+find = "        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)"
+replace = "        .begin(IsolationLevel::ReadCommitted, deadline)"
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::the_drain_of_a_durable_run_returns_the_permit_of_an_ended_step_at_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-return-of-owed-permits-rolls-its-transaction-back"
+file = "core/src/db/transaction.rs"
+find = '''                // The answer to the caller is the refusal, also when the
+                // ROLLBACK fails: it discards the connection then.
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
+'''
+replace = '''                let _not_used = deadline;
+                self.state = TransactionState::Ended;
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_refused_return_of_the_owed_permits_commits_nothing_and_leaves_no_open_transaction --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-owes-its-permit-returns-again-after-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "         SET LOCAL lock_timeout = '10000ms'; {}\","
+replace = "         SET LOCAL lock_timeout = '10000ms'; -- {}\","
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30) THEN"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30) THEN"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-decision-at-the-crash-limit-counts-the-wake-up-that-fails"
+file = "core/src/workflow_engine/engine_failure.rs"
+find = "    let crash_count = failed.begun.wake_up_crash_count.saturating_add(1);"
+replace = "    let crash_count = failed.begun.wake_up_crash_count;"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-quarantine-not-written-ends-as-a-failed-database-call"
+file = "core/src/workflow_engine/engine_failure.rs"
+find = "            FailedWakeUpEnd::DueAgain(EngineStopCause::DatabaseCallFailed)"
+replace = "            FailedWakeUpEnd::DueAgain(stop)"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::a_refused_quarantine_leaves_the_run_due_again_and_the_next_wake_up_writes_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-crash-limit-quarantine-reads-the-count-under-the-run-lock"
+file = "core/baseline/0005_workflow_functions.sql"
+find = '''    IF p_crash_limit IS NOT NULL
+       AND (
+           v_run.wake_up_crash_count + 1 < p_crash_limit
+'''
+replace = '''    IF false
+       AND (
+           v_run.wake_up_crash_count + 1 < p_crash_limit
+'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::an_ending_that_came_during_a_wake_up_wins_over_its_crash_limit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-delay-after-a-stopped-engine-counts-a-refused-statement"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "bool_and(r.ended_how IN (26, 28, 29, 30)) OVER"
+replace = "bool_and(r.ended_how IN (26, 29, 30)) OVER"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-value-codec-that-fails-on-the-end-of-a-run-counts"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-end-of-a-run-waits-the-longest-delay-each-time"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "    IF p_ended_how = 30 THEN"
+replace = "    IF p_ended_how IS NULL THEN"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::wake_up::database_failure_tests::a_refused_end_waits_the_longest_delay_each_time_and_counts --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-batch-reads-the-facts-of-a-run-once"
+file = "core/baseline/0004_task_functions.sql"
+find = "                IF v_fact IS NULL THEN"
+replace = "                IF v_fact IS NULL OR v_fact > 0 THEN"
+command = 'cargo test -p perennial-core --lib -- broker::terminalization::step_end_read_tests::the_ends_of_many_steps_of_one_run_read_the_run_as_often_as_the_end_of_one --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-queue-entry-of-a-step-holds-the-number-of-its-task-run"
+file = "core/src/workflow_engine/steps/root_dispatch.rs"
+find = "         u.task_name_id, u.run_limit_id, u.step_seq, u.priority,"
+replace = "         u.task_name_id, u.run_limit_id, 1 + 0 * u.step_seq, u.priority,"
+command = 'cargo test -p perennial-core --lib -- broker::terminalization::step_end_read_tests::each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-give-back-ends-the-tries-of-its-claim-step"
+file = "core/src/worker/worker.rs"
+find = "                GiveBackEnd::Kept => break,"
+replace = "                GiveBackEnd::Kept => {}"
+command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-makes-its-owed-permit-returns-before-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''    concat!(
+        return_owed_permits!(),
+        "; ",
+        server_statement_settings!(),
+'''
+replace = '''    concat!(
+        server_statement_settings!(),
+'''
+command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-writes-no-step-row-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look WHERE NOT look.stop_accepted \'''
+replace = '''                 2::smallint, 3::smallint, $2, $16, $17 \
+             FROM look \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-counts-no-open-step-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \\"
+replace = "             WHERE id = $1 AND retention_class_id = $2 \\"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-writes-no-task-run-after-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''             FROM look WHERE NOT look.stop_accepted \
+             ON CONFLICT (id, retention_class_id) DO NOTHING \'''
+replace = '''             FROM look \
+             ON CONFLICT (id, retention_class_id) DO NOTHING \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-that-finds-its-run-absent-looks-for-a-stop-once-more"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''            if matches!(refused, DurableBodyError::RunAbsent) {
+                return self.stop_or(step_seq, refused).await;'''
+replace = '''            if matches!(refused, DurableBodyError::RunAbsent) {
+                return refused;'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_whose_attempts_leaf_is_gone_answers_the_stop_that_its_run_accepted --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-next-attempt-of-an-inline-step-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        stop_accepted_expression(to_begin.run_leaf),"
+replace = '        format!("(false AND {})", stop_accepted_expression(to_begin.run_leaf)),'
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::frontier::work_after_stop_tests::a_run_that_accepted_a_stop_starts_no_next_attempt_of_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-open-of-a-database-step-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "                stop_accepted_expression(run_leaf),"
+replace = '                format!("(false AND {})", stop_accepted_expression(run_leaf)),'
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-record-of-a-value-looks-for-a-stop"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "        stop_accepted_expression(run_leaf),"
+replace = '        format!("(false AND {})", stop_accepted_expression(run_leaf)),'
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-record-read-with-the-look-is-in-the-list-of-held-texts"
+file = "core/src/db/leaf_statements.rs"
+find = '''
+    "durable_record_read_clock_and_stop",
+'''
+replace = ''
+command = 'cargo test -p perennial-core --test core_integration -- held_leaf_statements::each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-checks-its-session-url-when-it-connects"
+file = "core/src/broker/connect.rs"
+find = "            Err(SessionCheckFailure::from(refused))"
+replace = '''            note_unchecked_session(config, &refused);
+            Ok(())'''
+command = 'cargo test -p perennial-core --lib -- broker::session_url_tests::an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
+file = "core/src/worker/end_write_span.rs"
+find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),"
+replace = "            Self::ByPolicyOf(_task) => { let _ = code; None }"
+command = 'cargo test -p perennial-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-inline-output-is-retried-by-its-policy"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            let after = req.config.retry.after_failure(attempt, code.as_str());"
+replace = "            let after = AfterFailure::EndStep;"
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_end_rules_tests::an_inline_output_that_the_codec_refuses_fails_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stored-policy-retries-no-code-that-no-policy-can-name"
+file = "core/src/worker/retry.rs"
+find = '''            && BuiltInCode::from_str_code(error_code)
+                .is_none_or(BuiltInCode::is_retryable_by_policy)
+'''
+replace = ""
+command = 'cargo test -p perennial-core --lib -- worker::retry::tests::a_stored_policy_retries_no_built_in_code_that_no_policy_can_name --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-goes-on-when-its-session-url-cannot-be-checked"
+file = "core/src/broker/connect.rs"
+find = '''            note_unchecked_session(config, &unproven);
+            Ok(())
+'''
+replace = '''            Err(SessionCheckFailure::from(unproven))
+'''
+command = 'cargo test -p perennial-core --lib -- broker::session_url_tests::an_app_connects_when_its_session_url_cannot_be_checked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-with-no-main-database-starts-no-listener"
+file = "core/src/broker/connect.rs"
+find = "        Err(_named_by_the_next_step) => return Ok(()),"
+replace = "        Err(_named_by_the_next_step) => {}"
+command = 'cargo test -p perennial-core --lib -- broker::connect::tests::an_app_with_no_answer_of_its_main_database_starts_no_listener --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-relay-without-its-listen-tries-it-again"
+file = "core/src/worker/relay/app_databases.rs"
+find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"
+replace = '''    let _never_again = &schedule;
+    let listen = std::future::pending::<()>();'''
+command = 'cargo test -p perennial-core --lib -- worker::relay::wake_tests::a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-database-that-does-not-answer-stops-no-start"
+file = "core/src/worker/relay/wake.rs"
+find = "            Ok(Err(cause)) if cause.is_retryable() => {"
+replace = "            Ok(Err(cause)) if false && cause.is_retryable() => {"
+command = 'cargo test -p perennial-core --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-first-checkout-has-the-time-of-each-host-of-the-url"
+file = "core/src/db/pool.rs"
+find = "        self.checkout_bounded(class, self.connect.first_checkout_bound())"
+replace = "        self.checkout_bounded(class, Duration::from_secs(2))"
+command = 'cargo test -p perennial-core --lib -- broker::session_url_tests::a_worker_connects_past_a_lost_first_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-beat-has-the-time-of-each-host-of-the-url"
+file = "core/src/worker/runner_beats.rs"
+find = "        checkout_wait: connect.first_checkout_bound(),"
+replace = "        checkout_wait: settings.connect_timeout(),"
+command = 'cargo test -p perennial-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "both-paths-of-a-beat-connect-side-by-side"
+file = "core/src/worker/runner_beats.rs"
+find = "    let (written, checked) = tokio::join!(main, check_session_path(args, deadline));"
+replace = "    let (written, checked) = (main.await, check_session_path(args, deadline).await);"
+command = 'cargo test -p perennial-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-wal-window-of-a-test-holds-its-wal"
+file = "core/src/sql_tests/workflow_measures/support.rs"
+find = "    hold_the_wal(observer).await;"
+replace = "    let _not_held = hold_the_wal;"
+command = 'cargo test -p perennial-core --lib -- sql_tests::workflow_measures::graph_build_rows::the_wal_of_a_window_outlives_the_checkpoints_of_other_tests --exact'
+expect = "fail"
+timeout_minutes = 45

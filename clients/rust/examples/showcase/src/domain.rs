@@ -1,35 +1,68 @@
 //! Acme domain rows, task payloads, and the error codes of the Acme tasks.
 
 use chrono::{DateTime, Utc};
-use horsies::CustomErrorCode;
+use perennial::PerennialError;
 use serde::{Deserialize, Serialize};
 
 /// The codes of the Acme tasks' own errors. Each code is the variant name in
 /// UPPER_SNAKE_CASE (`CardDeclined` is `CARD_DECLINED`). Every Acme task
-/// returns `TaskError<AcmeCode>`, so a node can read the result of any other
-/// Acme node with this code type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, CustomErrorCode)]
+/// declares `AcmeCode` as its error type, so a node can read the result of any
+/// other Acme node with this code type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum AcmeCode {
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined,
+    #[perennial(code = "PSP_UNAVAILABLE")]
     PspUnavailable,
+    #[perennial(code = "PAYMENT_ALREADY_CAPTURED")]
     PaymentAlreadyCaptured,
+    #[perennial(code = "INSUFFICIENT_STOCK")]
     InsufficientStock,
+    #[perennial(code = "UNKNOWN_SKU")]
     UnknownSku,
+    #[perennial(code = "ORDER_NOT_FOUND")]
     OrderNotFound,
+    #[perennial(code = "ORDER_CLOSED")]
     OrderClosed,
+    #[perennial(code = "SHIPMENT_NOT_FOUND")]
     ShipmentNotFound,
+    #[perennial(code = "RETURN_NOT_FOUND")]
     ReturnNotFound,
+    #[perennial(code = "DAMAGED_ITEM")]
     DamagedItem,
+    #[perennial(code = "NO_WORKFLOW_CONTEXT")]
     NoWorkflowContext,
+    #[perennial(code = "QUORUM_NOT_MET")]
     QuorumNotMet,
+    #[perennial(code = "COURIER_UNAVAILABLE")]
     CourierUnavailable,
+    #[perennial(code = "SUPPLIER_TIMEOUT")]
     SupplierTimeout,
+    #[perennial(code = "DATA_CORRUPTION")]
     DataCorruption,
+    #[perennial(code = "LOYALTY_ENGINE_BUG")]
     LoyaltyEngineBug,
+    #[perennial(code = "STORE_UNAVAILABLE")]
     StoreUnavailable,
+    /// A dependency of the task ended without a completed value.
+    #[perennial(code = "DEPENDENCY_NOT_COMPLETED")]
+    DependencyNotCompleted,
     /// The builder of the `restock` workflow refused the spec, so no workflow
-    /// was started. The refusal text is the error message.
+    /// was started.
+    #[perennial(code = "RESTOCK_REFUSED")]
     RestockRefused,
+    /// A person kept the return of a damaged item open.
+    #[perennial(code = "RETURN_KEPT_OPEN")]
+    ReturnKeptOpen,
+    /// No person decided on a damaged item in time.
+    #[perennial(code = "RETURN_DECISION_EXPIRED")]
+    ReturnDecisionExpired,
+    /// A person refused the refund of a disputed order.
+    #[perennial(code = "REFUND_REFUSED")]
+    RefundRefused,
+    /// No person decided on a disputed order in time.
+    #[perennial(code = "REFUND_DECISION_EXPIRED")]
+    RefundDecisionExpired,
 }
 
 pub type OrderStatus = String;

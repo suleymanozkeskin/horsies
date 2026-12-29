@@ -70,11 +70,11 @@ class Requirement(str, Enum):
     POSTGRES_CREATEDB = 'postgres-createdb'
     PGBOUNCER = 'pgbouncer'
     DOCKER_TOXIPROXY = 'docker-toxiproxy'
+    DOCKER_TIER2 = 'docker-tier2'
     PROFILE_DEFAULT_BOUNDS = 'profile=default-bounds'
     VIRT = 'virt'
     SCALE = 'scale'
     NATIVE_ADDON = 'native-addon'
-    PARITY_RUST_BIN = 'parity-rust-bin'
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +90,7 @@ class ManifestEntry:
     kind: CellKind
     cargo_features: tuple[str, ...] = ()
     cargo_target: str | None = None
+    cargo_manifest: str | None = None
     note: str = ''
 
 
@@ -105,6 +106,7 @@ class Manifest:
 @dataclass(frozen=True, slots=True)
 class SelectGuarantee:
     guarantees: tuple[str, ...]
+    client: ClientKind | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +143,7 @@ class EntryResult:
 class CellRollup:
     cell: str
     guarantee: str
+    kind: CellKind
     verdict: Verdict
     entry_count: int
     verdict_counts: dict[str, int] = field(default_factory=dict)

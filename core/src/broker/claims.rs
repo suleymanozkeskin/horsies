@@ -1,1250 +1,3113 @@
-//! The claim side of the task lifecycle on the statement layer, one 0004
-//! function each:
-//! - [`claim_pass`]: `horsies_claim`, one claim pass with a budget per
-//!   execution class and the routes of the worker's claim plan.
-//! - [`start_attempt`]: `horsies_start_attempt`, the RUNNING write of one
-//!   claimed task (and the node write of a workflow task). It writes no
-//!   runner beat: the worker's runner beats cover the attempt from its next
-//!   pass, and the stale RUNNING rule judges the attempt from its
-//!   `started_at` until then. A started workflow task returns the node that
-//!   links it ([`RunWorkflow`]).
-//! - [`release_claims`]: `horsies_release_claims`, the return of claimed rows
-//!   that no child started.
+//! Attempt claiming, pre-begin input reads, parent batch `begin`, lease
+//! renewal, unstarted release, and cancel-stop polling against the 0.9.0
+//! queue and partitioned task tables.
 //!
-//! And one read with no 0004 function:
-//! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
-//!   each capped queue that has held rows.
-//!
-//! Each is one statement in autocommit on a [`CorePool`], so its locks end
-//! with the statement. The claim pass and the start check are batch work
-//! ([`CheckoutClass::Batch`]); the start and the release are per-task writes
-//! ([`CheckoutClass::Reserved`]). The start, and the release after a failed
-//! start ([`release_claims_within`]), are child writes with the bounds of
-//! [`crate::broker::child_writes`].
-//!
-//! A row that breaks the function's row contract is
-//! [`BrokerError::ClaimContract`]; a column that does not decode is
-//! [`BrokerError::RowDecode`]; a failed statement is
-//! [`BrokerError::Statement`].
+//! Design invariants:
+//! - A claim with no permit pool is one statement in autocommit; a claim with a
+//!   permit pool runs in one `READ COMMITTED` transaction. Either way the take
+//!   statement sets `synchronous_commit = off` for its own commit (claims are
+//!   ephemeral and reclaimed on failure). See `claims/take.rs`.
+//! - Queue and cluster permit stripes are locked with `FOR UPDATE SKIP LOCKED`
+//!   (a claim never waits for a stripe), and only stripes actually consumed by
+//!   claimed rows are updated, inside the take statement. `Cap::Unlimited`
+//!   queues and clusters have no row in `perennial_queue_permit_pools`.
+//! - Paused queues are filtered inside the claim statement via
+//!   `NOT EXISTS (SELECT 1 FROM perennial_queue_pauses qp WHERE qp.queue_id = r.queue_id)`.
+//! - Skipped task name ids are filtered via
+//!   `NOT coalesce(e.task_name_id = ANY($skipped), false)` (never `<> ALL`) so
+//!   PostgreSQL generic plans stay on `perennial_attempt_queue_claim`.
+//! - Pre-begin input reads and end-leaf probes compute the exact leaf table
+//!   from `(retention_class_id, uuid_time_birth_at(id))` and always predicate
+//!   on BOTH primary-key columns (`id` / `task_run_id` AND `retention_class_id`).
+//! - Parent batch `begin` splits Group A (`origin != 4`) and Group B
+//!   (`origin = 4`), acquires advisory locks strictly in global lock order
+//!   (`S(R)` `1213354823` ascending -> limit key `1213354828` ascending ->
+//!   `perennial_attempt_queue` rows -> permit stripes `(pool_id, stripe)`), and
+//!   never inserts directly into `perennial_task_run_ends` or
+//!   `perennial_task_run_superseded_attempts` (all terminalization delegates to
+//!   `perennial_end_task_run`).
+//! - A group that takes no lock first (Group A with no run-limit key to lock)
+//!   runs its batch update in autocommit, one round trip. The items that the
+//!   update does not begin are classified in a transaction of their own,
+//!   after it. A group that locks first runs in one transaction; Group B
+//!   reads the state of each owning workflow run inside its batch update, one
+//!   statement for each leaf of the owners.
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::child_writes::{connection_for, query_within, WriteDeadline};
-use crate::broker::core_rows::{column, StatementLog};
-use crate::broker::error::BrokerError;
-use crate::core::config::bounded::BoundedU32;
-use crate::core::lifecycle::OwnedClaim;
-use crate::core::task::Execution;
-use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementBound, TypedStatement,
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_leaf_in, query_leaf_on,
+    query_on, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
-use crate::events::{Priority, RunTrace, TraceCarrierText};
-use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::error::BrokerError;
+use crate::broker::registries::{ExecutionMode, RetentionFamily};
+use crate::broker::retention_class_cache::CachedClass;
+use crate::broker::terminalization::RunKey;
+use crate::catalog::SeatEndCode;
+pub use crate::core::config::bounded::ClaimLimit;
+use crate::core::defaults::MONITORING_LIST_CAP;
+use crate::core::history::ddl::classes::class_partition_name;
+use crate::core::history::ddl::runtime_names::period_leaf_name;
+use crate::core::history::identity::uuid7::uuid_time_birth_at;
+use crate::core::history::periods::aligned_range_for_date;
+use crate::core::lifecycle::AttemptQueueState;
+use crate::core::task::{AttemptLineage, AttemptStopCause};
+use crate::core::value_codec::{value_tree_root, CodecRoot};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
 
-/// The most rows one release statement takes (the bound of
-/// `horsies_release_claims`).
-pub const MAX_RELEASED_CLAIMS: usize = 1000;
+mod failed_begin;
+mod fresh_rule_walk;
+mod left;
+mod lineage;
+mod replaced_wake_ups;
+mod take;
+mod take_sql;
+#[cfg(test)]
+mod tests;
+mod waiting_isolated;
 
-/// `horsies_claim`. Parameters in order: worker id, queues, queue
-/// priorities, queue caps, hard cap mode, budgets, routes, prefetch buffer,
-/// claims per worker, claim batch, cluster cap, lease in ms, lock keys.
-static CLAIM_PASS: TypedStatement = TypedStatement::new(
-    "claim_pass",
-    "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+pub(crate) use failed_begin::{
+    count_failed_begin, FailedBeginCause, FailedBeginOutcome, FailedRead, RefusedForItsRow,
+};
+pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
+use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
+pub use left::{LeftInRoutes, NextDue};
+#[cfg(test)]
+pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_a_reused_child};
+pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
+pub(crate) use take::claim_attempts;
+pub use take::claim_wake_ups;
+pub(crate) use take::{has_due_unclaimed_attempt, has_due_unclaimed_wake_up};
+pub(crate) use waiting_isolated::{waiting_isolated_route, IsolatedRoutes};
+
+/// Maximum skipped task name ids forwarded in one claim statement.
+pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
+
+/// PostgreSQL advisory lock namespace for workflow runs (`S(R)` / `X(R)`).
+pub const WORKFLOW_RUN_ADVISORY_LOCK_NS: i32 = 1_213_354_823;
+
+/// PostgreSQL advisory lock namespace for run-limit keys.
+pub const RUN_LIMIT_ADVISORY_LOCK_NS: i32 = 1_213_354_828;
+
+/// Task run origin for workflow step attempts (Group B in batch `begin`).
+pub const ORIGIN_WORKFLOW_STEP: i16 = 4;
+
+/// `perennial_task_runs.deadline_scope` value for before-first-attempt deadlines.
+pub const DEADLINE_SCOPE_BEFORE_FIRST_ATTEMPT: i16 = 1;
+
+// ---------------------------------------------------------------------------
+// Prepared SQL statements
+// ---------------------------------------------------------------------------
+
+static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
+    "claims_load_retention_classes",
+    "SELECT retention_class_id, family, kind, leaf_days \
+     FROM perennial.perennial_retention_classes \
+     WHERE retention_class_id = ANY($1::int2[])",
+    &[ParameterType::Int2Array],
+);
+
+static LOCK_WORKFLOW_RUNS_SHARED: TypedStatement = TypedStatement::new(
+    "claims_lock_workflow_runs_shared",
+    "SELECT pg_advisory_xact_lock_shared($1, k) \
+     FROM ( \
+         SELECT DISTINCT perennial.perennial_workflow_run_lock_key(w) AS k \
+         FROM unnest($2::uuid[]) AS u(w) \
+     ) s \
+     ORDER BY k",
+    &[ParameterType::Int4, ParameterType::UuidArray],
+);
+
+static LOCK_RUN_LIMIT_KEYS_EXCL: TypedStatement = TypedStatement::new(
+    "claims_lock_run_limit_keys_excl",
+    "SELECT pg_advisory_xact_lock($1, k) \
+     FROM ( \
+         SELECT DISTINCT perennial.perennial_run_limit_lock_key(u.run_limit_id, u.key_digest) AS k \
+         FROM unnest($2::int4[], $3::uuid[]) AS u(run_limit_id, key_digest) \
+     ) s \
+     ORDER BY k",
     &[
-        ParameterType::Text,
-        ParameterType::Jsonb,
-        ParameterType::Jsonb,
-        ParameterType::Jsonb,
-        ParameterType::Bool,
-        ParameterType::Jsonb,
-        ParameterType::Jsonb,
         ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int8,
-        ParameterType::Jsonb,
+        ParameterType::Int4Array,
+        ParameterType::UuidArray,
     ],
 );
 
-/// `horsies_start_attempt`. Parameters in order: task id, worker id, claim
-/// generation, pid, host name, process name.
-static START_ATTEMPT: TypedStatement = TypedStatement::new(
-    "start_attempt",
-    "SELECT * FROM horsies_start_attempt($1, $2, $3, $4, $5, $6)",
+static CHECK_REGCLASS_EXISTS: TypedStatement = TypedStatement::new(
+    "claims_check_regclass_exists",
+    "SELECT to_regclass('perennial.' || $1) IS NOT NULL AS exists",
+    &[ParameterType::Text],
+);
+
+/// The new deadline of an attempt that a batch begins: none for the runs in `$3`.
+macro_rules! deadline_after_begin {
+    () => {
+        "CASE WHEN e.task_run_id IN (SELECT c.id FROM unnest($3::uuid[]) AS c(id)) \
+              THEN NULL ELSE e.deadline END"
+    };
+}
+
+/// Whether an attempt has the claim that its item in the batch names: the pair of
+/// run and claim generation is one of the pairs of `$1` and `$2`.
+///
+/// `IS TRUE` keeps the test a hashed lookup. Without it PostgreSQL makes a join of
+/// it, and for a batch of unknown length it chooses a nested loop that compares
+/// every member with every other.
+macro_rules! claim_named_by_the_batch {
+    () => {
+        "((e.task_run_id, e.claim_generation) IN \
+              (SELECT b.id, b.generation \
+               FROM unnest($1::uuid[], $2::bigint[]) AS b(id, generation))) IS TRUE"
+    };
+}
+
+static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
+    "claims_begin_update_batch",
+    concat!(
+        "UPDATE perennial.perennial_attempt_queue e \
+     SET state = 3, \
+         begun_at = greatest(perennial.perennial_now(), e.claimed_at), \
+         deadline = ",
+        deadline_after_begin!(),
+        " \
+     WHERE e.task_run_id = ANY($1::uuid[]) \
+       AND ",
+        claim_named_by_the_batch!(),
+        " \
+       AND e.worker_id = $4 \
+       AND e.state = 2 \
+       AND e.lease_until > perennial.perennial_now() \
+       AND e.due_at <= perennial.perennial_now() \
+       AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
+     RETURNING e.task_run_id, e.begun_at, e.deadline"
+    ),
+    &[
+        ParameterType::UuidArray,
+        ParameterType::Int8Array,
+        ParameterType::UuidArray,
+        ParameterType::Int4,
+    ],
+);
+
+static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
+    "claims_read_attempt_queue_for_classify",
+    "SELECT \
+         q.task_run_id, \
+         q.worker_id, \
+         q.claim_generation, \
+         q.state, \
+         q.due_at, \
+         q.lease_until, \
+         q.begun_at, \
+         q.deadline, \
+         q.stop_cause, \
+         q.stop_requested_at, \
+         perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS db_clock \
+     FROM perennial.perennial_attempt_queue q \
+     WHERE q.task_run_id = ANY($1::uuid[]) \
+     ORDER BY q.task_run_id",
+    &[ParameterType::UuidArray],
+);
+
+static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
+    "claims_commit_waits_for_replication",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
+    &[],
+);
+
+/// Parks a claimed step attempt whose workflow run is stopped. The begin holds
+/// `S(R)` of the run, so the time is read under the lock.
+static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_park_claimed_attempt",
+    "WITH prev AS ( \
+         SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
+         FROM perennial.perennial_attempt_queue q \
+         WHERE q.task_run_id = $1 \
+           AND q.worker_id = $2 \
+           AND q.claim_generation = $3 \
+           AND q.state = 2 \
+         FOR UPDATE \
+     ), \
+     parked AS ( \
+         UPDATE perennial.perennial_attempt_queue q \
+         SET state = 4, \
+             parked_at = perennial.perennial_clock_timestamp(), \
+             worker_id = NULL, \
+             claim_generation = NULL, \
+             claimed_at = NULL, \
+             lease_until = NULL, \
+             queue_stripe = NULL, \
+             cluster_stripe = NULL \
+         FROM prev \
+         WHERE q.task_run_id = prev.task_run_id \
+         RETURNING prev.route_id, prev.queue_stripe, prev.cluster_stripe \
+     ) \
+     SELECT \
+         p.route_id, \
+         perennial.perennial_return_attempt_permits(p.route_id, p.queue_stripe, p.cluster_stripe) \
+     FROM parked p",
     &[
         ParameterType::Uuid,
-        ParameterType::Text,
-        ParameterType::Timestamptz,
         ParameterType::Int4,
-        ParameterType::Text,
-        ParameterType::Text,
+        ParameterType::Int8,
     ],
 );
 
-/// `horsies_release_claims`. Parameters in order: task ids, claim
-/// generations, worker id, placement.
-static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
-    "release_claims",
-    "SELECT * FROM horsies_release_claims($1, $2, $3, $4)",
+static END_BEGIN_DEADLINE_PASSED: TypedStatement = TypedStatement::new(
+    "claims_end_begin_deadline_passed",
+    "SELECT write_status, ended_at \
+     FROM perennial.perennial_end_task_run( \
+         p_task_run_id => $1, \
+         p_retention_class_id => $2, \
+         p_ended_by => 5::smallint, \
+         p_outcome => 4::smallint, \
+         p_worker_id => $3, \
+         p_claim_generation => $4, \
+         p_error_code => 'DEADLINE_PASSED_BEFORE_ATTEMPT' \
+     )",
     &[
-        ParameterType::UuidArray,
-        ParameterType::TimestamptzArray,
-        ParameterType::Text,
-        ParameterType::Text,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int8,
     ],
 );
 
-/// The start check of soft-cap mode, one row per queue that has a row it
-/// counts: the queue's RUNNING rows on every worker, and its rows CLAIMED by
-/// the worker at one of the given claims. Parameters in order: the queues,
-/// the worker id, the task ids and the claim generations of the claims.
-static COUNT_QUEUE_STARTS: TypedStatement = TypedStatement::new(
-    "count_queue_starts",
-    "SELECT t.queue_name::text AS queue_name, \
-            count(*) FILTER (WHERE t.status = 'RUNNING') AS running, \
-            count(*) FILTER (WHERE t.status = 'CLAIMED') AS started_not_running \
-     FROM horsies_tasks t \
-     WHERE t.queue_name = ANY($1::text[]) \
-       AND (t.status = 'RUNNING' \
-            OR (t.status = 'CLAIMED' \
-                AND t.claimed_by_worker_id = $2 \
-                AND (t.id, t.claimed_at) IN ( \
-                    SELECT s.id, s.claimed_at \
-                    FROM unnest($3::uuid[], $4::timestamptz[]) AS s(id, claimed_at)))) \
-     GROUP BY t.queue_name",
+static END_BEGIN_RUN_ENDING: TypedStatement = TypedStatement::new(
+    "claims_end_begin_run_ending",
+    "SELECT write_status, ended_at \
+     FROM perennial.perennial_end_task_run( \
+         p_task_run_id => $1, \
+         p_retention_class_id => $2, \
+         p_ended_by => 4::smallint, \
+         p_outcome => 3::smallint, \
+         p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING' \
+     )",
+    &[ParameterType::Uuid, ParameterType::Int2],
+);
+
+static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_attempt",
+    "SELECT perennial.perennial_release_attempt( \
+         $1, \
+         $2, \
+         $3, \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+     ) AS outcome",
     &[
-        ParameterType::TextArray,
-        ParameterType::Text,
-        ParameterType::UuidArray,
-        ParameterType::TimestamptzArray,
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int8,
     ],
+);
+
+static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
+    "claims_release_attempt_to_isolated_route",
+    "SELECT perennial.perennial_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
+static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_begun_attempt",
+    "SELECT perennial.perennial_release_begun_attempt($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
+static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_unreached_attempt",
+    "SELECT perennial.perennial_release_unreached_attempt( \
+         $1, \
+         $2, \
+         $3, \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+     ) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
+);
+
+static CALL_RENEW_ATTEMPT_LEASES: TypedStatement = TypedStatement::new(
+    "claims_renew_attempt_leases",
+    "SELECT perennial.perennial_renew_attempt_leases( \
+         $1, \
+         $2::uuid[], \
+         $3::bigint[], \
+         ($4::bigint * interval '1 microsecond') \
+     ) AS renewed",
+    &[
+        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int8Array,
+        ParameterType::Int8,
+    ],
+);
+
+static POLL_ATTEMPT_STOP_STATES: TypedStatement = TypedStatement::new(
+    "claims_poll_attempt_stop_states",
+    "SELECT \
+         q.task_run_id, \
+         q.worker_id, \
+         q.claim_generation, \
+         q.state, \
+         q.stop_cause, \
+         q.stop_requested_at \
+     FROM perennial.perennial_attempt_queue q \
+     WHERE q.task_run_id = ANY($1::uuid[])",
+    &[ParameterType::UuidArray],
 );
 
 // ---------------------------------------------------------------------------
-// Claim pass
+// Public domain types
 // ---------------------------------------------------------------------------
 
-/// The budgets and routes of one claim pass: the capacity of each budget
-/// class, and the budget class that each served row class claims into
-/// (Python `ClaimPlan`). Every route names a budget that the pass holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimClasses {
-    budgets: HashMap<Execution, u32>,
-    routes: HashMap<Execution, Execution>,
-}
-
-/// A route names a budget class that the claim pass does not hold. The
-/// worker builds both maps from one claim plan, so this is a defect of the
-/// plan.
+/// Error returned when constructing [`SkippedTaskNameIds`] above [`MAX_SKIPPED_TASK_NAME_IDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the route of {} rows names the budget {}, which the claim pass does not hold",
-    .row_class.as_str(),
-    .budget_class.as_str()
-)]
-pub struct UnheldBudget {
-    pub row_class: Execution,
-    pub budget_class: Execution,
+#[error("too many skipped task name ids: got {count}, maximum is {MAX_SKIPPED_TASK_NAME_IDS}")]
+pub struct TooManySkippedTaskNames {
+    pub count: usize,
 }
 
-impl ClaimClasses {
-    /// The classes of a pass. A worker that serves nothing passes two empty
-    /// maps.
-    ///
-    /// Errors: [`UnheldBudget`] for the first route whose budget class has no
-    /// budget.
-    pub fn new(
-        budgets: HashMap<Execution, u32>,
-        routes: HashMap<Execution, Execution>,
-    ) -> Result<ClaimClasses, UnheldBudget> {
-        match routes
-            .iter()
-            .find(|(_, budget_class)| !budgets.contains_key(budget_class))
-        {
-            Some((row_class, budget_class)) => Err(UnheldBudget {
-                row_class: *row_class,
-                budget_class: *budget_class,
-            }),
-            None => Ok(ClaimClasses { budgets, routes }),
-        }
-    }
-
-    /// `p_budgets`: `{budget class: capacity}`.
-    fn budgets_json(&self) -> serde_json::Value {
-        serde_json::Value::Object(
-            self.budgets
-                .iter()
-                .map(|(class, capacity)| (class.as_str().to_owned(), (*capacity).into()))
-                .collect(),
-        )
-    }
-
-    /// `p_routes`: `{row class: budget class}`.
-    fn routes_json(&self) -> serde_json::Value {
-        serde_json::Value::Object(
-            self.routes
-                .iter()
-                .map(|(row_class, budget_class)| {
-                    (
-                        row_class.as_str().to_owned(),
-                        budget_class.as_str().to_owned().into(),
-                    )
-                })
-                .collect(),
-        )
-    }
-}
-
-/// The arguments of one claim pass.
-#[derive(Debug, Clone)]
-pub struct ClaimPassRequest {
-    pub worker_id: String,
-    /// The queues of the pass, in claim order.
-    pub queues: Vec<String>,
-    /// The priority of each served queue.
-    pub queue_priority: HashMap<String, i32>,
-    /// `max_concurrency` of the capped queues only.
-    pub queue_max_concurrency: HashMap<String, u32>,
-    /// `prefetch_buffer == 0`: the budgets count RUNNING and live CLAIMED rows.
-    pub hard_cap_mode: bool,
-    pub classes: ClaimClasses,
-    pub prefetch_buffer: u32,
-    pub max_claim_per_worker: u32,
-    pub max_claim_batch: u32,
-    pub cluster_wide_cap: Option<u32>,
-    /// The lease of every claim of the pass. Every claim has a lease (the
-    /// function refuses a lease that is not above 0).
-    pub claim_lease_ms: NonZeroU32,
-    /// The advisory keys of the cap accounting; the function takes them in
-    /// ascending order.
-    pub lock_keys: Vec<i64>,
-}
-
-/// One row the pass claimed: everything the worker needs to dispatch it and
-/// to write a failed attempt with no read before the write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimedRow {
-    pub id: Uuid,
-    pub task_name: String,
-    pub queue_name: String,
-    /// The encoded task input as one JSON value, as the send wrote it.
-    pub input: String,
-    pub task_options: Option<String>,
-    pub execution: Execution,
-    pub is_workflow_task: bool,
-    /// The claim generation of this claim.
-    pub claimed_at: DateTime<Utc>,
-    /// The retries the row used before this claim, from 0.
-    pub retry_count: i32,
-    pub max_retries: i32,
-    /// The trace carrier that the send stored on the row
-    /// (`trace_carrier`), for the run frame of each attempt.
-    pub trace: RunTrace,
-    /// The trace id that the send stored on the row (`trace_id`), for the
-    /// log records of each attempt.
-    pub trace_id: StoredTraceId,
-    /// The priority of the row's queue: 1 is claimed first, 100 last.
-    pub priority: Priority,
-    /// When the row was due: its send, the end of its send delay, or its
-    /// retry time (database clock). `claimed_at - enqueued_at` is its wait
-    /// in the queue.
-    pub enqueued_at: DateTime<Utc>,
-    /// When this worker read the claim result.
-    pub read: ClaimRead,
-}
-
-/// When the worker read a claim result: the monotonic time, where the
-/// durations that start at the claim begin, and the wall time of the
-/// worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimRead {
-    pub at: tokio::time::Instant,
-    pub wall: DateTime<Utc>,
-}
-
-impl ClaimRead {
-    /// The read at this moment.
-    pub fn now() -> Self {
-        Self {
-            at: tokio::time::Instant::now(),
-            wall: Utc::now(),
-        }
-    }
-}
-
-/// Whether the pass took every row of its plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaimTake {
-    /// The pass took every planned row, or planned none.
-    Full,
-    /// The pass took fewer rows than it planned (rows locked by another
-    /// session, for example); `short_by` rows were left.
-    Short { short_by: NonZeroU32 },
-}
-
-/// What one claim pass returned: the claimed rows in claim order and
-/// whether the take was short.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimPass {
-    pub claimed: Vec<ClaimedRow>,
-    pub take: ClaimTake,
-}
-
-/// The columns of one `horsies_claim` row, as returned.
-#[derive(Debug, Clone, Default)]
-struct ClaimWireRow {
-    row_kind: String,
-    id: Option<Uuid>,
-    task_name: Option<String>,
-    queue_name: Option<String>,
-    input: Option<String>,
-    task_options: Option<String>,
-    execution: Option<String>,
-    is_workflow_task: Option<bool>,
-    claimed_at: Option<DateTime<Utc>>,
-    retry_count: Option<i32>,
-    max_retries: Option<i32>,
-    trace_carrier: Option<String>,
-    trace_id: Option<Vec<u8>>,
-    priority: Option<i32>,
-    enqueued_at: Option<DateTime<Utc>>,
-    short_by: Option<i32>,
-}
-
-/// Run one claim pass: `horsies_claim` on `pool`, as batch work.
-///
-/// Claims rows (CLAIMED, a new claim generation, a lease) in the same
-/// statement; writes nothing else. Does not dispatch, start or release a
-/// row.
-///
-/// Errors: [`BrokerError::InvalidClaimArgument`] for a count that the
-/// function's integer arguments cannot hold (refused, never clamped; nothing
-/// sent); [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
-/// [`BrokerError::ClaimContract`] for rows that break the claim's row
-/// contract. After `OutcomeUnknown` the pass may have claimed rows; they
-/// return to the queue when their lease expires.
-pub(crate) async fn claim_pass(
-    pool: &CorePool,
-    log: StatementLog,
-    request: &ClaimPassRequest,
-) -> Result<ClaimPass, BrokerError> {
-    let prefetch_buffer = claim_integer("prefetch_buffer", request.prefetch_buffer)?;
-    let max_claim_per_worker = claim_integer("max_claim_per_worker", request.max_claim_per_worker)?;
-    let max_claim_batch = claim_integer("max_claim_batch", request.max_claim_batch)?;
-    let cluster_wide_cap = request
-        .cluster_wide_cap
-        .map(|cap| claim_integer("cluster_wide_cap", cap))
-        .transpose()?;
-    let queues = serde_json::to_value(&request.queues)?;
-    let queue_priority = serde_json::to_value(&request.queue_priority)?;
-    let queue_max_concurrency = serde_json::to_value(&request.queue_max_concurrency)?;
-    let lock_keys = serde_json::to_value(&request.lock_keys)?;
-    let budgets = request.classes.budgets_json();
-    let routes = request.classes.routes_json();
-    let lease_ms = i64::from(request.claim_lease_ms.get());
-    let statement = &CLAIM_PASS;
-    let bound = statement
-        .bind()
-        .value(&request.worker_id)
-        .value(&queues)
-        .value(&queue_priority)
-        .value(&queue_max_concurrency)
-        .value(&request.hard_cap_mode)
-        .value(&budgets)
-        .value(&routes)
-        .value(&prefetch_buffer)
-        .value(&max_claim_per_worker)
-        .value(&max_claim_batch)
-        .value(&cluster_wide_cap)
-        .value(&lease_ms)
-        .value(&lock_keys)
-        .finish();
-    log.log(statement);
-    let rows = pool
-        .query(
-            CheckoutClass::Batch,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
-        .await?;
-    let wire = rows
-        .iter()
-        .map(|row| claim_wire_row(row, statement))
-        .collect::<Result<Vec<_>, _>>()?;
-    let pass = decode_claim_pass(wire, ClaimRead::now()).map_err(BrokerError::ClaimContract)?;
-    tracing::debug!(
-        worker_id = %request.worker_id,
-        count = pass.claimed.len(),
-        take = ?pass.take,
-        "claim pass completed",
-    );
-    Ok(pass)
-}
-
-/// A count as the function's `integer` argument.
-fn claim_integer(name: &str, value: u32) -> Result<i32, BrokerError> {
-    i32::try_from(value).map_err(|_| {
-        BrokerError::InvalidClaimArgument(format!(
-            "{name} = {value} exceeds the claim function's integer range (max {})",
-            i32::MAX
-        ))
-    })
-}
-
-fn claim_wire_row(row: &Row, statement: &TypedStatement) -> Result<ClaimWireRow, BrokerError> {
-    Ok(ClaimWireRow {
-        row_kind: column(row, statement, "row_kind")?,
-        id: column(row, statement, "id")?,
-        task_name: column(row, statement, "task_name")?,
-        queue_name: column(row, statement, "queue_name")?,
-        input: column(row, statement, "input")?,
-        task_options: column(row, statement, "task_options")?,
-        execution: column(row, statement, "execution")?,
-        is_workflow_task: column(row, statement, "is_workflow_task")?,
-        claimed_at: column(row, statement, "claimed_at")?,
-        retry_count: column(row, statement, "retry_count")?,
-        max_retries: column(row, statement, "max_retries")?,
-        trace_carrier: column(row, statement, "trace_carrier")?,
-        trace_id: column(row, statement, "trace_id")?,
-        priority: column(row, statement, "priority")?,
-        enqueued_at: column(row, statement, "enqueued_at")?,
-        short_by: column(row, statement, "short_by")?,
-    })
-}
-
-/// The claimed rows in claim order and at most one `SHORT` row; each
-/// claimed row carries `read`, when the worker read the result. Pure but
-/// the warning of a stored carrier over its bound ([`stored_trace_of`]).
-///
-/// Errors: the contract breach as text: a row kind other than `CLAIMED` and
-/// `SHORT`, a second `SHORT` row, a `CLAIMED` row with a column missing or
-/// with `short_by`, a `SHORT` row with a task column or a count that is not
-/// above 0, an unknown execution class, a retry count below 0, a priority
-/// outside 1 to 100.
-fn decode_claim_pass(rows: Vec<ClaimWireRow>, read: ClaimRead) -> Result<ClaimPass, String> {
-    let mut claimed = Vec::with_capacity(rows.len());
-    let mut take = ClaimTake::Full;
-    for row in rows {
-        match row.row_kind.as_str() {
-            "CLAIMED" => claimed.push(decode_claimed_row(row, read)?),
-            "SHORT" => {
-                let short_by = decode_short_row(row)?;
-                take = match take {
-                    ClaimTake::Full => ClaimTake::Short { short_by },
-                    ClaimTake::Short { .. } => {
-                        return Err("horsies_claim returned a second SHORT row".to_owned())
-                    }
-                };
-            }
-            other => return Err(format!("horsies_claim returned row kind {other:?}")),
-        }
-    }
-    Ok(ClaimPass { claimed, take })
-}
-
-fn decode_claimed_row(row: ClaimWireRow, read: ClaimRead) -> Result<ClaimedRow, String> {
-    if row.short_by.is_some() {
-        return Err("a CLAIMED row of horsies_claim carries short_by".to_owned());
-    }
-    let required = |name: &str| format!("a CLAIMED row of horsies_claim has no {name}");
-    let id = row.id.ok_or_else(|| required("id"))?;
-    let execution_text = row.execution.ok_or_else(|| required("execution"))?;
-    // Python `parse_row_class` (`clients/python/horsies/core/worker/row_class.py:75-88`):
-    // the refusal names the task and the stored value.
-    let execution = Execution::from_stored(&execution_text).ok_or_else(|| {
-        format!(
-            "a CLAIMED row of horsies_claim: claimed task {id} has execution \
-             {execution_text:?}, which is not an Execution value"
-        )
-    })?;
-    // The table holds `retry_count >= 0` and `priority BETWEEN 1 AND 100`.
-    let retry_count = row.retry_count.ok_or_else(|| required("retry_count"))?;
-    if retry_count < 0 {
-        return Err(format!(
-            "a CLAIMED row of horsies_claim: claimed task {id} has retry count {retry_count}"
-        ));
-    }
-    let stored_priority = row.priority.ok_or_else(|| required("priority"))?;
-    let priority = u32::try_from(stored_priority)
-        .ok()
-        .and_then(|priority| Priority::try_from(priority).ok())
-        .ok_or_else(|| {
-            format!(
-                "a CLAIMED row of horsies_claim: claimed task {id} has priority \
-                 {stored_priority}, outside 1 to 100"
-            )
-        })?;
-    Ok(ClaimedRow {
-        id,
-        task_name: row.task_name.ok_or_else(|| required("task_name"))?,
-        queue_name: row.queue_name.ok_or_else(|| required("queue_name"))?,
-        input: row.input.ok_or_else(|| required("input"))?,
-        task_options: row.task_options,
-        execution,
-        is_workflow_task: row
-            .is_workflow_task
-            .ok_or_else(|| required("is_workflow_task"))?,
-        claimed_at: row.claimed_at.ok_or_else(|| required("claimed_at"))?,
-        retry_count,
-        max_retries: row.max_retries.ok_or_else(|| required("max_retries"))?,
-        trace: stored_trace_of(id, row.trace_carrier),
-        trace_id: stored_trace_id_of(id, row.trace_id),
-        priority,
-        enqueued_at: row.enqueued_at.ok_or_else(|| required("enqueued_at"))?,
-        read,
-    })
-}
-
-/// The trace of a claimed row from its stored `trace_carrier`: no carrier
-/// for `NULL`, else the carrier text.
-///
-/// The send stores a carrier of at most
-/// [`crate::telemetry::trace_carrier::MAX_TRACE_CARRIER_BYTES`] bytes, so a
-/// stored text over [`crate::events::MAX_EVENT_TRACE_CARRIER_CHARS`]
-/// characters was not written by a send. A trace never fails a claim: the
-/// row runs with no carrier, and a warning names the task and the length.
-fn stored_trace_of(task_id: Uuid, trace_carrier: Option<String>) -> RunTrace {
-    let Some(text) = trace_carrier else {
-        return RunTrace::NoCarrier;
-    };
-    match TraceCarrierText::new(text) {
-        Ok(text) => RunTrace::Carrier { text },
-        Err(over) => {
-            tracing::warn!(
-                task_id = %task_id,
-                chars = over.chars,
-                bound = over.bound,
-                "claimed task {task_id} has a stored trace carrier of {} characters, over the \
-                 bound of {}; the attempt runs with no carrier",
-                over.chars,
-                over.bound,
-            );
-            RunTrace::NoCarrier
-        }
-    }
-}
-
-/// The trace id of a row from its stored `trace_id`: none for `NULL`, else
-/// the 16 bytes. The table holds 16 bytes; another length was not written by
-/// a send, and it does not fail the read (the claim, the stale RUNNING scan):
-/// the row reads with no trace id, and a warning names the task and the
-/// length.
-pub(crate) fn stored_trace_id_of(task_id: Uuid, trace_id: Option<Vec<u8>>) -> StoredTraceId {
-    let Some(bytes) = trace_id else {
-        return StoredTraceId::NoTraceId;
-    };
-    match <[u8; TRACE_ID_BYTES]>::try_from(bytes.as_slice()) {
-        Ok(id) => StoredTraceId::TraceId(id),
-        Err(_other_length) => {
-            tracing::warn!(
-                task_id = %task_id,
-                bytes = bytes.len(),
-                "task {task_id} has a stored trace id of {} bytes, not {TRACE_ID_BYTES}; \
-                 its log records carry no trace id",
-                bytes.len(),
-            );
-            StoredTraceId::NoTraceId
-        }
-    }
-}
-
-fn decode_short_row(row: ClaimWireRow) -> Result<NonZeroU32, String> {
-    let ClaimWireRow {
-        row_kind: _,
-        id,
-        task_name,
-        queue_name,
-        input,
-        task_options,
-        execution,
-        is_workflow_task,
-        claimed_at,
-        retry_count,
-        max_retries,
-        trace_carrier,
-        trace_id,
-        priority,
-        enqueued_at,
-        short_by,
-    } = row;
-    let task_columns = [
-        id.is_some(),
-        task_name.is_some(),
-        queue_name.is_some(),
-        input.is_some(),
-        task_options.is_some(),
-        execution.is_some(),
-        is_workflow_task.is_some(),
-        claimed_at.is_some(),
-        retry_count.is_some(),
-        max_retries.is_some(),
-        trace_carrier.is_some(),
-        trace_id.is_some(),
-        priority.is_some(),
-        enqueued_at.is_some(),
-    ];
-    if task_columns.contains(&true) {
-        return Err("a SHORT row of horsies_claim carries a task column".to_owned());
-    }
-    let short_by = short_by.ok_or("a SHORT row of horsies_claim has no short_by")?;
-    u32::try_from(short_by)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or_else(|| format!("a SHORT row of horsies_claim has short_by {short_by}"))
-}
-
-// ---------------------------------------------------------------------------
-// Start
-// ---------------------------------------------------------------------------
-
-/// The RUNNING write of one claimed task.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartAttempt {
-    pub task_id: Uuid,
-    /// The worker and the claim generation that hold the row.
-    pub fence: OwnedClaim,
-    /// The process that runs the task.
-    pub worker_pid: i32,
-    pub worker_hostname: String,
-    pub worker_process_name: String,
-}
-
-impl StartAttempt {
-    /// The start of `task_id` under `fence` by the process `worker_pid` on
-    /// `worker_hostname`: the process name is `worker-<pid>`. Pure.
-    pub fn of_process(
-        task_id: Uuid,
-        fence: OwnedClaim,
-        worker_pid: i32,
-        worker_hostname: String,
-    ) -> StartAttempt {
-        StartAttempt {
-            task_id,
-            fence,
-            worker_pid,
-            worker_hostname,
-            worker_process_name: format!("worker-{worker_pid}"),
-        }
-    }
-}
-
-/// Why a start wrote nothing: the first reason that holds, in the
-/// function's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartMiss {
-    /// The row is CLAIMED by this worker (any claim generation) and its
-    /// `good_until` passed: the expiry applies.
-    DeadlinePassed,
-    /// The row is absent, or its status, owner or claim generation differs.
-    NotHeld,
-    /// The claim of this generation expired.
-    LeaseExpired,
-    /// The workflow of the task is PAUSED.
-    WorkflowPaused,
-    /// The workflow of the task is CANCELLED.
-    WorkflowCancelled,
-    /// No live node links the workflow task.
-    NodeNotLinked,
-}
-
-impl StartMiss {
-    /// The function's `miss_reason` text of this miss.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            StartMiss::DeadlinePassed => "DEADLINE_PASSED",
-            StartMiss::NotHeld => "NOT_HELD",
-            StartMiss::LeaseExpired => "LEASE_EXPIRED",
-            StartMiss::WorkflowPaused => "WORKFLOW_PAUSED",
-            StartMiss::WorkflowCancelled => "WORKFLOW_CANCELLED",
-            StartMiss::NodeNotLinked => "NODE_NOT_LINKED",
-        }
-    }
-
-    fn from_wire(value: &str) -> Option<StartMiss> {
-        match value {
-            "DEADLINE_PASSED" => Some(StartMiss::DeadlinePassed),
-            "NOT_HELD" => Some(StartMiss::NotHeld),
-            "LEASE_EXPIRED" => Some(StartMiss::LeaseExpired),
-            "WORKFLOW_PAUSED" => Some(StartMiss::WorkflowPaused),
-            "WORKFLOW_CANCELLED" => Some(StartMiss::WorkflowCancelled),
-            "NODE_NOT_LINKED" => Some(StartMiss::NodeNotLinked),
-            _ => None,
-        }
-    }
-}
-
-/// The largest index of a workflow node: a workflow spec holds at most
-/// [`MAX_WORKFLOW_NODES`] nodes, numbered from 0.
-pub const MAX_WORKFLOW_NODE_INDEX: u32 = MAX_WORKFLOW_NODES as u32 - 1;
-
-/// The index of a node in its workflow spec.
-pub type WorkflowNodeIndex = BoundedU32<0, MAX_WORKFLOW_NODE_INDEX>;
-
-/// The workflow node that links a started task, read with the node row that
-/// the start locks and the workflow row that its guards read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunWorkflow {
-    /// No workflow node links the task: a task of a send or a schedule. A
-    /// workflow task with no linked node does not start
-    /// ([`StartMiss::NodeNotLinked`]).
-    NotInWorkflow,
-    /// The node at `node_index` of the workflow `workflow_id` links the
-    /// task. `root_workflow_id` is the top-level workflow of its tree: the
-    /// workflow itself for a top-level workflow, its root for a
-    /// sub-workflow at any depth.
-    InWorkflow {
-        workflow_id: Uuid,
-        node_index: WorkflowNodeIndex,
-        root_workflow_id: Uuid,
-    },
-}
-
-/// What the start reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartOutcome {
-    /// The row is RUNNING (and, for a workflow task, its node RUNNING),
-    /// from `started_at` on the database clock. `workflow` is the node that
-    /// links the task.
-    Started {
-        started_at: DateTime<Utc>,
-        workflow: RunWorkflow,
-    },
-    /// Nothing was written.
-    Missed(StartMiss),
-}
-
-/// Until when a start may send its statement, judged after the pool gave
-/// the connection (Python's `start_check`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartWindow {
-    /// The start sends its statement whenever the pool gives the connection.
-    Open,
-    /// The start sends no statement once this instant has passed: the
-    /// deadline of the run fired while the start waited for a connection.
-    Until(std::time::Instant),
-}
-
-/// What a start with a [`StartWindow`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowedStart {
-    /// The statement ran.
-    Ran(StartOutcome),
-    /// The window closed while the start waited for a connection: no
-    /// statement ran, so the row stays CLAIMED (Python
-    /// `DeadlineBeforeStart`).
-    WindowClosed,
-}
-
-/// Start one claimed task: `horsies_start_attempt` on `pool`, as a child
-/// write within `deadline`, the deadline of its start attempt
-/// ([`crate::broker::child_writes::connection_for`]). Writes the RUNNING
-/// row and the node write in one statement, or nothing on a miss. Does not expire the row or stop the task on a miss;
-/// that is the caller's next step, within the same deadline.
-///
-/// Errors: [`BrokerError::Statement`]: nothing sent (a failed checkout, or
-/// `deadline` passed first); refused, a cancel at the bound included
-/// (nothing written: the cancelled start does not commit later); or
-/// `OutcomeUnknown` (the row may be RUNNING; the same start sent again
-/// misses with `NotHeld`, the row being no longer CLAIMED).
-/// [`BrokerError::RowDecode`]; [`BrokerError::ClaimContract`] when the
-/// function does not return exactly one row of its contract.
-pub(crate) async fn start_attempt(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &StartAttempt,
-    deadline: WriteDeadline,
-) -> Result<StartOutcome, BrokerError> {
-    let (mut connection, statement_bound) =
-        connection_for(pool, START_ATTEMPT.name(), deadline).await?;
-    start_on(&mut connection, log, command, statement_bound).await
-}
-
-/// [`start_attempt`] with a window: after the pool gave the connection, a
-/// closed window ends the start with no statement
-/// ([`WindowedStart::WindowClosed`]).
-///
-/// Errors: as [`start_attempt`].
-pub(crate) async fn start_attempt_within(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &StartAttempt,
-    window: StartWindow,
-    deadline: WriteDeadline,
-) -> Result<WindowedStart, BrokerError> {
-    let (mut connection, statement_bound) =
-        connection_for(pool, START_ATTEMPT.name(), deadline).await?;
-    match window {
-        StartWindow::Until(run_deadline) if std::time::Instant::now() >= run_deadline => {
-            Ok(WindowedStart::WindowClosed)
-        }
-        StartWindow::Until(_) | StartWindow::Open => {
-            start_on(&mut connection, log, command, statement_bound)
-                .await
-                .map(WindowedStart::Ran)
-        }
-    }
-}
-
-/// Run `horsies_start_attempt` on a checked-out connection with
-/// `statement_bound` and decode its row. Errors: as [`start_attempt`].
-async fn start_on(
-    connection: &mut PooledConnection,
-    log: StatementLog,
-    command: &StartAttempt,
-    statement_bound: StatementBound,
-) -> Result<StartOutcome, BrokerError> {
-    let statement = &START_ATTEMPT;
-    let bound = statement
-        .bind()
-        .value(&command.task_id)
-        .value(&command.fence.worker_id)
-        .value(&command.fence.claimed_at)
-        .value(&command.worker_pid)
-        .value(&command.worker_hostname)
-        .value(&command.worker_process_name)
-        .finish();
-    log.log(statement);
-    let rows = connection.query(&bound, statement_bound).await?;
-    let [row] = rows.as_slice() else {
-        return Err(BrokerError::ClaimContract(format!(
-            "horsies_start_attempt returned {} rows for task {}; it returns one",
-            rows.len(),
-            command.task_id
-        )));
-    };
-    let outcome: String = column(row, statement, "outcome")?;
-    let miss_reason: Option<String> = column(row, statement, "miss_reason")?;
-    let started_at: Option<DateTime<Utc>> = column(row, statement, "started_at")?;
-    let workflow = StartWorkflowColumns {
-        workflow_id: column(row, statement, "workflow_id")?,
-        workflow_task_index: column(row, statement, "workflow_task_index")?,
-        root_workflow_id: column(row, statement, "root_workflow_id")?,
-    };
-    decode_start(&outcome, miss_reason.as_deref(), started_at, workflow).map_err(|detail| {
-        BrokerError::ClaimContract(format!(
-            "horsies_start_attempt for task {}: {detail}",
-            command.task_id
-        ))
-    })
-}
-
-/// The workflow columns of one start row, as returned.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct StartWorkflowColumns {
-    workflow_id: Option<Uuid>,
-    workflow_task_index: Option<i32>,
-    root_workflow_id: Option<Uuid>,
-}
-
-/// The outcome of one start row. Pure.
-///
-/// Errors: the contract breach as text: an outcome other than `STARTED`
-/// with `started_at` and `MISSED` with a known `miss_reason`, a miss with a
-/// workflow column, and the workflow columns that [`started_workflow`]
-/// refuses.
-fn decode_start(
-    outcome: &str,
-    miss_reason: Option<&str>,
-    started_at: Option<DateTime<Utc>>,
-    workflow: StartWorkflowColumns,
-) -> Result<StartOutcome, String> {
-    match (outcome, miss_reason, started_at) {
-        ("STARTED", None, Some(started_at)) => Ok(StartOutcome::Started {
-            started_at,
-            workflow: started_workflow(workflow)?,
-        }),
-        ("MISSED", Some(reason), None) => match workflow == StartWorkflowColumns::default() {
-            true => StartMiss::from_wire(reason)
-                .map(StartOutcome::Missed)
-                .ok_or_else(|| format!("unknown miss reason {reason:?}")),
-            false => Err(format!("a miss carries the workflow columns {workflow:?}")),
-        },
-        (outcome, miss_reason, started_at) => Err(format!(
-            "outcome {outcome:?} with miss_reason {miss_reason:?} and started_at {started_at:?}"
-        )),
-    }
-}
-
-/// The workflow node of a started task: none when the three columns are
-/// NULL (a plain task), the node when the three are set. Pure.
-///
-/// The start reads the three with one node row and its workflow row, and
-/// the workflow start writes each node index from a spec of at most
-/// [`MAX_WORKFLOW_NODES`] nodes.
-///
-/// Errors: the contract breach as text: some columns NULL and others set,
-/// or a node index outside 0 to [`MAX_WORKFLOW_NODE_INDEX`].
-fn started_workflow(columns: StartWorkflowColumns) -> Result<RunWorkflow, String> {
-    match (
-        columns.workflow_id,
-        columns.workflow_task_index,
-        columns.root_workflow_id,
-    ) {
-        (None, None, None) => Ok(RunWorkflow::NotInWorkflow),
-        (Some(workflow_id), Some(stored_index), Some(root_workflow_id)) => {
-            let node_index = u32::try_from(stored_index)
-                .ok()
-                .and_then(|index| WorkflowNodeIndex::try_from(index).ok())
-                .ok_or_else(|| {
-                    format!(
-                        "a started task has node index {stored_index}, outside 0 to \
-                         {MAX_WORKFLOW_NODE_INDEX}"
-                    )
-                })?;
-            Ok(RunWorkflow::InWorkflow {
-                workflow_id,
-                node_index,
-                root_workflow_id,
-            })
-        }
-        (workflow_id, workflow_task_index, root_workflow_id) => Err(format!(
-            "a started task has workflow_id {workflow_id:?}, workflow_task_index \
-             {workflow_task_index:?} and root_workflow_id {root_workflow_id:?}: the three are set \
-             together or not at all"
-        )),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Start check
-// ---------------------------------------------------------------------------
-
-/// The arguments of one start check of soft-cap mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueStartCheck {
-    pub worker_id: String,
-    /// The capped queues that have held rows.
-    pub queues: Vec<String>,
-    /// The claims (task id, claim generation) of capped queues that the
-    /// worker submitted and whose outcome write has not ended.
-    pub started: Vec<(Uuid, DateTime<Utc>)>,
-}
-
-/// The count of each queue of a start check: its RUNNING rows on every
-/// worker, plus the started claims of the check that are still CLAIMED
-/// because their child has not set them RUNNING yet.
+/// Deduplicated, sorted list of `task_name_id`s skipped by a worker claim pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct QueueStarts {
-    counts: HashMap<String, u64>,
+pub struct SkippedTaskNameIds {
+    ids: Vec<i32>,
 }
 
-impl QueueStarts {
-    /// The counts of the queues that have one. A queue with no counted row
-    /// is absent.
-    pub fn new(counts: HashMap<String, u64>) -> QueueStarts {
-        QueueStarts { counts }
+impl SkippedTaskNameIds {
+    /// Empty skip list.
+    #[cfg(test)]
+    pub fn none() -> Self {
+        Self { ids: Vec::new() }
     }
 
-    /// The count of `queue_name`; 0 when the statement counted no row of it.
-    pub fn of(&self, queue_name: &str) -> u64 {
-        self.counts.get(queue_name).copied().unwrap_or(0)
-    }
-
-    /// Every counted queue with its count. A queue with no counted row is
-    /// absent.
-    pub fn into_counts(self) -> HashMap<String, u64> {
-        self.counts
-    }
-}
-
-/// Count the queues of `check`: one statement on `pool`, as batch work.
-/// Reads only; locks nothing. The counts are read without a lock, so a
-/// start of another worker in the same instant is not seen.
-///
-/// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
-/// [`BrokerError::ClaimContract`] for a queue counted twice, a queue that
-/// the check did not name, or a negative count.
-pub(crate) async fn count_queue_starts(
-    pool: &CorePool,
-    log: StatementLog,
-    check: &QueueStartCheck,
-) -> Result<QueueStarts, BrokerError> {
-    let task_ids: Vec<Uuid> = check.started.iter().map(|(task_id, _)| *task_id).collect();
-    let claimed_ats: Vec<DateTime<Utc>> = check
-        .started
-        .iter()
-        .map(|(_, claimed_at)| *claimed_at)
-        .collect();
-    let statement = &COUNT_QUEUE_STARTS;
-    let bound = statement
-        .bind()
-        .value(&check.queues)
-        .value(&check.worker_id)
-        .value(&task_ids)
-        .value(&claimed_ats)
-        .finish();
-    log.log(statement);
-    let rows = pool
-        .query(
-            CheckoutClass::Batch,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
-        .await?;
-    let wire = rows
-        .iter()
-        .map(|row| -> Result<(String, i64, i64), BrokerError> {
-            Ok((
-                column::<String>(row, statement, "queue_name")?,
-                column::<i64>(row, statement, "running")?,
-                column::<i64>(row, statement, "started_not_running")?,
-            ))
-        })
-        .collect::<Result<Vec<_>, BrokerError>>()?;
-    decode_queue_starts(&check.queues, wire).map_err(BrokerError::ClaimContract)
-}
-
-/// The count of each queue: RUNNING plus started and not RUNNING. Pure.
-///
-/// Errors: the contract breach as text: a queue counted twice, a queue that
-/// `queues` does not name, a negative count.
-fn decode_queue_starts(
-    queues: &[String],
-    rows: Vec<(String, i64, i64)>,
-) -> Result<QueueStarts, String> {
-    let mut counts: HashMap<String, u64> = HashMap::with_capacity(rows.len());
-    for (queue_name, running, started_not_running) in rows {
-        if !queues.contains(&queue_name) {
-            return Err(format!(
-                "count_queue_starts counted queue {queue_name:?}, which the check did not name"
-            ));
+    /// Build a bounded, sorted, deduplicated skip list.
+    pub fn from_ids(ids: impl IntoIterator<Item = i32>) -> Result<Self, TooManySkippedTaskNames> {
+        let mut unique: BTreeSet<i32> = BTreeSet::new();
+        for id in ids {
+            unique.insert(id);
         }
-        let (Ok(running_rows), Ok(started_rows)) =
-            (u64::try_from(running), u64::try_from(started_not_running))
-        else {
-            return Err(format!(
-                "count_queue_starts counted {running} RUNNING and {started_not_running} started \
-                 rows of queue {queue_name:?}"
-            ));
-        };
-        match counts.entry(queue_name) {
-            Entry::Occupied(counted) => {
-                return Err(format!(
-                    "count_queue_starts counted queue {:?} twice",
-                    counted.key()
-                ))
-            }
-            Entry::Vacant(counted) => {
-                let _count = counted.insert(running_rows + started_rows);
-            }
-        }
-    }
-    Ok(QueueStarts { counts })
-}
-
-// ---------------------------------------------------------------------------
-// Release
-// ---------------------------------------------------------------------------
-
-/// Where a released row runs next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleasePlacement {
-    /// The row keeps its execution class. No wake.
-    SameClass,
-    /// The row moves to the `ISOLATED` class; each queue of a released row
-    /// gets one `class` wake.
-    Isolated,
-}
-
-impl ReleasePlacement {
-    fn as_sql(self) -> &'static str {
-        match self {
-            ReleasePlacement::SameClass => "SAME_CLASS",
-            ReleasePlacement::Isolated => "ISOLATED",
-        }
-    }
-}
-
-/// The claims of one release: at most [`MAX_RELEASED_CLAIMS`] rows, each
-/// task once, each with the claim generation it was claimed at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReleaseBatch {
-    task_ids: Vec<Uuid>,
-    claimed_ats: Vec<DateTime<Utc>>,
-}
-
-/// A release batch that the function refuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ReleaseBatchError {
-    #[error("a release takes at most {} rows, got {count}", MAX_RELEASED_CLAIMS)]
-    TooManyRows { count: usize },
-    #[error("task {task_id} is in the release twice")]
-    RepeatedTask { task_id: Uuid },
-}
-
-impl ReleaseBatch {
-    /// The batch of `claims`, in their order.
-    ///
-    /// Errors: [`ReleaseBatchError`]; nothing is built.
-    pub fn new(claims: &[(Uuid, DateTime<Utc>)]) -> Result<ReleaseBatch, ReleaseBatchError> {
-        if claims.len() > MAX_RELEASED_CLAIMS {
-            return Err(ReleaseBatchError::TooManyRows {
-                count: claims.len(),
+        if unique.len() > MAX_SKIPPED_TASK_NAME_IDS {
+            return Err(TooManySkippedTaskNames {
+                count: unique.len(),
             });
         }
-        let mut seen = HashSet::with_capacity(claims.len());
-        if let Some((task_id, _)) = claims.iter().find(|(task_id, _)| !seen.insert(*task_id)) {
-            return Err(ReleaseBatchError::RepeatedTask { task_id: *task_id });
-        }
-        Ok(ReleaseBatch {
-            task_ids: claims.iter().map(|(task_id, _)| *task_id).collect(),
-            claimed_ats: claims.iter().map(|(_, claimed_at)| *claimed_at).collect(),
+        Ok(Self {
+            ids: unique.into_iter().collect(),
         })
     }
 
-    /// Whether the batch holds no claim.
+    pub fn as_slice(&self) -> &[i32] {
+        &self.ids
+    }
+
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.task_ids.is_empty()
+        self.ids.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.ids.len()
     }
 }
 
-/// The return of claimed rows that no child started.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReleaseClaims {
-    pub worker_id: String,
-    pub batch: ReleaseBatch,
-    pub placement: ReleasePlacement,
-}
-
-/// What the release did with one row.
+/// One registered attempt claim route eligible for a claim pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleaseOutcome {
-    /// The row was CLAIMED by this worker at its claim generation and is
-    /// PENDING again with every claim and run field cleared.
-    Released,
-    /// The row is absent, or is not CLAIMED by this worker at this claim
-    /// generation (a re-claimed row included). It was not touched.
-    NotHeld,
+pub struct ClaimRouteInput {
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub queue_priority: i16,
+    pub execution_mode: ExecutionMode,
 }
 
-/// Release claimed rows: `horsies_release_claims` on `pool`, as a per-task
-/// write with the bounds of the pool and the connection. Writes no attempt
-/// row. Returns one outcome per input row, in the input order.
-///
-/// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
-/// [`BrokerError::ClaimContract`] when the rows do not answer each input
-/// row exactly once. After `OutcomeUnknown` the rows may be released; the
-/// same release sent again answers `NotHeld` for each released row.
-pub(crate) async fn release_claims(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &ReleaseClaims,
-) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-    release_on(pool, log, command, ReleaseRun::PoolBounds).await
+/// Parameters for one [`claim_attempts`] transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimAttemptsRequest {
+    pub worker_id: i32,
+    pub routes: Vec<ClaimRouteInput>,
+    pub limit: ClaimLimit,
+    pub lease: Duration,
+    pub skipped_task_name_ids: SkippedTaskNameIds,
+    /// The task runs whose earlier attempt the claiming worker still holds
+    /// (dispatched, until its end is written and its run is forgotten). The
+    /// claim skips their entries: the end write of an attempt that retries
+    /// commits the next attempt of the same run, due at once when its retry
+    /// interval is zero, and a doorbell for its route, before the worker
+    /// forgets the earlier attempt; a run has at most one attempt held by one
+    /// worker. A skipped entry stays due for every worker. Bounded by the
+    /// attempts that the worker holds.
+    pub runs_held_by_worker: Vec<Uuid>,
 }
 
-/// [`release_claims`] as a child write within `deadline`
-/// ([`crate::broker::child_writes::query_within`]): the release of the
-/// claim of a start that failed, within the deadline of its start attempt.
-///
-/// Errors: as [`release_claims`]; [`BrokerError::Statement`] with nothing
-/// sent when `deadline` passed first, and refused when the cancel at the
-/// bound ended the statement (nothing released).
-pub(crate) async fn release_claims_within(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &ReleaseClaims,
-    deadline: WriteDeadline,
-) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-    release_on(pool, log, command, ReleaseRun::ChildWrite(deadline)).await
+/// One claimed attempt row returned by [`claim_attempts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedAttempt {
+    pub task_run_id: Uuid,
+    pub workflow_run_id: Option<Uuid>,
+    pub limit_key_digest: Option<Uuid>,
+    pub due_at: DateTime<Utc>,
+    pub claimed_at: DateTime<Utc>,
+    pub lease_until: DateTime<Utc>,
+    pub claim_generation: i64,
+    pub deadline: Option<DateTime<Utc>>,
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub execution_mode: ExecutionMode,
+    pub task_name_id: i32,
+    pub task_name: String,
+    pub run_limit_id: Option<i32>,
+    pub priority: i16,
+    pub attempt: i16,
+    pub claims: i16,
+    pub origin: i16,
+    pub suspect_count: i16,
+    pub retention_class_id: i16,
+    pub queue_stripe: Option<i16>,
+    pub cluster_stripe: Option<i16>,
 }
 
-/// The bounds of one release statement.
-#[derive(Debug, Clone, Copy)]
-enum ReleaseRun {
-    /// The checkout wait of the pool and the connection's own timeouts.
-    PoolBounds,
-    /// A child write within this deadline.
-    ChildWrite(WriteDeadline),
+/// Outcome of one [`claim_attempts`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimAttemptsOutcome {
+    pub claimed: Vec<ClaimedAttempt>,
+    pub worker_live: bool,
+    pub cluster_permits_exhausted: bool,
+    pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
 }
 
-/// Run one release with the bounds of `run` and decode its rows. Errors:
-/// as [`release_claims`].
-async fn release_on(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &ReleaseClaims,
-    run: ReleaseRun,
-) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-    let placement = command.placement.as_sql();
-    let statement = &RELEASE_CLAIMS;
-    let bound = statement
-        .bind()
-        .value(&command.batch.task_ids)
-        .value(&command.batch.claimed_ats)
-        .value(&command.worker_id)
-        .value(&placement)
-        .finish();
-    log.log(statement);
-    let rows = match run {
-        ReleaseRun::PoolBounds => {
-            pool.query(
-                CheckoutClass::Reserved,
-                &bound,
-                StatementBound::ConnectionTimeouts,
-            )
-            .await?
-        }
-        ReleaseRun::ChildWrite(deadline) => query_within(pool, &bound, deadline).await?,
-    };
-    let wire = rows
-        .iter()
-        .map(|row| -> Result<(i64, Uuid, String), BrokerError> {
-            Ok((
-                column::<i64>(row, statement, "ordinality")?,
-                column::<Uuid>(row, statement, "task_id")?,
-                column::<String>(row, statement, "outcome")?,
-            ))
-        })
-        .collect::<Result<Vec<_>, BrokerError>>()?;
-    decode_release(&command.batch.task_ids, wire).map_err(BrokerError::ClaimContract)
+/// One registered wake-up claim route eligible for a wake-up claim pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpClaimRouteInput {
+    pub route_id: i32,
+    pub workflow_version_id: i32,
+    pub queue_id: i16,
+    pub queue_priority: i16,
+    pub execution_mode: ExecutionMode,
 }
 
-/// One outcome per input row, in the input order. Pure.
-fn decode_release(
-    task_ids: &[Uuid],
-    rows: Vec<(i64, Uuid, String)>,
-) -> Result<Vec<(Uuid, ReleaseOutcome)>, String> {
-    let mut by_position: Vec<Option<ReleaseOutcome>> = vec![None; task_ids.len()];
-    for (ordinality, task_id, outcome) in rows {
-        let position = usize::try_from(ordinality)
-            .ok()
-            .and_then(|ordinality| ordinality.checked_sub(1))
-            .filter(|position| *position < task_ids.len())
-            .ok_or_else(|| format!("ordinality {ordinality} outside 1..={}", task_ids.len()))?;
-        if task_ids[position] != task_id {
-            return Err(format!(
-                "ordinality {ordinality} names task {task_id}, the input holds {}",
-                task_ids[position]
-            ));
-        }
-        let decoded = match outcome.as_str() {
-            "RELEASED" => ReleaseOutcome::Released,
-            "NOT_HELD" => ReleaseOutcome::NotHeld,
-            other => return Err(format!("unknown release outcome {other:?}")),
-        };
-        if by_position[position].replace(decoded).is_some() {
-            return Err(format!("ordinality {ordinality} answered twice"));
+/// Parameters for one [`claim_wake_ups`] transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWakeUpsRequest {
+    pub worker_id: i32,
+    pub routes: Vec<WakeUpClaimRouteInput>,
+    pub limit: ClaimLimit,
+    /// The runs whose earlier wake-up the claiming worker still holds (on a
+    /// seat, waiting for a seat, kept for a fresh confirmation, or claimed
+    /// and waiting for its fresh child). The claim skips their entries: the
+    /// end of a held wake-up can reach the database (the child's commit, a
+    /// release at a child exit) before the worker settles it, and a run has
+    /// at most one wake-up held by one worker. A skipped entry stays due
+    /// for every worker. Bounded by the wake-ups that the worker holds.
+    pub runs_held_by_worker: Vec<Uuid>,
+}
+
+/// One claimed wake-up entry returned by [`claim_wake_ups`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedWakeUp {
+    pub workflow_run_id: Uuid,
+    pub limit_key_digest: Option<Uuid>,
+    pub due_at: DateTime<Utc>,
+    pub claimed_at: DateTime<Utc>,
+    pub claim_generation: i64,
+    pub route_id: i32,
+    pub queue_id: i16,
+    pub execution_mode: ExecutionMode,
+    pub workflow_version_id: i32,
+    pub workflow_name: String,
+    pub workflow_version: i16,
+    pub run_limit_id: Option<i32>,
+    pub priority: i16,
+    pub retention_class_id: i16,
+    pub queue_stripe: Option<i16>,
+    pub cluster_stripe: Option<i16>,
+}
+
+/// Outcome of one [`claim_wake_ups`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimWakeUpsOutcome {
+    pub claimed: Vec<ClaimedWakeUp>,
+    pub worker_live: bool,
+    pub cluster_permits_exhausted: bool,
+    pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
+}
+
+/// Retention class partition geometry loaded from `perennial_retention_classes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionClassMeta {
+    Forever,
+    Period { leaf_days: u16 },
+}
+
+impl RetentionClassMeta {
+    /// The stored `kind` of the class (`perennial_retention_classes.kind`). Pure.
+    pub(crate) const fn kind_code(self) -> i16 {
+        match self {
+            Self::Period { .. } => 1,
+            Self::Forever => 2,
         }
     }
-    task_ids
-        .iter()
-        .zip(by_position)
-        .enumerate()
-        .map(|(position, (task_id, outcome))| match outcome {
-            Some(outcome) => Ok((*task_id, outcome)),
-            None => Err(format!("ordinality {} has no answer", position + 1)),
+}
+
+/// The key of the pre-begin read of one claimed attempt: its task run, the
+/// retention class of the task run's rows, and the attempt number that the
+/// claim took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRunInputKey {
+    pub task_run_id: Uuid,
+    pub retention_class_id: i16,
+    pub attempt: i16,
+    /// The workflow run that owns the task run, as the claim read it.
+    pub workflow_run_id: Option<Uuid>,
+}
+
+impl TaskRunInputKey {
+    /// The key of the claimed attempt `claimed`. Pure.
+    pub fn of_claimed(claimed: &ClaimedAttempt) -> Self {
+        Self {
+            task_run_id: claimed.task_run_id,
+            retention_class_id: claimed.retention_class_id,
+            attempt: claimed.attempt,
+            workflow_run_id: claimed.workflow_run_id,
+        }
+    }
+}
+
+/// The attempts that a claimed attempt replaces, as their superseded
+/// attempt rows store them: the stored fact that decides the fresh-process
+/// rule of a retry on any worker, also after a worker restart. The probe
+/// walks back over the worker losses (seat end 10), newest first, at most
+/// [`FRESH_RULE_PROBE_DEPTH`] rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacedAttempt {
+    /// The claimed attempt is attempt 1: it replaces no attempt.
+    FirstAttempt,
+    /// The newest attempt before it that did not end with a worker loss
+    /// ended on its seat with `seat_end`.
+    Ended { seat_end: SeatEndCode },
+    /// Every attempt before it ended with a worker loss: none gives a
+    /// verdict on a child process.
+    OnlyWorkerLosses,
+    /// The probe read [`FRESH_RULE_PROBE_DEPTH`] attempts before it, all
+    /// worker losses, and older attempts remain: the rule fails closed.
+    ProbeBoundReached,
+}
+
+impl ReplacedAttempt {
+    /// Whether the claimed attempt runs alone in a fresh isolated child as
+    /// a fresh-process confirmation: the walk found an attempt lost in a
+    /// reused child process that held only it (seat end 16), or it reached
+    /// its bound with worker losses only. Pure.
+    pub fn needs_fresh_process_confirmation(self) -> bool {
+        match self {
+            Self::FirstAttempt | Self::OnlyWorkerLosses => false,
+            Self::Ended { seat_end } => seat_end == SeatEndCode::LostInReusedChildProcess,
+            Self::ProbeBoundReached => true,
+        }
+    }
+
+    /// The replaced attempts of the claimed attempt `attempt` of
+    /// `task_run_id`, from the rows that the probe of its superseded
+    /// attempt rows read, newest first: their attempts and their seat ends
+    /// (`None`: no row). Pure.
+    ///
+    /// Errors: an attempt after the first with a missing superseded row of an
+    /// attempt before it (every retry writes that row in the end that wrote
+    /// the retry), a row for attempt 1, or a seat end outside its CHECK.
+    fn of_probe(
+        task_run_id: Uuid,
+        attempt: i16,
+        attempts: Option<Vec<i16>>,
+        seat_ends: Option<Vec<i16>>,
+    ) -> Result<Self, ContractBreach> {
+        let rows = probed_rows(task_run_id, attempts, seat_ends)?;
+        match (attempt, rows) {
+            (1, None) => Ok(Self::FirstAttempt),
+            (1, Some(rows)) => Err(ContractBreach::impossible(
+                attempt_of(task_run_id, attempt),
+                format!("it is the first and reads the superseded attempt rows {rows:?}"),
+            )),
+            (_, rows) => {
+                let seat_ends =
+                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default())?;
+                let older = match attempt - 1 > FRESH_RULE_PROBE_DEPTH {
+                    true => OlderRows::MayRemain,
+                    false => OlderRows::NoneLeft,
+                };
+                Ok(match walk_back(&seat_ends, older) {
+                    FreshRuleWalk::Decided { seat_end } => Self::Ended { seat_end },
+                    FreshRuleWalk::OnlyWorkerLosses => Self::OnlyWorkerLosses,
+                    FreshRuleWalk::BoundReached => Self::ProbeBoundReached,
+                })
+            }
+        }
+    }
+}
+
+/// The attempt `attempt` of `task_run_id` as the subject of a breach. Pure.
+fn attempt_of(task_run_id: Uuid, attempt: i16) -> String {
+    format!("attempt {attempt} of task run {task_run_id}")
+}
+
+/// The rows of the probe of `task_run_id`: each attempt with its stored
+/// seat end, newest first (`None`: no row). Pure.
+///
+/// Errors: the two aggregates of one probe disagree, and both come from the
+/// same rows.
+fn probed_rows(
+    task_run_id: Uuid,
+    attempts: Option<Vec<i16>>,
+    seat_ends: Option<Vec<i16>>,
+) -> Result<Option<Vec<(i16, i16)>>, ContractBreach> {
+    match (attempts, seat_ends) {
+        (None, None) => Ok(None),
+        (Some(attempts), Some(seat_ends)) if attempts.len() == seat_ends.len() => {
+            Ok(Some(attempts.into_iter().zip(seat_ends).collect()))
+        }
+        (attempts, seat_ends) => Err(ContractBreach::impossible(
+            format!("the probe of the superseded attempts of task run {task_run_id}"),
+            format!("it answered the attempts {attempts:?} with the seat ends {seat_ends:?}"),
+        )),
+    }
+}
+
+/// The seat ends of `rows`, the superseded attempts before the claimed
+/// attempt `attempt` of `task_run_id`, newest first. Pure.
+///
+/// Errors: `rows` are not exactly the attempts `attempt − 1` down to the
+/// bound of the probe (a missing row), or a seat end is outside its CHECK.
+fn contiguous_seat_ends(
+    task_run_id: Uuid,
+    attempt: i16,
+    rows: Vec<(i16, i16)>,
+) -> Result<Vec<SeatEndCode>, ContractBreach> {
+    let reach = (attempt - 1).min(FRESH_RULE_PROBE_DEPTH);
+    let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
+    let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
+    if read != expected {
+        return Err(ContractBreach::impossible(
+            attempt_of(task_run_id, attempt),
+            format!("it reads superseded attempt rows of attempts {read:?}, not {expected:?}"),
+        ));
+    }
+    rows.into_iter()
+        .map(|(before, code)| {
+            SeatEndCode::from_db_code(code).ok_or_else(|| {
+                let superseded = format!("superseded {}", attempt_of(task_run_id, before));
+                ContractBreach::outside_its_set(superseded, "seat end", code)
+            })
         })
         .collect()
 }
 
+/// Input and execution metadata loaded from `perennial_task_runs` before `begin`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRunInputRow {
+    pub task_run_id: Uuid,
+    /// The attempt that the claimed attempt replaces.
+    pub replaced_attempt: ReplacedAttempt,
+    pub retention_class_id: i16,
+    pub input: Vec<u8>,
+    pub options_id: i32,
+    pub options_encoded: Vec<u8>,
+    pub max_attempts: i16,
+    pub deadline_scope: Option<i16>,
+    pub trace_id: Option<Uuid>,
+    pub trace_carrier: Option<String>,
+    pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
+    pub step_seq: Option<i32>,
+    pub invocation: i16,
+    pub workflow_run_id: Option<Uuid>,
+    /// The codec root of the task run's tree
+    /// ([`crate::core::value_codec::value_tree_root`]): the root workflow run
+    /// of its owning workflow run, or its rerun chain root, or itself.
+    pub tree_root: CodecRoot,
+    /// The idempotency key of the task run, for its end.
+    pub key: RunKey,
+    /// The name of the schedule that fired the task run (origin 2): its
+    /// stored input is under the schedule's synthetic codec root.
+    pub schedule_name: Option<String>,
+}
+
+/// Result of [`read_task_run_inputs`] over a batch of `(task_run_id, retention_class_id)` pairs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskRunInputReadOutcome {
+    pub found: HashMap<Uuid, TaskRunInputRow>,
+    pub missing_leaves: HashMap<Uuid, String>,
+    pub absent: Vec<Uuid>,
+}
+
+/// Input item for [`begin_attempt_batch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeginAttemptItem {
+    pub task_run_id: Uuid,
+    pub claim_generation: i64,
+    pub retention_class_id: i16,
+    pub origin: i16,
+    pub attempt: i16,
+    pub deadline: Option<DateTime<Utc>>,
+    pub deadline_scope: Option<i16>,
+    pub workflow_run_id: Option<Uuid>,
+    pub run_limit_id: Option<i32>,
+    pub limit_key_digest: Option<Uuid>,
+}
+
+impl BeginAttemptItem {
+    /// The partition geometry of the retention class of the task run, from the
+    /// classes that the begin loaded. Pure.
+    ///
+    /// Errors: the class has no registry row.
+    fn registered_class(
+        &self,
+        class_meta: &HashMap<i16, RetentionClassMeta>,
+    ) -> Result<RetentionClassMeta, ContractBreach> {
+        registered_class(
+            class_meta,
+            self.retention_class_id,
+            format_args!("task run {}", self.task_run_id),
+        )
+    }
+
+    /// The workflow run that owns this step attempt. Pure.
+    ///
+    /// Errors: the item names none.
+    fn owner_of_step(&self) -> Result<Uuid, ContractBreach> {
+        self.workflow_run_id.ok_or_else(|| {
+            ContractBreach::fact_missing(
+                format!("the step task run {}", self.task_run_id),
+                "workflow run",
+            )
+        })
+    }
+
+    /// Builds a [`BeginAttemptItem`] from a [`ClaimedAttempt`] and optional `deadline_scope`.
+    pub fn from_claimed(claimed: &ClaimedAttempt, deadline_scope: Option<i16>) -> Self {
+        Self {
+            task_run_id: claimed.task_run_id,
+            claim_generation: claimed.claim_generation,
+            retention_class_id: claimed.retention_class_id,
+            origin: claimed.origin,
+            attempt: claimed.attempt,
+            deadline: claimed.deadline,
+            deadline_scope,
+            workflow_run_id: claimed.workflow_run_id,
+            run_limit_id: claimed.run_limit_id,
+            limit_key_digest: claimed.limit_key_digest,
+        }
+    }
+
+    fn clears_deadline_on_begin(&self) -> bool {
+        self.attempt == 1
+            && self.deadline.is_some()
+            && self.deadline_scope == Some(DEADLINE_SCOPE_BEFORE_FIRST_ATTEMPT)
+    }
+
+    fn is_group_b(&self) -> bool {
+        self.origin == ORIGIN_WORKFLOW_STEP
+    }
+}
+
+/// Stop facts present when an attempt is already in `state = 5` (stop requested).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopRequestFacts {
+    pub stop_cause: AttemptStopCause,
+    pub stop_requested_at: DateTime<Utc>,
+}
+
+/// The stop cause `code` of attempt `task_run_id` in state 5, as `statement`
+/// read it. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming the attempt for a code outside
+/// the CHECK `perennial_attempt_queue_stop_by_state` (3, 4, 6, 7).
+fn stop_cause_of(
+    statement: &'static str,
+    task_run_id: Uuid,
+    code: i16,
+) -> Result<AttemptStopCause, RowDecodeError> {
+    AttemptStopCause::from_db_code(code).ok_or_else(|| RowDecodeError::Shape {
+        statement,
+        reason: format!(
+            "attempt {task_run_id} in state 5 has the stop cause {code}, no stop cause"
+        ),
+    })
+}
+
+/// What the end statement `perennial_end_task_run` answered to a begin that
+/// owes an end (the deadline passed, or the owning run is ending).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BeginEndWrite {
+    /// The end row is written (`APPLIED`) or was written before
+    /// (`ALREADY_APPLIED`); it ended at `ended_at`.
+    Ended { ended_at: DateTime<Utc> },
+    /// `LOST_CLAIM`: another worker or generation owns the entry, or it is gone.
+    LostClaim,
+    /// `SOURCE_STATE_CONFLICT`: the task run is in a state that forbids this end.
+    SourceStateConflict,
+    /// `TASK_ABSENT`: no task run and no end row exist for the id.
+    TaskAbsent,
+}
+
+impl BeginEndWrite {
+    /// True when the answer is an end row of this item, so a notice is owed.
+    fn owes_notice(&self) -> bool {
+        match self {
+            Self::Ended { .. } => true,
+            Self::LostClaim | Self::SourceStateConflict | Self::TaskAbsent => false,
+        }
+    }
+
+    /// The per-item outcome of the answer. `ended` builds the outcome of an
+    /// end that was written (`DeadlinePassed` or `RunEnding`, by the case).
+    fn into_outcome(
+        self,
+        ended: impl FnOnce(DateTime<Utc>) -> BeginAttemptOutcome,
+    ) -> BeginAttemptOutcome {
+        match self {
+            Self::Ended { ended_at } => ended(ended_at),
+            Self::LostClaim => BeginAttemptOutcome::LostClaim,
+            Self::SourceStateConflict => BeginAttemptOutcome::SourceStateConflict,
+            Self::TaskAbsent => BeginAttemptOutcome::TaskAbsent,
+        }
+    }
+}
+
+/// Reads the `write_status` and `ended_at` that `perennial_end_task_run`
+/// answered for one item. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that is
+/// none of the five the function writes (`APPLIED`, `ALREADY_APPLIED`,
+/// `LOST_CLAIM`, `SOURCE_STATE_CONFLICT`, `TASK_ABSENT`), and for an
+/// `APPLIED` or `ALREADY_APPLIED` status that carries no `ended_at`.
+fn begin_end_write_of(
+    statement: &'static str,
+    status: &str,
+    ended_at: Option<DateTime<Utc>>,
+) -> Result<BeginEndWrite, RowDecodeError> {
+    match (status, ended_at) {
+        ("APPLIED" | "ALREADY_APPLIED", Some(ended_at)) => Ok(BeginEndWrite::Ended { ended_at }),
+        ("APPLIED" | "ALREADY_APPLIED", None) => Err(RowDecodeError::Shape {
+            statement,
+            reason: format!("perennial_end_task_run answered {status} and no ended_at"),
+        }),
+        ("LOST_CLAIM", _) => Ok(BeginEndWrite::LostClaim),
+        ("SOURCE_STATE_CONFLICT", _) => Ok(BeginEndWrite::SourceStateConflict),
+        ("TASK_ABSENT", _) => Ok(BeginEndWrite::TaskAbsent),
+        (other, _) => Err(RowDecodeError::Shape {
+            statement,
+            reason: format!("unexpected perennial_end_task_run write_status {other:?}"),
+        }),
+    }
+}
+
+/// Exact per-item reconciliation outcome of [`begin_attempt_batch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BeginAttemptOutcome {
+    /// Transitioned `state = 2 -> 3` in this transaction.
+    Begun {
+        begun_at: DateTime<Utc>,
+        effective_deadline: Option<DateTime<Utc>>,
+    },
+    /// Already in `state = 3` or `state = 5` under the same `(worker_id, claim_generation)`.
+    ///
+    /// When `stop_requested` is `None`, the previous `begin` committed and its reply
+    /// was lost — the parent dispatches to a child. When `stop_requested` is `Some`,
+    /// the attempt was cancelled before launch — the parent skips child dispatch and
+    /// finalizes directly with `ended_how = 20`.
+    AlreadyBegun {
+        begun_at: DateTime<Utc>,
+        effective_deadline: Option<DateTime<Utc>>,
+        stop_requested: Option<StopRequestFacts>,
+    },
+    /// Claim was lost to another worker/generation or row disappeared without an end row.
+    LostClaim,
+    /// The end statement answered `SOURCE_STATE_CONFLICT`: the task run is in
+    /// a state that forbids the end that the begin owed (the claim fence
+    /// holds, so the state is none that a claim allows). Nothing was written.
+    SourceStateConflict,
+    /// The end statement answered `TASK_ABSENT`: no task run and no end row
+    /// exist for the id. Nothing was written.
+    TaskAbsent,
+    /// Attempt row was already removed and its terminal row exists in `perennial_task_run_ends`.
+    AlreadyEnded {
+        ended_at: DateTime<Utc>,
+        outcome: i16,
+        ended_by: i16,
+    },
+    /// Target partitioned leaf relation does not exist (`to_regclass IS NULL` / `42P01`).
+    MissingLeaf { leaf_name: String },
+    /// Claim lease had expired before `begin`; released back to `state = 1` in this tx.
+    LeaseExpired,
+    /// Claim lease is live but `due_at > perennial_now()` (e.g., probation retry waiting).
+    NotDue { due_at: DateTime<Utc> },
+    /// Deadline passed before `begin`; ended via `perennial_end_task_run` (`ended_by = 5`).
+    DeadlinePassed { ended_at: DateTime<Utc> },
+    /// Owning workflow run is paused (`state = 2`); parked (`state = 4`) with permits returned.
+    RunPaused,
+    /// Owning workflow run is quarantined (`state IN (3, 6)`); parked (`state = 4`) with permits returned.
+    RunQuarantined,
+    /// Owning workflow run is ending or ended (`state IN (4, 5, 7, 8, 9, 10)`); ended (`ended_by = 4`).
+    RunEnding { ended_at: DateTime<Utc> },
+}
+
+/// Batch result of [`begin_attempt_batch`].
+///
+/// `outcomes` holds the attempts that the batch begun and the ones that it
+/// classified. `unbegun` states whether every other attempt has an outcome.
+#[derive(Debug)]
+pub struct BeginBatchResult {
+    pub outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+    pub unbegun: UnbegunClassification,
+}
+
+impl Default for BeginBatchResult {
+    fn default() -> Self {
+        Self {
+            outcomes: HashMap::new(),
+            unbegun: UnbegunClassification::Complete,
+        }
+    }
+}
+
+/// What became of the attempts that the batch did not finish.
+#[derive(Debug)]
+pub enum UnbegunClassification {
+    /// Every attempt of the batch has an outcome in `outcomes`.
+    Complete,
+    /// One or more groups did not finish (either Group A's classification of
+    /// unbegun attempts failed after its update committed, or Group B failed
+    /// after Group A committed). Every attempt listed in these failures has no
+    /// outcome, and its entry is claimed or begun: the failed transaction can
+    /// have committed when its reply was lost. The same begin sent again
+    /// tells. The attempts that began stay in `outcomes`.
+    Failed(Vec<UnbegunClassificationFailure>),
+}
+
+impl UnbegunClassification {
+    /// The failures of the batch; none when every attempt has an outcome.
+    /// Pure.
+    pub fn into_failures(self) -> Vec<UnbegunClassificationFailure> {
+        match self {
+            Self::Complete => Vec::new(),
+            Self::Failed(failures) => failures,
+        }
+    }
+
+    fn push_failure(&mut self, failure: UnbegunClassificationFailure) {
+        match self {
+            Self::Complete => *self = Self::Failed(vec![failure]),
+            Self::Failed(failures) => failures.push(failure),
+        }
+    }
+}
+
+/// The failed classification of the unbegun attempts of a batch.
+#[derive(Debug)]
+pub struct UnbegunClassificationFailure {
+    /// The attempts that have no outcome.
+    pub not_classified: Vec<Uuid>,
+    /// Why the classification failed.
+    pub cause: BrokerError,
+}
+
+/// The result of the begin of one group of a batch.
+struct GroupBegun {
+    outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+    emitted_notices: bool,
+    unbegun: UnbegunClassification,
+}
+
+impl GroupBegun {
+    fn complete(outcomes: HashMap<Uuid, BeginAttemptOutcome>, emitted_notices: bool) -> Self {
+        Self {
+            outcomes,
+            emitted_notices,
+            unbegun: UnbegunClassification::Complete,
+        }
+    }
+}
+
+/// Outcome of [`release_attempt`] and of [`release_attempt_to_isolated_route`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseAttemptOutcome {
+    Released,
+    SourceStateConflict,
+    LostClaim,
+    TaskAbsent,
+}
+
+/// Outcome of [`release_begun_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseBegunAttemptOutcome {
+    /// The attempt went back to waiting (`state = 1`): same attempt number, no
+    /// retry used, no end row written.
+    Released,
+    /// A stop request reached the attempt (`state = 5`): it stays, and its end
+    /// is owed with the stopper's cause.
+    StopRequested,
+    /// The row is owned by this worker and generation in a state that is
+    /// neither begun nor stop requested.
+    SourceStateConflict,
+    /// The row is owned by another worker or generation.
+    LostClaim,
+    /// No row of the task run: it ended.
+    TaskAbsent,
+}
+
+/// When an attempt that [`release_unreached_attempt`] released is due again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseDue {
+    /// At its due time, as before its claim: any worker may claim it at once.
+    AtOnce,
+    /// Not before this time after the release (above zero).
+    After(Duration),
+}
+
+/// Outcome of [`release_unreached_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseUnreachedAttemptOutcome {
+    /// The attempt went back to waiting (`state = 1`): the same attempt number,
+    /// no row that says that it began.
+    Released,
+    /// A stop request reached the begun attempt (`state = 5`): it stays, and
+    /// its end is owed with the stopper's cause.
+    StopRequested,
+    /// The row is owned by another worker or generation, or by none.
+    LostClaim,
+    /// No row of the task run: it ended.
+    TaskAbsent,
+}
+
+/// Observed state of a live attempt polled for cancel/stop routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptStopState {
+    /// Still owned by this `(worker_id, claim_generation)` and running (`state = 3`).
+    Running,
+    /// Still owned by this `(worker_id, claim_generation)` with stop requested (`state = 5`).
+    StopRequested(StopRequestFacts),
+    /// Still owned by this `(worker_id, claim_generation)` in `state = 2` (claimed not begun).
+    ClaimedNotBegun,
+    /// Row absent or owned by a different worker/generation.
+    ClaimLost,
+}
+
+// ---------------------------------------------------------------------------
+// Leaf naming helpers
+// ---------------------------------------------------------------------------
+
+/// Computes the exact leaf table name for `id` in `table` (`perennial_task_runs`,
+/// `perennial_task_run_ends`, or `perennial_workflow_runs`).
+///
+/// Uses [`uuid_time_birth_at`] so both client UUIDv7 and engine-minted UUIDv8 ids
+/// map cleanly to their birth leaf.
+pub(crate) fn retention_leaf_name(
+    table: &str,
+    id: Uuid,
+    retention_class_id: i16,
+    meta: RetentionClassMeta,
+) -> Result<String, BrokerError> {
+    let ident = match meta {
+        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)?,
+        RetentionClassMeta::Period { leaf_days } => {
+            let birth = uuid_time_birth_at(id).ok_or_else(|| {
+                ContractBreach::does_not_decode(
+                    format!("the id {id} of a row of {table}"),
+                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
+                )
+            })?;
+            let (lower_date, _) = aligned_range_for_date(birth.date_naive(), leaf_days);
+            period_leaf_name(table, retention_class_id, lower_date)?
+        }
+    };
+    Ok(ident.as_str().to_owned())
+}
+
+/// The partition geometry of the retention class `retention_class_id`, which
+/// `subject` names, from the classes that a read loaded. Pure.
+///
+/// Errors: the class has no registry row.
+pub(crate) fn registered_class(
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    retention_class_id: i16,
+    subject: impl Display,
+) -> Result<RetentionClassMeta, ContractBreach> {
+    class_meta
+        .get(&retention_class_id)
+        .copied()
+        .ok_or_else(|| ContractBreach::class_not_registered(subject, retention_class_id))
+}
+
+pub(crate) fn is_undefined_table(failure: &StatementFailure) -> bool {
+    matches!(
+        failure,
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(db_err),
+            ..
+        } if db_err.code().code() == "42P01"
+    )
+}
+
+/// The retention classes of `class_ids`: from the cache of the pool, and one
+/// read of the classes that it does not hold.
+///
+/// Errors: the failed read, or a class row outside its contract.
+pub(crate) async fn load_retention_classes_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    class_ids: &[i16],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i16, RetentionClassMeta>, BrokerError> {
+    let classes = load_classes_on(conn, log, class_ids, deadline).await?;
+    Ok(metas_of(&classes))
+}
+
+/// As [`load_retention_classes_on`], inside `tx`.
+pub(crate) async fn load_retention_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    class_ids: &[i16],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i16, RetentionClassMeta>, BrokerError> {
+    let classes = load_classes_in(tx, log, class_ids, deadline).await?;
+    Ok(metas_of(&classes))
+}
+
+fn metas_of(classes: &HashMap<i16, CachedClass>) -> HashMap<i16, RetentionClassMeta> {
+    classes
+        .iter()
+        .map(|(&id, class)| (id, class.meta))
+        .collect()
+}
+
+/// The classes of `class_ids` with their family: from the cache of the pool,
+/// and one read of the classes that it does not hold.
+pub(crate) async fn load_classes_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    class_ids: &[i16],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i16, CachedClass>, BrokerError> {
+    let (mut found, missing) = conn.retention_class_cache().find(class_ids);
+    if missing.is_empty() {
+        return Ok(found);
+    }
+    let stmt = LOAD_RETENTION_CLASSES.bind().value(&missing).finish();
+    let rows = query_on(conn, log, &stmt, deadline).await?;
+    let read = decode_retention_classes(&rows)?;
+    conn.retention_class_cache().remember(&read);
+    found.extend(read);
+    Ok(found)
+}
+
+/// As [`load_classes_on`], inside `tx`.
+pub(crate) async fn load_classes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    class_ids: &[i16],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i16, CachedClass>, BrokerError> {
+    let (mut found, missing) = tx.retention_class_cache().find(class_ids);
+    if missing.is_empty() {
+        return Ok(found);
+    }
+    let stmt = LOAD_RETENTION_CLASSES.bind().value(&missing).finish();
+    let rows = query_in(tx, log, &stmt, deadline).await?;
+    let read = decode_retention_classes(&rows)?;
+    tx.retention_class_cache().remember(&read);
+    found.extend(read);
+    Ok(found)
+}
+
+/// The classes of the rows of [`LOAD_RETENTION_CLASSES`].
+fn decode_retention_classes(
+    rows: &[crate::db::Row],
+) -> Result<Vec<(i16, CachedClass)>, BrokerError> {
+    let statement = &LOAD_RETENTION_CLASSES;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let class_id: i16 = column(row, statement, "retention_class_id")?;
+        let family_code: i16 = column(row, statement, "family")?;
+        let kind: i16 = column(row, statement, "kind")?;
+        let leaf_days: Option<i16> = column(row, statement, "leaf_days")?;
+        let family = RetentionFamily::from_i16(family_code).map_err(|_| RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("retention class {class_id} has unknown family {family_code}"),
+        })?;
+        let meta = retention_meta_of(statement.name(), class_id, kind, leaf_days)?;
+        out.push((class_id, CachedClass { family, meta }));
+    }
+    Ok(out)
+}
+
+/// The leaf geometry of the class `class_id` of the stored `kind` and
+/// `leaf_days`, as the rows of `statement` give them. Pure.
+pub(crate) fn retention_meta_of(
+    statement: &'static str,
+    class_id: i16,
+    kind: i16,
+    leaf_days: Option<i16>,
+) -> Result<RetentionClassMeta, BrokerError> {
+    match kind {
+        1 => {
+            let days = leaf_days
+                .and_then(|d| u16::try_from(d).ok())
+                .ok_or_else(|| RowDecodeError::Shape {
+                    statement,
+                    reason: format!(
+                        "period retention class {class_id} has invalid leaf_days {leaf_days:?}"
+                    ),
+                })?;
+            Ok(RetentionClassMeta::Period { leaf_days: days })
+        }
+        2 => Ok(RetentionClassMeta::Forever),
+        other => Err(RowDecodeError::Shape {
+            statement,
+            reason: format!("unknown retention class kind {other}"),
+        }
+        .into()),
+    }
+}
+
+/// The microseconds of the `label` (a lease or a delay) as an `int8`. Pure.
+///
+/// Errors: the time is zero, or its microseconds do not fit an `int8`.
+fn duration_to_micros_i64(duration: Duration, label: &'static str) -> Result<i64, ContractBreach> {
+    let micros = duration.as_micros();
+    if micros == 0 {
+        return Err(ContractBreach::impossible(
+            format!("the {label}"),
+            "it is zero",
+        ));
+    }
+    i64::try_from(micros).map_err(|_| {
+        ContractBreach::does_not_encode(
+            format!("the {label}"),
+            format!("{micros} microseconds do not fit an int8"),
+        )
+    })
+}
+
+async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<(), BrokerError> {
+    tx.commit(deadline).await.map_err(BrokerError::from)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Attempt claim (`claim_attempts`)
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 2. Pre-begin leaf-named input read (`read_task_run_inputs`)
+// ---------------------------------------------------------------------------
+
+/// Reads task run input bytes and execution options from the exact leaf
+/// partition(s) of `perennial_task_runs` before running `begin`, and the seat
+/// ends of the attempts that each claimed attempt replaces (one primary
+/// key range read of its superseded attempt rows, attempt − 1 down, newest
+/// first, at most [`FRESH_RULE_PROBE_DEPTH`] rows, in the leaf of the same
+/// period: [`ReplacedAttempt`]).
+///
+/// Every leaf query names BOTH primary-key columns (`id` and
+/// `retention_class_id`; `task_run_id`, the `attempt` range and
+/// `retention_class_id` for the superseded rows) so PostgreSQL stays on the
+/// leaf primary-key indexes even under `plan_cache_mode =
+/// force_generic_plan`: the generic plan probes the task runs leaf by
+/// `id = ANY` and reads the superseded leaf by a backward range of its
+/// primary key, once per claimed attempt, with no sort. Missing
+/// leaves (`42P01`) are reported cleanly per task run in
+/// [`TaskRunInputReadOutcome::missing_leaves`], named by the leaf of
+/// `perennial_task_runs`: the coverage pass creates and drops the task fact
+/// tables of one period together.
+///
+/// Errors: a failed statement; a row of one key, or its superseded attempt rows,
+/// that break their contract ([`BrokerError::ReadContract`]). One broken row
+/// refuses the read of every key of the call.
+pub(crate) async fn read_task_run_inputs(
+    pool: &CorePool,
+    log: StatementLog,
+    keys: &[TaskRunInputKey],
+) -> Result<TaskRunInputReadOutcome, BrokerError> {
+    if keys.is_empty() {
+        return Ok(TaskRunInputReadOutcome::default());
+    }
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &LOAD_RETENTION_CLASSES, deadline).await?;
+    let distinct_classes: Vec<i16> = keys
+        .iter()
+        .map(|key| key.retention_class_id)
+        .collect::<BTreeSet<i16>>()
+        .into_iter()
+        .collect();
+    let class_meta = load_retention_classes_on(&mut conn, log, &distinct_classes, deadline).await?;
+    let mut outcome = TaskRunInputReadOutcome::default();
+    for (leaf, group) in input_keys_by_leaf(keys, &class_meta)? {
+        read_task_run_inputs_of_leaf(&mut conn, log, &leaf, &group, deadline, &mut outcome).await?;
+    }
+    Ok(outcome)
+}
+
+/// The two leaves that the pre-begin read of one retention class and
+/// period names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct InputLeaf {
+    retention_class_id: i16,
+    task_runs: String,
+    superseded_attempts: String,
+    /// The leaf of the workflow runs of the same tree range. It exists only
+    /// in a workflow retention class; the read names it only for task runs
+    /// that a workflow run owns.
+    workflow_runs: String,
+}
+
+/// `keys` grouped by the leaves of their task runs. Pure.
+fn input_keys_by_leaf(
+    keys: &[TaskRunInputKey],
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+) -> Result<BTreeMap<InputLeaf, Vec<TaskRunInputKey>>, BrokerError> {
+    let mut by_leaf: BTreeMap<InputLeaf, Vec<TaskRunInputKey>> = BTreeMap::new();
+    for key in keys {
+        let class = key.retention_class_id;
+        let meta = registered_class(
+            class_meta,
+            class,
+            format_args!("task run {}", key.task_run_id),
+        )?;
+        let leaf = InputLeaf {
+            retention_class_id: class,
+            task_runs: retention_leaf_name("perennial_task_runs", key.task_run_id, class, meta)?,
+            superseded_attempts: retention_leaf_name(
+                "perennial_task_run_superseded_attempts",
+                key.task_run_id,
+                class,
+                meta,
+            )?,
+            workflow_runs: retention_leaf_name(
+                "perennial_workflow_runs",
+                key.task_run_id,
+                class,
+                meta,
+            )?,
+        };
+        by_leaf.entry(leaf).or_default().push(*key);
+    }
+    Ok(by_leaf)
+}
+
+/// The statement of the pre-begin read of one leaf: the task run rows of the
+/// claimed attempts, with the root of each owning workflow run when `owned`
+/// (the owners of the same period are in the leaf `leaf.workflow_runs`). A run
+/// whose options row is missing has a row with no options.
+///
+/// `OFFSET 0` keeps the read of a task run row a lookup by its key for each member
+/// of the batch. Without it PostgreSQL makes a plain join of it, and for a batch of
+/// unknown length it can choose a nested loop that compares every member with every
+/// other.
+fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
+    let (owner_column, owner_join) = match owned {
+        true => (
+            "w.root_workflow_run_id AS owner_root",
+            format!(
+                "LEFT JOIN perennial.{workflow_runs} w \
+                   ON w.id = t.workflow_run_id AND w.retention_class_id = $2 ",
+                workflow_runs = leaf.workflow_runs
+            ),
+        ),
+        false => ("NULL::uuid AS owner_root", String::new()),
+    };
+    format!(
+        "SELECT \
+             t.id, \
+             c.attempt, \
+             t.retention_class_id, \
+             t.input, \
+             t.options_id, \
+             o.options AS options_encoded, \
+             t.max_attempts, \
+             t.deadline_scope, \
+             t.trace_id, \
+             t.trace_carrier, \
+             t.rerun_root_task_run_id, \
+             t.step_seq, \
+             t.key_digest, \
+             t.invocation, \
+             t.workflow_run_id, \
+             {origin_columns}, \
+             {owner_origin_columns}, \
+             {owner_column}, \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
+              WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
+             p.attempts AS replaced_attempts, \
+             p.seat_ends AS replaced_seat_ends \
+         FROM unnest($1::uuid[], $3::int2[]) AS c(id, attempt) \
+         CROSS JOIN LATERAL ( \
+             SELECT r.* FROM perennial.{task_runs} r \
+             WHERE r.id = c.id AND r.retention_class_id = $2 \
+             OFFSET 0 \
+         ) t \
+         LEFT JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
+         {owner_join}\
+         LEFT JOIN LATERAL ( \
+             SELECT array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
+                    array_agg(s.ended_how ORDER BY s.attempt DESC) AS seat_ends \
+             FROM (SELECT s.attempt, s.ended_how FROM perennial.{superseded} s \
+                   WHERE s.task_run_id = c.id AND s.retention_class_id = $2 \
+                     AND s.attempt BETWEEN c.attempt - $4 AND c.attempt - 1 \
+                   ORDER BY s.attempt DESC LIMIT $4) s \
+         ) p ON true",
+        task_runs = leaf.task_runs,
+        superseded = leaf.superseded_attempts,
+        origin_columns = lineage::TASK_ORIGIN_COLUMNS,
+        owner_origin_columns = lineage::owner_origin_columns(owned),
+    )
+}
+
+/// Runs the pre-begin read statement `sql` of `leaf` for `ids`. The read
+/// runs for each claimed job, so the connection holds it prepared for the
+/// leaf ([`query_leaf_on`]): its text is not sent again, and its plan is
+/// made once for a connection and a leaf.
+async fn run_input_read(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    leaf: &InputLeaf,
+    sql: &str,
+    ids: &[Uuid],
+    attempts: &[i16],
+    deadline: WorkDeadline,
+) -> Result<Vec<crate::db::Row>, crate::db::StatementFailure> {
+    query_leaf_on(
+        conn,
+        log,
+        "claims_read_task_run_inputs_leaf",
+        sql,
+        &[
+            ParameterType::UuidArray,
+            ParameterType::Int2,
+            ParameterType::Int2Array,
+            ParameterType::Int2,
+        ],
+        &[
+            &ids,
+            &leaf.retention_class_id,
+            &attempts,
+            &FRESH_RULE_PROBE_DEPTH,
+        ],
+        deadline,
+    )
+    .await
+}
+
+/// Reads the inputs of the claimed attempts `group` of one `leaf` into
+/// `outcome`: each found row, each task run with no row, or each task run
+/// of a missing leaf. One statement, and one for each distinct root run that
+/// owns none of the task runs itself. A statement that fails for a missing leaf is read again with
+/// no owner join, to tell the leaf of the task runs from the leaf of the
+/// owners: a missing leaf of the task runs is reported in
+/// [`TaskRunInputReadOutcome::missing_leaves`], a missing leaf of the owners
+/// is a defect of the stored data.
+async fn read_task_run_inputs_of_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    leaf: &InputLeaf,
+    group: &[TaskRunInputKey],
+    deadline: WorkDeadline,
+    outcome: &mut TaskRunInputReadOutcome,
+) -> Result<(), BrokerError> {
+    let ids: Vec<Uuid> = group.iter().map(|key| key.task_run_id).collect();
+    let attempts: Vec<i16> = group.iter().map(|key| key.attempt).collect();
+    let owned = group.iter().any(|key| key.workflow_run_id.is_some());
+    let sql = input_read_sql(leaf, owned);
+    let result = run_input_read(conn, log, leaf, &sql, &ids, &attempts, deadline).await;
+    let rows = match result {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            return match owned {
+                false => {
+                    outcome_missing_leaf(outcome, &ids, leaf);
+                    Ok(())
+                }
+                true => {
+                    tell_missing_leaf(conn, log, leaf, &ids, &attempts, deadline, outcome).await
+                }
+            };
+        }
+        Err(failure) => return Err(BrokerError::from(failure)),
+    };
+    let mut roots = lineage::RootOrigins::of_leaf(&leaf.workflow_runs, leaf.retention_class_id);
+    let mut seen = BTreeSet::new();
+    for row in &rows {
+        let owner = decode_row_owner(row)?;
+        let read = lineage::read_lineage(
+            row,
+            owner.task_run_id,
+            owner.workflow_run_id,
+            owner.step_seq,
+            owner.schedule_name.as_deref(),
+            owner.root,
+        )?;
+        let lineage = roots.lineage_of(conn, log, read, deadline).await?;
+        let parsed = decode_task_run_input_row(row, owner, lineage)?;
+        let _first_read = seen.insert(parsed.task_run_id);
+        let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
+    }
+    outcome
+        .absent
+        .extend(ids.into_iter().filter(|id| !seen.contains(id)));
+    Ok(())
+}
+
+/// A read with an owner join found a missing leaf: reads again with no join,
+/// to tell which leaf is missing.
+async fn tell_missing_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    leaf: &InputLeaf,
+    ids: &[Uuid],
+    attempts: &[i16],
+    deadline: WorkDeadline,
+    outcome: &mut TaskRunInputReadOutcome,
+) -> Result<(), BrokerError> {
+    let plain = input_read_sql(leaf, false);
+    match run_input_read(conn, log, leaf, &plain, ids, attempts, deadline).await {
+        Ok(_) => Err(ContractBreach::partition_missing(
+            format!("a workflow run that owns a task run of {}", leaf.task_runs),
+            &leaf.workflow_runs,
+        )
+        .into()),
+        Err(failure) if is_undefined_table(&failure) => {
+            outcome_missing_leaf(outcome, ids, leaf);
+            Ok(())
+        }
+        Err(failure) => Err(BrokerError::from(failure)),
+    }
+}
+
+fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], leaf: &InputLeaf) {
+    for id in ids {
+        outcome.missing_leaves.insert(*id, leaf.task_runs.clone());
+    }
+}
+
+/// The columns of a pre-begin row that its lineage and its input row both need.
+struct RowOwner {
+    task_run_id: Uuid,
+    workflow_run_id: Option<Uuid>,
+    /// The root of the tree of `workflow_run_id`; `None`: no workflow run owns
+    /// the task run.
+    root: Option<Uuid>,
+    step_seq: Option<i32>,
+    schedule_name: Option<String>,
+}
+
+/// The owner columns of one row of the pre-begin read. Pure.
+///
+/// Errors: a column that does not decode; an owner with no root in its row.
+fn decode_row_owner(row: &crate::db::Row) -> Result<RowOwner, BrokerError> {
+    let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
+    let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
+    let owner_root: Option<Uuid> = decode_unnamed_col(row, "owner_root")?;
+    let root = match (workflow_run_id, owner_root) {
+        (Some(_), Some(root)) => Some(root),
+        (Some(owner), None) => {
+            return Err(ContractBreach::fact_missing(
+                format!("task run {task_run_id}"),
+                format!("root in the row of its workflow run {owner}"),
+            )
+            .into());
+        }
+        (None, _) => None,
+    };
+    Ok(RowOwner {
+        task_run_id,
+        workflow_run_id,
+        root,
+        step_seq: decode_unnamed_col(row, "step_seq")?,
+        schedule_name: decode_unnamed_col(row, "schedule_name")?,
+    })
+}
+
+/// One row of the pre-begin read, with its `owner` columns and its `lineage`.
+/// Pure.
+///
+/// Errors: a column that does not decode; a row or probed superseded attempt
+/// rows that break their contract ([`BrokerError::ReadContract`]).
+fn decode_task_run_input_row(
+    row: &crate::db::Row,
+    owner: RowOwner,
+    lineage: AttemptLineage,
+) -> Result<TaskRunInputRow, BrokerError> {
+    let task_run_id = owner.task_run_id;
+    let rerun_root_task_run_id: Option<Uuid> = decode_unnamed_col(row, "rerun_root_task_run_id")?;
+    let attempt: i16 = decode_unnamed_col(row, "attempt")?;
+    let replaced_attempts: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_attempts")?;
+    let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
+    let options_id: i32 = decode_unnamed_col(row, "options_id")?;
+    let options_encoded: Option<Vec<u8>> = decode_unnamed_col(row, "options_encoded")?;
+    let options_encoded = options_encoded.ok_or_else(|| {
+        ContractBreach::row_missing(
+            format!("the options {options_id} of task run {task_run_id}"),
+            "perennial_task_options",
+        )
+    })?;
+    Ok(TaskRunInputRow {
+        task_run_id,
+        replaced_attempt: ReplacedAttempt::of_probe(
+            task_run_id,
+            attempt,
+            replaced_attempts,
+            replaced_seat_ends,
+        )?,
+        retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
+        input: decode_unnamed_col(row, "input")?,
+        options_id,
+        options_encoded,
+        max_attempts: decode_unnamed_col(row, "max_attempts")?,
+        deadline_scope: decode_unnamed_col(row, "deadline_scope")?,
+        trace_id: decode_unnamed_col(row, "trace_id")?,
+        trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
+        rerun_root_task_run_id,
+        lineage,
+        step_seq: owner.step_seq,
+        invocation: decode_unnamed_col(row, "invocation")?,
+        workflow_run_id: owner.workflow_run_id,
+        tree_root: value_tree_root(owner.root, rerun_root_task_run_id, task_run_id),
+        key: RunKey::of_stored(decode_unnamed_col(row, "key_digest")?),
+        schedule_name: owner.schedule_name,
+    })
+}
+
+fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>
+where
+    T: tokio_postgres::types::FromSql<'a>,
+{
+    row.try_get(col).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement: "claims_read_task_run_inputs_leaf",
+            column: col,
+            cause,
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 3. Parent batch `begin` (`begin_attempt_batch`)
+// ---------------------------------------------------------------------------
+
+struct LiveQueueRow {
+    worker_id: Option<i32>,
+    claim_generation: Option<i64>,
+    state: i16,
+    due_at: DateTime<Utc>,
+    lease_until: Option<DateTime<Utc>>,
+    begun_at: Option<DateTime<Utc>>,
+    deadline: Option<DateTime<Utc>>,
+    stop_cause: Option<i16>,
+    stop_requested_at: Option<DateTime<Utc>>,
+    db_now: DateTime<Utc>,
+    db_clock: DateTime<Utc>,
+}
+
+enum WorkflowStateProbe {
+    State(i16),
+    MissingLeaf(String),
+    NotFound,
+}
+
+async fn regclass_exists_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    table_name: &str,
+    deadline: WorkDeadline,
+) -> Result<bool, BrokerError> {
+    let stmt = CHECK_REGCLASS_EXISTS.bind().value(&table_name).finish();
+    let rows = query_in(tx, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CHECK_REGCLASS_EXISTS)?;
+    let exists: bool = column(&row, &CHECK_REGCLASS_EXISTS, "exists")?;
+    Ok(exists)
+}
+
+async fn probe_workflow_states_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[&BeginAttemptItem],
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, WorkflowStateProbe>, BrokerError> {
+    let mut by_leaf: BTreeMap<(i16, String), BTreeSet<Uuid>> = BTreeMap::new();
+    for item in items {
+        let wf_id = item.owner_of_step()?;
+        let meta = item.registered_class(class_meta)?;
+        let leaf_name = retention_leaf_name(
+            "perennial_workflow_runs",
+            wf_id,
+            item.retention_class_id,
+            meta,
+        )?;
+        by_leaf
+            .entry((item.retention_class_id, leaf_name))
+            .or_default()
+            .insert(wf_id);
+    }
+
+    let mut out = HashMap::new();
+    for ((retention_class_id, leaf_name), wf_set) in by_leaf {
+        let wf_ids: Vec<Uuid> = wf_set.into_iter().collect();
+        if !regclass_exists_in(tx, log, &leaf_name, deadline).await? {
+            for wf_id in wf_ids {
+                out.insert(wf_id, WorkflowStateProbe::MissingLeaf(leaf_name.clone()));
+            }
+            continue;
+        }
+        let sql = format!(
+            "SELECT id, state \
+             FROM perennial.{leaf_name} \
+             WHERE id = ANY($1::uuid[]) \
+               AND retention_class_id = $2"
+        );
+        let rows = query_unnamed_in(
+            tx,
+            log,
+            "claims_begin_probe_workflow_runs_leaf",
+            &sql,
+            &[ParameterType::UuidArray, ParameterType::Int2],
+            &[&wf_ids, &retention_class_id],
+            deadline,
+        )
+        .await?;
+        let mut seen = BTreeSet::new();
+        for row in &rows {
+            let wf_id: Uuid = row.try_get("id").map_err(|cause| RowDecodeError::Column {
+                statement: "claims_begin_probe_workflow_runs_leaf",
+                column: "id",
+                cause,
+            })?;
+            let state: i16 = row
+                .try_get("state")
+                .map_err(|cause| RowDecodeError::Column {
+                    statement: "claims_begin_probe_workflow_runs_leaf",
+                    column: "state",
+                    cause,
+                })?;
+            seen.insert(wf_id);
+            out.insert(wf_id, WorkflowStateProbe::State(state));
+        }
+        for wf_id in wf_ids {
+            if !seen.contains(&wf_id) {
+                out.insert(wf_id, WorkflowStateProbe::NotFound);
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+async fn probe_ended_task_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &BeginAttemptItem,
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<BeginAttemptOutcome, BrokerError> {
+    let meta = item.registered_class(class_meta)?;
+    let leaf_name = retention_leaf_name(
+        "perennial_task_run_ends",
+        item.task_run_id,
+        item.retention_class_id,
+        meta,
+    )?;
+    if !regclass_exists_in(tx, log, &leaf_name, deadline).await? {
+        return Ok(BeginAttemptOutcome::MissingLeaf { leaf_name });
+    }
+    let sql = format!(
+        "SELECT ended_at, outcome, ended_by \
+         FROM perennial.{leaf_name} \
+         WHERE task_run_id = $1 \
+           AND retention_class_id = $2"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "claims_begin_probe_task_run_end_leaf",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&item.task_run_id, &item.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(BeginAttemptOutcome::LostClaim);
+    };
+    let ended_at: DateTime<Utc> =
+        row.try_get("ended_at")
+            .map_err(|cause| RowDecodeError::Column {
+                statement: "claims_begin_probe_task_run_end_leaf",
+                column: "ended_at",
+                cause,
+            })?;
+    let outcome: i16 = row
+        .try_get("outcome")
+        .map_err(|cause| RowDecodeError::Column {
+            statement: "claims_begin_probe_task_run_end_leaf",
+            column: "outcome",
+            cause,
+        })?;
+    let ended_by: i16 = row
+        .try_get("ended_by")
+        .map_err(|cause| RowDecodeError::Column {
+            statement: "claims_begin_probe_task_run_end_leaf",
+            column: "ended_by",
+            cause,
+        })?;
+    Ok(BeginAttemptOutcome::AlreadyEnded {
+        ended_at,
+        outcome,
+        ended_by,
+    })
+}
+
+/// What the classification of the items that the begin did not begin reads
+/// besides the items.
+#[derive(Clone, Copy)]
+struct ClassifyFacts<'a> {
+    worker_id: i32,
+    class_meta: &'a HashMap<i16, RetentionClassMeta>,
+    wf_states: &'a HashMap<Uuid, WorkflowStateProbe>,
+    is_group_b: bool,
+}
+
+/// What the classification of the items that the batch update did not begin
+/// asks of the transaction.
+struct ClassifyEffects {
+    /// An item was already begun: the commit waits for replication.
+    need_replication_wait: bool,
+    /// A write of the classification owes route or run notices.
+    emitted_notices: bool,
+}
+
+/// Classifies each of `remaining`, the items that the batch update did not
+/// begin, in strict priority order, and writes what a case owes (a release,
+/// an end, a park). Runs in the transaction `tx` of the begin.
+///
+/// Errors: a failed statement or a row outside its contract. The caller rolls
+/// the transaction back.
+async fn classify_unbegun(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    remaining: Vec<&BeginAttemptItem>,
+    facts: &ClassifyFacts<'_>,
+    outcomes: &mut HashMap<Uuid, BeginAttemptOutcome>,
+) -> Result<ClassifyEffects, BrokerError> {
+    let ClassifyFacts {
+        worker_id,
+        class_meta,
+        wf_states,
+        is_group_b,
+    } = *facts;
+    let mut need_replication_wait = false;
+    let mut emitted_notices = false;
+    let rem_ids: Vec<Uuid> = remaining.iter().map(|i| i.task_run_id).collect();
+    let live_rows = query_in(
+        tx,
+        log,
+        &READ_ATTEMPT_QUEUE_FOR_CLASSIFY
+            .bind()
+            .value(&rem_ids)
+            .finish(),
+        deadline,
+    )
+    .await?;
+
+    let mut live_by_id: HashMap<Uuid, LiveQueueRow> = HashMap::with_capacity(live_rows.len());
+    for row in &live_rows {
+        let id: Uuid = column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "task_run_id")?;
+        live_by_id.insert(
+            id,
+            LiveQueueRow {
+                worker_id: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "worker_id")?,
+                claim_generation: column(
+                    row,
+                    &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
+                    "claim_generation",
+                )?,
+                state: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "state")?,
+                due_at: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "due_at")?,
+                lease_until: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "lease_until")?,
+                begun_at: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "begun_at")?,
+                deadline: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "deadline")?,
+                stop_cause: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "stop_cause")?,
+                stop_requested_at: column(
+                    row,
+                    &READ_ATTEMPT_QUEUE_FOR_CLASSIFY,
+                    "stop_requested_at",
+                )?,
+                db_now: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_now")?,
+                db_clock: column(row, &READ_ATTEMPT_QUEUE_FOR_CLASSIFY, "db_clock")?,
+            },
+        );
+    }
+
+    for item in remaining {
+        // Case 1: Entry absent -> probe ends leaf (MissingLeaf / AlreadyEnded / LostClaim),
+        // or entry present with another owner/generation -> LostClaim.
+        let Some(live) = live_by_id.get(&item.task_run_id) else {
+            let ended_or_lost =
+                probe_ended_task_run_in(tx, log, item, class_meta, deadline).await?;
+            outcomes.insert(item.task_run_id, ended_or_lost);
+            continue;
+        };
+        if live.worker_id != Some(worker_id) || live.claim_generation != Some(item.claim_generation)
+        {
+            outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+            continue;
+        }
+
+        // Case 2: Already begun (`state IN (3, 5)`) under this (worker_id, claim_generation).
+        if live.state == 3 || live.state == 5 {
+            let Some(begun_at) = live.begun_at else {
+                return Err(RowDecodeError::Shape {
+                    statement: READ_ATTEMPT_QUEUE_FOR_CLASSIFY.name(),
+                    reason: format!(
+                        "attempt {} in state {} has NULL begun_at",
+                        item.task_run_id, live.state
+                    ),
+                }
+                .into());
+            };
+            let stop_requested = if live.state == 5 {
+                let (Some(stop_cause), Some(stop_requested_at)) =
+                    (live.stop_cause, live.stop_requested_at)
+                else {
+                    return Err(RowDecodeError::Shape {
+                        statement: READ_ATTEMPT_QUEUE_FOR_CLASSIFY.name(),
+                        reason: format!(
+                            "attempt {} in state 5 is missing stop_cause or stop_requested_at",
+                            item.task_run_id
+                        ),
+                    }
+                    .into());
+                };
+                Some(StopRequestFacts {
+                    stop_cause: stop_cause_of(
+                        READ_ATTEMPT_QUEUE_FOR_CLASSIFY.name(),
+                        item.task_run_id,
+                        stop_cause,
+                    )?,
+                    stop_requested_at,
+                })
+            } else {
+                None
+            };
+            need_replication_wait = true;
+            outcomes.insert(
+                item.task_run_id,
+                BeginAttemptOutcome::AlreadyBegun {
+                    begun_at,
+                    effective_deadline: live.deadline,
+                    stop_requested,
+                },
+            );
+            continue;
+        }
+
+        // Anything other than state 2 cannot be reconciled as a claimed-not-begun row.
+        if live.state != 2 {
+            outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+            continue;
+        }
+
+        // Case 3: Lease expired (`lease_until <= perennial_now()`).
+        if live.lease_until.is_some_and(|until| until <= live.db_now) {
+            let null_delay: Option<i64> = None;
+            let rel_stmt = CALL_RELEASE_ATTEMPT
+                .bind()
+                .value(&item.task_run_id)
+                .value(&worker_id)
+                .value(&item.claim_generation)
+                .value(&null_delay)
+                .finish();
+            let rel_rows = query_in(tx, log, &rel_stmt, deadline).await?;
+            let rel_row = one_row(rel_rows, &CALL_RELEASE_ATTEMPT)?;
+            let rel_status: String = column(&rel_row, &CALL_RELEASE_ATTEMPT, "outcome")?;
+            if rel_status == "RELEASED" {
+                emitted_notices = true;
+                outcomes.insert(item.task_run_id, BeginAttemptOutcome::LeaseExpired);
+            } else {
+                outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+            }
+            continue;
+        }
+
+        // Case 4: Not due (`due_at > perennial_now()`, e.g., fresh-process probation wait).
+        if live.due_at > live.db_now {
+            outcomes.insert(
+                item.task_run_id,
+                BeginAttemptOutcome::NotDue {
+                    due_at: live.due_at,
+                },
+            );
+            continue;
+        }
+
+        // Case 5: Deadline passed (`deadline <= perennial_clock_timestamp()`).
+        if live.deadline.is_some_and(|dl| dl <= live.db_clock) {
+            let ends_meta = item.registered_class(class_meta)?;
+            let ends_leaf = retention_leaf_name(
+                "perennial_task_run_ends",
+                item.task_run_id,
+                item.retention_class_id,
+                ends_meta,
+            )?;
+            if !regclass_exists_in(tx, log, &ends_leaf, deadline).await? {
+                outcomes.insert(
+                    item.task_run_id,
+                    BeginAttemptOutcome::MissingLeaf {
+                        leaf_name: ends_leaf,
+                    },
+                );
+                continue;
+            }
+            let end_stmt = END_BEGIN_DEADLINE_PASSED
+                .bind()
+                .value(&item.task_run_id)
+                .value(&item.retention_class_id)
+                .value(&worker_id)
+                .value(&item.claim_generation)
+                .finish();
+            let end_rows = query_in(tx, log, &end_stmt, deadline).await?;
+            let end_row = one_row(end_rows, &END_BEGIN_DEADLINE_PASSED)?;
+            let status: String = column(&end_row, &END_BEGIN_DEADLINE_PASSED, "write_status")?;
+            let ended_at: Option<DateTime<Utc>> =
+                column(&end_row, &END_BEGIN_DEADLINE_PASSED, "ended_at")?;
+            let write = begin_end_write_of(END_BEGIN_DEADLINE_PASSED.name(), &status, ended_at)?;
+            emitted_notices |= write.owes_notice();
+            outcomes.insert(
+                item.task_run_id,
+                write.into_outcome(|ended_at| BeginAttemptOutcome::DeadlinePassed { ended_at }),
+            );
+            continue;
+        }
+
+        // Cases 6, 7, 8: Group B workflow run state checks.
+        if is_group_b {
+            let probe = item
+                .workflow_run_id
+                .and_then(|wf| wf_states.get(&wf))
+                .unwrap_or(&WorkflowStateProbe::NotFound);
+            match probe {
+                WorkflowStateProbe::MissingLeaf(leaf_name) => {
+                    outcomes.insert(
+                        item.task_run_id,
+                        BeginAttemptOutcome::MissingLeaf {
+                            leaf_name: leaf_name.clone(),
+                        },
+                    );
+                }
+                WorkflowStateProbe::State(2) => {
+                    let park_stmt = PARK_CLAIMED_ATTEMPT
+                        .bind()
+                        .value(&item.task_run_id)
+                        .value(&worker_id)
+                        .value(&item.claim_generation)
+                        .finish();
+                    let park_rows = query_in(tx, log, &park_stmt, deadline).await?;
+                    if !park_rows.is_empty() {
+                        outcomes.insert(item.task_run_id, BeginAttemptOutcome::RunPaused);
+                    } else {
+                        outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+                    }
+                }
+                WorkflowStateProbe::State(3 | 6) => {
+                    let park_stmt = PARK_CLAIMED_ATTEMPT
+                        .bind()
+                        .value(&item.task_run_id)
+                        .value(&worker_id)
+                        .value(&item.claim_generation)
+                        .finish();
+                    let park_rows = query_in(tx, log, &park_stmt, deadline).await?;
+                    if !park_rows.is_empty() {
+                        outcomes.insert(item.task_run_id, BeginAttemptOutcome::RunQuarantined);
+                    } else {
+                        outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+                    }
+                }
+                WorkflowStateProbe::State(4 | 5 | 7 | 8 | 9 | 10) => {
+                    let ends_meta = item.registered_class(class_meta)?;
+                    let ends_leaf = retention_leaf_name(
+                        "perennial_task_run_ends",
+                        item.task_run_id,
+                        item.retention_class_id,
+                        ends_meta,
+                    )?;
+                    if !regclass_exists_in(tx, log, &ends_leaf, deadline).await? {
+                        outcomes.insert(
+                            item.task_run_id,
+                            BeginAttemptOutcome::MissingLeaf {
+                                leaf_name: ends_leaf,
+                            },
+                        );
+                        continue;
+                    }
+                    let end_stmt = END_BEGIN_RUN_ENDING
+                        .bind()
+                        .value(&item.task_run_id)
+                        .value(&item.retention_class_id)
+                        .finish();
+                    let end_rows = query_in(tx, log, &end_stmt, deadline).await?;
+                    let end_row = one_row(end_rows, &END_BEGIN_RUN_ENDING)?;
+                    let status: String = column(&end_row, &END_BEGIN_RUN_ENDING, "write_status")?;
+                    let ended_at: Option<DateTime<Utc>> =
+                        column(&end_row, &END_BEGIN_RUN_ENDING, "ended_at")?;
+                    let write = begin_end_write_of(END_BEGIN_RUN_ENDING.name(), &status, ended_at)?;
+                    emitted_notices |= write.owes_notice();
+                    outcomes.insert(
+                        item.task_run_id,
+                        write.into_outcome(|ended_at| BeginAttemptOutcome::RunEnding { ended_at }),
+                    );
+                }
+                WorkflowStateProbe::State(_) | WorkflowStateProbe::NotFound => {
+                    outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+                }
+            }
+            continue;
+        }
+
+        // Fallback if row concurrently mutated between UPDATE and SELECT.
+        outcomes.insert(item.task_run_id, BeginAttemptOutcome::LostClaim);
+    }
+    Ok(ClassifyEffects {
+        need_replication_wait,
+        emitted_notices,
+    })
+}
+
+/// The facts of one group of a begin (Group A: origin other than 4; Group B:
+/// origin 4, the owning workflow runs locked under `S(R)`).
+struct BeginGroup<'a> {
+    worker_id: i32,
+    items: &'a [&'a BeginAttemptItem],
+    is_group_b: bool,
+    /// The run-limit keys that the group locks before any queue row: those of
+    /// each limited item that a step or a deadline can end in the transaction.
+    limit_lock_ids: Vec<i32>,
+    limit_lock_digests: Vec<Uuid>,
+}
+
+impl<'a> BeginGroup<'a> {
+    fn new(worker_id: i32, items: &'a [&'a BeginAttemptItem], is_group_b: bool) -> Self {
+        let mut limit_lock_ids = Vec::new();
+        let mut limit_lock_digests = Vec::new();
+        for item in items {
+            if let (Some(run_limit_id), Some(key_digest)) =
+                (item.run_limit_id, item.limit_key_digest)
+            {
+                if is_group_b || item.deadline.is_some() {
+                    limit_lock_ids.push(run_limit_id);
+                    limit_lock_digests.push(key_digest);
+                }
+            }
+        }
+        Self {
+            worker_id,
+            items,
+            is_group_b,
+            limit_lock_ids,
+            limit_lock_digests,
+        }
+    }
+
+    /// Whether the begin runs more than one statement before its update, so
+    /// it needs a transaction: the workflow run locks of Group B and the
+    /// run-limit locks.
+    fn locks_first(&self) -> bool {
+        self.is_group_b || !self.limit_lock_ids.is_empty()
+    }
+
+    fn distinct_classes(&self) -> Vec<i16> {
+        self.items
+            .iter()
+            .map(|item| item.retention_class_id)
+            .collect::<BTreeSet<i16>>()
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The ids of `items` that the outcomes of the update do not hold, in
+/// ascending order.
+fn items_not_begun<'a>(
+    items: &[&'a BeginAttemptItem],
+    outcomes: &HashMap<Uuid, BeginAttemptOutcome>,
+) -> Vec<&'a BeginAttemptItem> {
+    let mut remaining: Vec<&BeginAttemptItem> = items
+        .iter()
+        .copied()
+        .filter(|item| !outcomes.contains_key(&item.task_run_id))
+        .collect();
+    remaining.sort_by_key(|item| item.task_run_id);
+    remaining
+}
+
+/// The begun outcome of one row of the batch update `statement`.
+fn begun_of_row(
+    row: &crate::db::Row,
+    statement: &'static str,
+) -> Result<(Uuid, BeginAttemptOutcome), BrokerError> {
+    let id: Uuid = decode_named_col(row, statement, "task_run_id")?;
+    let begun_at: DateTime<Utc> = decode_named_col(row, statement, "begun_at")?;
+    let effective_deadline: Option<DateTime<Utc>> = decode_named_col(row, statement, "deadline")?;
+    Ok((
+        id,
+        BeginAttemptOutcome::Begun {
+            begun_at,
+            effective_deadline,
+        },
+    ))
+}
+
+fn decode_named_col<'a, T>(
+    row: &'a crate::db::Row,
+    statement: &'static str,
+    col: &'static str,
+) -> Result<T, BrokerError>
+where
+    T: tokio_postgres::types::FromSql<'a>,
+{
+    row.try_get(col).map_err(|cause| {
+        BrokerError::RowDecode(RowDecodeError::Column {
+            statement,
+            column: col,
+            cause,
+        })
+    })
+}
+
+/// The ids and claim generations of the batch update of `update_items`, and the ids
+/// of those whose begin clears the deadline.
+fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Vec<Uuid>) {
+    (
+        update_items.iter().map(|i| i.task_run_id).collect(),
+        update_items.iter().map(|i| i.claim_generation).collect(),
+        update_items
+            .iter()
+            .filter(|i| i.clears_deadline_on_begin())
+            .map(|i| i.task_run_id)
+            .collect(),
+    )
+}
+
+/// Begins the items of a Group A that needs no lock first: the batch update
+/// in autocommit, one round trip. Items that it does not begin are classified
+/// in a transaction of their own.
+///
+/// The update has committed when its reply arrives. A failure of the
+/// classification therefore does not fail the group: the begun items stay in
+/// the outcomes, and the unbegun items are named in the failure. Their claims
+/// stay.
+async fn begin_in_autocommit(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    deadline: WorkDeadline,
+) -> Result<GroupBegun, BrokerError> {
+    let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
+    update_items.sort_by_key(|item| item.task_run_id);
+    let (ids, generations, clears) = update_values(&update_items);
+    let bound = BEGIN_UPDATE_BATCH
+        .bind()
+        .value(&ids)
+        .value(&generations)
+        .value(&clears)
+        .value(&group.worker_id)
+        .finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    let mut begun = HashMap::with_capacity(group.items.len());
+    for row in &rows {
+        let (id, outcome) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        begun.insert(id, outcome);
+    }
+    let remaining = items_not_begun(group.items, &begun);
+    if remaining.is_empty() {
+        return Ok(GroupBegun::complete(begun, false));
+    }
+    let not_classified: Vec<Uuid> = remaining.iter().map(|item| item.task_run_id).collect();
+    match classify_after_update(conn, log, group, deadline, remaining, begun.clone()).await {
+        Ok((outcomes, emitted_notices)) => Ok(GroupBegun::complete(outcomes, emitted_notices)),
+        Err(cause) => Ok(GroupBegun {
+            outcomes: begun,
+            emitted_notices: false,
+            unbegun: UnbegunClassification::Failed(vec![UnbegunClassificationFailure {
+                not_classified,
+                cause,
+            }]),
+        }),
+    }
+}
+
+/// Classifies `remaining` in a transaction of its own, after the update of
+/// [`begin_in_autocommit`] has committed. On an error the transaction has
+/// rolled back (or its end is unknown) and nothing of the classification
+/// stays.
+async fn classify_after_update(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    deadline: WorkDeadline,
+    remaining: Vec<&BeginAttemptItem>,
+    outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    let class_meta =
+        load_retention_classes_in(&mut tx, log, &group.distinct_classes(), deadline).await?;
+    let no_states = HashMap::new();
+    let facts = ClassifyFacts {
+        worker_id: group.worker_id,
+        class_meta: &class_meta,
+        wf_states: &no_states,
+        is_group_b: false,
+    };
+    finish_begin(tx, log, deadline, remaining, &facts, outcomes).await
+}
+
+/// Classifies `remaining` in `tx`, then commits.
+async fn finish_begin(
+    mut tx: Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    remaining: Vec<&BeginAttemptItem>,
+    facts: &ClassifyFacts<'_>,
+    mut outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
+    let mut effects = ClassifyEffects {
+        need_replication_wait: false,
+        emitted_notices: false,
+    };
+    if !remaining.is_empty() {
+        match classify_unbegun(&mut tx, log, deadline, remaining, facts, &mut outcomes).await {
+            Ok(done) => effects = done,
+            Err(error) => {
+                roll_back(tx, deadline).await?;
+                return Err(error);
+            }
+        }
+    }
+    if effects.need_replication_wait {
+        let _ = query_in(
+            &mut tx,
+            log,
+            &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
+            deadline,
+        )
+        .await?;
+    }
+    commit_or_error(tx, deadline).await?;
+    Ok((outcomes, effects.emitted_notices))
+}
+
+/// Begins a group that locks first (Group B, or a group with run-limit keys)
+/// in one `READ COMMITTED` transaction.
+async fn begin_in_transaction(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    deadline: WorkDeadline,
+) -> Result<GroupBegun, BrokerError> {
+    let mut tx = conn
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    lock_before_update(&mut tx, log, group, deadline).await?;
+    let class_meta =
+        load_retention_classes_in(&mut tx, log, &group.distinct_classes(), deadline).await?;
+    let mut outcomes = HashMap::with_capacity(group.items.len());
+    let updated = match group.is_group_b {
+        true => update_group_b_in(&mut tx, log, group, &class_meta, &mut outcomes, deadline).await,
+        false => update_group_a_in(&mut tx, log, group, &mut outcomes, deadline).await,
+    };
+    if let Err(error) = updated {
+        roll_back(tx, deadline).await?;
+        return Err(error);
+    }
+    let remaining = items_not_begun(group.items, &outcomes);
+    let wf_states: HashMap<Uuid, WorkflowStateProbe> =
+        match (group.is_group_b, remaining.is_empty()) {
+            (true, false) => {
+                probe_workflow_states_in(&mut tx, log, &remaining, &class_meta, deadline).await?
+            }
+            (true, true) | (false, _) => HashMap::new(),
+        };
+    let facts = ClassifyFacts {
+        worker_id: group.worker_id,
+        class_meta: &class_meta,
+        wf_states: &wf_states,
+        is_group_b: group.is_group_b,
+    };
+    let (outcomes, emitted_notices) =
+        finish_begin(tx, log, deadline, remaining, &facts, outcomes).await?;
+    Ok(GroupBegun::complete(outcomes, emitted_notices))
+}
+
+/// The advisory locks that come before the queue rows: `S(R)` of each owning
+/// workflow run of Group B, then the run-limit keys, each in ascending key
+/// order.
+async fn lock_before_update(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    if group.is_group_b {
+        let wf_ids = group
+            .items
+            .iter()
+            .map(|item| item.owner_of_step())
+            .collect::<Result<Vec<_>, _>>()?;
+        let lock_wf = LOCK_WORKFLOW_RUNS_SHARED
+            .bind()
+            .value(&WORKFLOW_RUN_ADVISORY_LOCK_NS)
+            .value(&wf_ids)
+            .finish();
+        let _ = query_in(tx, log, &lock_wf, deadline).await?;
+    }
+    if !group.limit_lock_ids.is_empty() {
+        let lock_lim = LOCK_RUN_LIMIT_KEYS_EXCL
+            .bind()
+            .value(&RUN_LIMIT_ADVISORY_LOCK_NS)
+            .value(&group.limit_lock_ids)
+            .value(&group.limit_lock_digests)
+            .finish();
+        let _ = query_in(tx, log, &lock_lim, deadline).await?;
+    }
+    Ok(())
+}
+
+/// The batch update of a Group A in a transaction that holds its locks.
+async fn update_group_a_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    outcomes: &mut HashMap<Uuid, BeginAttemptOutcome>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
+    update_items.sort_by_key(|item| item.task_run_id);
+    let (ids, generations, clears) = update_values(&update_items);
+    let bound = BEGIN_UPDATE_BATCH
+        .bind()
+        .value(&ids)
+        .value(&generations)
+        .value(&clears)
+        .value(&group.worker_id)
+        .finish();
+    for row in &query_in(tx, log, &bound, deadline).await? {
+        let (id, begun) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        outcomes.insert(id, begun);
+    }
+    Ok(())
+}
+
+const BEGIN_UPDATE_STEPS_STATEMENT: &str = "claims_begin_update_batch_steps";
+
+/// The batch update of the step attempts of one workflow run leaf: as
+/// [`BEGIN_UPDATE_BATCH`], and only for an owning workflow run in state 1
+/// (active). The state and the begin time are read in the update, under the
+/// `S(R)` locks that the transaction holds: a begin that waited for a resume
+/// begins after it.
+fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
+    format!(
+        "UPDATE perennial.perennial_attempt_queue e \
+         SET state = 3, \
+             begun_at = greatest(perennial.perennial_clock_timestamp(), e.claimed_at), \
+             deadline = {deadline} \
+         WHERE e.task_run_id = ANY($1::uuid[]) \
+           AND {named_claim} \
+           AND e.worker_id = $4 \
+           AND e.state = 2 \
+           AND e.lease_until > perennial.perennial_now() \
+           AND e.due_at <= perennial.perennial_now() \
+           AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
+           AND (SELECT w.state FROM perennial.{workflow_runs_leaf} w \
+                WHERE w.id = e.workflow_run_id \
+                  AND w.retention_class_id = $5) = 1 \
+         RETURNING e.task_run_id, e.begun_at, e.deadline",
+        deadline = deadline_after_begin!(),
+        named_claim = claim_named_by_the_batch!(),
+    )
+}
+
+/// The batch update of a Group B: one statement for each leaf of its owning
+/// workflow runs. A step attempt that is claimed keeps the range of its owner
+/// open, so the leaf of an owner exists; a missing leaf is a defect of the
+/// stored data.
+async fn update_group_b_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    outcomes: &mut HashMap<Uuid, BeginAttemptOutcome>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut by_leaf: BTreeMap<(i16, String), Vec<&BeginAttemptItem>> = BTreeMap::new();
+    for item in group.items {
+        let class = item.retention_class_id;
+        let meta = item.registered_class(class_meta)?;
+        let owner = item.owner_of_step()?;
+        let leaf = retention_leaf_name("perennial_workflow_runs", owner, class, meta)?;
+        by_leaf.entry((class, leaf)).or_default().push(item);
+    }
+    for ((class, leaf), mut update_items) in by_leaf {
+        update_items.sort_by_key(|item| item.task_run_id);
+        let Some(first) = update_items.first().map(|item| item.task_run_id) else {
+            continue;
+        };
+        let (ids, generations, clears) = update_values(&update_items);
+        let sql = begin_update_steps_sql(&leaf);
+        let result = query_leaf_in(
+            tx,
+            log,
+            BEGIN_UPDATE_STEPS_STATEMENT,
+            &sql,
+            &[
+                ParameterType::UuidArray,
+                ParameterType::Int8Array,
+                ParameterType::UuidArray,
+                ParameterType::Int4,
+                ParameterType::Int2,
+            ],
+            &[&ids, &generations, &clears, &group.worker_id, &class],
+            deadline,
+        )
+        .await;
+        let rows = match result {
+            Ok(rows) => rows,
+            Err(failure) if is_undefined_table(&failure) => {
+                let owner = format!("the workflow run of the claimed step task run {first}");
+                return Err(ContractBreach::partition_missing(owner, &leaf).into());
+            }
+            Err(failure) => return Err(BrokerError::from(failure)),
+        };
+        for row in &rows {
+            let (id, begun) = begun_of_row(row, BEGIN_UPDATE_STEPS_STATEMENT)?;
+            outcomes.insert(id, begun);
+        }
+    }
+    Ok(())
+}
+
+async fn run_begin_group_tx(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    items: &[&BeginAttemptItem],
+    is_group_b: bool,
+) -> Result<GroupBegun, BrokerError> {
+    if items.is_empty() {
+        return Ok(GroupBegun::complete(HashMap::new(), false));
+    }
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &BEGIN_UPDATE_BATCH, deadline).await?;
+    let group = BeginGroup::new(worker_id, items, is_group_b);
+    match group.locks_first() {
+        false => begin_in_autocommit(&mut conn, log, &group, deadline).await,
+        true => begin_in_transaction(&mut conn, log, &group, deadline).await,
+    }
+}
+
+/// Begins a batch of claimed attempts owned by `worker_id`.
+///
+/// Splits items into Group A (`origin != 4`, no workflow run lock) and Group B
+/// (`origin = 4`, owning workflow run locked under `S(R)`), running each non-empty
+/// group in one synchronous `READ COMMITTED` transaction with full 8-case
+/// reconciliation for any item not transitioned `state = 2 -> 3`.
+///
+/// A Group A with no lock to take first begins in autocommit. If the
+/// classification of its unbegun items then fails, the batch still answers:
+/// the begun items are in `outcomes`, and `unbegun` names the items without
+/// an outcome and the cause. Their claims stay.
+pub(crate) async fn begin_attempt_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    items: &[BeginAttemptItem],
+    drain: NoticeDrain<'_>,
+) -> Result<BeginBatchResult, BrokerError> {
+    if items.is_empty() {
+        return Ok(BeginBatchResult::default());
+    }
+
+    let mut group_a: Vec<&BeginAttemptItem> = Vec::new();
+    let mut group_b: Vec<&BeginAttemptItem> = Vec::new();
+    for item in items {
+        if item.is_group_b() {
+            group_b.push(item);
+        } else {
+            group_a.push(item);
+        }
+    }
+
+    let mut outcomes = HashMap::with_capacity(items.len());
+    let mut emitted_notices = false;
+    let mut unbegun = UnbegunClassification::Complete;
+
+    if !group_a.is_empty() {
+        let begun = run_begin_group_tx(pool, log, worker_id, &group_a, false).await?;
+        outcomes.extend(begun.outcomes);
+        emitted_notices |= begun.emitted_notices;
+        unbegun = begun.unbegun;
+    }
+
+    if !group_b.is_empty() {
+        match run_begin_group_tx(pool, log, worker_id, &group_b, true).await {
+            Ok(begun) => {
+                outcomes.extend(begun.outcomes);
+                emitted_notices |= begun.emitted_notices;
+            }
+            Err(cause) if group_a.is_empty() => return Err(cause),
+            Err(cause) => {
+                let not_classified = group_b.iter().map(|item| item.task_run_id).collect();
+                unbegun.push_failure(UnbegunClassificationFailure {
+                    not_classified,
+                    cause,
+                });
+            }
+        }
+    }
+
+    if emitted_notices {
+        drain.after_commit();
+    }
+
+    Ok(BeginBatchResult { outcomes, unbegun })
+}
+
+// ---------------------------------------------------------------------------
+// 4. Release unstarted attempt, renew claim leases, poll stop states
+// ---------------------------------------------------------------------------
+
+/// Releases a claimed-not-begun (`state = 2`) attempt back to waiting (`state = 1`)
+/// via `perennial_release_attempt`, returning its queue/cluster permits and owing a
+/// route wake notice.
+pub async fn release_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    delay: Option<Duration>,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let parsed =
+        release_attempt_without_drain(pool, log, task_run_id, worker_id, claim_generation, delay)
+            .await?;
+    if parsed == ReleaseAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(parsed)
+}
+
+/// [`release_attempt`] without the drain of the notice that a release owes: the
+/// notice stays in the outbox until the next drain.
+pub(crate) async fn release_attempt_without_drain(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    delay: Option<Duration>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let delay_us: Option<i64> = match delay {
+        Some(d) if !d.is_zero() => Some(duration_to_micros_i64(d, "release delay")?),
+        _ => None,
+    };
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&delay_us)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    release_attempt_outcome_of(&CALL_RELEASE_ATTEMPT, rows)
+}
+
+/// The outcome that `rows`, the answer of the release statement `statement` of
+/// a claimed attempt, names.
+fn release_attempt_outcome_of(
+    statement: &'static TypedStatement,
+    rows: Vec<crate::db::Row>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let row = one_row(rows, statement)?;
+    let status: String = column(&row, statement, "outcome")?;
+    match status.as_str() {
+        "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
+        "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
+        "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
+        "TASK_ABSENT" => Ok(ReleaseAttemptOutcome::TaskAbsent),
+        other => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("unexpected perennial_release_attempt outcome {other:?}"),
+        }
+        .into()),
+    }
+}
+
+/// Releases a claimed-not-begun (`state = 2`) attempt back to waiting
+/// (`state = 1`) on the `ISOLATED` route of its queue, via
+/// `perennial_release_attempt_to_isolated_route`: for a worker whose body of the
+/// task does not run on the seats of the route that it claimed. The attempt
+/// number, the due time and the priority stay; the permits return and the wake
+/// notice of the new route is owed (drained after the commit on `Released`).
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub(crate) async fn release_attempt_to_isolated_route(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let statement = &CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let outcome = release_attempt_outcome_of(statement, rows)?;
+    if outcome == ReleaseAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
+}
+
+/// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
+/// `perennial_release_begun_attempt`: the release of a body that returned at a
+/// worker drain. Effects: one drain-release row (the attempt began, and this
+/// worker released it), then the queue row returns to waiting; its permits
+/// return and a route wake notice is owed (drained after the commit on
+/// `Released`). It writes no end row, uses no retry and does not touch the
+/// run's limit place. A stop, a lost claim, a state conflict and an absent
+/// task write no drain-release row.
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes; nothing is known to have changed then, and the
+/// release may be sent again.
+pub async fn release_begun_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseBegunAttemptOutcome, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_BEGUN_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_BEGUN_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_BEGUN_ATTEMPT)?;
+    let status: String = column(&row, &CALL_RELEASE_BEGUN_ATTEMPT, "outcome")?;
+    let outcome = match status.as_str() {
+        "RELEASED" => ReleaseBegunAttemptOutcome::Released,
+        "STOP_REQUESTED" => ReleaseBegunAttemptOutcome::StopRequested,
+        "SOURCE_STATE_CONFLICT" => ReleaseBegunAttemptOutcome::SourceStateConflict,
+        "LOST_CLAIM" => ReleaseBegunAttemptOutcome::LostClaim,
+        "TASK_ABSENT" => ReleaseBegunAttemptOutcome::TaskAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_RELEASE_BEGUN_ATTEMPT.name(),
+                reason: format!("unexpected perennial_release_begun_attempt outcome {other:?}"),
+            }
+            .into())
+        }
+    };
+    if outcome == ReleaseBegunAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
+}
+
+/// Releases an attempt that no child process took back to waiting
+/// (`state = 1`) via `perennial_release_unreached_attempt`: a claimed one
+/// (`state = 2`) or one that the worker parent began (`state = 3`), whichever
+/// the row has. Effects: the permits return, a route wake notice is owed
+/// (drained after the commit on `Released`), the deadline before the first
+/// attempt applies again unless a drain released this attempt before (its body
+/// started then), and the attempt is due as `due` says. No row says that the
+/// attempt began.
+///
+/// The caller knows that no body of the attempt started: the fence of this
+/// release does not tell a begun attempt that runs from one that reached no
+/// child.
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub async fn release_unreached_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    due: ReleaseDue,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseUnreachedAttemptOutcome, BrokerError> {
+    let delay_us: Option<i64> = match due {
+        ReleaseDue::AtOnce => None,
+        ReleaseDue::After(delay) => Some(duration_to_micros_i64(delay, "release delay")?),
+    };
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_UNREACHED_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_UNREACHED_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&delay_us)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_UNREACHED_ATTEMPT)?;
+    let status: String = column(&row, &CALL_RELEASE_UNREACHED_ATTEMPT, "outcome")?;
+    let outcome = match status.as_str() {
+        "RELEASED" => ReleaseUnreachedAttemptOutcome::Released,
+        "STOP_REQUESTED" => ReleaseUnreachedAttemptOutcome::StopRequested,
+        "LOST_CLAIM" => ReleaseUnreachedAttemptOutcome::LostClaim,
+        "TASK_ABSENT" => ReleaseUnreachedAttemptOutcome::TaskAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_RELEASE_UNREACHED_ATTEMPT.name(),
+                reason: format!("unexpected perennial_release_unreached_attempt outcome {other:?}"),
+            }
+            .into())
+        }
+    };
+    if outcome == ReleaseUnreachedAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
+}
+
+/// Extends `lease_until` for claimed-not-begun (`state = 2`) attempts owned by
+/// `worker_id` via `perennial_renew_attempt_leases`.
+pub async fn renew_attempt_leases(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    leases: &[(Uuid, i64)],
+    lease: Duration,
+) -> Result<usize, BrokerError> {
+    if leases.is_empty() {
+        return Ok(0);
+    }
+    let lease_us = duration_to_micros_i64(lease, "renew lease")?;
+    let mut ids = Vec::with_capacity(leases.len());
+    let mut gens = Vec::with_capacity(leases.len());
+    for &(id, gen) in leases {
+        ids.push(id);
+        gens.push(gen);
+    }
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RENEW_ATTEMPT_LEASES, deadline).await?;
+    let stmt = CALL_RENEW_ATTEMPT_LEASES
+        .bind()
+        .value(&worker_id)
+        .value(&ids)
+        .value(&gens)
+        .value(&lease_us)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RENEW_ATTEMPT_LEASES)?;
+    let renewed: i32 = column(&row, &CALL_RENEW_ATTEMPT_LEASES, "renewed")?;
+    usize::try_from(renewed).map_err(|_| {
+        RowDecodeError::Shape {
+            statement: CALL_RENEW_ATTEMPT_LEASES.name(),
+            reason: format!("negative renewed count {renewed}"),
+        }
+        .into()
+    })
+}
+
+/// Polls `perennial_attempt_queue` for a set of `(task_run_id, claim_generation)`
+/// pairs owned by `worker_id`, classifying each as running, stop-requested
+/// (`state = 5`), claimed-not-begun, or claim-lost.
+pub(crate) async fn poll_attempt_stop_states(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    keys: &[(Uuid, i64)],
+) -> Result<HashMap<(Uuid, i64), AttemptStopState>, BrokerError> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let unique_ids: Vec<Uuid> = {
+        let mut set = BTreeSet::new();
+        for &(id, _) in keys {
+            set.insert(id);
+        }
+        set.into_iter().collect()
+    };
+
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &POLL_ATTEMPT_STOP_STATES, deadline).await?;
+    let stmt = POLL_ATTEMPT_STOP_STATES.bind().value(&unique_ids).finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+
+    struct RawPollRow {
+        worker_id: Option<i32>,
+        claim_generation: Option<i64>,
+        state: i16,
+        stop_cause: Option<i16>,
+        stop_requested_at: Option<DateTime<Utc>>,
+    }
+
+    let mut by_id: HashMap<Uuid, RawPollRow> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let id: Uuid = column(row, &POLL_ATTEMPT_STOP_STATES, "task_run_id")?;
+        by_id.insert(
+            id,
+            RawPollRow {
+                worker_id: column(row, &POLL_ATTEMPT_STOP_STATES, "worker_id")?,
+                claim_generation: column(row, &POLL_ATTEMPT_STOP_STATES, "claim_generation")?,
+                state: column(row, &POLL_ATTEMPT_STOP_STATES, "state")?,
+                stop_cause: column(row, &POLL_ATTEMPT_STOP_STATES, "stop_cause")?,
+                stop_requested_at: column(row, &POLL_ATTEMPT_STOP_STATES, "stop_requested_at")?,
+            },
+        );
+    }
+
+    let mut out = HashMap::with_capacity(keys.len());
+    for &(task_run_id, claim_generation) in keys {
+        let Some(raw) = by_id.get(&task_run_id) else {
+            out.insert((task_run_id, claim_generation), AttemptStopState::ClaimLost);
+            continue;
+        };
+        if raw.worker_id != Some(worker_id) || raw.claim_generation != Some(claim_generation) {
+            out.insert((task_run_id, claim_generation), AttemptStopState::ClaimLost);
+            continue;
+        }
+        let Some(queue_state) = AttemptQueueState::from_db_code(raw.state) else {
+            return Err(RowDecodeError::Shape {
+                statement: POLL_ATTEMPT_STOP_STATES.name(),
+                reason: format!(
+                    "attempt {task_run_id} has the queue state {}, outside its CHECK",
+                    raw.state
+                ),
+            }
+            .into());
+        };
+        let state = match queue_state {
+            AttemptQueueState::Begun => AttemptStopState::Running,
+            AttemptQueueState::StopRequested => {
+                let (Some(stop_cause), Some(stop_requested_at)) =
+                    (raw.stop_cause, raw.stop_requested_at)
+                else {
+                    return Err(RowDecodeError::Shape {
+                        statement: POLL_ATTEMPT_STOP_STATES.name(),
+                        reason: format!(
+                            "attempt {task_run_id} in state 5 is missing stop_cause or stop_requested_at"
+                        ),
+                    }
+                    .into());
+                };
+                AttemptStopState::StopRequested(StopRequestFacts {
+                    stop_cause: stop_cause_of(
+                        POLL_ATTEMPT_STOP_STATES.name(),
+                        task_run_id,
+                        stop_cause,
+                    )?,
+                    stop_requested_at,
+                })
+            }
+            AttemptQueueState::Claimed => AttemptStopState::ClaimedNotBegun,
+            // The fence above matched the worker and the generation, which
+            // only a claimed, begun or stopped entry holds
+            // (CHECK `perennial_attempt_queue_worker_by_state`).
+            AttemptQueueState::Waiting
+            | AttemptQueueState::Parked
+            | AttemptQueueState::WaitsForLimitPlace
+            | AttemptQueueState::ArrivesWhenDue => {
+                return Err(RowDecodeError::Shape {
+                    statement: POLL_ATTEMPT_STOP_STATES.name(),
+                    reason: format!(
+                        "attempt {task_run_id} in queue state {} holds a worker and a claim \
+                         generation (CHECK perennial_attempt_queue_worker_by_state)",
+                        raw.state
+                    ),
+                }
+                .into())
+            }
+        };
+        out.insert((task_run_id, claim_generation), state);
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
-mod tests;
+mod stop_cause_tests {
+    use super::*;
+
+    #[test]
+    fn each_stored_stop_cause_decodes_and_another_code_is_a_defect() {
+        let attempt = Uuid::from_u128(5);
+        // The codes of CHECK perennial_attempt_queue_stop_by_state.
+        for (code, cause) in [
+            (3, AttemptStopCause::TaskRunCancel),
+            (4, AttemptStopCause::WorkflowRunEnding),
+            (6, AttemptStopCause::StoppedByWorkflowCode),
+            (7, AttemptStopCause::TaskRunCancelByRun),
+        ] {
+            assert_eq!(stop_cause_of("s", attempt, code).expect("a cause"), cause);
+        }
+        for code in [0, 1, 2, 5, 8, 9] {
+            match stop_cause_of("s", attempt, code) {
+                Err(RowDecodeError::Shape { statement, reason }) => {
+                    assert_eq!(statement, "s");
+                    assert!(reason.contains(&format!("stop cause {code}")), "{reason}");
+                }
+                other => panic!("expected a shape error, got {other:?}"),
+            }
+        }
+    }
+}

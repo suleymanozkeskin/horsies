@@ -4,6 +4,7 @@
 /// timeout, not-found, cancelled) are represented via `TaskResult<T>`.
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::pools::PoolSettingsError;
 use crate::core::codec::JsonReadError;
@@ -11,6 +12,7 @@ use crate::core::config::RetentionClassKeyRefused;
 use crate::core::history::enqueue::{EnqueuePreparationError, SendPart};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::identity::fingerprint::FingerprintError;
+use crate::core::value_codec::ValueCodecError;
 use crate::db::{StatementFailure, Transience};
 
 /// Why the core refused a send before any statement (Python's
@@ -119,15 +121,6 @@ pub enum BrokerError {
     #[error("migration refused: workflow nodes contain an unsupported status; repair these rows before retrying")]
     InvalidWorkflowNodeStatus,
 
-    /// The migration chain is current, but the separately operated history
-    /// cutover has not produced its validated completion attestation.
-    #[error(
-        "schema migrations are current but the offline task-history cutover is incomplete; \
-         run the documented cutover stages through tighten and validation before starting \
-         this fleet"
-    )]
-    IncompleteTaskHistoryCutover,
-
     /// JSON serialization/deserialization error.
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
@@ -152,49 +145,8 @@ pub enum BrokerError {
     #[error("invalid connection settings: {0}")]
     InvalidConnectionSettings(#[from] crate::core::config::PostgresConfigError),
 
-    /// The task id exists with a different command, or is bound to a
-    /// different idempotency key. Nothing was written.
-    #[error(
-        "payload mismatch for task_id {task_id}: the existing task has a different command \
-         or idempotency key"
-    )]
-    PayloadMismatch { task_id: Uuid },
-
-    /// Enqueue observed a conflict, but the conflicting row disappeared before
-    /// its fingerprint and `sent_at` could be compared — payload identity cannot
-    /// be proven.
-    #[error(
-        "task_id {task_id} conflict detected but row disappeared before verification \
-         for {task_name}; cannot verify payload identity"
-    )]
-    EnqueueConflictUnverifiable { task_id: Uuid, task_name: String },
-
-    /// The caller-provided idempotency key already owns a different command.
-    #[error(
-        "idempotency key for {task_name} is reserved by task {task_id} with a different command"
-    )]
-    IdempotencyKeyConflict { task_name: String, task_id: Uuid },
-
-    /// The core refused a send before any statement: its input, a fact of
-    /// the call, or its task options break a rule. Nothing was written. Not
-    /// retryable: the same send is refused again.
-    #[error("enqueue contract violation: {0}")]
-    EnqueueContract(EnqueueRefusal),
-
-    /// The retention class key of a send is not empty, and no retention
-    /// class derives it ([`crate::EnqueueRetention::from_class_key`]). A
-    /// client that takes the key as text refuses it before any statement:
-    /// nothing was written. Not retryable: the same key is refused again.
-    /// An empty key is [`EnqueueRefusal::empty_retention_class_key`].
-    #[error(transparent)]
-    RetentionClassKey(RetentionClassKeyRefused),
-
-    /// The broker's keyed-enqueue reservation window is outside `(0, 30d]`.
-    #[error("invalid idempotency reservation window: {0}")]
-    InvalidIdempotencyReservationWindow(String),
-
-    /// The database records another client family, or none. Nothing was
-    /// written. Not retryable: the database stays of its family.
+    /// The database records another client family. Nothing was written.
+    /// Not retryable: the database stays of its family.
     #[error(
         "this database was installed by {stored}; this is the {} client, which writes only \
          into a database of its own family",
@@ -205,61 +157,56 @@ pub enum BrokerError {
         own: crate::broker::client_family::ClientFamily,
     },
 
-    /// The family row of the database holds a value that is not a client
-    /// family: corrupt stored data. The install changed nothing, and no
-    /// write ran. Not retryable: the same row is refused again until it is
-    /// repaired.
-    #[error("{0}")]
-    UnknownStoredFamily(crate::broker::client_family::UnknownStoredFamily),
-
-    /// The schema install refused the database: it holds something this
-    /// build does not install into (a 0.x schema, unknown horsies tables, a
-    /// newer, foreign, failed or changed migration). Nothing was changed. Not
-    /// retryable: the same database is refused again.
+    /// The schema install refused the database: its migration chain is not
+    /// one this build installs into (a newer, foreign, failed or changed
+    /// migration). Nothing was changed. Not retryable: the same database is
+    /// refused again.
     #[error("schema install refused: {0}")]
     SchemaRefused(crate::broker::migrations::SchemaRefusal),
 
-    /// The schema install lock could not be used.
+    /// The schema install lock could not be used: by an install, or by the
+    /// release line check of a first operation, whose read under the lock
+    /// in share mode waits at most `INSTALL_LOCK_WAIT` when the handle
+    /// installs and its `pool_timeout_seconds` when it does not.
     #[error("schema install lock: {0}")]
     InstallLock(InstallLockFailure),
-
-    /// The coverage pass of the schema install had no outcome: a probe, the
-    /// coverage gate, the class registration or the reader publication
-    /// failed, or a row broke its function's contract
-    /// ([`PostgresBroker::ensure_schema_initialized`](crate::broker::PostgresBroker::ensure_schema_initialized)).
-    /// The migrations committed, and the leaf transactions that committed
-    /// before the failure stay. Retryable by the history error's own rule.
-    #[error("the coverage pass of the schema install failed: {0}")]
-    InstallCoverage(HistoryError),
 
     /// The broker's listener stopped while a wait used it.
     #[error("the broker's listener stopped")]
     ListenerClosed,
 
-    /// A terminalization operation violated its wire contract: an undecodable
-    /// outcome row, a wrong row count, or a broken ordinal set. Infrastructure
-    /// failure, never a task outcome.
-    #[error("terminalization contract violation: {0}")]
-    TerminalizationContract(String),
+    /// A statement that ends a task run or a workflow run, or its caller, broke
+    /// the contract of the statement: an outcome row that does not decode, an
+    /// answer that the function never gives, an item that it cannot take. Never
+    /// a task outcome. Not retryable: the same call meets it again.
+    #[error("{0}")]
+    TerminalizationContract(ContractBreach),
 
-    /// A staged task-history row or archive envelope violated its frozen
-    /// read contract.
-    #[error("task-history read contract violation: {0}")]
-    HistoryReadContract(String),
+    /// A stored row, or an answer of the database, breaks the contract of its
+    /// reader: the breach names the row and what is wrong with it. Not
+    /// retryable: the same read meets it again.
+    #[error("{0}")]
+    ReadContract(#[from] ContractBreach),
 
-    /// A claim-pass argument is outside the range that the claim function
-    /// takes. It is refused, never clamped.
-    #[error("invalid claim argument: {0}")]
-    InvalidClaimArgument(String),
+    /// A wake-up and its claim do not fit: the run is in a state that no holder
+    /// of its claim meets, the release gave an answer that a clean release never
+    /// gets, or a caller gave a wake-up end that cannot be. Not retryable: the
+    /// same call meets it again.
+    #[error("{0}")]
+    ClaimContract(ContractBreach),
 
-    /// A row of the claim, the start, the release, the settle of claimed
-    /// workflow tasks, the stale claim requeue or the node read of a task
-    /// breaks its function's row contract (`broker::claims`,
-    /// `broker::workflow_claim_settle`, `broker::stale_recovery`,
-    /// `broker::task_workflow_node`). Not retryable: the same call meets it
-    /// again.
-    #[error("claim contract violation: {0}")]
-    ClaimContract(String),
+    /// A call ended a workflow run to cancelled or expired, named no ending
+    /// cause, and the run is not ending, so the run has no cause to store.
+    /// The call is a defect of the caller: the same call meets it again.
+    /// Nothing was written (SQLSTATE `22H01` of `perennial_end_workflow_run`).
+    #[error(
+        "workflow run {workflow_run_id} cannot end in state {end_state:?} with no ending cause: \
+         it is not ending and the call named none"
+    )]
+    EndingCauseMissing {
+        workflow_run_id: Uuid,
+        end_state: crate::catalog::WorkflowRunState,
+    },
 
     /// A statement on a core pool failed with one of the statement layer's
     /// three outcomes. Retryable when its cause may clear
@@ -278,6 +225,13 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
+    /// The value codec of the app failed on the value that ends a workflow run:
+    /// its output, or the data of its error. Nothing was written, and the run is
+    /// open. Retryable: the codec does not say whether its cause can clear (a key
+    /// service that is away) or stays.
+    #[error("the end of the workflow run is not stored: {0}")]
+    EndNotEncoded(ValueCodecError),
+
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
     /// threads (a later use starts the runtime again); a fork of the
@@ -288,13 +242,45 @@ pub enum BrokerError {
 }
 
 impl BrokerError {
+    /// Whether this error is a statement that waited in the server and did not
+    /// end ([`StatementFailure::waited_in_the_server`]). Pure.
+    pub fn waited_in_the_server(&self) -> bool {
+        matches!(self, Self::Statement(failure) if failure.waited_in_the_server())
+    }
+
+    /// Whether this error is a statement that was not sent because its pool
+    /// is closed. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        matches!(self, Self::Statement(failure) if failure.pool_is_closed())
+    }
+
     /// Whether this error is PostgreSQL's nonblocking lock refusal.
     pub fn is_lock_not_available(&self) -> bool {
         match self {
             Self::Statement(StatementFailure::StatementRefused { cause, .. }) => {
                 cause.server_error().code().code() == "55P03"
             }
-            _ => false,
+            Self::Statement(
+                StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
+            )
+            | Self::InvalidWorkflowNodeStatus
+            | Self::Serialization(_)
+            | Self::InvalidStatus(_)
+            | Self::InvalidExecutionClass(_)
+            | Self::ConnectionFailed(_)
+            | Self::InvalidConnectionSettings(_)
+            | Self::ClientFamilyMismatch { .. }
+            | Self::SchemaRefused(_)
+            | Self::InstallLock(_)
+            | Self::ListenerClosed
+            | Self::TerminalizationContract(_)
+            | Self::ReadContract(_)
+            | Self::ClaimContract(_)
+            | Self::EndingCauseMissing { .. }
+            | Self::PoolSettings(_)
+            | Self::RowDecode(_)
+            | Self::EndNotEncoded(_)
+            | Self::ProcessRuntime(_) => false,
         }
     }
 
@@ -302,38 +288,29 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, and `ProcessRuntime`, `InstallLock` and
-    /// `InstallCoverage` by their own rules. Every other variant is a refusal or a broken contract, which
-    /// the same call meets again.
+    /// `ListenerClosed`, `EndNotEncoded`, and `ProcessRuntime` and `InstallLock`
+    /// by their own rules. Every other variant is a refusal
+    /// or a broken contract, which the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed => true,
+            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::EndNotEncoded(_) => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,
             },
             Self::InstallLock(failure) => failure.is_retryable(),
-            Self::InstallCoverage(error) => error.is_retryable(),
             Self::SchemaRefused(_)
             | Self::InvalidWorkflowNodeStatus
-            | Self::IncompleteTaskHistoryCutover
             | Self::InvalidConnectionSettings(_)
             | Self::ClientFamilyMismatch { .. }
-            | Self::UnknownStoredFamily(_)
             | Self::Serialization(_)
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)
-            | Self::PayloadMismatch { .. }
-            | Self::EnqueueConflictUnverifiable { .. }
-            | Self::IdempotencyKeyConflict { .. }
-            | Self::EnqueueContract(_)
-            | Self::RetentionClassKey(_)
-            | Self::InvalidIdempotencyReservationWindow(_)
             | Self::TerminalizationContract(_)
-            | Self::HistoryReadContract(_)
-            | Self::InvalidClaimArgument(_)
+            | Self::ReadContract(_)
             | Self::ClaimContract(_)
+            | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)
             | Self::RowDecode(_) => false,
         }
@@ -343,8 +320,9 @@ impl BrokerError {
 /// Whether a failed core statement can be retried: its cause may clear.
 ///
 /// The rule is the statement layer's [`Transience`]: SQLSTATE classes 08,
-/// 40, 53, 55 and 57 ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]) and lost
-/// connections are
+/// 40, 53, 55 and 57 ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]), the
+/// answers of a server for its own state (25006, 25P03, 58030;
+/// [`crate::db::sqlstate_code_transience`]) and lost connections are
 /// transient; a closed pool and a statement-pooled URL are not. For
 /// `OutcomeUnknown` the flag says nothing about whether a replay is safe.
 pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
@@ -355,27 +333,40 @@ pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
 }
 
 /// Why the schema install lock could not be used (Python
-/// `clients/python/horsies/core/brokers/postgres.py:1466-1525`).
+/// `clients/python/perennial/core/brokers/postgres.py:1466-1525`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstallLockFailure {
-    /// Another installer held the lock for the whole wait bound. Nothing was
-    /// installed by this call. Retryable: the other install ends.
+    /// Another installer held the lock for the whole wait bound `waited`.
+    /// Nothing was installed by this call. Retryable: the other install
+    /// ends.
     #[error("another installer held the lock for {} s", waited.as_secs())]
     WaitBoundReached { waited: std::time::Duration },
     /// The unlock did not release a lock that this connection held: the
     /// session lost the lock during the install. The install may or may not
-    /// have completed. Not retryable.
+    /// have completed. Retryable: each migration commits with its
+    /// bookkeeping row, so a later install reads the state again under the
+    /// lock and runs only what did not commit.
     #[error("the lock was no longer held at the unlock; ownership was lost")]
     OwnershipLost,
 }
 
 impl InstallLockFailure {
-    /// Whether a later install can succeed.
+    /// Whether a later install can succeed: both causes can clear. The
+    /// other installer ends; a lost session is replaced by a new one, whose
+    /// install reads the committed state again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::WaitBoundReached { .. } => true,
-            Self::OwnershipLost => false,
+            Self::OwnershipLost => true,
         }
+    }
+}
+
+impl BrokerError {
+    /// Classify this broker error's underlying PostgreSQL SQLSTATE (or
+    /// transport failure) into [`crate::db::SqlStateClassification`].
+    pub fn classify_sqlstate(&self, is_read_only: bool) -> crate::db::SqlStateClassification {
+        self.failure_cause().classify_sqlstate(is_read_only)
     }
 }
 
@@ -425,8 +416,33 @@ mod tests {
     async fn every_sqlstate_of_the_five_classes_is_retryable() {
         for code in [
             "08000", "08006", "08P01", "40001", "40P01", "53000", "53300", "55P03", "55006",
-            "57014", "57P01", "57P02", "57P03",
+            "55H01", "57014", "57P01", "57P02", "57P03",
         ] {
+            assert!(
+                refused(server_error(code).await).is_retryable(),
+                "{code} must be retryable"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_internal_error_of_the_server_is_retryable() {
+        assert!(
+            refused(server_error("XX000").await).is_retryable(),
+            "XX000 must be retryable"
+        );
+    }
+
+    /// A server that takes no writes (25006, a standby or a demoted primary
+    /// during a failover), a session ended for an idle transaction (25P03)
+    /// and a failed storage (58030) are answers of the server for its own
+    /// state: a statement refused with one of them is retryable, and so is
+    /// every consumer that reads the flag (an end write sends again, the
+    /// claim loop backs off, a schedule stays due, workflow recovery does
+    /// not count it).
+    #[tokio::test]
+    async fn every_server_state_sqlstate_is_retryable() {
+        for code in ["25006", "25P03", "58030"] {
             assert!(
                 refused(server_error(code).await).is_retryable(),
                 "{code} must be retryable"
@@ -437,7 +453,8 @@ mod tests {
     #[tokio::test]
     async fn a_sqlstate_outside_the_five_classes_is_not_retryable() {
         for code in [
-            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX000", "58030", "54000",
+            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX001", "XX002", "58000",
+            "54000",
         ] {
             assert!(
                 !refused(server_error(code).await).is_retryable(),
@@ -475,7 +492,7 @@ mod tests {
         );
         assert!(!not_sent(NotSentCause::Checkout(
             CheckoutFailure::StatementPooledUrl {
-                masked_url: MaskedUrl::for_tests("postgresql://horsies:***@pgbouncer:6432/app"),
+                masked_url: MaskedUrl::for_tests("postgresql://perennial:***@pgbouncer:6432/app"),
             }
         ))
         .is_retryable());
@@ -495,5 +512,56 @@ mod tests {
             crate::core::config::PostgresConfigError::InvalidUrlScheme("mysql".to_owned()),
         );
         assert!(!error.is_retryable());
+    }
+
+    /// The refusal of a send keeps the text of the rule that refused it, and
+    /// which kind of rule it was: a rule of the idempotency key (an empty
+    /// key, a key of 256 bytes) or a rule of the version-1 command (priority
+    /// 0). The part is the input in each case.
+    #[test]
+    fn a_key_rule_and_a_command_rule_keep_the_rule_text() {
+        use crate::core::history::enqueue::prepare_enqueue_facts;
+
+        let over = "k".repeat(256);
+        let prepare = |priority: i32, key: Option<&str>| {
+            prepare_enqueue_facts(
+                "task",
+                "default",
+                priority,
+                "{}",
+                None,
+                None,
+                None,
+                Some("forever"),
+                false,
+                key,
+            )
+            .expect_err("the rule refuses the send")
+        };
+        for (case, error, expected) in [
+            (
+                "empty key",
+                prepare(50, Some("")),
+                EnqueueRefusalCause::KeyRuleRefused("idempotency key must be non-empty".to_owned()),
+            ),
+            (
+                "key over the bound",
+                prepare(50, Some(&over)),
+                EnqueueRefusalCause::KeyRuleRefused(
+                    "idempotency key must be at most 255 UTF-8 bytes".to_owned(),
+                ),
+            ),
+            (
+                "priority 0",
+                prepare(0, None),
+                EnqueueRefusalCause::CommandRuleRefused(
+                    "priority must be between 1 and 100".to_owned(),
+                ),
+            ),
+        ] {
+            let refusal = EnqueueRefusal::from(error);
+            assert_eq!(refusal.part, SendPart::Input, "{case}");
+            assert_eq!(refusal.cause, expected, "{case}");
+        }
     }
 }

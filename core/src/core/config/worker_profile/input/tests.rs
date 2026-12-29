@@ -7,11 +7,11 @@ use serde_json::json;
 use super::*;
 use crate::core::config::worker_profile as checked;
 use crate::core::config::worker_profile::{
-    MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS, MAX_ISOLATED_CHILDREN, MAX_MEMORY_LIMIT_MB,
-    MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD, MAX_SHARED_ASYNC_CHILDREN,
-    MAX_SHARED_THREAD_CHILDREN, MAX_TASK_LIMIT,
+    MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS, MAX_ISOLATED_CHILDREN,
+    MAX_MEMORY_LIMIT_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+    MAX_SHARED_ASYNC_CHILDREN, MAX_SHARED_THREAD_CHILDREN, MAX_TASK_LIMIT,
 };
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 
 fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("a test value is inside its bounds")
@@ -27,7 +27,7 @@ fn isolated_with(change: impl FnOnce(&mut IsolatedChildren)) -> WorkerProfile {
 }
 
 fn shared_async_with(change: impl FnOnce(&mut SharedAsyncChildren)) -> WorkerProfile {
-    let mut children = SharedAsyncChildren::new(1, 1);
+    let mut children = SharedAsyncChildren::new(1, 1, 15_000_000);
     change(&mut children);
     WorkerProfile {
         shared_async: children.into(),
@@ -36,7 +36,7 @@ fn shared_async_with(change: impl FnOnce(&mut SharedAsyncChildren)) -> WorkerPro
 }
 
 fn shared_thread_with(change: impl FnOnce(&mut SharedThreadChildren)) -> WorkerProfile {
-    let mut children = SharedThreadChildren::new(1, 1);
+    let mut children = SharedThreadChildren::new(1, 1, 15_000_000);
     change(&mut children);
     WorkerProfile {
         shared_thread: children.into(),
@@ -49,7 +49,7 @@ fn shared_thread_with(change: impl FnOnce(&mut SharedThreadChildren)) -> WorkerP
 type BoundCase = (&'static str, u32, u32, fn(u32) -> WorkerProfile);
 
 /// Every bounded value of a profile.
-fn bound_cases() -> [BoundCase; 24] {
+fn bound_cases() -> [BoundCase; 20] {
     [
         ("isolated.count", 1, MAX_ISOLATED_CHILDREN, |value| {
             isolated_with(|children| children.count = value)
@@ -59,16 +59,6 @@ fn bound_cases() -> [BoundCase; 24] {
                 children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
             })
         }),
-        (
-            "isolated.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                isolated_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
-                })
-            },
-        ),
         (
             "isolated.pool.min_size",
             0,
@@ -80,12 +70,6 @@ fn bound_cases() -> [BoundCase; 24] {
             1,
             MAX_CHILD_POOL_CONNECTIONS,
             |value| isolated_with(|children| children.pool.max_size = PoolSize::new(value)),
-        ),
-        (
-            "isolated.task_send_pool.connections",
-            1,
-            MAX_CHILD_POOL_CONNECTIONS,
-            |value| isolated_with(|children| children.task_send_pool = PoolSize::new(value)),
         ),
         (
             "shared_async.count",
@@ -100,22 +84,12 @@ fn bound_cases() -> [BoundCase; 24] {
             |value| shared_async_with(|children| children.seats = value),
         ),
         (
-            "shared_async.recycle.after_per_seat.tasks",
+            "shared_async.recycle.after.tasks",
             1,
             MAX_TASK_LIMIT,
             |value| {
                 shared_async_with(|children| {
-                    children.recycle.after_per_seat = TaskLimitSetting::TaskLimit { tasks: value }
-                })
-            },
-        ),
-        (
-            "shared_async.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                shared_async_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
+                    children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
                 })
             },
         ),
@@ -146,10 +120,10 @@ fn bound_cases() -> [BoundCase; 24] {
             },
         ),
         (
-            "shared_async.task_send_pool.connections",
-            1,
+            "shared_async.database_step_connections",
+            0,
             MAX_CHILD_POOL_CONNECTIONS,
-            |value| shared_async_with(|children| children.task_send_pool = PoolSize::new(value)),
+            |value| shared_async_with(|children| children.database_step_connections = value),
         ),
         (
             "shared_thread.count",
@@ -164,22 +138,12 @@ fn bound_cases() -> [BoundCase; 24] {
             |value| shared_thread_with(|children| children.seats = value),
         ),
         (
-            "shared_thread.recycle.after_per_seat.tasks",
+            "shared_thread.recycle.after.tasks",
             1,
             MAX_TASK_LIMIT,
             |value| {
                 shared_thread_with(|children| {
-                    children.recycle.after_per_seat = TaskLimitSetting::TaskLimit { tasks: value }
-                })
-            },
-        ),
-        (
-            "shared_thread.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                shared_thread_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
+                    children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
                 })
             },
         ),
@@ -200,10 +164,10 @@ fn bound_cases() -> [BoundCase; 24] {
             },
         ),
         (
-            "shared_thread.task_send_pool.connections",
-            1,
+            "shared_thread.database_step_connections",
+            0,
             MAX_CHILD_POOL_CONNECTIONS,
-            |value| shared_thread_with(|children| children.task_send_pool = PoolSize::new(value)),
+            |value| shared_thread_with(|children| children.database_step_connections = value),
         ),
         (
             "pool.max_size.connections",
@@ -315,7 +279,8 @@ fn a_drain_timeout_passes_above_zero_up_to_a_day_and_is_refused_outside() {
 fn every_refused_value_of_a_profile_is_reported_at_once() {
     let profile = WorkerProfile {
         isolated: IsolatedChildren::new(0).into(),
-        shared_async: SharedAsyncChildren::new(2, MAX_SEATS_PER_SHARED_ASYNC_CHILD + 1).into(),
+        shared_async: SharedAsyncChildren::new(2, MAX_SEATS_PER_SHARED_ASYNC_CHILD + 1, 15_000_000)
+            .into(),
         drain_timeout: Duration::ZERO,
         ..WorkerProfile::default()
     };
@@ -343,23 +308,22 @@ fn the_checked_profile_keeps_every_value() {
         isolated: IsolatedChildren {
             recycle: IsolatedRecycle {
                 after: TaskLimitSetting::NoTaskLimit {},
-                above: MemoryLimitSetting::MemoryLimit { mb: 512 },
+                above: MemoryLimitSetting::MemoryLimit { bytes: 536_870_913 },
             },
             pool: IsolatedPool {
                 min_size: 1,
                 max_size: PoolSize::new(3),
                 pre_ping: true,
             },
-            task_send_pool: PoolSize::new(4),
             ..IsolatedChildren::new(2)
         }
         .into(),
         shared_async: SharedAsyncChildren {
             executor: ExecutorThreadsSetting::ExecutorThreads { threads: 8 },
-            ..SharedAsyncChildren::new(4, 25)
+            ..SharedAsyncChildren::new(4, 25, 15_000_000)
         }
         .into(),
-        shared_thread: SharedThreadChildren::new(1, 4).into(),
+        shared_thread: SharedThreadChildren::new(1, 4, 15_000_000).into(),
         pool: ParentPool {
             max_size: PoolSizeSetting::PoolSize { connections: 12 },
         },
@@ -382,8 +346,39 @@ fn the_checked_profile_keeps_every_value() {
     assert_eq!(isolated.count.get(), 2);
     assert_eq!(
         isolated.recycle.above,
-        checked::MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
+        checked::MemoryLimitSetting::MemoryLimit {
+            bytes: checked::MemoryBytes::try_from(536_870_913).unwrap(),
+        },
     );
+    // Exact byte memory bounds for isolated, shared_async, and shared_thread.
+    type ByteProfileCase = (&'static str, fn(u64) -> WorkerProfile);
+    let byte_cases: [ByteProfileCase; 3] = [
+        ("isolated.recycle.above.bytes", |value| {
+            isolated_with(|c| c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value })
+        }),
+        ("shared_async.recycle.above.bytes", |value| {
+            shared_async_with(|c| {
+                c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value }
+            })
+        }),
+        ("shared_thread.recycle.above.bytes", |value| {
+            shared_thread_with(|c| {
+                c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value }
+            })
+        }),
+    ];
+    for (field, build) in byte_cases {
+        assert!(build(1).checked("p").is_ok(), "{field} accepts 1 byte");
+        assert!(
+            build(MAX_MEMORY_LIMIT_BYTES).checked("p").is_ok(),
+            "{field} accepts MAX_MEMORY_LIMIT_BYTES"
+        );
+        for refused in [0, MAX_MEMORY_LIMIT_BYTES + 1] {
+            let errs = build(refused).checked("p").expect_err("out of bounds");
+            assert_eq!(errs.len(), 1);
+            assert_eq!(errs[0].path(), format!("worker_profiles['p'].{field}"));
+        }
+    }
     assert_eq!(
         (
             isolated.pool.min_size.get(),
@@ -392,7 +387,6 @@ fn the_checked_profile_keeps_every_value() {
         (1, 3),
     );
     assert!(isolated.pool.pre_ping);
-    assert_eq!(isolated.task_send_pool.connections.get(), 4);
     let checked::SharedAsyncSetting::SharedAsyncChildren(shared_async) = result.shared_async else {
         panic!("the shared async children are kept");
     };
@@ -414,8 +408,8 @@ fn the_checked_profile_keeps_every_value() {
 fn a_setting_is_built_from_its_children_with_into() {
     let profile = WorkerProfile {
         isolated: IsolatedChildren::new(2).into(),
-        shared_async: SharedAsyncChildren::new(4, 25).into(),
-        shared_thread: SharedThreadChildren::new(1, 4).into(),
+        shared_async: SharedAsyncChildren::new(4, 25, 15_000_000).into(),
+        shared_thread: SharedThreadChildren::new(1, 4, 15_000_000).into(),
         ..WorkerProfile::default()
     };
 
@@ -425,11 +419,11 @@ fn a_setting_is_built_from_its_children_with_into() {
     );
     assert_eq!(
         profile.shared_async,
-        SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren::new(4, 25)),
+        SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren::new(4, 25, 15_000_000)),
     );
     assert_eq!(
         profile.shared_thread,
-        SharedThreadSetting::SharedThreadChildren(SharedThreadChildren::new(1, 4)),
+        SharedThreadSetting::SharedThreadChildren(SharedThreadChildren::new(1, 4, 15_000_000)),
     );
 }
 
@@ -448,12 +442,20 @@ fn the_defaults_are_the_defaults_of_the_checked_profile() {
         IsolatedChildren::from(checked::IsolatedChildren::new(bounded(1))),
     );
     assert_eq!(
-        SharedAsyncChildren::new(1, 40),
-        SharedAsyncChildren::from(checked::SharedAsyncChildren::new(bounded(1), bounded(40))),
+        SharedAsyncChildren::new(1, 40, 15_000_000),
+        SharedAsyncChildren::from(checked::SharedAsyncChildren::new(
+            bounded(1),
+            bounded(40),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s")
+        )),
     );
     assert_eq!(
-        SharedThreadChildren::new(1, 40),
-        SharedThreadChildren::from(checked::SharedThreadChildren::new(bounded(1), bounded(40))),
+        SharedThreadChildren::new(1, 40, 15_000_000),
+        SharedThreadChildren::from(checked::SharedThreadChildren::new(
+            bounded(1),
+            bounded(40),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s")
+        )),
     );
 }
 
@@ -464,9 +466,8 @@ fn the_json_form_is_the_form_of_the_checked_profile() {
     let document = json!({
         "isolated": {"kind": "isolated_children", "count": 2,
             "recycle": {"after": {"kind": "no_task_limit"},
-                        "above": {"kind": "memory_limit", "mb": 512}},
-            "task_send_pool": {"kind": "pool_size", "connections": 6}},
-        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 4,
+                        "above": {"kind": "memory_limit", "bytes": 536870912}}},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 4,
             "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
             "executor": {"kind": "executor_threads", "threads": 8}},
         "shared_thread": {"kind": "no_shared_thread_children"},
@@ -513,14 +514,14 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
             max: 1024,
         },
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         out_of_bounds.message,
         "worker_profiles['p'].isolated.count: 0 is outside the bounds 1 to 1024",
     );
     assert_eq!(
         out_of_bounds.code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
     );
     assert_eq!(
         out_of_bounds.help_text.as_deref(),
@@ -531,16 +532,13 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
         profile: "p".to_owned(),
         refused: DrainTimeoutRefused::Zero,
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         zero.message,
         "worker_profiles['p'].drain_timeout: a drain timeout of 0 is refused; a stopping \
          worker needs a deadline",
     );
-    assert_eq!(
-        zero.code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
-    );
+    assert_eq!(zero.code, Some(EngineErrorCode::ConfigInvalidWorkerProfile));
     assert_eq!(
         zero.help_text.as_deref(),
         Some("set a drain timeout above 0 and at most 86400s")
@@ -549,9 +547,81 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
         profile: "p".to_owned(),
         refused: DrainTimeoutRefused::AboveMaximum(Duration::from_secs(86_401)),
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         above.message,
         "worker_profiles['p'].drain_timeout: 86401s is above the maximum of 86400s",
+    );
+}
+
+#[test]
+fn shared_max_drain_time_ms_rejects_zero_and_keeps_positive() {
+    let ok_async = shared_async_with(|children| children.max_drain_time_micros = Some(5_000_000))
+        .checked("p")
+        .expect("positive max_drain_time_micros accepted");
+    assert_eq!(
+        WorkerProfile::from(ok_async),
+        shared_async_with(|children| children.max_drain_time_micros = Some(5_000_000))
+    );
+
+    let ok_thread = shared_thread_with(|children| children.max_drain_time_micros = Some(1))
+        .checked("p")
+        .expect("1 ms max_drain_time_micros accepted");
+    assert_eq!(
+        WorkerProfile::from(ok_thread),
+        shared_thread_with(|children| children.max_drain_time_micros = Some(1))
+    );
+
+    let bad_async = shared_async_with(|children| children.max_drain_time_micros = Some(0))
+        .checked("p")
+        .expect_err("zero max_drain_time_micros refused");
+    assert_eq!(
+        bad_async,
+        vec![ProfileValueRefused::MaxDrainTimeZero {
+            profile: "p".to_owned(),
+            field: "shared_async.max_drain_time_micros".to_owned(),
+        }]
+    );
+    assert_eq!(
+        bad_async[0].to_perennial_error().code,
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
+    );
+
+    let bad_thread = shared_thread_with(|children| children.max_drain_time_micros = Some(0))
+        .checked("p")
+        .expect_err("zero max_drain_time_micros refused");
+    assert_eq!(
+        bad_thread,
+        vec![ProfileValueRefused::MaxDrainTimeZero {
+            profile: "p".to_owned(),
+            field: "shared_thread.max_drain_time_micros".to_owned(),
+        }]
+    );
+}
+
+/// A shared group with no `max_drain_time_micros` is refused with its path: the
+/// value is required, with no built-in value.
+#[test]
+fn a_shared_group_with_no_max_drain_time_is_refused() {
+    let missing = shared_async_with(|children| children.max_drain_time_micros = None)
+        .checked("p")
+        .expect_err("a missing max_drain_time_micros is refused");
+    assert_eq!(
+        missing,
+        vec![ProfileValueRefused::MaxDrainTimeMissing {
+            profile: "p".to_owned(),
+            field: "shared_async.max_drain_time_micros".to_owned(),
+        }]
+    );
+    assert_eq!(
+        missing[0].to_perennial_error().code,
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
+    );
+    let missing = shared_thread_with(|children| children.max_drain_time_micros = None)
+        .checked("p")
+        .expect_err("a missing max_drain_time_micros is refused");
+    assert_eq!(
+        missing[0].path(),
+        "worker_profiles['p'].shared_thread.max_drain_time_micros"
     );
 }

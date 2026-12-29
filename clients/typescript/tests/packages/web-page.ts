@@ -7,7 +7,7 @@
 export type ResponseFacts = { readonly status: number; readonly text: string };
 
 /** The marker of the page's injected configuration. */
-export const PAGE_CONFIG_MARKER = "__HORSIES_UI__";
+export const PAGE_CONFIG_MARKER = "__PERENNIAL_UI__";
 
 /** The path of the first script asset that the page names, or why it names none. */
 export type ScriptAsset = { readonly kind: "named"; readonly path: string } | { readonly kind: "notNamed" };

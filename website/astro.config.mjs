@@ -6,52 +6,68 @@ import darkThemeS from './src/themes/dark-theme-s.json';
 // https://astro.build/config
 export default defineConfig({
 	site: 'https://suleymanozkeskin.github.io',
-	base: '/horsies',
+	base: '/perennial',
 	redirects: {
 		// A Rust page that stated behaviour of the core redirects to the shared page.
 		// Astro writes a destination as given, so each one starts with the base path.
-		'/rust/concepts/architecture': '/horsies/concepts/architecture/',
-		'/rust/concepts/queue-modes': '/horsies/concepts/queue-modes/',
-		'/rust/concepts/task-lifecycle': '/horsies/concepts/task-lifecycle/',
-		'/rust/concepts/workflows/workflow-semantics': '/horsies/concepts/workflows/workflow-semantics/',
-		'/rust/internals/database-schema': '/horsies/internals/database-schema/',
-		'/rust/internals/performance': '/horsies/internals/performance/',
-		'/rust/internals/operational-indexes': '/horsies/internals/operational-indexes/',
-		'/rust/monitoring/action-semantics': '/horsies/monitoring/action-semantics/',
-		'/rust/monitoring/web-ui-overview': '/horsies/monitoring/web-ui-overview/',
-		'/rust/operations/autovacuum-tuning': '/horsies/operations/autovacuum-tuning/',
-		'/rust/workers/heartbeats-recovery': '/horsies/workers/heartbeats-recovery/',
-		'/rust/workers/worker-architecture': '/horsies/workers/worker-architecture/',
-		'/rust/scheduling/scheduler-overview': '/horsies/scheduling/scheduler-overview/',
-		'/rust/questions-and-answers': '/horsies/questions-and-answers/',
+		'/rust/concepts/architecture': '/perennial/concepts/architecture/',
+		'/rust/concepts/queue-modes': '/perennial/concepts/queue-modes/',
+		'/rust/concepts/task-lifecycle': '/perennial/concepts/task-lifecycle/',
+		'/rust/concepts/workflows/workflow-semantics': '/perennial/concepts/workflows/workflow-semantics/',
+		'/rust/internals/database-schema': '/perennial/internals/database-schema/',
+		'/rust/internals/performance': '/perennial/internals/performance/',
+		'/rust/internals/operational-indexes': '/perennial/internals/operational-indexes/',
+		'/rust/monitoring/action-semantics': '/perennial/monitoring/action-semantics/',
+		'/rust/monitoring/web-ui-overview': '/perennial/monitoring/web-ui-overview/',
+		'/rust/operations/autovacuum-tuning': '/perennial/operations/autovacuum-tuning/',
+		'/rust/workers/heartbeats-recovery': '/perennial/workers/heartbeats-recovery/',
+		'/rust/workers/worker-architecture': '/perennial/workers/worker-architecture/',
+		'/rust/scheduling/scheduler-overview': '/perennial/scheduling/scheduler-overview/',
+		'/rust/questions-and-answers': '/perennial/questions-and-answers/',
 		// The removed Syce Overview page redirects to the web UI page.
-		'/monitoring/syce-overview': '/horsies/monitoring/web-ui-overview/',
-		'/rust/monitoring/syce-overview': '/horsies/monitoring/web-ui-overview/',
+		'/monitoring/syce-overview': '/perennial/monitoring/web-ui-overview/',
+		'/rust/monitoring/syce-overview': '/perennial/monitoring/web-ui-overview/',
 		// A Rust API page that the 0.8.0 client replaced redirects to its new page.
-		'/rust/tasks/error-handling': '/horsies/rust/tasks/errors/',
-		'/rust/tasks/retry-policy': '/horsies/rust/tasks/defining-tasks/',
-		'/rust/concepts/result-handling': '/horsies/rust/tasks/retrieving-results/',
-		'/rust/configuration/broker-config': '/horsies/rust/configuration/app-config/',
-		'/rust/configuration/recovery-config': '/horsies/rust/configuration/app-config/',
-		'/rust/configuration/retention-config': '/horsies/rust/configuration/app-config/',
-		'/rust/monitoring/broker-methods': '/horsies/rust/monitoring/health-reads/',
-		'/rust/workers/concurrency': '/horsies/workers/concurrency/',
-		'/rust/internals/serialization': '/horsies/internals/serialization/',
-		'/rust/scheduling/schedule-patterns': '/horsies/rust/scheduling/schedule-config/',
-		'/rust/monitoring/web-ui-deployment': '/horsies/rust/monitoring/web-ui-mount/',
-		'/rust/operations/cutover-runbook': '/horsies/rust/migrations/switching-to-0-8-0/',
+		'/rust/tasks/error-handling': '/perennial/rust/tasks/errors/',
+		'/rust/tasks/retry-policy': '/perennial/rust/tasks/defining-tasks/',
+		'/rust/concepts/result-handling': '/perennial/rust/tasks/retrieving-results/',
+		'/rust/configuration/broker-config': '/perennial/rust/configuration/app-config/',
+		'/rust/configuration/recovery-config': '/perennial/rust/configuration/app-config/',
+		'/rust/configuration/retention-config': '/perennial/rust/configuration/app-config/',
+		'/rust/monitoring/broker-methods': '/perennial/rust/monitoring/health-reads/',
+		'/rust/workers/concurrency': '/perennial/workers/concurrency/',
+		'/rust/internals/serialization': '/perennial/internals/serialization/',
+		'/rust/scheduling/schedule-patterns': '/perennial/rust/scheduling/schedule-config/',
+		'/rust/monitoring/web-ui-deployment': '/perennial/rust/monitoring/web-ui-mount/',
+		'/rust/operations/cutover-runbook': '/perennial/rust/migrations/switching-to-0-8-0/',
+		// A page of 0.8.2 that has no page in 0.9.0 redirects to the page that holds its subject now.
+		'/concepts/workflows/typed-node-builder': '/perennial/concepts/workflows/graphs/',
+		'/concepts/workflows/workflow-api': '/perennial/concepts/workflows/graphs/',
+		'/configuration/recovery-config': '/perennial/workers/heartbeats-recovery/',
+		'/operations/atomic-enqueue-and-topology': '/perennial/operations/send-in-your-transaction/',
+		'/operations/code-change-examples': '/perennial/operations/deploying-code-changes/',
+		'/operations/rerun-in-your-transaction': '/perennial/operations/send-in-your-transaction/',
+		'/quick-start/01-configuring-perennial': '/perennial/quick-start/getting-started/',
+		'/quick-start/02-producing-tasks': '/perennial/tasks/sending-tasks/',
+		'/quick-start/03-defining-workflows': '/perennial/quick-start/first-graph/',
+		'/quick-start/04-scheduling': '/perennial/scheduling/schedule-config/',
+		'/quick-start/05-workflow-patterns': '/perennial/concepts/workflows/workflow-examples/',
+		'/quick-start/06-showcase': '/perennial/quick-start/getting-started/',
+		'/tasks/error-types': '/perennial/tasks/errors/',
+		'/tasks/task-types': '/perennial/tasks/defining-tasks/',
+		'/workers/worker-profiles': '/perennial/quick-start/running-a-worker/',
 	},
 	integrations: [
 		starlight({
-			title: 'Horsies',
+			title: 'Perennial',
 			logo: {
 				src: './src/assets/galloping-horsie.jpg',
-				alt: 'Horsies',
+				alt: 'Perennial',
 			},
 			head: [
 				{
 					tag: 'script',
-					attrs: { src: '/horsies/scripts/page-search.js', defer: true },
+					attrs: { src: '/perennial/scripts/page-search.js', defer: true },
 				},
 				{
 					tag: 'meta',
@@ -82,7 +98,7 @@ export default defineConfig({
 				},
 			},
 			social: [
-				{ icon: 'github', label: 'GitHub', href: 'https://github.com/suleymanozkeskin/horsies' },
+				{ icon: 'github', label: 'GitHub', href: 'https://github.com/suleymanozkeskin/perennial' },
 			],
 			// Four sections: shared behaviour pages for every client, then the API
 			// pages of each client. The `section` frontmatter of a page outside rust/
@@ -96,14 +112,14 @@ export default defineConfig({
 							items: [
 								{ label: 'Architecture', slug: 'concepts/architecture' },
 								{ label: 'Task Lifecycle', slug: 'concepts/task-lifecycle' },
-								{ label: 'Queue Modes', slug: 'concepts/queue-modes' },
+								{ label: 'Queues', slug: 'concepts/queue-modes' },
+								{ label: 'Guarantees', slug: 'concepts/guarantees' },
 							],
 						},
 						{
 							label: 'Tasks',
 							items: [
 								{ label: 'Errors Reference', slug: 'tasks/errors' },
-								{ label: 'Retry Policy', slug: 'tasks/retry-policy' },
 								{ label: 'Fencing Token', slug: 'concepts/fencing-token' },
 							],
 						},
@@ -118,8 +134,6 @@ export default defineConfig({
 							items: [
 								{ label: 'Worker Architecture', slug: 'workers/worker-architecture' },
 								{ label: 'Choosing an Execution Mode', slug: 'workers/execution-modes' },
-								{ label: 'Shared Async Tasks', slug: 'workers/shared-async-tasks' },
-								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Concurrency', slug: 'workers/concurrency' },
 								{ label: 'Heartbeats & Recovery', slug: 'workers/heartbeats-recovery' },
 							],
@@ -127,9 +141,7 @@ export default defineConfig({
 						{
 							label: 'Configuration',
 							items: [
-								{ label: 'Database Config', slug: 'configuration/broker-config' },
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
-								{ label: 'Recovery Config', slug: 'configuration/recovery-config' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},
@@ -167,9 +179,11 @@ export default defineConfig({
 							label: 'Operations',
 							items: [
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
-								{ label: 'Atomic Enqueue & Topology', slug: 'operations/atomic-enqueue-and-topology' },
+								{ label: 'Versions and Breaking Changes', slug: 'operations/versions-and-breaking-changes' },
+								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
 								{ label: 'Deploying Code Changes', slug: 'operations/deploying-code-changes' },
 								{ label: 'Autovacuum Tuning', slug: 'operations/autovacuum-tuning' },
+								{ label: 'App Outbox SQL', slug: 'operations/app-outbox-ddl' },
 								{ label: 'PgBouncer', slug: 'troubleshooting/pgbouncer' },
 							],
 						},
@@ -182,6 +196,7 @@ export default defineConfig({
 								{ label: 'Operational Indexes', slug: 'internals/operational-indexes' },
 							],
 						},
+						{ label: 'Benchmarks', slug: 'benchmarks' },
 						{ label: 'Questions & Answers', slug: 'questions-and-answers' },
 					],
 				},
@@ -192,33 +207,30 @@ export default defineConfig({
 							label: 'Quick Start',
 							items: [
 								{ label: 'Getting Started', slug: 'quick-start/getting-started' },
-								{ label: 'Configuring Horsies', slug: 'quick-start/01-configuring-horsies' },
-								{ label: 'Producing Tasks', slug: 'quick-start/02-producing-tasks' },
-								{ label: 'Defining Workflows', slug: 'quick-start/03-defining-workflows' },
-								{ label: 'Scheduling', slug: 'quick-start/04-scheduling' },
-								{ label: 'Workflow Patterns', slug: 'quick-start/05-workflow-patterns' },
-								{ label: 'Showcase Application', slug: 'quick-start/06-showcase' },
+								{ label: 'First Graph', slug: 'quick-start/first-graph' },
+								{ label: 'First Durable Function', slug: 'quick-start/first-durable-function' },
+								{ label: 'Running a Worker', slug: 'quick-start/running-a-worker' },
 							],
 						},
 						{
 							label: 'Tasks',
 							items: [
-								{ label: 'Result Handling', slug: 'concepts/result-handling' },
 								{ label: 'Defining Tasks', slug: 'tasks/defining-tasks' },
 								{ label: 'Sending Tasks', slug: 'tasks/sending-tasks' },
-								{ label: 'Error Handling', slug: 'tasks/error-handling' },
-								{ label: 'Error Types', slug: 'tasks/error-types' },
-								{ label: 'Task Types', slug: 'tasks/task-types' },
 								{ label: 'Retrieving Results', slug: 'tasks/retrieving-results' },
+								{ label: 'Retry Policy', slug: 'tasks/retry-policy' },
+								{ label: 'Error Handling', slug: 'tasks/error-handling' },
+								{ label: 'Outcomes', slug: 'concepts/result-handling' },
 							],
 						},
 						{
 							label: 'Workflows',
 							items: [
-								{ label: 'Workflow API', slug: 'concepts/workflows/workflow-api' },
+								{ label: 'Durable Functions', slug: 'concepts/workflows/durable-functions' },
+								{ label: 'Graphs', slug: 'concepts/workflows/graphs' },
+								{ label: 'Signals', slug: 'concepts/workflows/signals' },
+								{ label: 'Child Workflows', slug: 'concepts/workflows/subworkflows' },
 								{ label: 'Workflow Examples', slug: 'concepts/workflows/workflow-examples' },
-								{ label: 'Subworkflows', slug: 'concepts/workflows/subworkflows' },
-								{ label: 'Typed Node Builder', slug: 'concepts/workflows/typed-node-builder' },
 								{ label: 'Start a Workflow Once', slug: 'guides/start-workflow-once' },
 								{ label: 'Crash-Safe Multi-Step Work', slug: 'guides/crash-safe-multi-step-work' },
 							],
@@ -227,13 +239,15 @@ export default defineConfig({
 							label: 'Configuration',
 							items: [
 								{ label: 'App Config', slug: 'configuration/app-config' },
+								{ label: 'Database Config', slug: 'configuration/broker-config' },
 								{ label: 'Broker Connections', slug: 'configuration/broker-connections' },
 							],
 						},
 						{
 							label: 'Workers',
 							items: [
-								{ label: 'Worker Profiles', slug: 'workers/worker-profiles' },
+								{ label: 'Shared Async Tasks', slug: 'workers/shared-async-tasks' },
+								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
 								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
@@ -249,7 +263,7 @@ export default defineConfig({
 							label: 'Monitoring',
 							items: [
 								{ label: 'Health Reads', slug: 'monitoring/health-reads' },
-								{ label: 'Broker Methods', slug: 'monitoring/broker-methods' },
+								{ label: 'Queues, Limits & Feed', slug: 'monitoring/broker-methods' },
 								{ label: 'Web UI Mount', slug: 'monitoring/web-ui-mount' },
 							],
 						},
@@ -263,8 +277,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
-								{ label: 'Rerun in Your Transaction', slug: 'operations/rerun-in-your-transaction' },
-								{ label: 'Code Change Examples', slug: 'operations/code-change-examples' },
+								{ label: 'Send in Your Transaction', slug: 'operations/send-in-your-transaction' },
 								{ label: 'Async Frameworks', slug: 'guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'guides/send-from-http-route' },
 								{ label: 'Testing', slug: 'operations/testing' },
@@ -282,7 +295,7 @@ export default defineConfig({
 							label: 'Quick Start',
 							items: [
 								{ label: 'Getting Started', slug: 'rust/quick-start/getting-started' },
-								{ label: 'Configuring Horsies', slug: 'rust/quick-start/01-configuring-horsies' },
+								{ label: 'Configuring Perennial', slug: 'rust/quick-start/01-configuring-perennial' },
 								{ label: 'Producing Tasks', slug: 'rust/quick-start/02-producing-tasks' },
 								{ label: 'Defining Workflows', slug: 'rust/quick-start/03-defining-workflows' },
 								{ label: 'Scheduling', slug: 'rust/quick-start/04-scheduling' },
@@ -345,6 +358,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'rust/operations/send-in-your-transaction' },
 								{ label: 'Rerun in Your Transaction', slug: 'rust/operations/rerun-in-your-transaction' },
 								{ label: 'Async Frameworks', slug: 'rust/guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'rust/guides/send-from-http-route' },
@@ -371,6 +385,9 @@ export default defineConfig({
 							items: [
 								{ label: 'Installation', slug: 'typescript/installation' },
 								{ label: 'Getting Started', slug: 'typescript/quick-start/getting-started' },
+								{ label: 'First Graph', slug: 'typescript/quick-start/first-graph' },
+								{ label: 'First Durable Function', slug: 'typescript/quick-start/first-durable-function' },
+								{ label: 'Running a Worker', slug: 'typescript/quick-start/running-a-worker' },
 							],
 						},
 						{
@@ -381,6 +398,7 @@ export default defineConfig({
 								{ label: 'Task Errors', slug: 'typescript/tasks/errors' },
 								{ label: 'Sending Tasks', slug: 'typescript/tasks/sending-tasks' },
 								{ label: 'Retrieving Results', slug: 'typescript/tasks/retrieving-results' },
+								{ label: 'Retry Policy', slug: 'typescript/tasks/retry-policy' },
 								{ label: 'Cancellation', slug: 'typescript/tasks/cancellation' },
 							],
 						},
@@ -389,6 +407,8 @@ export default defineConfig({
 							items: [
 								{ label: 'Workflow API', slug: 'typescript/concepts/workflows/workflow-api' },
 								{ label: 'Subworkflows', slug: 'typescript/concepts/workflows/subworkflows' },
+								{ label: 'Durable Functions', slug: 'typescript/concepts/workflows/durable-functions' },
+								{ label: 'Signals', slug: 'typescript/concepts/workflows/signals' },
 							],
 						},
 						{
@@ -401,7 +421,7 @@ export default defineConfig({
 							label: 'Workers',
 							items: [
 								{ label: 'Worker Setup', slug: 'typescript/workers/worker-setup' },
-								{ label: 'Thread Seats', slug: 'typescript/workers/thread-seats' },
+								{ label: 'Execution Modes', slug: 'typescript/workers/thread-seats' },
 							],
 						},
 						{
@@ -422,12 +442,13 @@ export default defineConfig({
 						{
 							label: 'Observability',
 							items: [
-								{ label: 'Tracing Setup', slug: 'typescript/observability/tracing-setup' },
+								{ label: 'Telemetry Setup', slug: 'typescript/observability/tracing-setup' },
 							],
 						},
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'typescript/operations/send-in-your-transaction' },
 								{ label: 'Rerun', slug: 'typescript/operations/rerun' },
 								{ label: 'Frameworks', slug: 'typescript/guides/frameworks' },
 								{ label: 'Testing', slug: 'typescript/operations/testing' },
@@ -445,6 +466,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.7.0', slug: 'migrations/migration-to-0-7-0' },
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
 						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
+						{ label: 'Migrating to 0.9.0', slug: 'migrations/migration-to-0-9-0' },
 					],
 				},
 				{

@@ -1,0 +1,172 @@
+// The drawings of the views. Each one has a pure model (a function from the
+// facts to the segments) and a component that draws the segments. Every mark
+// has a hint; every drawing is shown with its key.
+
+import type { ReactNode } from 'react';
+
+import { Hint } from '@/components/ui/hint';
+import type { RunToOpen } from '@/components/views/run-trail';
+import { Key, type KeyItem } from '@/components/views/shared';
+import { statusLabel } from '@/lib/status-utils';
+import type { Attempt, Step, StepState } from '@/types/api';
+
+/** One drawn segment: its share of the bar, its color, and the words for it. */
+export interface Segment {
+  label: string;
+  share: number;
+  color: string;
+  hint: string;
+}
+
+/** A share, as a width in percent, never below the sliver that stays visible. */
+const MIN_VISIBLE_PERCENT = 1.5;
+
+function widthOf(share: number): string {
+  return `${Math.max(share * 100, share > 0 ? MIN_VISIBLE_PERCENT : 0)}%`;
+}
+
+export function SegmentBar({ segments, label }: { segments: Segment[]; label: string }): ReactNode {
+  return (
+    <div
+      role="img"
+      aria-label={label}
+      className="flex h-3 w-full overflow-hidden rounded-full bg-surface-muted"
+    >
+      {segments
+        .filter(segment => segment.share > 0)
+        .map(segment => (
+          // The hint is the flex item, so the width is on it: a width on a
+          // child of it would be a share of the child's own size.
+          <Hint
+            key={segment.label}
+            text={segment.hint}
+            className="block h-full"
+            style={{ width: widthOf(segment.share), background: segment.color, minWidth: 4 }}
+          />
+        ))}
+    </div>
+  );
+}
+
+// ---- steps of a workflow run ----
+
+/** The mark of each step state: its cell in the strip and its entry in the key. */
+export const STEP_MARKS: Record<StepState, KeyItem> = {
+  PENDING: {
+    label: 'pending',
+    color: 'var(--muted-foreground)',
+    style: 'outline',
+    hint: 'Waits for its dependencies.',
+  },
+  READY: { label: 'ready', color: 'var(--info-light)', hint: 'Every dependency is met; not started.' },
+  STARTED: { label: 'started', color: 'var(--info)', hint: 'The step runs, or the run waits on it.' },
+  SUCCEEDED: { label: 'succeeded', color: 'var(--success)', hint: 'The step ended with a value.' },
+  FAILED: { label: 'failed', color: 'var(--error)', hint: 'The step ended with an error.' },
+  SKIPPED: {
+    label: 'skipped',
+    color: 'var(--muted-foreground)',
+    style: 'hatched',
+    hint: 'The step never runs: its join rule cannot be met any more.',
+  },
+  CANCELLED: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The step was stopped.' },
+  KEPT_RUNNING: {
+    label: 'kept running',
+    color: 'var(--warning)',
+    hint: 'A child run that this run no longer waits for: the child goes on.',
+  },
+};
+
+/** The run that a step works through: its child run or its task run. */
+export function runOfStep(step: Step): RunToOpen | null {
+  const label = step.node_id ?? `step ${step.step_seq}`;
+  if (step.child_workflow_run_id !== null) {
+    return { kind: 'WORKFLOW_RUN', runId: step.child_workflow_run_id, label };
+  }
+  return step.task_run_id === null ? null : { kind: 'TASK_RUN', runId: step.task_run_id, label };
+}
+
+// ---- attempts of a task run ----
+
+const ATTEMPT_MARK_NAMES = [
+  'live',
+  'released',
+  'retried',
+  'completed',
+  'failed',
+  'cancelled',
+  'deadline passed',
+] as const;
+type AttemptMarkName = (typeof ATTEMPT_MARK_NAMES)[number];
+
+/** The mark of each way that an attempt stands: its bar and its key entry. */
+export const ATTEMPT_MARKS: Record<AttemptMarkName, KeyItem> = {
+  live: { label: 'live', color: 'var(--info)', hint: 'The attempt waits, runs, or is parked.' },
+  released: {
+    label: 'released at a drain',
+    color: 'var(--info)',
+    style: 'outline',
+    hint: 'The worker drained and gave the attempt back. The same attempt goes on in the next row.',
+  },
+  retried: { label: 'retried', color: 'var(--warning)', hint: 'The attempt failed and a retry replaced it.' },
+  completed: { label: 'completed', color: 'var(--success)', hint: 'The final attempt completed.' },
+  failed: { label: 'failed', color: 'var(--error)', hint: 'The final attempt failed.' },
+  cancelled: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The run was cancelled.' },
+  'deadline passed': {
+    label: 'deadline passed',
+    color: 'var(--warning-dark)',
+    hint: 'The attempt did not begin by its latest start.',
+  },
+};
+
+export function attemptMarkName(attempt: Attempt): AttemptMarkName {
+  switch (attempt.status.kind) {
+    case 'live':
+      return 'live';
+    case 'released_at_drain':
+      return 'released';
+    case 'superseded':
+      return 'retried';
+    case 'final':
+      switch (attempt.status.outcome) {
+        case 'COMPLETED':
+          return 'completed';
+        case 'FAILED':
+          return 'failed';
+        case 'CANCELLED':
+          return 'cancelled';
+        case 'DEADLINE_PASSED':
+          return 'deadline passed';
+      }
+  }
+}
+
+/** The key of the marks that `attempts` have, in the order of the marks. */
+export function attemptKey(attempts: Attempt[]): KeyItem[] {
+  const present = new Set(attempts.map(attemptMarkName));
+  return ATTEMPT_MARK_NAMES.filter(name => present.has(name)).map(name => ATTEMPT_MARKS[name]);
+}
+
+export function attemptWords(attempt: Attempt): string {
+  const where = attempt.worker_id === null ? '' : ` on worker ${attempt.worker_id}`;
+  const error = attempt.error_code === null ? '' : `, error ${attempt.error_code}`;
+  switch (attempt.status.kind) {
+    case 'live':
+      return `attempt ${attempt.attempt}: ${statusLabel(attempt.status.state)}${where}`;
+    case 'released_at_drain':
+      return `attempt ${attempt.attempt}: released at the drain of worker ${attempt.worker_id ?? 'unknown'}`;
+    case 'superseded':
+      return `attempt ${attempt.attempt}: replaced by a retry${where}${error}`;
+    case 'final':
+      return `attempt ${attempt.attempt}: ${statusLabel(attempt.status.outcome)}${where}${error}`;
+  }
+}
+
+/** A drawing and its key, as one block. */
+export function Drawing({ children, legend }: { children: ReactNode; legend: KeyItem[] }): ReactNode {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {children}
+      <Key items={legend} />
+    </div>
+  );
+}

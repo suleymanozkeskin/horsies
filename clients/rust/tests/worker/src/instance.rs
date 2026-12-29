@@ -1,98 +1,90 @@
-//! The app instances of the end-to-end tests and their worker profiles
-//! (Python `clients/python/tests/e2e/tasks/instance*.py`, `profiles.py`).
-//!
-//! A test builds the app of one instance in its own process, as a producer,
-//! and starts the test binary with the same instance as its worker or
-//! scheduler. The binary reads the instance and the database from
-//! [`INSTANCE_ENV`] and [`DATABASE_URL_ENV`]; its children inherit both.
+//! The app instances and worker profiles of the Rust E2E suite (v0.9.0).
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
-    AppConfig, ChildPreload, ClaimLimits, CronEnumTerm, CronNumericTerm, CronSchedule,
-    CustomQueueConfig, DaySelector, IntervalSchedule, IsolatedChildren, IsolatedRecycle,
-    IsolatedSetting, QueueMode, RecoveryConfig, ScheduleConfig, SchedulePattern,
-    SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren, SharedThreadSetting,
-    TaskLimitSetting, TaskSchedule, WorkerProfile,
+use perennial::{
+    AppDatabase, Cap, Config, Database, IsolatedProcesses, MetricsEndpoint, Queue, RelayWake,
+    Scheduler, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
+    WorkflowPolicy,
 };
+use perennial_test_support::database::url_with_query_parameter;
 
 /// The database URL of the worker binary.
-pub const DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_DATABASE_URL";
+pub const DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_DATABASE_URL";
 
-/// The session database URL of the worker binary; set only through a
-/// PgBouncer transaction pool.
-pub const SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_SESSION_DATABASE_URL";
+/// The session database URL of the worker binary (optional).
+pub const SESSION_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_SESSION_DATABASE_URL";
+
+/// The URL of the app database whose outbox the worker relays (optional). The relay listens.
+pub const APP_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_APP_DATABASE_URL";
+
+/// The URL that the relay of the app database listens on (optional; unset: the URL of the app database).
+pub const APP_SESSION_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_APP_SESSION_DATABASE_URL";
+
+/// The name of the app database of [`APP_DATABASE_URL_ENV`].
+pub const APP_DATABASE_NAME: &str = "e2e_app";
 
 /// The instance of the worker binary: [`Instance::name`].
-pub const INSTANCE_ENV: &str = "HORSIES_RUST_E2E_INSTANCE";
+pub const INSTANCE_ENV: &str = "PERENNIAL_RUST_E2E_INSTANCE";
 
-/// The broker pool of every instance (Python `pool_size=5, max_overflow=5`).
+/// The metrics port of the worker binary (optional).
+pub const METRICS_PORT_ENV: &str = "PERENNIAL_RUST_E2E_METRICS_PORT";
+
+/// The OTLP trace endpoint of the worker binary (optional).
+pub const OTLP_ENDPOINT_ENV: &str = "PERENNIAL_RUST_E2E_OTLP_ENDPOINT";
+
 const POOL_SIZE: u32 = 5;
-const POOL_OVERFLOW: u32 = 5;
 
 /// The cluster-wide cap of [`Instance::ClusterCap`].
 pub const CLUSTER_WIDE_CAP: u32 = 2;
 
-/// The prefetch buffer and the claim lease of [`Instance::SoftCap`].
+/// The prefetch buffer and claim lease of [`Instance::SoftCap`].
 pub const SOFT_CAP_PREFETCH: u32 = 2;
-pub const SOFT_CAP_CLAIM_LEASE_MS: u32 = 2_000;
+pub const SOFT_CAP_CLAIM_LEASE: Duration = Duration::from_secs(2);
 
-/// The custom queues of [`Instance::CustomQueues`]: name, priority, cap.
-pub const CUSTOM_QUEUES: [(&str, u32, u32); 3] =
-    [("high", 1, 5), ("normal", 50, 10), ("low", 100, 20)];
-
-/// The custom queues of [`Instance::RecoveryQueues`]: name, priority, cap.
-pub const RECOVERY_QUEUES: [(&str, u32, u32); 2] = [("default", 1, 5), ("recovery", 1, 1)];
+/// Queues shared across instances.
+/// The priority of the default queue of the test app.
+pub const DEFAULT_QUEUE_PRIORITY: u8 = 1;
+pub const DEFAULT_QUEUE: Queue = Queue::new("default", DEFAULT_QUEUE_PRIORITY);
+pub const HIGH_QUEUE: Queue = Queue::new("high", 1).cap(Cap::AtMost(5));
+pub const NORMAL_QUEUE: Queue = Queue::new("normal", 50).cap(Cap::AtMost(10));
+pub const LOW_QUEUE: Queue = Queue::new("low", 100).cap(Cap::AtMost(20));
+pub const RECOVERY_DEFAULT_QUEUE: Queue = Queue::new("default", 1).cap(Cap::AtMost(5));
+pub const RECOVERY_QUEUE: Queue = Queue::new("recovery", 1).cap(Cap::AtMost(1));
+/// A queue whose priority is outside the bound of a priority (1 to 100): the check refuses
+/// [`Instance::QueuePriorityOutOfBound`].
+pub const PRIORITY_ZERO_QUEUE: Queue = Queue::new("priority_zero", 0);
 
 /// How long a stopping worker of a test profile waits for its tasks.
 pub const TEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The interval of the schedules of [`Instance::Scheduler`].
-pub const SCHEDULE_INTERVAL_SECONDS: u32 = 2;
-
-/// The `input` of the schedule with input.
-pub const SCHEDULED_VALUE: i64 = 42;
-
-/// The schedule names of [`Instance::Scheduler`] (Python
-/// `instance_scheduler.py`).
+/// Schedule names of [`Instance::Scheduler`].
 pub const SCHEDULE_SIMPLE_INTERVAL: &str = "e2e_scheduled_simple_interval";
-pub const SCHEDULE_DISABLED: &str = "e2e_disabled_schedule";
 pub const SCHEDULE_WITH_ARGS: &str = "e2e_schedule_with_args";
 pub const SCHEDULE_CATCH_UP: &str = "e2e_schedule_catch_up";
 pub const SCHEDULE_CRON_EVERY_MINUTE: &str = "e2e_schedule_cron_every_minute";
+pub const SCHEDULE_INTERVAL_SECONDS: u64 = 2;
+pub const SCHEDULED_VALUE: i64 = 42;
 
-/// One app instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instance {
-    /// Default queue mode (Python `instance.py`).
     Default,
-    /// Custom queues `high`, `normal`, `low` with caps (Python
-    /// `instance_custom.py`).
     CustomQueues,
-    /// A cluster-wide cap of [`CLUSTER_WIDE_CAP`] (Python
-    /// `instance_cluster_cap.py`).
     ClusterCap,
-    /// Short heartbeats and stale thresholds, for crash recovery (Python
-    /// `instance_recovery.py`).
     Recovery,
-    /// A prefetch buffer with a short claim lease (Python
-    /// `instance_softcap.py`).
     SoftCap,
-    /// The custom queues `default` and `recovery` (cap 1), with the short
-    /// thresholds of [`Instance::Recovery`] (Python `instance_recovery.py`).
     RecoveryQueues,
-    /// The schedules of the scheduler tests (Python
-    /// `instance_scheduler.py`).
     Scheduler,
-    /// The tasks of [`Instance::Default`] and the event handlers of
-    /// [`crate::handlers`]: a worker of it starts a handler child.
     Handlers,
+    /// Definitions that `create` refuses: a task on [`PRIORITY_ZERO_QUEUE`].
+    QueuePriorityOutOfBound,
+    /// Definitions that `create` refuses with three problems of the core, each once
+    /// ([`crate::tasks::problems`]).
+    DefinitionProblems,
 }
 
 impl Instance {
-    /// Every instance.
-    pub const ALL: [Instance; 8] = [
+    pub const ALL: [Instance; 10] = [
         Instance::Default,
         Instance::CustomQueues,
         Instance::ClusterCap,
@@ -101,9 +93,10 @@ impl Instance {
         Instance::RecoveryQueues,
         Instance::Scheduler,
         Instance::Handlers,
+        Instance::QueuePriorityOutOfBound,
+        Instance::DefinitionProblems,
     ];
 
-    /// The value of [`INSTANCE_ENV`].
     pub const fn name(self) -> &'static str {
         match self {
             Self::Default => "default",
@@ -114,174 +107,115 @@ impl Instance {
             Self::RecoveryQueues => "recovery_queues",
             Self::Scheduler => "scheduler",
             Self::Handlers => "handlers",
+            Self::QueuePriorityOutOfBound => "queue_priority_out_of_bound",
+            Self::DefinitionProblems => "definition_problems",
         }
     }
 
-    /// The instance of `name`.
     pub fn parse(name: &str) -> Result<Instance, String> {
         Self::ALL
             .into_iter()
             .find(|instance| instance.name() == name)
             .ok_or_else(|| {
-                let names: Vec<&str> = Self::ALL.iter().map(|instance| instance.name()).collect();
+                let names: Vec<&str> = Self::ALL.iter().map(|i| i.name()).collect();
                 format!("{INSTANCE_ENV}={name:?} is not one of {names:?}")
             })
     }
 
-    /// The instance of [`INSTANCE_ENV`].
     pub fn from_env() -> Result<Instance, String> {
         let name = std::env::var(INSTANCE_ENV).map_err(|_| format!("{INSTANCE_ENV} is not set"))?;
         Self::parse(&name)
     }
 
-    /// The queue that the readiness tasks and the tasks without a queue of
-    /// their own use.
-    pub const fn ready_queue(self) -> &'static str {
+    fn base_database(connection: &Connection) -> Database {
+        let mut db = Database::new(with_short_connect_timeout(&connection.database_url))
+            .pool_size(POOL_SIZE);
+        if let Some(session) = &connection.session_database_url {
+            db = db.pooler_session_url(with_short_connect_timeout(session));
+        }
+        db
+    }
+
+    pub fn sender_config(self, connection: &Connection) -> Config {
+        Config::new(Self::base_database(connection))
+    }
+
+    pub fn worker_config(self, profile: Profile, connection: &Connection) -> Config {
+        let mut worker = profile.build_worker(self);
         match self {
-            Self::CustomQueues => "high",
+            Self::Recovery | Self::RecoveryQueues => {
+                worker = worker
+                    .claim_lease(Duration::from_secs(4))
+                    .beat_interval(Duration::from_secs(1))
+                    .self_stop_after(Duration::from_secs(6))
+                    .liveness_margin(Duration::from_secs(2));
+            }
+            Self::SoftCap => {
+                worker = worker
+                    .prefetch_buffer(SOFT_CAP_PREFETCH)
+                    .claim_lease(SOFT_CAP_CLAIM_LEASE)
+                    .beat_interval(Duration::from_secs(1))
+                    .self_stop_after(Duration::from_secs(6));
+            }
             Self::Default
             | Self::ClusterCap
-            | Self::Recovery
-            | Self::SoftCap
-            | Self::RecoveryQueues
+            | Self::CustomQueues
             | Self::Scheduler
-            | Self::Handlers => "default",
+            | Self::Handlers
+            | Self::QueuePriorityOutOfBound
+            | Self::DefinitionProblems => {}
+        }
+        let config = Config::new(Self::base_database(connection))
+            .worker(worker)
+            .telemetry(telemetry_from_env());
+        match app_database_from_env() {
+            Some(app_database) => config.app_database(app_database),
+            None => config,
         }
     }
 
-    /// The configuration of the instance on `connection`.
-    pub fn config(self, connection: &Connection) -> AppConfig {
-        let mut config = AppConfig::from_database_url(connection.database_url.clone());
-        config.database.pool_size = POOL_SIZE;
-        config.database.max_overflow = POOL_OVERFLOW;
-        if let Some(session) = &connection.session_database_url {
-            config.database.session_database = horsies::SessionDatabase::Separate {
-                url: session.clone(),
-            };
-            config.database.pgbouncer_transaction_mode = true;
-        }
-        config.worker_profiles = Profile::ALL
-            .into_iter()
-            .map(|profile| (profile.name().to_owned(), profile.worker_profile()))
-            .collect::<BTreeMap<_, _>>();
-        match self {
-            Self::Default => {}
-            Self::CustomQueues => {
-                config.queue_mode = QueueMode::Custom;
-                config.custom_queues = Some(custom_queues(&CUSTOM_QUEUES));
-            }
-            Self::ClusterCap => {
-                config.cluster_wide_cap = horsies::ClusterCapSetting::ClusterCap {
-                    tasks: CLUSTER_WIDE_CAP,
-                }
-            }
-            Self::Recovery => config.recovery = fast_recovery(),
-            Self::SoftCap => {
-                config.prefetch_buffer = SOFT_CAP_PREFETCH;
-                config.claim_lease_ms = Some(SOFT_CAP_CLAIM_LEASE_MS);
-                config.recovery = RecoveryConfig {
-                    claimer_heartbeat_interval_ms: 1_000,
-                    ..RecoveryConfig::default()
-                };
-            }
-            Self::RecoveryQueues => {
-                config.queue_mode = QueueMode::Custom;
-                config.custom_queues = Some(custom_queues(&RECOVERY_QUEUES));
-                config.recovery = fast_recovery();
-            }
-            Self::Scheduler => config.schedule = Some(schedules()),
-            Self::Handlers => {}
-        }
-        config
+    pub fn scheduler_config(self, connection: &Connection) -> Config {
+        let worker = Profile::Isolated1.build_worker(self);
+        Config::new(Self::base_database(connection))
+            .worker(worker)
+            .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))
     }
 }
 
-/// The custom queue configs of `queues`: name, priority, cap.
-fn custom_queues(queues: &[(&str, u32, u32)]) -> Vec<CustomQueueConfig> {
-    queues
-        .iter()
-        .map(|(name, priority, cap)| CustomQueueConfig {
-            name: (*name).to_owned(),
-            priority: *priority,
-            max_concurrency: Some(*cap),
-        })
-        .collect()
-}
-
-/// Python `instance_recovery.py`: 1 s heartbeats and checks, the smallest
-/// stale thresholds that the validation admits, and a worker state
-/// snapshot each second.
-pub fn fast_recovery() -> RecoveryConfig {
-    RecoveryConfig {
-        runner_heartbeat_interval_ms: 1_000,
-        claimer_heartbeat_interval_ms: 1_000,
-        running_stale_threshold_ms: 6_000,
-        claimed_stale_threshold_ms: 2_000,
-        crashed_worker_recovery_grace_ms: 2_000,
-        check_interval_ms: 1_000,
-        worker_state_snapshot_interval_ms: 1_000,
-        ..RecoveryConfig::default()
-    }
-}
-
-/// The schedules of [`Instance::Scheduler`] (Python `instance_scheduler.py`).
-fn schedules() -> ScheduleConfig {
-    let interval = |seconds: u32| {
-        SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(u64::from(seconds)),
-        })
+/// The app database of the worker from the environment of the test process, or none.
+fn app_database_from_env() -> Option<AppDatabase> {
+    let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let url = read(APP_DATABASE_URL_ENV)?;
+    let relay_wake = match read(APP_SESSION_DATABASE_URL_ENV) {
+        Some(session_url) => RelayWake::ListenOnSessionUrl(session_url),
+        None => RelayWake::ListenOnDatabaseUrl,
     };
-    ScheduleConfig::new(vec![
-        TaskSchedule::new(
-            SCHEDULE_SIMPLE_INTERVAL,
-            "e2e_scheduled_simple",
-            interval(SCHEDULE_INTERVAL_SECONDS),
-        )
-        .timezone("UTC")
-        .catch_up_missed(false),
-        TaskSchedule::new(SCHEDULE_DISABLED, "e2e_scheduled_simple", interval(1)).enabled(false),
-        TaskSchedule::new(
-            SCHEDULE_WITH_ARGS,
-            "e2e_scheduled_with_args",
-            interval(SCHEDULE_INTERVAL_SECONDS),
-        )
-        .input(&serde_json::json!({ "value": SCHEDULED_VALUE }))
-        .expect("an object of one integer writes as JSON"),
-        TaskSchedule::new(SCHEDULE_CATCH_UP, "e2e_catch_up_task", interval(1))
-            .catch_up_missed(true),
-        TaskSchedule::new(
-            SCHEDULE_CRON_EVERY_MINUTE,
-            "e2e_cron_task",
-            SchedulePattern::Cron(every_minute()),
-        )
-        .timezone("UTC")
-        .catch_up_missed(false),
-    ])
-    .check_interval_seconds(1)
+    Some(AppDatabase::new(APP_DATABASE_NAME, url, relay_wake))
 }
 
-/// A cron schedule that fires at second 0 of every minute.
-fn every_minute() -> CronSchedule {
-    CronSchedule {
-        minute: vec![CronNumericTerm::Every],
-        hour: vec![CronNumericTerm::Every],
-        month: vec![CronEnumTerm::Every],
-        day: DaySelector::EveryDay,
+/// The telemetry of the worker from the environment of the test process.
+fn telemetry_from_env() -> Telemetry {
+    let mut telemetry = Telemetry::new();
+    if let Ok(port) = std::env::var(METRICS_PORT_ENV)
+        && let Ok(port) = port.parse::<u16>()
+    {
+        telemetry = telemetry.metrics(MetricsEndpoint::new(port));
     }
+    if let Ok(endpoint) = std::env::var(OTLP_ENDPOINT_ENV)
+        && !endpoint.is_empty()
+    {
+        telemetry = telemetry.otlp_trace_endpoint(endpoint);
+    }
+    telemetry
 }
 
-/// Where the apps of a test connect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
-    /// The URL of every pooled connection.
     pub database_url: String,
-    /// The direct URL of the session statements when `database_url` is a
-    /// PgBouncer transaction pool.
     pub session_database_url: Option<String>,
 }
 
 impl Connection {
-    /// The connection that the test harness gave the worker binary.
     pub fn from_env() -> Result<Connection, String> {
         let database_url = std::env::var(DATABASE_URL_ENV)
             .ok()
@@ -296,7 +230,6 @@ impl Connection {
         })
     }
 
-    /// The variables that give this connection to the worker binary.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         let mut env = vec![(DATABASE_URL_ENV, self.database_url.clone())];
         if let Some(session) = &self.session_database_url {
@@ -306,7 +239,6 @@ impl Connection {
     }
 }
 
-/// Which task proves that a worker of a profile is ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyClass {
     Isolated,
@@ -314,70 +246,56 @@ pub enum ReadyClass {
     SharedThread,
 }
 
-/// The worker profiles that every instance defines (Python `profiles.py`).
-/// Every profile starts its children with `exec`, the start path of a Rust
-/// child, and drains in [`TEST_DRAIN_TIMEOUT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// `isolated-1`: one isolated child.
     Isolated1,
-    /// `isolated-2`: two isolated children.
     Isolated2,
-    /// `isolated-4`: four isolated children.
     Isolated4,
-    /// `isolated-8`: eight isolated children, more than the cap of the
-    /// `high` queue.
     Isolated8,
-    /// `claim-batch-1`: one isolated child; one claim pass takes at most one
-    /// task per queue.
-    ClaimBatch1,
-    /// `recycle-after-2-tasks`: two isolated children, each replaced after
-    /// two tasks.
     RecycleAfter2,
-    /// `shared-only-1x4`: one shared async child with 4 seats.
     SharedOnly1x4,
-    /// `thread-only-1x4`: one shared thread child with 4 seats.
     ThreadOnly1x4,
-    /// `split-isolated-1-shared-1x4`: one isolated child and one shared
-    /// async child with 4 seats.
     SplitShared1x4,
-    /// `split-isolated-1-thread-1x4`: one isolated child and one shared
-    /// thread child with 4 seats.
     SplitThread1x4,
+    SplitAll1x4,
 }
 
 impl Profile {
-    /// Every profile.
     pub const ALL: [Profile; 10] = [
         Profile::Isolated1,
         Profile::Isolated2,
         Profile::Isolated4,
         Profile::Isolated8,
-        Profile::ClaimBatch1,
         Profile::RecycleAfter2,
         Profile::SharedOnly1x4,
         Profile::ThreadOnly1x4,
         Profile::SplitShared1x4,
         Profile::SplitThread1x4,
+        Profile::SplitAll1x4,
     ];
 
-    /// The profile name of `worker --profile`.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Isolated1 => "isolated-1",
             Self::Isolated2 => "isolated-2",
             Self::Isolated4 => "isolated-4",
             Self::Isolated8 => "isolated-8",
-            Self::ClaimBatch1 => "claim-batch-1",
             Self::RecycleAfter2 => "recycle-after-2-tasks",
             Self::SharedOnly1x4 => "shared-only-1x4",
             Self::ThreadOnly1x4 => "thread-only-1x4",
             Self::SplitShared1x4 => "split-isolated-1-shared-1x4",
             Self::SplitThread1x4 => "split-isolated-1-thread-1x4",
+            Self::SplitAll1x4 => "split-isolated-1-shared-1x4-thread-1x4",
         }
     }
 
-    /// The class of the readiness task of a worker of this profile.
+    pub fn parse(name: &str) -> Result<Profile, String> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.name() == name)
+            .ok_or_else(|| format!("unknown profile {name:?}"))
+    }
+
     pub const fn ready_class(self) -> ReadyClass {
         match self {
             Self::SharedOnly1x4 => ReadyClass::SharedAsync,
@@ -386,73 +304,104 @@ impl Profile {
             | Self::Isolated2
             | Self::Isolated4
             | Self::Isolated8
-            | Self::ClaimBatch1
             | Self::RecycleAfter2
             | Self::SplitShared1x4
-            | Self::SplitThread1x4 => ReadyClass::Isolated,
+            | Self::SplitThread1x4
+            | Self::SplitAll1x4 => ReadyClass::Isolated,
         }
     }
 
-    /// The worker settings of the profile.
-    pub fn worker_profile(self) -> WorkerProfile {
-        let base = WorkerProfile {
-            isolated: IsolatedSetting::NoIsolatedChildren {},
-            shared_async: SharedAsyncSetting::NoSharedAsyncChildren {},
-            shared_thread: SharedThreadSetting::NoSharedThreadChildren {},
-            preload: ChildPreload::NoPreload,
-            drain_timeout: TEST_DRAIN_TIMEOUT,
-            ..WorkerProfile::default()
+    pub fn build_worker(self, instance: Instance) -> Worker {
+        let shutdown_wait = match self {
+            Self::SplitAll1x4 => Duration::from_secs(10),
+            _ => Duration::from_secs(15),
         };
-        match self {
-            Self::Isolated1 => with_isolated(base, 1),
-            Self::Isolated2 => with_isolated(base, 2),
-            Self::Isolated4 => with_isolated(base, 4),
-            Self::Isolated8 => with_isolated(base, 8),
-            Self::ClaimBatch1 => WorkerProfile {
-                claim: ClaimLimits {
-                    per_queue_per_pass: TaskLimitSetting::TaskLimit { tasks: 1 },
-                    ..ClaimLimits::default()
-                },
-                ..with_isolated(base, 1)
-            },
-            Self::RecycleAfter2 => WorkerProfile {
-                isolated: IsolatedChildren {
-                    recycle: IsolatedRecycle {
-                        after: TaskLimitSetting::TaskLimit { tasks: 2 },
-                        ..IsolatedRecycle::default()
-                    },
-                    ..IsolatedChildren::new(2)
-                }
-                .into(),
-                ..base
-            },
-            Self::SharedOnly1x4 => with_shared_async(base),
-            Self::ThreadOnly1x4 => with_shared_thread(base),
-            Self::SplitShared1x4 => with_shared_async(with_isolated(base, 1)),
-            Self::SplitThread1x4 => with_shared_thread(with_isolated(base, 1)),
+        let mut worker = Worker::new(format!("e2e-{}-{}", instance.name(), self.name()))
+            .shutdown_wait_limit(shutdown_wait);
+        let shared_spec = SharedProcessSpec {
+            count: 1,
+            seats_per_process: 4,
+            max_drain_time: TEST_DRAIN_TIMEOUT,
+        };
+        worker = match self {
+            Self::Isolated1 => worker.isolated(IsolatedProcesses::new(1)),
+            Self::Isolated2 => worker.isolated(IsolatedProcesses::new(2)),
+            Self::Isolated4 => worker.isolated(IsolatedProcesses::new(4)),
+            Self::Isolated8 => worker.isolated(IsolatedProcesses::new(8)),
+            Self::RecycleAfter2 => {
+                worker.isolated(IsolatedProcesses::new(2).recycle_after_count(2))
+            }
+            Self::SharedOnly1x4 => worker.shared_async(SharedAsyncProcesses::new(shared_spec)),
+            Self::ThreadOnly1x4 => worker.shared_thread(SharedThreadProcesses::new(shared_spec)),
+            Self::SplitShared1x4 => worker
+                .isolated(IsolatedProcesses::new(1))
+                .shared_async(SharedAsyncProcesses::new(shared_spec)),
+            Self::SplitThread1x4 => worker
+                .isolated(IsolatedProcesses::new(1))
+                .shared_thread(SharedThreadProcesses::new(shared_spec)),
+            Self::SplitAll1x4 => worker
+                .isolated(IsolatedProcesses::new(1))
+                .shared_async(SharedAsyncProcesses::new(shared_spec))
+                .shared_thread(SharedThreadProcesses::new(shared_spec)),
+        };
+        if matches!(
+            instance,
+            Instance::Default
+                | Instance::ClusterCap
+                | Instance::Recovery
+                | Instance::SoftCap
+                | Instance::Scheduler
+                | Instance::Handlers
+                | Instance::DefinitionProblems
+        ) {
+            worker = worker.workflows(WorkflowPolicy::new(3));
+        }
+        worker
+    }
+}
+
+const CONNECT_TIMEOUT_SECS: u32 = 1;
+
+fn with_short_connect_timeout(url: &str) -> String {
+    match url.contains("connect_timeout=") {
+        true => url.to_owned(),
+        false => {
+            url_with_query_parameter(url, "connect_timeout", &CONNECT_TIMEOUT_SECS.to_string())
         }
     }
 }
 
-fn with_isolated(profile: WorkerProfile, count: u32) -> WorkerProfile {
-    WorkerProfile {
-        isolated: IsolatedChildren::new(count).into(),
-        ..profile
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// One shared async child with 4 seats.
-fn with_shared_async(profile: WorkerProfile) -> WorkerProfile {
-    WorkerProfile {
-        shared_async: SharedAsyncChildren::new(1, 4).into(),
-        ..profile
+    #[test]
+    fn a_url_without_a_query_gets_the_connect_timeout() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app"),
+            "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=1"
+        );
     }
-}
 
-/// One shared thread child with 4 seats.
-fn with_shared_thread(profile: WorkerProfile) -> WorkerProfile {
-    WorkerProfile {
-        shared_thread: SharedThreadChildren::new(1, 4).into(),
-        ..profile
+    #[test]
+    fn a_url_with_a_query_gets_the_connect_timeout_after_it() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app?sslmode=disable"),
+            "postgresql://postgres@127.0.0.1:55433/app?sslmode=disable&connect_timeout=1"
+        );
+    }
+
+    #[test]
+    fn a_url_with_an_empty_query_gets_the_connect_timeout_as_its_only_parameter() {
+        assert_eq!(
+            with_short_connect_timeout("postgresql://postgres@127.0.0.1:55433/app?"),
+            "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=1"
+        );
+    }
+
+    #[test]
+    fn a_url_that_has_a_connect_timeout_keeps_it() {
+        let url = "postgresql://postgres@127.0.0.1:55433/app?connect_timeout=7";
+        assert_eq!(with_short_connect_timeout(url), url);
     }
 }

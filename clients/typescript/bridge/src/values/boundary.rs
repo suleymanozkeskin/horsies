@@ -12,7 +12,10 @@
 //! - Bytes cross as lower-case hexadecimal text ([`bytes_of_hex`]): a
 //!   `Uint8Array` points into JavaScript memory, which only the JavaScript
 //!   thread may read, and an operation can move its argument to a core
-//!   thread.
+//!   thread. One exception: a synchronous call may take a `Uint8Array`
+//!   argument when it copies the bytes into Rust memory before it returns.
+//!   That call runs entirely on the JavaScript thread. No asynchronous
+//!   operation takes a `Uint8Array`, and no call keeps a reference to one.
 //! - A UUID crosses as text in lower-case hyphenated form.
 //! - Text crosses as a string. napi-rs replaces a lone surrogate with U+FFFD
 //!   and gives no error, so the package checks `isWellFormed()` before each
@@ -33,6 +36,7 @@ const U64_RULE: &str = "an integer from 0 to 18446744073709551615";
 const I64_RULE: &str = "an integer from -9223372036854775808 to 9223372036854775807";
 
 /// The rule of an instant in epoch microseconds.
+#[cfg(test)]
 const INSTANT_RULE: &str =
     "epoch microseconds of an instant from year -262143 to year 262142 (UTC)";
 
@@ -41,9 +45,11 @@ const UUID_RULE: &str = "a UUID in lower-case hyphenated form, for example \
                          01890a5d-ac96-774b-bcce-b302099a8057";
 
 /// The rule of a number that must hold a `u32`.
+#[cfg(test)]
 const U32_RULE: &str = "a whole number from 0 to 4294967295";
 
 /// The rule of bytes as text.
+#[cfg(test)]
 const HEX_RULE: &str = "lower-case hexadecimal text of whole bytes, for example 0af7";
 
 /// A value that the package passed breaks a boundary rule.
@@ -95,6 +101,7 @@ pub fn i64_of_bigint(subject: &str, value: &BigInt) -> Result<i64, BoundaryRefus
 
 /// The `u32` that the number `value` holds, or the refusal of `subject`: a
 /// fraction, a value out of range, `NaN` and an infinity are refused. Pure.
+#[cfg(test)]
 pub fn u32_of_number(subject: &str, value: f64) -> Result<u32, BoundaryRefusal> {
     let whole = value.is_finite() && value.fract() == 0.0;
     match (whole, value >= 0.0 && value <= f64::from(u32::MAX)) {
@@ -106,6 +113,7 @@ pub fn u32_of_number(subject: &str, value: f64) -> Result<u32, BoundaryRefusal> 
 
 /// The bytes of lower-case hexadecimal text, or the refusal of `subject`.
 /// Pure.
+#[cfg(test)]
 pub fn bytes_of_hex(subject: &str, text: &str) -> Result<Vec<u8>, BoundaryRefusal> {
     let digits = text.as_bytes();
     if !digits.len().is_multiple_of(2) {
@@ -121,6 +129,7 @@ pub fn bytes_of_hex(subject: &str, text: &str) -> Result<Vec<u8>, BoundaryRefusa
 }
 
 /// The value of one lower-case hexadecimal digit. Pure.
+#[cfg(test)]
 fn hex_digit(digit: u8) -> Option<u8> {
     match digit {
         b'0'..=b'9' => Some(digit - b'0'),
@@ -136,6 +145,7 @@ pub fn epoch_micros_of(instant: DateTime<Utc>) -> BigInt {
 
 /// The instant of a `BigInt` of epoch microseconds, or the refusal of
 /// `subject`. Pure.
+#[cfg(test)]
 pub fn instant_of_epoch_micros(
     subject: &str,
     micros: &BigInt,

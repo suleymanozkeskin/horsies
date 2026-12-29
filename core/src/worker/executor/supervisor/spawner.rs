@@ -22,12 +22,15 @@
 //! - A child gets on its fds 1 and 2 only the standard output and the
 //!   standard error that the worker had when the process loaded the core,
 //!   or `/dev/null` ([`standard_outputs`]).
+//! - On Linux each child raises its own OOM score before `exec`, so the
+//!   kernel kills any child before the worker ([`oom_score`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -43,13 +46,18 @@ use super::socket::child_socket_pair;
 use crate::worker::executor::protocol::{ProcessId, ShortageErrno};
 use standard_outputs::ChildOutputs;
 
+#[cfg(target_os = "linux")]
+mod oom_score;
 mod preload;
 mod standard_outputs;
+
+#[cfg(target_os = "linux")]
+use oom_score::OomScoreRaises;
 
 pub use preload::{PreloadMode, PreloadPlan, PreloadStart, PreloadUnsupported};
 
 /// The name of the spawner thread.
-const SPAWNER_THREAD_NAME: &str = "horsies-spawner";
+const SPAWNER_THREAD_NAME: &str = "perennial-spawner";
 /// The longest wait of one loop pass when no child is polled. A wake or an
 /// exit ends it sooner; the bound keeps a lost wake from stalling requests.
 const IDLE_WAIT: Duration = Duration::from_secs(1);
@@ -205,11 +213,14 @@ enum Request {
     Shutdown,
 }
 
-/// Whether the spawner takes new spawns.
+/// Which requests the spawner takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Intake {
     Open,
+    /// The stop began: kills until the last child is reaped, and no spawn.
     ShuttingDown,
+    /// The thread ended, by its stop or by a panic: nobody reads the queue.
+    Ended,
 }
 
 struct Queue {
@@ -227,6 +238,25 @@ impl Shared {
         // A poisoned lock means a panic while the queue was held; the queue
         // is still a valid list of requests.
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Closes the queue when the spawner thread ends, also when it unwinds: a later
+/// request is refused, and each request that still waits loses its reply
+/// sender, so its requester reads that the spawner stopped.
+struct EndIntake {
+    shared: Arc<Shared>,
+}
+
+impl Drop for EndIntake {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut queue = self.shared.lock();
+            queue.intake = Intake::Ended;
+            std::mem::take(&mut queue.requests)
+        };
+        // Dropped outside the lock: each drop wakes a requester.
+        drop(waiting);
     }
 }
 
@@ -309,6 +339,10 @@ impl Waker {
                 1 => return,
                 _ => {
                     let error = io::Error::last_os_error();
+                    #[allow(
+                        clippy::wildcard_enum_match_arm,
+                        reason = "io::ErrorKind is non-exhaustive; every other write error is logged and dropped"
+                    )]
                     match error.kind() {
                         io::ErrorKind::Interrupted => continue,
                         io::ErrorKind::WouldBlock => return,
@@ -378,7 +412,9 @@ impl SpawnerHandle {
         {
             let mut queue = self.shared.lock();
             match (queue.intake, queue.requests.len() >= MAX_QUEUED_REQUESTS) {
-                (Intake::ShuttingDown, _) => return Err(SpawnError::SpawnerStopped),
+                (Intake::ShuttingDown | Intake::Ended, _) => {
+                    return Err(SpawnError::SpawnerStopped)
+                }
                 (Intake::Open, true) => return Err(SpawnError::QueueFull),
                 (Intake::Open, false) => queue.requests.push_back(request),
             }
@@ -397,7 +433,7 @@ impl SpawnerHandle {
         {
             let mut queue = self.shared.lock();
             match (queue.intake, queue.requests.len() >= MAX_QUEUED_REQUESTS) {
-                (Intake::ShuttingDown, _) => return PreloadStart::SpawnerStopped,
+                (Intake::ShuttingDown | Intake::Ended, _) => return PreloadStart::SpawnerStopped,
                 (Intake::Open, true) => {
                     return PreloadStart::StartFailed {
                         detail: SpawnError::QueueFull.to_string(),
@@ -428,8 +464,9 @@ impl SpawnerHandle {
     /// spawner thread sends the answer on the receiver; a closed receiver
     /// means the spawner thread ended.
     ///
-    /// `Err(KillOutcome::QueueFull)`: [`MAX_QUEUED_REQUESTS`] requests wait
-    /// already, and nothing was queued.
+    /// `Err`: nothing was queued. [`KillOutcome::QueueFull`]:
+    /// [`MAX_QUEUED_REQUESTS`] requests wait already.
+    /// [`KillOutcome::SpawnerStopped`]: the spawner thread ended.
     pub fn request_kill(
         &self,
         child: ChildId,
@@ -437,9 +474,12 @@ impl SpawnerHandle {
         let (reply, answer) = oneshot::channel();
         {
             let mut queue = self.shared.lock();
-            match queue.requests.len() >= MAX_QUEUED_REQUESTS {
-                true => return Err(KillOutcome::QueueFull),
-                false => queue.requests.push_back(Request::Kill { child, reply }),
+            match (queue.intake, queue.requests.len() >= MAX_QUEUED_REQUESTS) {
+                (Intake::Ended, _) => return Err(KillOutcome::SpawnerStopped),
+                (Intake::Open | Intake::ShuttingDown, true) => return Err(KillOutcome::QueueFull),
+                (Intake::Open | Intake::ShuttingDown, false) => {
+                    queue.requests.push_back(Request::Kill { child, reply });
+                }
             }
         }
         self.shared.waker.wake();
@@ -463,6 +503,8 @@ impl Spawner {
     /// Panics: when the load-time constructor of the core did not run, a
     /// defect of the build.
     pub fn start() -> Result<Self, SpawnerStartError> {
+        #[cfg(target_os = "linux")]
+        oom_score::warn_when_worker_score_weakens_children();
         let outputs = ChildOutputs::hold().map_err(SpawnerStartError::StandardOutputs)?;
         outputs.log_lost_streams();
         let waker = Waker::new().map_err(SpawnerStartError::Waker)?;
@@ -481,6 +523,9 @@ impl Spawner {
             .name(SPAWNER_THREAD_NAME.to_owned())
             .spawn(crate::worker::thread_dispatch::with_starter_dispatch(
                 move || {
+                    let _end_intake = EndIntake {
+                        shared: Arc::clone(&thread_shared),
+                    };
                     SpawnerLoop::new(thread_shared, watch, outputs).run();
                     // The receiver is gone only when `stop` is not waiting.
                     let _ = stopped_tx.send(());
@@ -513,8 +558,14 @@ impl Spawner {
     pub fn stop(self, bound: Duration) -> SpawnerStopReport {
         {
             let mut queue = self.handle.shared.lock();
-            queue.intake = Intake::ShuttingDown;
-            queue.requests.push_back(Request::Shutdown);
+            match queue.intake {
+                Intake::Open | Intake::ShuttingDown => {
+                    queue.intake = Intake::ShuttingDown;
+                    queue.requests.push_back(Request::Shutdown);
+                }
+                // A panic ended the thread: the join below shows it.
+                Intake::Ended => {}
+            }
         }
         self.handle.shared.waker.wake();
         match self.stopped.recv_timeout(bound) {
@@ -564,6 +615,8 @@ struct SpawnerLoop {
     preload: preload::Preload,
     /// What each child gets on its fd 1 and fd 2.
     outputs: ChildOutputs,
+    /// The OOM score raise of each child, and the log of its first failure.
+    oom_scores: OomScoreRaises,
 }
 
 impl SpawnerLoop {
@@ -578,6 +631,8 @@ impl SpawnerLoop {
             shutting_down: false,
             preload: preload::Preload::default(),
             outputs,
+            #[allow(clippy::default_constructed_unit_structs)]
+            oom_scores: OomScoreRaises::default(),
         }
     }
 
@@ -691,7 +746,13 @@ impl SpawnerLoop {
             (false, true) => return Err(SpawnError::TooManyChildren),
             (false, false) => {}
         }
-        let (pid, socket) = exec_child(command, self.worker_pid, &[], &self.outputs)?;
+        let (pid, socket) = exec_child(
+            command,
+            self.worker_pid,
+            &[],
+            &self.outputs,
+            &mut self.oom_scores,
+        )?;
         let (id, exit, watch_error) = self.register(pid);
         if let Some(error) = &watch_error {
             tracing::warn!(
@@ -893,12 +954,14 @@ fn above_standard_streams(end: UnixStream) -> io::Result<UnixStream> {
 /// of the socket, `/dev/null` as its standard input, and `outputs` as its
 /// standard output and standard error. The arguments are the command's, the
 /// descriptor number of the child end, the worker pid, then `trailing`. Our
-/// copy of the child end closes when this returns.
+/// copy of the child end closes when this returns. `oom_scores` starts the
+/// process: on Linux the child raises its OOM score before `exec`.
 fn exec_child(
     command: &ChildCommand,
     worker_pid: u32,
     trailing: &[&str],
     outputs: &ChildOutputs,
+    oom_scores: &mut OomScoreRaises,
 ) -> Result<(ProcessId, UnixStream), SpawnError> {
     let pair = child_socket_pair().map_err(|error| spawn_error(&error))?;
     let child_end = above_standard_streams(pair.child).map_err(|error| spawn_error(&error))?;
@@ -923,12 +986,9 @@ fn exec_child(
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // async-signal-safe functions (setsid, fcntl, prctl, getppid, _exit).
-    unsafe {
-        process.pre_exec(move || prepare_child(child_fd, parent_pid));
-    }
-    let started = process.spawn().map_err(|error| spawn_error(&error))?;
+    let started = oom_scores
+        .start(&mut process, child_fd, parent_pid)
+        .map_err(|error| spawn_error(&error))?;
     let pid = ProcessId::new(started.id()).ok_or_else(|| SpawnError::SpawnFailed {
         detail: format!("the OS returned pid {} for a child", started.id()),
     })?;
@@ -983,6 +1043,30 @@ fn set_parent_death_signal(_parent_pid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
+/// Other platforms have no OOM score: a child starts with no raise, and
+/// nothing is read or logged.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Default)]
+struct OomScoreRaises {}
+
+#[cfg(not(target_os = "linux"))]
+impl OomScoreRaises {
+    /// Start `process` with [`prepare_child`] as its hook before `exec`.
+    fn start(
+        &mut self,
+        process: &mut Command,
+        child_fd: RawFd,
+        parent_pid: libc::pid_t,
+    ) -> io::Result<std::process::Child> {
+        // SAFETY: the hook runs in the forked child before `exec` and calls
+        // only async-signal-safe functions (setsid, fcntl, getppid, _exit).
+        unsafe {
+            process.pre_exec(move || prepare_child(child_fd, parent_pid));
+        }
+        process.spawn()
+    }
+}
+
 /// Wait up to `bound` for the spawner to publish the end of a child.
 pub async fn wait_for_exit(
     exit: &mut watch::Receiver<ExitState>,
@@ -998,5 +1082,100 @@ pub async fn wait_for_exit(
         },
         // The sender is gone only when the spawner thread ended.
         Ok(Err(_)) | Err(_) => ChildExit::ExitUnknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::watch;
+
+    /// A spawner whose child count already reaches the limit answers a new
+    /// spawn request with the closed `TooManyChildren` refusal, and starts no
+    /// child.
+    #[test]
+    fn a_spawner_at_the_child_limit_refuses_a_new_spawn() {
+        let waker = Waker::new().expect("the test waker opens");
+        let watch = ExitWatch::new(waker.read.as_raw_fd()).expect("the test exit watch opens");
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                requests: VecDeque::new(),
+                intake: Intake::Open,
+            }),
+            waker,
+        });
+        let mut spawner = SpawnerLoop::new(
+            shared,
+            watch,
+            ChildOutputs::hold().expect("the test standard outputs hold"),
+        );
+        for serial in 0..MAX_LIVE_CHILDREN {
+            let pid = ProcessId::new(u32::try_from(serial + 1).expect("pid fits"))
+                .expect("a test pid above 0");
+            let id = ChildId {
+                _serial: u64::try_from(serial).expect("serial fits") + 1,
+                pid,
+            };
+            let (exit, _receiver) = watch::channel(ExitState::Running);
+            spawner.children.insert(
+                id,
+                LiveChild {
+                    watch: ChildWatch::Polled,
+                    exit,
+                },
+            );
+            let _kept = spawner.by_pid.insert(pid, id);
+        }
+        assert_eq!(spawner.children.len(), MAX_LIVE_CHILDREN);
+        let command = ChildCommand {
+            program: PathBuf::from("/nonexistent/perennial-test-child"),
+            args: Vec::new(),
+        };
+        let error = spawner
+            .spawn(&command)
+            .expect_err("a spawner at the limit refuses the spawn");
+        assert_eq!(error, SpawnError::TooManyChildren);
+        assert_eq!(spawner.children.len(), MAX_LIVE_CHILDREN);
+    }
+
+    /// The end of the spawner thread answers each request that waits, and
+    /// refuses each later one: a kill, a spawn and the start of a preload
+    /// process. The stop of a spawner whose thread ended queues nothing.
+    #[tokio::test]
+    async fn the_end_of_the_thread_answers_the_queued_requests_and_refuses_later_ones() {
+        let handle = SpawnerHandle {
+            shared: Arc::new(Shared {
+                queue: Mutex::new(Queue {
+                    requests: VecDeque::new(),
+                    intake: Intake::ShuttingDown,
+                }),
+                waker: Waker::new().expect("the test waker opens"),
+            }),
+        };
+        let child = ChildId::reaped_child_with_pid(
+            ProcessId::new(std::process::id()).expect("a process id is not zero"),
+        );
+        let queued = handle
+            .request_kill(child)
+            .expect("a spawner that shuts down takes kills");
+
+        drop(EndIntake {
+            shared: Arc::clone(&handle.shared),
+        });
+
+        assert!(queued.await.is_err(), "the reply sender is gone");
+        assert_eq!(
+            handle.request_kill(child).err(),
+            Some(KillOutcome::SpawnerStopped)
+        );
+        let command = ChildCommand {
+            program: "/bin/sh".into(),
+            args: Vec::new(),
+        };
+        assert!(matches!(
+            handle.spawn(command).await,
+            Err(SpawnError::SpawnerStopped)
+        ));
+        assert!(handle.shared.lock().requests.is_empty());
     }
 }

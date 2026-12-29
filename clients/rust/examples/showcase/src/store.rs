@@ -185,6 +185,23 @@ impl TaskStore {
     }
 }
 
+/// The task store of this process, set when the app is built. A worker child
+/// starts the binary again and builds the app, so each child gets its own.
+static TASK_STORE: std::sync::OnceLock<TaskStore> = std::sync::OnceLock::new();
+
+/// Sets the task store of this process to the shared store of `url`.
+pub fn install_task_store(url: &str) {
+    let _ = TASK_STORE.get_or_init(|| TaskStore::new(url));
+}
+
+/// The shared store of the task store that the app installed.
+pub async fn current_task_store() -> StoreResult<Store> {
+    match TASK_STORE.get() {
+        Some(task_store) => task_store.get().await,
+        None => Err(store_error("state", "the app installed no task store")),
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,

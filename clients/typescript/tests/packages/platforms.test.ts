@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { isPlainObject } from "../../horsies/src/codec/values.ts";
-import type { ParsedJson } from "../public-api/package.ts";
+import { isPlainObject } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
 import { expectedPlatform, NATIVE_PLATFORMS, platformListOf, platformListRefusedText, readPlatformList } from "./platforms.ts";
 import type { PlatformListRefused } from "./platforms.ts";
 

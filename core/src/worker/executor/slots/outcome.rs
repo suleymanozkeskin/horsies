@@ -1,1338 +1,947 @@
-//! The hand-off from an [`AttemptEnd`] to the existing outcome writers
-//! (Python executor design, section 4.7). One end gives one statement, then
-//! phase 2 when the statement owes it.
+//! The hand-off from an [`AttemptEnd`] to the unified 64-item
+//! [`FinalizeBatcher`] (`perennial_end_task_run`) and to the releases of
+//! attempts.
 //!
-//! | End | Statement |
-//! |---|---|
-//! | `NotDispatched` | `horsies_release_claims` with placement `SAME_CLASS`; the row goes back to the queue |
-//! | `Result`, a value | a plain task: its row in the next batch of the finalize batcher; a workflow task: the workflow success |
-//! | `Result`, a task error | the failed attempt, with the retry the policy admits for its code |
-//! | `Result` that does not read as the envelope | the failed attempt, `WORKER_SERIALIZATION_ERROR`, no retry |
-//! | `StoppedBeforeRunning` | none; an expired workflow task replays phase 2; an unconfirmed start releases the claim (`horsies_release_claims` with placement `SAME_CLASS`); the child's stop before start already wrote every other stop, the orphan cancel included |
-//! | `WorkerFailure` | the failed attempt, `DATABASE_ERROR`, no retry |
-//! | `TimedOut`, `KilledForLoop`, `Crashed` | the failed attempt with `TASK_TIMEOUT`, the loop code or `WORKER_CRASHED`, the retry the policy admits, at the placement of the end, under the claimed-row rule `RELEASE`: a row that is still CLAIMED goes back to the queue in the same statement |
-//! | `EndUnknown` | none: stale recovery or the lease decides the row |
-//! | `Cancelled` | none: the cancel statement (`horsies_cancel_task`) wrote the `CANCELLED` attempt and moved the row ([`Settlement::RecordedByCancel`]) |
+//! Each end produced by an isolated or shared slot maps to either:
+//! - `perennial_release_unreached_attempt` for [`AttemptEnd::NotDispatched`]: no
+//!   child took the attempt, so it waits again as if it never began. The
+//!   worker releases by the same path each claim that it does not begin
+//!   ([`OutcomeWriter::release_unreached`]);
+//! - `perennial_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
+//!   body returned at a worker drain, and its begun attempt goes back to the
+//!   queue with no retry used; the release records that the attempt began
+//!   and which worker released it;
+//! - unified 64-item [`FinalizeBatcher`] -> `perennial_end_task_run` for
+//!   [`AttemptEnd::Result`] and [`AttemptEnd::TimedOut`];
+//! - unified 64-item [`FinalizeBatcher`] -> `perennial_end_task_run` with the
+//!   seat end `StoppedAtStopRequest` for [`AttemptEnd::Cancelled`]: the body
+//!   stopped at a stop request (a cancel, an ending, stop steps), and the end
+//!   statement ends the run cancelled with the stopper's cause;
+//! - no database write for [`AttemptEnd::EndUnknown`] and
+//!   [`AttemptEnd::ClaimLost`].
 //!
-//! A database error never decides between a retry and a failure: the write
-//! is sent again, at most the retries of its [`WriteStage`]. After the last
-//! retry of a `TASK_TIMEOUT` write, crash recovery writes `TASK_TIMEOUT` at
-//! the same placement, with its own retries (Python
-//! `_recover_timed_out_row`). A crash-recovery write sent again stores
-//! [`CRASH_RECOVERY_RETRY_PREFIX`] and the message of its first send (Python
-//! `_retry_finalize_future`). A plain success sent again joins a later
-//! batch; a row whose batch committed before its reply was lost answers
-//! `AlreadyApplied`.
+//! Every end write and every release is held in the worker's held end store
+//! and sent by the one resend rule of the end path ([`write_held_end`],
+//! [`write_held_statement`]): sent again while it fails in a way that may
+//! clear, until it was held for the worker's self-stop bound `T_self`, which
+//! stops the worker by the liveness rule. No actor but the worker releases a
+//! begun attempt while the worker lives, so a release is given up no earlier
+//! than an end.
+//!
+//! All terminal and retry writes go exclusively through
+//! [`crate::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`);
+//! this module never executes direct SQL against `perennial_task_run_ends` or
+//! `perennial_task_run_superseded_attempts`.
 
-use std::future::Future;
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use super::dispatch::{
-    AttemptEnd, CancelledEnd, ClaimedTask, LoopKillCode, NotRunCause, Settlement, TerminalState,
-    TimeoutCancel, TimeoutSeen, WrittenEnd,
-};
-use crate::broker::attempt_writes::{
-    AttemptFailure, AttemptFailureKind, FinishFailedAttempt, RetryPlacement, RetryRequest,
+    AttemptEnd, AttemptLog, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState,
+    WrittenEnd,
 };
 use crate::broker::claims::{
-    release_claims, ReleaseBatch, ReleaseClaims, ReleaseOutcome, ReleasePlacement,
+    release_begun_attempt, release_unreached_attempt, ClaimedAttempt, ReleaseBegunAttemptOutcome,
+    ReleaseDue, ReleaseUnreachedAttemptOutcome,
 };
-use crate::broker::{BrokerError, PostgresBroker};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::error::BrokerError;
+use crate::broker::pools::OpenPools;
+use crate::broker::terminalization::{
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::codec::JsonText;
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
-use crate::core::lifecycle::{AttemptPlacement, OwnedClaim, TerminalizationOutcome};
-use crate::core::task::error::{
-    BuiltInTaskCode, OperationalCode, OutcomeCode, TaskError, TaskErrorCode,
+use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
+use crate::core::task::error::TaskError;
+use crate::core::value_codec::{PlainStoredValue, ValueCodec};
+use crate::db::CorePool;
+use crate::telemetry::labels::ClaimReleaseReason;
+use crate::worker::claim_release::{
+    log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
-use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
-use crate::db::Transience;
-use crate::events::AttemptStart;
-use crate::telemetry::worker::WorkerTelemetry;
-use crate::worker::execution::{
-    persist_failed_attempt, persist_ok_result, persist_undecodable_result,
-    persist_unreported_attempt, phase_retry_delay, run_phase2, FinalizeError, FinalizeOutcome,
-    FinalizeStage, Phase2Work, PhaseTwoForm, UnreportedAttemptWrite, PHASE1_MAX_RETRIES,
+use crate::worker::end_write_span::{
+    write_held_end, write_held_end_with, write_held_statement, HeldEndWrite, HeldStatementWrite,
+    RetryOfReplacedEnd,
 };
-use crate::worker::executor::protocol::{
-    FailureDetail, ProcessId, ResultEnvelopeText, StopReason, TaskTimeoutMs,
-};
-use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
-use crate::worker::finalize_batch::{FinalizeBatcher, PlainSuccess, RowNotWritten};
+use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
+use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
+use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::retry::{admit_retry, RetryAdmission};
-use crate::workflow_engine::child_spec::ChildSpecSource;
 
-/// The text of a worker failure with no detail (Python
-/// `_WORKER_FAILURE_FALLBACK`).
-const WORKER_FAILURE_FALLBACK: &str = "Worker failure";
+/// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
+const DEFAULT_OUTCOME_FLUSHERS: usize = 4;
 
-/// Retries of a `TASK_TIMEOUT` write (Python `_FINALIZE_TIMEOUT_MAX_RETRIES`).
-pub const TIMEOUT_WRITE_MAX_RETRIES: u32 = 3;
-/// Retries of a crash-recovery write (Python `_FINALIZE_FUTURE_MAX_RETRIES`).
-pub const CRASH_RECOVERY_MAX_RETRIES: u32 = 3;
-/// The start of the message of a crash-recovery write that is sent again
-/// after a database error; the message of the first send follows. The
-/// text is the one of `_retry_finalize_future` in
-/// `core/worker/finalize.py` of the `v0.7.0` package.
-pub const CRASH_RECOVERY_RETRY_PREFIX: &str = "Retry after future-stage finalize error: ";
-/// Sends of the release of a claim that no child took, the first included.
-pub const RELEASE_SENDS: u32 = 3;
+/// Default queue capacity for an `OutcomeWriter`-owned batcher.
+const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
 
-/// The stage of an outcome write. Each stage has its own retry bound
-/// (Python `_max_retries_of`).
+/// The error code of the end of an attempt that stopped at a stop request.
+/// The end statement of a stop-requested row writes the code of its stopper
+/// in its place (`CANCELLED_BY_RUN` for a cancel by a run), so the code the
+/// worker sends is never stored for another stopper.
+pub const STOPPED_AT_STOP_REQUEST_CODE: &str = crate::catalog::TASK_CANCELLED_CODE;
+
+/// The claim of one attempt: what a write of the writer fences with, and
+/// what its log lines name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteStage {
-    /// The write of an end the child reported (Python `PHASE1`).
-    PhaseOne,
-    /// The `TASK_TIMEOUT` write of an attempt that reached its deadline
-    /// (Python `TIMEOUT`).
-    TimeoutWrite,
-    /// The write of a child the worker killed or lost, and the last step of
-    /// a `TASK_TIMEOUT` write whose retries all failed (Python `FUTURE`).
-    CrashRecovery,
+struct AttemptClaim {
+    task_run_id: Uuid,
+    claim_generation: i64,
+    log: AttemptLog,
+    retention_class_id: i16,
 }
 
-impl WriteStage {
-    /// How many times a failed write of this stage is sent again.
-    pub fn max_retries(self) -> u32 {
-        match self {
-            Self::PhaseOne => PHASE1_MAX_RETRIES,
-            Self::TimeoutWrite => TIMEOUT_WRITE_MAX_RETRIES,
-            Self::CrashRecovery => CRASH_RECOVERY_MAX_RETRIES,
+impl AttemptClaim {
+    /// The claim of a begun attempt that the pools took. Pure.
+    fn of_task(task: &ClaimedTask) -> Self {
+        Self {
+            task_run_id: task.task_id,
+            claim_generation: task.claim_generation,
+            log: task.log(),
+            retention_class_id: task.retention_class_id,
         }
     }
 
-    /// The stage name of the log lines: the value of Python's
-    /// `FinalizeStage` for this stage.
-    pub(crate) fn log_name(self) -> &'static str {
-        match self {
-            Self::PhaseOne => "phase1_persist",
-            Self::TimeoutWrite => "timeout_write",
-            Self::CrashRecovery => "future",
+    /// The claim `claimed`. Pure.
+    fn of_claimed(claimed: &ClaimedAttempt) -> Self {
+        Self {
+            task_run_id: claimed.task_run_id,
+            claim_generation: claimed.claim_generation,
+            log: AttemptLog::of_claim(claimed),
+            retention_class_id: claimed.retention_class_id,
         }
     }
 }
 
-/// What one write of phase 1 did.
-enum PhaseOneOutcome {
-    /// The write applied or was refused; what it owes follows.
-    Finalize(FinalizeOutcome),
-    /// The row was still CLAIMED by this claim generation: the statement put
-    /// it back in the queue with no attempt row.
-    ClaimReleased,
-}
-
-/// One write of phase 1, sent again on a retryable database error. A task
-/// error that the child reported is kept as read, and becomes its failed
-/// attempt ([`task_error_write`]) at the write, with the placement of the
-/// attempt.
-enum PhaseOneWrite {
-    Success {
-        value: Vec<u8>,
-    },
-    Undecodable {
-        diagnosis: String,
-    },
-    TaskError {
-        error: TaskError,
-        envelope: ResultEnvelopeText,
-    },
-    Failure(FinishFailedAttempt),
-}
-
-impl PhaseOneWrite {
-    /// The state that this write sets when it applies as a terminal write.
-    /// A success value comes from a result envelope that read as JSON, so
-    /// its success write never falls back to `WORKER_SERIALIZATION_ERROR`.
-    fn terminal_state(&self) -> TerminalState {
-        match self {
-            Self::Success { .. } => TerminalState::Completed,
-            Self::Undecodable { .. } | Self::TaskError { .. } | Self::Failure(_) => {
-                TerminalState::Failed
-            }
-        }
-    }
-}
-
-/// How the result envelope that a child reported reads.
+/// Decoded classification of an [`AttemptEnd`] prior to database settlement.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResultRead {
-    /// The task returned a value.
-    Value,
-    /// The task returned an error with this code.
-    TaskError(TaskErrorCode),
-    /// The envelope does not read: the attempt fails with
-    /// `WORKER_SERIALIZATION_ERROR`, never retried.
-    Unreadable,
-}
-
-/// A result that a child reported, read once: how it reads, and the write
-/// that records it.
-pub struct ReadResult {
-    read: ResultRead,
-    write: PhaseOneWrite,
-}
-
-/// One attempt end whose result envelope, when the child reported one, is
-/// read once ([`OutcomeWriter::read_end`]). Each variant is the end of
-/// [`AttemptEnd`] of the same name; `start` is the start that the child
-/// reported, for the lifecycle points (the writer does not read it).
 pub enum ReadEnd {
+    /// The attempt never reached a child and should be released back to the queue.
     NotDispatched(NotRunCause),
-    Result {
-        result: Box<ReadResult>,
-        start: AttemptStart,
+    /// The task returned a value whose text is strict JSON.
+    Completed { value: PlainStoredValue },
+    /// The attempt failed with a structured code, message, and optional retry admission.
+    Failed {
+        seat_end: SeatEndCode,
+        exit_facts: Option<ExitFacts>,
+        error_code: String,
+        /// `None`: the error of the body holds no message.
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retry_delay: Option<Duration>,
+        retry_placement: RetryPlacement,
     },
-    StoppedBeforeRunning(StopReason),
-    WorkerFailure {
-        detail: FailureDetail,
-        start: AttemptStart,
-    },
-    TimedOut {
-        timeout: TaskTimeoutMs,
-        retry: RetryPlacement,
-        cancel: TimeoutCancel,
-        seen: TimeoutSeen,
-    },
-    KilledForLoop {
-        code: LoopKillCode,
-        retry: RetryPlacement,
-        reason: FailureDetail,
-    },
-    Crashed {
-        reason: FailureDetail,
-    },
-    EndUnknown {
-        pid: ProcessId,
-    },
-    Cancelled(CancelledEnd),
+    /// The body returned at a worker drain: its begun attempt is released to
+    /// the queue with no retry used.
+    ReleasedAtDrain,
+    /// The worker stopped before the child exit was seen; leave the row for
+    /// the reaper.
+    EndUnknown,
+    /// The body stopped at a stop request (its row is stop requested): the
+    /// worker writes the end with the seat end `StoppedAtStopRequest`, and
+    /// the end statement ends the run cancelled with the stopper's cause.
+    Cancelled,
+    /// The claim was lost while running; no worker write is owed.
+    ClaimLost,
 }
 
-/// What the lifecycle points read of an attempt end: the end, with a
-/// reported result as it reads. Holds no payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndView<'a> {
-    /// The task never reached a child.
-    NotDispatched(NotRunCause),
-    /// The child reported a result envelope, and the start `start`.
-    Result {
-        read: &'a ResultRead,
-        start: AttemptStart,
-    },
-    /// The child stopped before it set the row RUNNING.
-    StoppedBeforeRunning(StopReason),
-    /// The worker code of the child failed; the child reported the start
-    /// `start`.
-    WorkerFailure { start: AttemptStart },
-    /// The deadline decided: the child reported it with its start, or the
-    /// worker killed the child (`seen`).
-    TimedOut { seen: TimeoutSeen },
-    /// A blocked event loop ended the run.
-    KilledForLoop(LoopKillCode),
-    /// The child was lost with its exit seen.
-    Crashed,
-    /// The child was killed and its exit was not seen.
-    EndUnknown { pid: ProcessId },
-    /// An operator cancelled the task while it ran.
-    Cancelled(CancelledEnd),
-}
-
-impl ReadEnd {
-    /// What the lifecycle points read of this end.
-    pub fn view(&self) -> EndView<'_> {
-        match self {
-            Self::NotDispatched(cause) => EndView::NotDispatched(*cause),
-            Self::Result { result, start } => EndView::Result {
-                read: &result.read,
-                start: *start,
-            },
-            Self::StoppedBeforeRunning(reason) => EndView::StoppedBeforeRunning(*reason),
-            Self::WorkerFailure { start, .. } => EndView::WorkerFailure { start: *start },
-            Self::TimedOut { seen, .. } => EndView::TimedOut { seen: *seen },
-            Self::KilledForLoop { code, .. } => EndView::KilledForLoop(*code),
-            Self::Crashed { .. } => EndView::Crashed,
-            Self::EndUnknown { pid } => EndView::EndUnknown { pid: *pid },
-            Self::Cancelled(end) => EndView::Cancelled(*end),
-        }
-    }
-}
-
-/// The write of attempt ends: the [`OutcomeWriter`] of a worker, or a
-/// scripted writer in a test.
-pub trait EndWrites: Send + Sync {
-    /// An end whose result envelope is read.
-    type Read: Send;
-
-    /// Read `end` once: the result envelope of a reported result is parsed
-    /// here and nowhere else. Writes nothing.
-    fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> Self::Read;
-
-    /// What the lifecycle points read of `read`.
-    fn view(read: &Self::Read) -> EndView<'_>;
-
-    /// Write the end that `read` holds, then phase 2 when it is owed. The
-    /// attempt row of the end keeps `placement`.
-    fn write_end(
-        &self,
-        task: &ClaimedTask,
-        read: Self::Read,
-        placement: AttemptPlacement,
-    ) -> impl Future<Output = Settlement> + Send;
-}
-
-/// What the failed-attempt statement does with a row that is still CLAIMED
-/// by this claim generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClaimedRowRule {
-    /// The child reported a result, so the row must be RUNNING; a CLAIMED
-    /// row is not held (`horsies_finish_failed_attempt` with `REFUSE`).
-    Refuse,
-    /// A killed child, which may have died before it set the row RUNNING: a
-    /// CLAIMED row goes back to the queue with no attempt, in the same
-    /// statement (`RELEASE`).
-    Release,
-}
-
-/// The retry that the task's policy admits for `code` (Python
-/// `retry_request_for`). Pure.
-pub fn retry_request(
-    task: &ClaimedTask,
-    code: Option<&str>,
-    placement: RetryPlacement,
-) -> RetryRequest {
-    match admit_retry(
-        task.retry.retry_count,
-        task.retry.max_retries,
-        task.options.retry(),
-        code,
-    ) {
-        RetryAdmission::Admitted(rule) => RetryRequest::RetryAfter {
-            expected_retry_count: task.retry.retry_count,
-            delay_seconds: rule.delay_seconds((task.retry.retry_count + 1).unsigned_abs()),
-            placement,
-        },
-        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
-            RetryRequest::NoRetry
-        }
-    }
-}
-
-fn fence(task: &ClaimedTask, worker_id: &str) -> OwnedClaim {
-    OwnedClaim {
-        worker_id: worker_id.to_owned(),
-        claimed_at: task.claimed_at,
-    }
-}
-
-/// The error envelope of a failure the worker writes.
-fn error_envelope(error: TaskError) -> String {
-    serde_json::to_string(&TaskResult::<serde_json::Value>::Err(error))
-        .expect("a task error holds only JSON values, so its envelope encodes")
-}
-
-/// The failed attempt of a task error the child reported, with the
-/// placement of the attempt. Pure.
-pub fn task_error_write(
-    task: &ClaimedTask,
-    worker_id: &str,
-    error: &TaskError,
-    envelope: &ResultEnvelopeText,
-    attempt_placement: AttemptPlacement,
-) -> FinishFailedAttempt {
-    let error_code = Some(error.error_code.to_string());
-    FinishFailedAttempt {
-        task_id: task.task_id,
-        fence: fence(task, worker_id),
-        retry: retry_request(task, error_code.as_deref(), RetryPlacement::SameClass),
-        result_json: envelope.as_str().to_owned(),
-        error_code,
-        failed_reason: None,
-        attempt: AttemptFailure {
-            kind: AttemptFailureKind::Failed,
-            error_message: error.message.clone(),
-            failed_reason: None,
-        },
-        placement: attempt_placement,
-    }
-}
-
-/// The failed attempt of a failure of the child's worker code (Python
-/// `_worker_failure_command`): `DATABASE_ERROR`, never retried, with the
-/// placement of the attempt. Pure.
-pub fn worker_failure_write(
-    task: &ClaimedTask,
-    worker_id: &str,
-    detail: &str,
-    attempt_placement: AttemptPlacement,
-) -> FinishFailedAttempt {
-    let message = match detail.is_empty() {
-        true => WORKER_FAILURE_FALLBACK.to_owned(),
-        false => detail.to_owned(),
-    };
-    let mut error = TaskError::built_in(OperationalCode::DatabaseError, message.clone());
-    error.data = Some(crate::core::codec::JsonText::of_engine_value(
-        &serde_json::json!({ "task_id": task.task_id.to_string() }),
-    ));
-    FinishFailedAttempt {
-        task_id: task.task_id,
-        fence: fence(task, worker_id),
-        retry: RetryRequest::NoRetry,
-        result_json: error_envelope(error),
-        error_code: Some(OperationalCode::DatabaseError.to_string()),
-        failed_reason: Some(message.clone()),
-        attempt: AttemptFailure {
-            kind: AttemptFailureKind::WorkerFailure,
-            error_message: Some(message.clone()),
-            failed_reason: Some(message),
-        },
-        placement: attempt_placement,
-    }
-}
-
-/// The failed attempt of a child the worker killed or lost: the code of
-/// the end, the retry the policy admits for it, at `placement`, with
-/// Python's error `data`: `task_id` and `worker_id` (Python
-/// `_recover_worker_future_failure`). The attempt records `message` as its
-/// message and its failed reason, and `attempt_placement`; the task's failed
-/// reason is not written (Python `_write_ended_attempt`). Pure.
-pub fn killed_child_write(
-    task: &ClaimedTask,
-    worker_id: &str,
-    code: BuiltInTaskCode,
-    message: String,
-    placement: RetryPlacement,
-    attempt_placement: AttemptPlacement,
-) -> FinishFailedAttempt {
-    let code_text = code.as_str().to_owned();
-    let mut error = TaskError::built_in(code, message.clone());
-    error.data = Some(crate::core::codec::JsonText::of_engine_value(
-        &serde_json::json!({
-            "task_id": task.task_id.to_string(),
-            "worker_id": worker_id,
-        }),
-    ));
-    FinishFailedAttempt {
-        task_id: task.task_id,
-        fence: fence(task, worker_id),
-        retry: retry_request(task, Some(&code_text), placement),
-        result_json: error_envelope(error),
-        error_code: Some(code_text),
-        failed_reason: None,
-        attempt: AttemptFailure {
-            kind: AttemptFailureKind::Failed,
-            error_message: Some(message.clone()),
-            failed_reason: Some(message),
-        },
-        placement: attempt_placement,
-    }
-}
-
-/// The two forms of one crash-recovery write (Python stage `FUTURE`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrashRecoveryWrites {
-    /// The first send.
-    pub first: FinishFailedAttempt,
-    /// Each send after a database error that may clear: the same code,
-    /// retry, fence and error `data`, with [`CRASH_RECOVERY_RETRY_PREFIX`]
-    /// before the message of `first`.
-    pub retry: FinishFailedAttempt,
-}
-
-/// The crash-recovery writes of a child the worker killed or lost: two
-/// [`killed_child_write`]s, with `message` on the first send and with
-/// `Retry after future-stage finalize error: <message>` on each send after
-/// a database error, both with `attempt_placement`. Pure.
-pub fn crash_recovery_writes(
-    task: &ClaimedTask,
-    worker_id: &str,
-    code: BuiltInTaskCode,
-    message: String,
-    placement: RetryPlacement,
-    attempt_placement: AttemptPlacement,
-) -> CrashRecoveryWrites {
-    let retry_message = format!("{CRASH_RECOVERY_RETRY_PREFIX}{message}");
-    CrashRecoveryWrites {
-        first: killed_child_write(
-            task,
-            worker_id,
-            code.clone(),
-            message,
-            placement,
-            attempt_placement,
-        ),
-        retry: killed_child_write(
-            task,
-            worker_id,
-            code,
-            retry_message,
-            placement,
-            attempt_placement,
-        ),
-    }
-}
-
-/// The `TASK_TIMEOUT` write of an attempt that reached `timeout`, with
-/// Python's error `data`: `task_id`, `timeout_ms`, and, for a shared async
-/// run, `cancel_end` (Python `_settle_timed_out_row`). The attempt records
-/// the timeout text as its message and its failed reason, and
-/// `attempt_placement`; the task's failed reason is not written (Python
-/// `_write_ended_attempt`). Pure.
-pub fn timeout_write(
-    task: &ClaimedTask,
-    worker_id: &str,
-    timeout: TaskTimeoutMs,
-    placement: RetryPlacement,
-    cancel: TimeoutCancel,
-    attempt_placement: AttemptPlacement,
-) -> FinishFailedAttempt {
-    let code: BuiltInTaskCode = OutcomeCode::TaskTimeout.into();
-    let code_text = code.as_str().to_owned();
-    let message = format!("Task exceeded timeout_ms={}", timeout.get());
-    let mut error = TaskError::built_in(code, message.clone());
-    error.data = Some(crate::core::codec::JsonText::of_engine_value(
-        &timeout_data(task.task_id, timeout, cancel),
-    ));
-    FinishFailedAttempt {
-        task_id: task.task_id,
-        fence: fence(task, worker_id),
-        retry: retry_request(task, Some(&code_text), placement),
-        result_json: error_envelope(error),
-        error_code: Some(code_text),
-        failed_reason: None,
-        attempt: AttemptFailure {
-            kind: AttemptFailureKind::Failed,
-            error_message: Some(message.clone()),
-            failed_reason: Some(message),
-        },
-        placement: attempt_placement,
-    }
-}
-
-/// The `data` of a `TASK_TIMEOUT` error. `cancel_end` is set for a shared
-/// async run and for no other run. Pure.
-fn timeout_data(task_id: Uuid, timeout: TaskTimeoutMs, cancel: TimeoutCancel) -> serde_json::Value {
-    let mut data = serde_json::json!({
-        "task_id": task_id.to_string(),
-        "timeout_ms": timeout.get(),
-    });
-    match cancel {
-        TimeoutCancel::Ended(end) => {
-            data["cancel_end"] = serde_json::Value::from(end.as_str());
-        }
-        TimeoutCancel::NoSignal => {}
-    }
-    data
-}
-
-/// The crash-recovery writes of an attempt that reached `timeout` and whose
-/// `TASK_TIMEOUT` write failed on every retry: the same code and placement,
-/// with a message that names the failed writes, and with the `data` of
-/// crash recovery (Python `_recover_timed_out_row`), with
-/// `attempt_placement`. Pure.
-pub fn timeout_recovery_writes(
-    task: &ClaimedTask,
-    worker_id: &str,
-    timeout: TaskTimeoutMs,
-    placement: RetryPlacement,
-    attempt_placement: AttemptPlacement,
-) -> CrashRecoveryWrites {
-    crash_recovery_writes(
-        task,
-        worker_id,
-        OutcomeCode::TaskTimeout.into(),
-        format!(
-            "Task reached timeout_ms={}, and the TASK_TIMEOUT write failed {} times",
-            timeout.get(),
-            TIMEOUT_WRITE_MAX_RETRIES + 1,
-        ),
-        placement,
-        attempt_placement,
-    )
-}
-
-/// The stored form of a success value (`TaskResult::Ok`), with the value
-/// text kept byte for byte. Pure.
+/// Read an [`AttemptEnd`] once into a [`ReadEnd`] ready for 0.9.0 settlement,
+/// enforcing [`PayloadPolicy`] and evaluating retry admission from `task.options`.
 ///
-/// Errors: the diagnosis of a value that is not JSON; the caller fails the
-/// task with `WORKER_SERIALIZATION_ERROR`.
-fn ok_envelope(value: &[u8]) -> Result<String, String> {
-    let raw = serde_json::from_slice::<&RawValue>(value).map_err(|error| error.to_string())?;
-    serde_json::to_string(&TaskResult::Ok(raw)).map_err(|error| error.to_string())
-}
-
-/// A finalize batcher for an outcome writer under test: a worker pool of 5
-/// connections (2 flushers) and a queue of 64 rows.
-#[cfg(test)]
-pub(crate) fn test_successes(
-    broker: &Arc<PostgresBroker>,
-    worker_id: &str,
-) -> FinalizeBatcher<WorkerPoolSuccessWrite> {
-    use crate::db::{PoolSizing, Reserve, WORKER_RESERVED_CONNECTIONS};
-    use crate::worker::finalize_batch::FlusherBound;
-    let sizing = PoolSizing::new(5, Reserve::KeepFree(WORKER_RESERVED_CONNECTIONS))
-        .expect("a worker pool of 5 keeps batch connections");
-    FinalizeBatcher::new(
-        WorkerPoolSuccessWrite::new(Arc::clone(broker), worker_id.to_owned()),
-        std::num::NonZeroUsize::new(64).expect("64 is not zero"),
-        FlusherBound::of_worker_pool(&sizing).expect("a pool of 5 leaves 2 flushers"),
-    )
-}
-
-/// The settlement of one release, from its one outcome. The release answers
-/// each input row once, so another count is a defect.
-fn released(task: &ClaimedTask, reason: &str, outcomes: &[(Uuid, ReleaseOutcome)]) -> Settlement {
-    match outcomes {
-        [(_, ReleaseOutcome::Released)] => {
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                "Requeued worker-owned in-flight task {}: {reason}",
-                task.task_id,
-            );
-            Settlement::Written(WrittenEnd::ClaimReleased)
-        }
-        [(_, ReleaseOutcome::NotHeld)] => {
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                "Failed to requeue task {} (not owned or not requeueable): {reason}",
-                task.task_id,
-            );
-            Settlement::NotHeld
-        }
-        other => unreachable!(
-            "the release of one claim answered {} rows for task {}",
-            other.len(),
+/// # Panics
+///
+/// At [`AttemptEnd::LostWithChild`]: the end of an occupant of an exited
+/// child is settled once for the whole exit (the worker coordinator's
+/// `settle_child_exit`), never by the outcome writer of one attempt. At
+/// [`AttemptEnd::NotBegun`]: only a fresh-process confirmation ends so, and
+/// its begin wrote what it owes.
+pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPolicy) -> ReadEnd {
+    match end {
+        AttemptEnd::LostWithChild(share) => panic!(
+            "the end of task run {} is the exit of its child, which is settled once for every \
+             occupant of the child, not by the outcome writer",
+            share.task_run_id()
+        ),
+        AttemptEnd::NotBegun => panic!(
+            "the begun attempt of task run {} ended not begun, which only a fresh-process \
+             confirmation that its begin did not begin ends",
             task.task_id
         ),
-    }
-}
-
-/// The settlement of a release that failed: the claim lease returns the
-/// row.
-fn release_failed(
-    task: &ClaimedTask,
-    reason: &str,
-    error: &BrokerError,
-    retryable: bool,
-) -> Settlement {
-    tracing::error!(
-        task_id = %task.task_id,
-        attempt = task.retry.attempt().get(),
-        trace_id = task.trace_id.log_field(),
-        error = %error,
-        "DB error while requeueing task {} ({reason}): {error}",
-        task.task_id,
-    );
-    match retryable {
-        true => Settlement::RetriesExhausted,
-        false => Settlement::WriteFailed,
-    }
-}
-
-/// Read `end` once: the result envelope of a reported result is parsed
-/// here and nowhere else, into the write that records it. The size of the
-/// envelope gets the warning of `payload_policy`. Writes nothing.
-pub fn read_attempt_end(
-    task: &ClaimedTask,
-    end: AttemptEnd,
-    payload_policy: &PayloadPolicy,
-) -> ReadEnd {
-    match end {
         AttemptEnd::NotDispatched(cause) => ReadEnd::NotDispatched(cause),
-        AttemptEnd::StoppedBeforeRunning(reason) => ReadEnd::StoppedBeforeRunning(reason),
-        AttemptEnd::Result { envelope, start } => ReadEnd::Result {
-            result: Box::new(read_result(task, envelope, payload_policy)),
-            start,
+        AttemptEnd::EndUnknown { .. } => ReadEnd::EndUnknown,
+        AttemptEnd::ReleasedAtDrain { .. } => ReadEnd::ReleasedAtDrain,
+        AttemptEnd::Cancelled(_) => ReadEnd::Cancelled,
+        AttemptEnd::ClaimLost(_) => ReadEnd::ClaimLost,
+        AttemptEnd::Result { result, .. } => match result {
+            ReportedResult::Value(value) => read_value(task, value, policy),
+            ReportedResult::Error(error) => read_error(task, error.into_error()),
         },
-        AttemptEnd::WorkerFailure { detail, start } => ReadEnd::WorkerFailure { detail, start },
         AttemptEnd::TimedOut {
             timeout,
             retry,
-            cancel,
             seen,
-        } => ReadEnd::TimedOut {
-            timeout,
-            retry,
-            cancel,
-            seen,
-        },
-        AttemptEnd::KilledForLoop {
-            code,
-            retry,
-            reason,
-        } => ReadEnd::KilledForLoop {
-            code,
-            retry,
-            reason,
-        },
-        AttemptEnd::Crashed { reason } => ReadEnd::Crashed { reason },
-        AttemptEnd::EndUnknown { pid } => ReadEnd::EndUnknown { pid },
-        AttemptEnd::Cancelled(end) => ReadEnd::Cancelled(end),
+            ..
+        } => {
+            let code = BuiltInCode::TaskTimeout.as_str().to_owned();
+            let retry_delay = compute_retry_delay(task, Some(&code));
+            ReadEnd::Failed {
+                seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+                exit_facts: seen.stored_exit(),
+                error_code: code,
+                error_message: Some(format!(
+                    "Task timed out after {} microseconds",
+                    timeout.get()
+                )),
+                error_data: None,
+                retry_delay,
+                retry_placement: retry,
+            }
+        }
     }
 }
 
-/// The read of a result envelope that a child reported, and its write.
-fn read_result(
-    task: &ClaimedTask,
-    envelope: ResultEnvelopeText,
-    payload_policy: &PayloadPolicy,
-) -> ReadResult {
-    // Warn-only: a result is never refused over size; the work is done.
-    enforce_payload_policy(
-        payload_policy,
+/// The read of the value `value` that a child reported. The read of its frame
+/// checked the text, so nothing reads it again. Copies no byte of it.
+fn read_value(task: &ClaimedTask, value: ReportedValue, policy: &PayloadPolicy) -> ReadEnd {
+    let value = value.into_stored();
+    match enforce_payload_policy(
+        policy,
         &task.task_name,
         PayloadKind::Result,
-        envelope.as_str().len(),
-    );
-    // The read borrows the envelope until the end of this statement; a task
-    // error then takes the envelope along to its write.
-    let read = match read_task_result_text(envelope.as_str()) {
-        Ok(TaskResultText::Ok(value)) => EnvelopeRead::Value(value.get().as_bytes().to_vec()),
-        Ok(TaskResultText::Err(error)) => EnvelopeRead::TaskError(error),
-        Err(refused) => EnvelopeRead::Unreadable(refused.to_string()),
-    };
-    match read {
-        EnvelopeRead::Value(value) => ReadResult {
-            read: ResultRead::Value,
-            write: PhaseOneWrite::Success { value },
+        value.plain().len(),
+    ) {
+        Some(exceeded) => ReadEnd::Failed {
+            seat_end: SeatEndCode::BodyEnded,
+            exit_facts: None,
+            error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
+            error_message: Some(format!(
+                "Task result payload ({exceeded} bytes) exceeds reject limit"
+            )),
+            error_data: None,
+            retry_delay: None,
+            retry_placement: RetryPlacement::SameClass,
         },
-        EnvelopeRead::TaskError(error) => ReadResult {
-            read: ResultRead::TaskError(error.error_code.clone()),
-            write: PhaseOneWrite::TaskError { error, envelope },
-        },
-        EnvelopeRead::Unreadable(diagnosis) => ReadResult {
-            read: ResultRead::Unreadable,
-            write: PhaseOneWrite::Undecodable { diagnosis },
-        },
+        None => ReadEnd::Completed { value },
     }
 }
 
-/// How a result envelope reads, holding no borrow of the envelope.
-enum EnvelopeRead {
-    /// The value text of a success, byte for byte.
-    Value(Vec<u8>),
-    /// The task error of the envelope.
-    TaskError(TaskError),
-    /// The diagnosis of an envelope that does not read.
-    Unreadable(String),
+/// The read of the error `error` that a child reported.
+fn read_error(task: &ClaimedTask, error: TaskError) -> ReadEnd {
+    let error_code = error.error_code.to_string();
+    let retry_delay = compute_retry_delay(task, Some(&error_code));
+    let error_data = error.data.map(JsonText::into_bytes);
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        error_code,
+        error_message: error.message,
+        error_data,
+        retry_delay,
+        retry_placement: RetryPlacement::SameClass,
+    }
 }
 
-/// Writes the end of each attempt with the existing statements.
-///
-/// The plain successes go to the finalize batcher of the worker, which
-/// writes them in batches; the worker stop closes it after the drain of the
-/// outcome writes (`finalize_batch::stop::drain_then_close`).
+/// The delay of the retry that the stored retry policy of `task` admits
+/// after an end with `error_code`; none when the policy admits no retry.
+/// Pure but for the jitter of the policy.
+pub(crate) fn compute_retry_delay(
+    task: &ClaimedTask,
+    error_code: Option<&str>,
+) -> Option<Duration> {
+    let admission = admit_retry(
+        task.retry.retry_count,
+        task.retry.max_retries,
+        task.options.retry(),
+        error_code,
+    );
+    match admission {
+        RetryAdmission::Admitted(rule) => {
+            let next_attempt = u32::try_from(task.retry.retry_count)
+                .unwrap_or(0)
+                .saturating_add(1);
+            Some(rule.retry_delay(next_attempt))
+        }
+        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            None
+        }
+    }
+}
+
+/// The retry that the policy of `task` admits after its body ended and the value
+/// codec or the database refused what the body returned (`code` is
+/// `RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`). The attempt
+/// has no suspect facts, so the next one keeps its declared route. Pure but for
+/// the jitter of the policy.
+pub(crate) fn retry_after_refused_result(
+    task: &ClaimedTask,
+    code: BuiltInCode,
+) -> Option<EndTaskRunRetry> {
+    let probation = decide_solo_probation(0, SeatEndCode::BodyEnded);
+    compute_retry_delay(task, Some(code.as_str())).map(|delay| EndTaskRunRetry {
+        delay,
+        retry_route_id: None,
+        next_suspect_count: Some(i16::from(probation.next_suspect_count())),
+    })
+}
+
+/// Settles attempt ends through the unified 64-item [`FinalizeBatcher`]
+/// (`perennial_end_task_run`) and the two releases
+/// ([`release_unreached_attempt`], [`release_begun_attempt`]). Every write is
+/// held in `held_ends` while it is sent.
+#[derive(Clone)]
 pub struct OutcomeWriter {
-    broker: Arc<PostgresBroker>,
-    /// Where phase 2 gets the spec of a sub-workflow child that it starts.
-    child_specs: Arc<dyn ChildSpecSource>,
-    worker_id: String,
-    payload_policy: PayloadPolicy,
-    successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
-    /// Where each finalize write sent again is counted.
-    telemetry: WorkerTelemetry,
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    worker_id: i32,
+    payload: PayloadPolicy,
+    notice_pump: Arc<OpenPools>,
+    batcher: FinalizeBatcher<CoreEndBatchWriter>,
+    isolated_routes: Arc<HashMap<String, i32>>,
+    held_ends: HeldEnds,
 }
 
 impl OutcomeWriter {
+    /// Creates an outcome writer backed by a unified 64-item
+    /// [`FinalizeBatcher`] of its own, which shares the confirmations of
+    /// liveness after a loss of `held_ends`.
     pub fn new(
-        broker: Arc<PostgresBroker>,
-        child_specs: Arc<dyn ChildSpecSource>,
-        worker_id: String,
-        payload_policy: PayloadPolicy,
-        successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        pool: Arc<CorePool>,
+        log: StatementLog,
+        worker_id: i32,
+        payload: PayloadPolicy,
+        notice_pump: Arc<OpenPools>,
+        held_ends: HeldEnds,
     ) -> Self {
+        let writer = CoreEndBatchWriter::new(
+            Arc::clone(&pool),
+            log,
+            None,
+            EndBatchOptions::default(),
+            Arc::clone(&notice_pump),
+        );
+        let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
+        let batcher = FinalizeBatcher::new(
+            writer,
+            flushers,
+            DEFAULT_OUTCOME_QUEUE_CAP,
+            held_ends.regains().clone(),
+        );
         Self {
-            broker,
-            child_specs,
+            pool,
+            log,
             worker_id,
-            payload_policy,
-            successes,
-            telemetry: WorkerTelemetry::Off,
+            payload,
+            notice_pump,
+            batcher,
+            isolated_routes: Arc::new(HashMap::new()),
+            held_ends,
         }
     }
 
-    /// This writer, counting each finalize write sent again in `telemetry`
-    /// (`horsies.finalize.retries{stage}`).
-    pub fn with_telemetry(self, telemetry: WorkerTelemetry) -> Self {
-        Self { telemetry, ..self }
+    /// This writer, sending through `batcher` (the worker coordinator's, so
+    /// all slots share one 64-item group-commit batcher, `ValueCodec`, and
+    /// reconnect ramp) with the `ISOLATED` route of each queue in
+    /// `isolated_routes`. `batcher` must share the confirmations of liveness
+    /// after a loss of this writer's held ends.
+    pub fn with_batcher(
+        mut self,
+        batcher: FinalizeBatcher<CoreEndBatchWriter>,
+        isolated_routes: HashMap<String, i32>,
+    ) -> Self {
+        self.batcher = batcher;
+        self.isolated_routes = Arc::new(isolated_routes);
+        self
     }
 
-    /// Write the end of one attempt whose placement this caller did not
-    /// follow, then phase 2 when it is owed: the read of
-    /// [`OutcomeWriter::read_end`], then [`OutcomeWriter::write_end`] with
-    /// [`AttemptPlacement::NotObserved`].
+    #[cfg(test)]
+    /// Rebuilds the writer's batcher with a custom [`ValueCodec`] and optional
+    /// per-queue `ISOLATED` route table for solo-probation / culprit rerouting.
+    pub fn with_codec_and_routes(
+        mut self,
+        codec: Option<Arc<dyn ValueCodec>>,
+        isolated_routes: HashMap<String, i32>,
+    ) -> Self {
+        let writer = CoreEndBatchWriter::new(
+            Arc::clone(&self.pool),
+            self.log,
+            codec,
+            EndBatchOptions::default(),
+            Arc::clone(&self.notice_pump),
+        );
+        let flushers = NonZeroUsize::new(DEFAULT_OUTCOME_FLUSHERS).unwrap_or(NonZeroUsize::MIN);
+        self.batcher = FinalizeBatcher::new(
+            writer,
+            flushers,
+            DEFAULT_OUTCOME_QUEUE_CAP,
+            self.batcher.regains().clone(),
+        );
+        self.isolated_routes = Arc::new(isolated_routes);
+        self
+    }
+
+    #[cfg(test)]
+    /// Returns a reference to the underlying unified [`FinalizeBatcher`].
+    pub fn batcher(&self) -> &FinalizeBatcher<CoreEndBatchWriter> {
+        &self.batcher
+    }
+
+    #[cfg(test)]
+    /// The held end store of this writer.
+    pub fn held_ends(&self) -> &HeldEnds {
+        &self.held_ends
+    }
+
+    /// Reads `end` once into a [`ReadEnd`] under this writer's payload policy.
+    pub fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
+        read_attempt_end(task, end, &self.payload)
+    }
+
+    /// Reads and settles one attempt end via a release or the unified
+    /// 64-item [`FinalizeBatcher`] (`perennial_end_task_run`).
     pub async fn settle(&self, task: &ClaimedTask, end: AttemptEnd) -> Settlement {
         let read = self.read_end(task, end);
-        self.write_end(task, read, AttemptPlacement::NotObserved)
-            .await
+        self.write_end(task, read).await
     }
 
-    /// Read `end` once ([`read_attempt_end`] with the payload policy of this
-    /// writer). Writes nothing.
-    pub fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
-        read_attempt_end(task, end, &self.payload_policy)
-    }
-
-    /// Write the end that `end` holds, then phase 2 when it is owed. The
-    /// attempt row of the end keeps `placement`; a release writes no attempt
-    /// row.
-    pub async fn write_end(
-        &self,
-        task: &ClaimedTask,
-        end: ReadEnd,
-        placement: AttemptPlacement,
-    ) -> Settlement {
-        match end {
-            ReadEnd::NotDispatched(cause) => self.release(task, &cause.to_string()).await,
-            ReadEnd::EndUnknown { pid } => {
-                tracing::warn!(
-                    task_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
-                    pid = pid.get(),
-                    "the exit of the task's child was not seen; recovery decides the row",
-                );
-                Settlement::LeftToRecovery
-            }
-            ReadEnd::Cancelled(end) => {
-                tracing::debug!(
-                    task_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
-                    end = ?end,
-                    "an operator cancelled the task while it ran; the cancel recorded its attempt",
-                );
-                Settlement::RecordedByCancel
-            }
-            ReadEnd::StoppedBeforeRunning(reason) => self.after_stop(task, reason).await,
-            ReadEnd::Result { result, .. } => {
-                self.phase_one(
-                    task,
-                    result.write,
-                    ClaimedRowRule::Refuse,
-                    WriteStage::PhaseOne,
-                    placement,
-                )
-                .await
-            }
-            ReadEnd::WorkerFailure { detail, .. } => {
-                let write = worker_failure_write(task, &self.worker_id, detail.as_str(), placement);
-                self.phase_one(
-                    task,
-                    PhaseOneWrite::Failure(write),
-                    ClaimedRowRule::Refuse,
-                    WriteStage::PhaseOne,
-                    placement,
-                )
-                .await
-            }
-            ReadEnd::TimedOut {
-                timeout,
-                retry,
-                cancel,
-                ..
-            } => {
-                self.timed_out(task, timeout, retry, cancel, placement)
+    /// Writes a pre-read attempt end through the unified batcher or claim releaser.
+    pub async fn write_end(&self, task: &ClaimedTask, read: ReadEnd) -> Settlement {
+        match read {
+            ReadEnd::EndUnknown => Settlement::LeftToRecovery,
+            ReadEnd::Cancelled => {
+                self.write_stopped_at_stop_request(&AttemptClaim::of_task(task))
                     .await
             }
-            ReadEnd::KilledForLoop {
-                code,
-                retry,
-                reason,
+            ReadEnd::ClaimLost => Settlement::NotHeld,
+            ReadEnd::NotDispatched(_) => {
+                self.release_unreached_claim(&AttemptClaim::of_task(task), ReleaseDue::AtOnce)
+                    .await
+            }
+            ReadEnd::ReleasedAtDrain => {
+                self.release_begun_at_drain(&AttemptClaim::of_task(task))
+                    .await
+            }
+            ReadEnd::Completed { value } => {
+                let fence = self.attempt_fence(task);
+                let item = EndTaskRunItem::worker_completed_with_value(
+                    fence,
+                    task.retention_class_id,
+                    Some(value),
+                )
+                .with_codec_root(Some(task.tree_root))
+                .with_key(task.key);
+                self.submit_item(task, item, true).await
+            }
+            ReadEnd::Failed {
+                seat_end,
+                exit_facts,
+                error_code,
+                error_message,
+                error_data,
+                retry_delay,
+                retry_placement,
             } => {
-                let writes = crash_recovery_writes(
-                    task,
-                    &self.worker_id,
-                    code.code().into(),
-                    reason.into_string(),
-                    retry,
-                    placement,
-                );
-                self.crash_recovery(task, writes, placement).await
-            }
-            ReadEnd::Crashed { reason } => {
-                let writes = crash_recovery_writes(
-                    task,
-                    &self.worker_id,
-                    OperationalCode::WorkerCrashed.into(),
-                    reason.into_string(),
-                    RetryPlacement::SameClass,
-                    placement,
-                );
-                self.crash_recovery(task, writes, placement).await
-            }
-        }
-    }
-
-    /// The `TASK_TIMEOUT` write and its retries. When every retry failed,
-    /// crash recovery writes `TASK_TIMEOUT` at the same placement, with its
-    /// own retries (Python `_after_the_last_retry`,
-    /// `_recover_timed_out_row`). A write that no retry can clear ends at
-    /// once: crash recovery would send the same statement.
-    async fn timed_out(
-        &self,
-        task: &ClaimedTask,
-        timeout: TaskTimeoutMs,
-        placement: RetryPlacement,
-        cancel: TimeoutCancel,
-        attempt_placement: AttemptPlacement,
-    ) -> Settlement {
-        let write = timeout_write(
-            task,
-            &self.worker_id,
-            timeout,
-            placement,
-            cancel,
-            attempt_placement,
-        );
-        let settled = self
-            .phase_one(
-                task,
-                PhaseOneWrite::Failure(write),
-                ClaimedRowRule::Release,
-                WriteStage::TimeoutWrite,
-                attempt_placement,
-            )
-            .await;
-        match settled {
-            Settlement::RetriesExhausted => {}
-            Settlement::Written(_)
-            | Settlement::NothingOwed
-            | Settlement::NotHeld
-            | Settlement::RecordedByCancel
-            | Settlement::LeftToRecovery
-            | Settlement::WriteFailed => return settled,
-        }
-        tracing::error!(
-            task_id = %task.task_id,
-            attempt = task.retry.attempt().get(),
-            trace_id = task.trace_id.log_field(),
-            "every retry of the TASK_TIMEOUT write failed; crash recovery writes the row",
-        );
-        let recovery =
-            timeout_recovery_writes(task, &self.worker_id, timeout, placement, attempt_placement);
-        self.crash_recovery(task, recovery, attempt_placement).await
-    }
-
-    /// One send of `write`; its attempt row keeps `placement`. A task error
-    /// becomes its failed attempt here ([`task_error_write`]).
-    async fn write_once(
-        &self,
-        task: &ClaimedTask,
-        write: &PhaseOneWrite,
-        claimed_row: ClaimedRowRule,
-        placement: AttemptPlacement,
-    ) -> Result<PhaseOneOutcome, FinalizeError> {
-        let workflow = task.kind.is_workflow_task();
-        let task_error_command;
-        let command = match write {
-            PhaseOneWrite::Success { value } => {
-                let written = match workflow {
-                    true => {
-                        persist_ok_result(
-                            &self.broker,
-                            task.task_id,
-                            task.log(),
-                            value,
-                            fence(task, &self.worker_id),
-                            workflow,
-                            placement,
-                        )
-                        .await
+                let fence = self.attempt_fence(task);
+                let retry = retry_delay.map(|delay| {
+                    let probation = decide_solo_probation(0, seat_end);
+                    let wants_isolated = retry_placement == RetryPlacement::Isolated
+                        || probation.uses_isolated_route();
+                    let retry_route_id = if wants_isolated {
+                        self.isolated_routes.get(&task.queue_name).copied()
+                    } else {
+                        None
+                    };
+                    let next_suspect_count = Some(i16::from(probation.next_suspect_count()));
+                    EndTaskRunRetry {
+                        delay,
+                        retry_route_id,
+                        next_suspect_count,
                     }
-                    false => self.complete_plain_success(task, value, placement).await,
-                };
-                return written.map(PhaseOneOutcome::Finalize);
-            }
-            PhaseOneWrite::Undecodable { diagnosis } => {
-                return persist_undecodable_result(
-                    &self.broker,
-                    task.task_id,
-                    task.log(),
-                    fence(task, &self.worker_id),
-                    workflow,
-                    diagnosis,
-                    placement,
+                });
+                let item = EndTaskRunItem::worker_failed(
+                    fence,
+                    task.retention_class_id,
+                    seat_end,
+                    exit_facts,
+                    error_code,
+                    error_message,
+                    error_data,
+                    retry,
                 )
-                .await
-                .map(PhaseOneOutcome::Finalize);
-            }
-            PhaseOneWrite::TaskError { error, envelope } => {
-                task_error_command =
-                    task_error_write(task, &self.worker_id, error, envelope, placement);
-                &task_error_command
-            }
-            PhaseOneWrite::Failure(command) => command,
-        };
-        match claimed_row {
-            ClaimedRowRule::Refuse => {
-                persist_failed_attempt(&self.broker, command, task.log(), workflow)
-                    .await
-                    .map(PhaseOneOutcome::Finalize)
-            }
-            ClaimedRowRule::Release => {
-                persist_unreported_attempt(&self.broker, command, task.log(), workflow)
-                    .await
-                    .map(|written| match written {
-                        UnreportedAttemptWrite::ClaimReleased => PhaseOneOutcome::ClaimReleased,
-                        UnreportedAttemptWrite::Written(outcome) => {
-                            PhaseOneOutcome::Finalize(outcome)
-                        }
-                    })
+                .with_codec_root(Some(task.tree_root))
+                .with_key(task.key);
+                self.submit_item(task, item, false).await
             }
         }
     }
 
-    /// The success of a plain task: its row joins the next batch of the
-    /// finalize batcher. Returns after the
-    /// statement of the row's batch returned. A plain success owes no phase
-    /// 2: its capacity wake commits with the row.
+    /// Writes the end of the attempt of `claim`, which a stop request reached
+    /// and whose body stopped at it or never started: seat end
+    /// `StoppedAtStopRequest`, no retry. A written end settles as
+    /// [`Settlement::RecordedByCancel`]; every other settlement is the
+    /// write's own.
+    async fn write_stopped_at_stop_request(&self, claim: &AttemptClaim) -> Settlement {
+        let item = EndTaskRunItem::worker_failed(
+            self.fence_of(claim),
+            claim.retention_class_id,
+            SeatEndCode::StoppedAtStopRequest,
+            None,
+            STOPPED_AT_STOP_REQUEST_CODE,
+            None,
+            None,
+            None,
+        );
+        let written = write_held_end(&self.batcher, &self.held_ends, item).await;
+        match settlement_of_claim(claim, written, false) {
+            Settlement::Written(_) => Settlement::RecordedByCancel,
+            other @ (Settlement::NotHeld
+            | Settlement::LeftToRecovery
+            | Settlement::RecordedByCancel
+            | Settlement::EndWriteSpanEnded(_)
+            | Settlement::EndBatcherClosed(_)
+            | Settlement::HeldEndsAtBound
+            | Settlement::WriteFailed) => other,
+        }
+    }
+
+    /// The fence of the attempt of `task` by this writer's worker.
     ///
-    /// Errors: a [`FinalizeError`] of phase 1, retryable when the cause of
-    /// the batch write may clear (an unknown outcome is retryable: the
-    /// replay finds the row `AlreadyApplied` when it committed).
-    async fn complete_plain_success(
-        &self,
-        task: &ClaimedTask,
-        value: &[u8],
-        placement: AttemptPlacement,
-    ) -> Result<FinalizeOutcome, FinalizeError> {
-        let result_json = match ok_envelope(value) {
-            Ok(result_json) => result_json,
-            Err(diagnosis) => {
-                return persist_undecodable_result(
-                    &self.broker,
-                    task.task_id,
-                    task.log(),
-                    fence(task, &self.worker_id),
-                    false,
-                    &diagnosis,
-                    placement,
+    /// Panics as [`Self::fence_of`].
+    fn attempt_fence(&self, task: &ClaimedTask) -> AttemptFence {
+        self.fence_of(&AttemptClaim::of_task(task))
+    }
+
+    /// The fence of the attempt of `claim` by this writer's worker.
+    ///
+    /// Panics when no fence can be built: a claimed attempt has a positive
+    /// claim generation and an attempt number in its bound, and the writer
+    /// has a positive worker id, so a refusal is a defect of the caller.
+    fn fence_of(&self, claim: &AttemptClaim) -> AttemptFence {
+        let attempt = claim.log.attempt.get();
+        let fence = i16::try_from(attempt)
+            .map_err(|_| format!("attempt {attempt} is above the smallint bound"))
+            .and_then(|attempt| {
+                AttemptFence::new(
+                    claim.task_run_id,
+                    claim.claim_generation,
+                    self.worker_id,
+                    attempt,
                 )
-                .await
-            }
-        };
-        let answer = self
-            .successes
-            .complete(PlainSuccess {
-                task_id: task.task_id,
-                claimed_at: task.claimed_at,
-                result_json,
-                placement,
+                .map_err(|refused| refused.to_string())
+            });
+        match fence {
+            Ok(fence) => fence,
+            Err(cause) => panic!(
+                "the end of task run {} has no attempt fence (claim generation {}, worker {}): \
+                 {cause}",
+                claim.task_run_id, claim.claim_generation, self.worker_id,
+            ),
+        }
+    }
+
+    /// Releases the attempt `claimed` of this writer's worker, which no child
+    /// took: claimed, or begun by the worker before it looked for a child
+    /// (the worker does not know which after a begin whose reply was lost).
+    /// The attempt waits again, due as `due` says, and no read shows that it
+    /// began.
+    ///
+    /// Settlements: `Written(ClaimReleased)`; `RecordedByCancel` when a stop
+    /// request had reached the attempt (its end is written with the
+    /// stopper's cause); `NotHeld` when the claim is lost or the task run
+    /// ended; `LeftToRecovery` when no send gave an answer for `T_self` and
+    /// `HeldEndsAtBound` when the held end store could not keep the release for
+    /// a resend (the worker stops by the liveness rule, and the reaper decides
+    /// the row);
+    /// `WriteFailed` at a failure that no send can clear. What the release came
+    /// to is logged once ([`log_claim_release`]). A release that the database
+    /// confirmed counts under `reason` in the claims-released metric.
+    pub async fn release_unreached(
+        &self,
+        claimed: &ClaimedAttempt,
+        due: ReleaseDue,
+        reason: ClaimReleaseReason,
+    ) -> Settlement {
+        let settlement = self
+            .release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
+            .await;
+        if settlement == Settlement::Written(WrittenEnd::ClaimReleased) {
+            self.held_ends.telemetry().released(reason);
+        }
+        settlement
+    }
+
+    /// [`Self::release_unreached`] of the attempt of `claim`.
+    async fn release_unreached_claim(&self, claim: &AttemptClaim, due: ReleaseDue) -> Settlement {
+        let step = self
+            .send_release(claim, move || async move {
+                let released = release_unreached_attempt(
+                    &self.pool,
+                    self.log,
+                    claim.task_run_id,
+                    self.worker_id,
+                    claim.claim_generation,
+                    due,
+                    NoticeDrain::Pump(&self.notice_pump),
+                )
+                .await?;
+                Ok(match released {
+                    ReleaseUnreachedAttemptOutcome::Released => ReleaseStep::Released,
+                    ReleaseUnreachedAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
+                    ReleaseUnreachedAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseUnreachedAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
+                })
             })
             .await;
-        match answer {
-            Ok(
-                TerminalizationOutcome::Applied { .. }
-                | TerminalizationOutcome::AlreadyApplied { .. },
-            ) => Ok(FinalizeOutcome::Finalized),
-            Ok(
-                TerminalizationOutcome::LostClaim { .. }
-                | TerminalizationOutcome::SourceStateConflict { .. }
-                | TerminalizationOutcome::TaskAbsent { .. },
-            ) => Ok(FinalizeOutcome::Refused),
-            Err(RowNotWritten::WriteFailed(error)) => Err(FinalizeError {
-                stage: FinalizeStage::Phase1Persist,
-                task_id: task.task_id,
-                message: format!("the batched success write failed: {error}"),
-                retryable: matches!(error.transience(), Transience::Transient),
-            }),
-            Err(
-                stopped @ (RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop),
-            ) => Err(FinalizeError {
-                stage: FinalizeStage::Phase1Persist,
-                task_id: task.task_id,
-                message: stopped.to_string(),
-                retryable: false,
-            }),
-        }
+        self.settle_release(claim, step).await
     }
 
-    /// The write and at most the retries of its `stage`, each retry the same
-    /// write (Python `_retry_finalize_phase1`, `_retry_finalize_timeout`);
-    /// then phase 2 when owed.
-    async fn phase_one(
-        &self,
-        task: &ClaimedTask,
-        write: PhaseOneWrite,
-        claimed_row: ClaimedRowRule,
-        stage: WriteStage,
-        placement: AttemptPlacement,
-    ) -> Settlement {
-        self.send_with_retries(task, &write, &write, claimed_row, stage, placement)
-            .await
-    }
-
-    /// A crash-recovery write under the claimed-row rule `RELEASE`:
-    /// `writes.first`, then `writes.retry` on each retry of
-    /// [`WriteStage::CrashRecovery`] (Python `_retry_finalize_future`); then
-    /// phase 2 when owed.
-    async fn crash_recovery(
-        &self,
-        task: &ClaimedTask,
-        writes: CrashRecoveryWrites,
-        placement: AttemptPlacement,
-    ) -> Settlement {
-        let first = PhaseOneWrite::Failure(writes.first);
-        let retry = PhaseOneWrite::Failure(writes.retry);
-        self.send_with_retries(
-            task,
-            &first,
-            &retry,
-            ClaimedRowRule::Release,
-            WriteStage::CrashRecovery,
-            placement,
-        )
-        .await
-    }
-
-    /// Send `first`, then `retry` after each database error that may clear,
-    /// at most the retries of `stage`; then phase 2 when owed.
+    /// Releases the begun attempt of `claim`, whose body returned at a worker
+    /// drain: the release records that the attempt began and that this worker
+    /// released it.
     ///
-    /// The write is boxed: its future holds every writer of phase 1, and
-    /// `settle` builds this future at seven call sites. Inline, a debug
-    /// build needs more than a 2 MiB thread stack for one settlement.
-    async fn send_with_retries(
-        &self,
-        task: &ClaimedTask,
-        first: &PhaseOneWrite,
-        retry: &PhaseOneWrite,
-        claimed_row: ClaimedRowRule,
-        stage: WriteStage,
-        placement: AttemptPlacement,
-    ) -> Settlement {
-        let max_retries = stage.max_retries();
-        let mut retries_done: u32 = 0;
-        let outcome = loop {
-            let write = match retries_done {
-                0 => first,
-                _ => retry,
-            };
-            let error = match Box::pin(self.write_once(task, write, claimed_row, placement)).await {
-                Ok(outcome) => break outcome,
-                Err(error) => error,
-            };
-            match (error.retryable, retries_done < max_retries) {
-                (true, true) => {
-                    retries_done += 1;
-                    self.telemetry.finalize_retried(stage);
-                    let delay = phase_retry_delay(retries_done);
-                    tracing::warn!(
-                        task_id = %task.task_id,
-                        attempt = task.retry.attempt().get(),
-                        trace_id = task.trace_id.log_field(),
-                        stage = ?stage,
-                        retry = retries_done,
-                        max = max_retries,
-                        error = %error,
-                        "Finalize retry scheduled for task {} stage={} \
-                         ({retries_done}/{max_retries}) in {delay:.1}s: {error}",
-                        task.task_id,
-                        stage.log_name(),
-                    );
-                    tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-                }
-                (true, false) => {
-                    tracing::error!(
-                        task_id = %task.task_id,
-                        attempt = task.retry.attempt().get(),
-                        trace_id = task.trace_id.log_field(),
-                        stage = ?stage,
-                        retries = max_retries,
-                        error = %error,
-                        "Finalize retries exhausted for task {} stage={} after {max_retries} \
-                         attempts: {error}",
-                        task.task_id,
-                        stage.log_name(),
-                    );
-                    return Settlement::RetriesExhausted;
-                }
-                (false, _) => {
-                    tracing::error!(
-                        task_id = %task.task_id,
-                        attempt = task.retry.attempt().get(),
-                        trace_id = task.trace_id.log_field(),
-                        stage = ?stage,
-                        error = %error,
-                        "Finalize stage will not be re-attempted ({}) stage={}: {error}",
-                        task.task_id,
-                        stage.log_name(),
-                    );
-                    return Settlement::WriteFailed;
-                }
-            }
-        };
-        // `first` and `retry` are writes of one kind: both set one state.
-        let terminal = first.terminal_state();
-        match outcome {
-            PhaseOneOutcome::Finalize(FinalizeOutcome::Terminal {
-                capacity_notified,
-                phase_two,
-            }) => {
-                self.phase_two(task, capacity_notified, phase_two).await;
-                Settlement::Written(WrittenEnd::Terminal(terminal))
-            }
-            PhaseOneOutcome::Finalize(FinalizeOutcome::Finalized) => {
-                Settlement::Written(WrittenEnd::Terminal(terminal))
-            }
-            PhaseOneOutcome::Finalize(FinalizeOutcome::Retried {
-                retry_count,
-                next_retry_at,
-            }) => Settlement::Written(WrittenEnd::RetryScheduled {
-                retry_count,
-                next_retry_at,
-            }),
-            PhaseOneOutcome::Finalize(FinalizeOutcome::Refused) => Settlement::NotHeld,
-            PhaseOneOutcome::ClaimReleased => {
-                tracing::warn!(
-                    task_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
-                    "the child was killed before the task ran; the claim went back to the queue",
-                );
-                Settlement::Written(WrittenEnd::ClaimReleased)
-            }
-        }
+    /// Settlements: as [`Self::release_unreached`], and `LeftToRecovery` when
+    /// the row holds the claim and is not begun. No retry is used.
+    async fn release_begun_at_drain(&self, claim: &AttemptClaim) -> Settlement {
+        let step = self
+            .send_release(claim, move || async move {
+                let released = release_begun_attempt(
+                    &self.pool,
+                    self.log,
+                    claim.task_run_id,
+                    self.worker_id,
+                    claim.claim_generation,
+                    NoticeDrain::Pump(&self.notice_pump),
+                )
+                .await?;
+                Ok(match released {
+                    ReleaseBegunAttemptOutcome::Released => ReleaseStep::Released,
+                    ReleaseBegunAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
+                    ReleaseBegunAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseBegunAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
+                    ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::OtherState,
+                })
+            })
+            .await;
+        self.settle_release(claim, step).await
     }
 
-    /// Phase 2 of one task. Boxed: the future of `run_phase2` holds the node
-    /// finish and the parent advances, and `phase_one` and `after_stop`
-    /// would each carry it inline.
-    async fn phase_two(
+    /// The settlement of the release of `claim` that the sends gave as
+    /// `step`; writes the end that a stop request owes, and logs what the
+    /// release came to.
+    async fn settle_release(
         &self,
-        task: &ClaimedTask,
-        capacity_notified: bool,
-        phase_two: PhaseTwoForm,
-    ) {
-        Box::pin(run_phase2(
-            &self.broker,
-            self.child_specs.as_ref(),
-            Phase2Work {
-                task_id: task.task_id,
-                log: task.log(),
-                queue_name: task.queue_name.clone(),
-                is_workflow_task: task.kind.is_workflow_task(),
-                capacity_notified,
-                phase_two,
+        claim: &AttemptClaim,
+        step: Result<ReleaseStep, ReleaseNotWritten>,
+    ) -> Settlement {
+        let release = match step {
+            Ok(ReleaseStep::Released) => ClaimRelease::Released,
+            Ok(ReleaseStep::ClaimLost) => ClaimRelease::ClaimLost,
+            Ok(ReleaseStep::TaskRunGone) => ClaimRelease::TaskRunGone,
+            Ok(ReleaseStep::OtherState) => ClaimRelease::OtherState,
+            Ok(ReleaseStep::StopOwed) => ClaimRelease::StopRequested {
+                end: self.write_stopped_at_stop_request(claim).await,
             },
-        ))
-        .await;
+            Err(not_written) => ClaimRelease::NotWritten(not_written),
+        };
+        log_claim_release(claim.task_run_id, claim.log, &release);
+        release.settlement()
     }
 
-    /// Release a claim that no child took: `horsies_release_claims`
-    /// with placement `SAME_CLASS`, fenced to this worker and this claim
-    /// generation. The row goes back to the queue in its class; a row in any
-    /// other state is left alone. A database error that may clear sends the
-    /// release again, at most [`RELEASE_SENDS`] sends in all. After an
-    /// unknown outcome a released row answers `NotHeld` to the next send.
-    async fn release(&self, task: &ClaimedTask, reason: &str) -> Settlement {
-        let batch = match ReleaseBatch::new(&[(task.task_id, task.claimed_at)]) {
-            Ok(batch) => batch,
-            Err(refused) => unreachable!("one claim is a valid release batch: {refused}"),
-        };
-        let command = ReleaseClaims {
-            worker_id: self.worker_id.clone(),
-            batch,
-            placement: ReleasePlacement::SameClass,
-        };
-        let mut sends: u32 = 1;
-        loop {
-            let sent = match self.broker.core_pools_for_write() {
-                Ok((open, _write)) => {
-                    release_claims(open.main(), self.broker.statement_log(), &command).await
-                }
-                Err(error) => Err(error),
-            };
-            let error = match sent {
-                Ok(outcomes) => return released(task, reason, &outcomes),
-                Err(error) => error,
-            };
-            match (error.is_retryable(), sends < RELEASE_SENDS) {
-                (true, true) => {
-                    tracing::warn!(
-                        task_id = %task.task_id,
-                        attempt = task.retry.attempt().get(),
-                        trace_id = task.trace_id.log_field(),
-                        send = sends,
-                        max = RELEASE_SENDS,
-                        error = %error,
-                        "the release of the claim failed: {error}; sending it again",
-                    );
-                    tokio::time::sleep(Duration::from_secs_f64(phase_retry_delay(sends))).await;
-                    sends += 1;
-                }
-                (retryable, _) => return release_failed(task, reason, &error, retryable),
-            }
+    /// Sends the release of `claim` with `send` (one call of its statement)
+    /// by the resend rule of the end path.
+    async fn send_release<F, Fut>(
+        &self,
+        claim: &AttemptClaim,
+        send: F,
+    ) -> Result<ReleaseStep, ReleaseNotWritten>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<ReleaseStep, BrokerError>>,
+    {
+        let subject = EndSubject::TaskRun(claim.task_run_id);
+        match write_held_statement(&self.held_ends, subject, send).await {
+            HeldStatementWrite::Written(step) => Ok(step),
+            HeldStatementWrite::Refused { error, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::RefusedForGood,
+                cause: error.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::ReachedSelfStop { stop, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::HeldForSelfStop,
+                cause: stop.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::StoreAtBound { stop, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::StoreAtBound,
+                cause: stop.to_string(),
+                sends,
+            }),
         }
     }
 
-    /// The child stopped before RUNNING; no task code ran.
-    ///
-    /// - An expired workflow task replays phase 2.
-    /// - An unconfirmed start releases the claim at once with the fenced
-    ///   release (Python `ReleaseUnconfirmedClaim`): the row goes back to the
-    ///   queue with its class only while it is CLAIMED by this worker at this
-    ///   claim generation. A row outside the fence, such as a start that
-    ///   committed before its reply was lost, is left to recovery. A release
-    ///   that fails is logged, and the claim lease returns the row.
-    /// - A task whose node is not linked was not cancelled by the child's
-    ///   stop before start, because the app turns the self-heal off: the row
-    ///   stays CLAIMED for inspection.
-    /// - Every other stop wrote what its case needs in the child; an
-    ///   orphan that the child's stop function cancelled owes nothing more.
-    async fn after_stop(&self, task: &ClaimedTask, reason: StopReason) -> Settlement {
-        match (reason, task.kind.is_workflow_task()) {
-            (StopReason::TaskExpired, true) => {
-                self.phase_two(task, false, PhaseTwoForm::NotKnown).await;
-                Settlement::NothingOwed
-            }
-            (StopReason::OwnershipUnconfirmed, _) => {
-                self.release(task, "the start of the attempt was not confirmed")
-                    .await
-            }
-            (StopReason::NodeNotLinked, _) => {
-                tracing::debug!(
-                    task_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
-                    "Task {} terminalization classified as no-op: ORPHAN_SELF_HEAL_DISABLED",
-                    task.task_id,
-                );
-                Settlement::NothingOwed
-            }
-            (
-                StopReason::TaskExpired
-                | StopReason::ClaimLost
-                | StopReason::WorkflowStopped
-                | StopReason::OrphanCancelled,
-                _,
-            ) => Settlement::NothingOwed,
+    /// Hold `item` and send it by the resend rule of the end path, then map
+    /// what the sends came to. A send that applied is read as
+    /// `completed_requested` asks.
+    async fn submit_item(
+        &self,
+        task: &ClaimedTask,
+        item: EndTaskRunItem,
+        completed_requested: bool,
+    ) -> Settlement {
+        let retry = RetryOfReplacedEnd::ByPolicyOf(task);
+        let written = write_held_end_with(&self.batcher, &self.held_ends, item, retry).await;
+        settlement_of(task, written, completed_requested)
+    }
+}
+
+/// What one send of a release found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseStep {
+    /// The attempt went back to waiting.
+    Released,
+    /// A stop request holds the row: the end of the stop is owed.
+    StopOwed,
+    /// Another claim holds the row, or none.
+    ClaimLost,
+    /// The task run has no row.
+    TaskRunGone,
+    /// The claim holds the row in a state that the release does not take.
+    OtherState,
+}
+
+/// The settlement of what the sends of a held end of the attempt of `task`
+/// came to; every outcome but a written one is logged with the task and its
+/// cause.
+pub(crate) fn settlement_of(
+    task: &ClaimedTask,
+    written: HeldEndWrite,
+    completed_requested: bool,
+) -> Settlement {
+    settlement_of_claim(&AttemptClaim::of_task(task), written, completed_requested)
+}
+
+/// [`settlement_of`] for the attempt of `claim`.
+fn settlement_of_claim(
+    claim: &AttemptClaim,
+    written: HeldEndWrite,
+    completed_requested: bool,
+) -> Settlement {
+    let task_id = claim.task_run_id;
+    let log = claim.log;
+    match written {
+        HeldEndWrite::Written(outcome) => map_item_outcome(&outcome, completed_requested),
+        // The end that took the place of the reported one is a failure.
+        HeldEndWrite::ReplacementWritten(outcome) => map_item_outcome(&outcome, false),
+        HeldEndWrite::Refused { error, sends, left } => {
+            tracing::error!(
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, error = %error,
+                "the end write of task run {task_id} was refused ({error}); the row waits for recovery",
+            );
+            Settlement::WriteFailed
+        }
+        HeldEndWrite::ReachedSelfStop { stop, sends, left } => {
+            tracing::error!(
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, cause = %stop,
+                "the end of task run {task_id} was not written within self_stop_after; the worker stops ({stop})",
+            );
+            Settlement::EndWriteSpanEnded(left)
+        }
+        HeldEndWrite::BatcherClosed { sends, left } => {
+            tracing::warn!(
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left,
+                "the end batcher closed before the end of task run {task_id} was written; the row waits for recovery",
+            );
+            Settlement::EndBatcherClosed(left)
+        }
+        HeldEndWrite::StoreAtBound { stop, sends, left } => {
+            tracing::error!(
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, cause = %stop,
+                "the end of task run {task_id} was not held; the worker stops ({stop})",
+            );
+            Settlement::HeldEndsAtBound
         }
     }
 }
 
-impl EndWrites for OutcomeWriter {
-    type Read = ReadEnd;
+fn map_item_outcome(outcome: &EndTaskRunItemOutcome, completed_requested: bool) -> Settlement {
+    match outcome {
+        EndTaskRunItemOutcome::Applied {
+            next_attempt: Some(next),
+            retry_due_at: Some(due),
+            ..
+        }
+        | EndTaskRunItemOutcome::AlreadyApplied {
+            next_attempt: Some(next),
+            retry_due_at: Some(due),
+            ..
+        } => Settlement::Written(WrittenEnd::RetryScheduled {
+            retry_count: i32::from(*next).saturating_sub(1),
+            next_retry_at: *due,
+        }),
+        EndTaskRunItemOutcome::Applied {
+            converted_to_result_too_large: true,
+            ..
+        } => Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
+        EndTaskRunItemOutcome::Applied { .. } | EndTaskRunItemOutcome::AlreadyApplied { .. } => {
+            if completed_requested {
+                Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+            } else {
+                Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
+            }
+        }
+        EndTaskRunItemOutcome::LostClaim { .. }
+        | EndTaskRunItemOutcome::SourceStateConflict { .. }
+        | EndTaskRunItemOutcome::TaskAbsent => Settlement::NotHeld,
+        EndTaskRunItemOutcome::LeafNotMade { .. } | EndTaskRunItemOutcome::LeafGone { .. } => {
+            Settlement::WriteFailed
+        }
+    }
+}
 
-    fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
-        OutcomeWriter::read_end(self, task, end)
+#[cfg(test)]
+mod unit_tests {
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::events::{AttemptStart, RunTrace};
+    use crate::telemetry::trace_carrier::StoredTraceId;
+    use crate::worker::executor::protocol::{
+        FailureDetail, ReportedResult, RunEnd, RunWorkflow, TaskTimeoutMicros,
+    };
+    use crate::worker::executor::slots::dispatch::{
+        ExecutionMode, ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
+    };
+
+    fn sample_task() -> ClaimedTask {
+        ClaimedTask {
+            task_id: Uuid::new_v4(),
+            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
+            key: crate::broker::terminalization::RunKey::NotRead,
+            operation_chain_root: Uuid::new_v4(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            task_name: "demo.task".to_owned(),
+            queue_name: "default".to_owned(),
+            claimed_at: Utc::now(),
+            claim_generation: 1,
+            begun_at: Utc::now(),
+            retention_class_id: 1,
+            origin: 1,
+            execution: ExecutionMode::Isolated,
+            workflow: RunWorkflow::NotInWorkflow,
+            retry: RetryFacts {
+                retry_count: 0,
+                max_retries: 0,
+            },
+            options: crate::worker::retry::read_stored_options(None),
+            trace: RunTrace::NoCarrier,
+            trace_id: StoredTraceId::NoTraceId,
+        }
     }
 
-    fn view(read: &ReadEnd) -> EndView<'_> {
-        read.view()
+    #[test]
+    fn reads_ok_result_envelope_into_completed_bytes() {
+        let task = sample_task();
+        let envelope =
+            ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":42,"err":null}"#);
+        let read = read_attempt_end(
+            &task,
+            AttemptEnd::Result {
+                result: envelope,
+                start: AttemptStart::Reported {
+                    started_at: task.begun_at,
+                },
+            },
+            &PayloadPolicy::default(),
+        );
+        assert_eq!(
+            read,
+            ReadEnd::Completed {
+                value: crate::core::value_codec::PlainStoredValue::of_plain(b"42"),
+            }
+        );
     }
 
-    fn write_end(
-        &self,
-        task: &ClaimedTask,
-        read: ReadEnd,
-        placement: AttemptPlacement,
-    ) -> impl Future<Output = Settlement> + Send {
-        OutcomeWriter::write_end(self, task, read, placement)
+    /// The end that a child reports for a body that returned at a worker
+    /// drain is the release of the begun attempt: no completion, no failure,
+    /// and no retry decision.
+    #[test]
+    fn reads_the_end_of_a_body_that_returned_at_a_drain_as_a_release() {
+        let task = sample_task();
+        let start = AttemptStart::Reported {
+            started_at: task.begun_at,
+        };
+        let reported = AttemptEnd::reported(RunEnd::StoppedAtDrain, start);
+        let ReportedEnd::Attempt(end) = reported else {
+            panic!("a drain stop is the end of an attempt, not a seat defect");
+        };
+        assert_eq!(end, AttemptEnd::ReleasedAtDrain { start });
+        assert_eq!(
+            read_attempt_end(&task, end, &PayloadPolicy::default()),
+            ReadEnd::ReleasedAtDrain
+        );
+    }
+
+    #[test]
+    fn reads_a_timeout_end_into_a_failed_record() {
+        let task = sample_task();
+        let timeout_read = read_attempt_end(
+            &task,
+            AttemptEnd::TimedOut {
+                timeout: TaskTimeoutMicros::new(1_500_000).unwrap(),
+                retry: RetryPlacement::Isolated,
+                cancel: TimeoutCancel::NoSignal,
+                seen: TimeoutSeen::AtKill,
+            },
+            &PayloadPolicy::default(),
+        );
+        match timeout_read {
+            ReadEnd::Failed {
+                seat_end,
+                error_code,
+                retry_placement,
+                ..
+            } => {
+                assert_eq!(seat_end, SeatEndCode::TimeLimitAloneInOwnCode);
+                assert_eq!(error_code, "TASK_TIMEOUT");
+                assert_eq!(retry_placement, RetryPlacement::Isolated);
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn maps_leaf_not_made_and_leaf_gone_to_write_failed() {
+        assert_eq!(
+            map_item_outcome(
+                &EndTaskRunItemOutcome::LeafNotMade {
+                    leaf_name: "perennial_task_run_ends_c1_20260101".to_owned(),
+                },
+                true,
+            ),
+            Settlement::WriteFailed
+        );
+        assert_eq!(
+            map_item_outcome(
+                &EndTaskRunItemOutcome::LeafGone {
+                    leaf_name: "perennial_task_run_ends_c1_20200101".to_owned(),
+                },
+                false,
+            ),
+            Settlement::WriteFailed
+        );
     }
 }

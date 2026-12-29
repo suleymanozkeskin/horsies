@@ -11,19 +11,19 @@ function after(earlier: string, later: string): readonly string[] {
 
 describe("mergeImports", () => {
   test("an import that a block above makes already is dropped; its lines stay as blank lines", () => {
-    const code = after('import { h } from "horsies";', 'import {\n  h,\n} from "horsies";\nconst a = h.int();');
+    const code = after('import { h } from "perennial-engine";', 'import {\n  h,\n} from "perennial-engine";\nconst a = h.int();');
 
     expect(code).toEqual(["", "", "", "const a = h.int();"]);
   });
 
   test("a declaration that keeps some of its names is written as one-name imports on its first line", () => {
     const code = after(
-      'import { h } from "horsies";',
-      'import {\n  defineTask,\n  h,\n  type Result as Outcome,\n} from "horsies";\nconst a = 1;',
+      'import { h } from "perennial-engine";',
+      'import {\n  defineTask,\n  h,\n  type Result as Outcome,\n} from "perennial-engine";\nconst a = 1;',
     );
 
     expect(code).toEqual([
-      'import { defineTask } from "horsies"; import { type Result as Outcome } from "horsies";',
+      'import { defineTask } from "perennial-engine"; import { type Result as Outcome } from "perennial-engine";',
       "",
       "",
       "",
@@ -33,19 +33,19 @@ describe("mergeImports", () => {
   });
 
   test("default, namespace and type-only imports are dropped when a block above makes the same binding", () => {
-    const earlier = 'import pg from "pg";\nimport * as z from "zod";\nimport type { Pool } from "pg";';
+    const earlier = 'import pg from "pg";\nimport * as otel from "@opentelemetry/api";\nimport type { Pool } from "pg";';
 
     expect(after(earlier, earlier)).toEqual(["", "", ""]);
   });
 
   test("a binding of another module, another imported name or another type form stays", () => {
-    const later = 'import { h } from "./h.ts";\nimport { int as h2 } from "horsies";\nimport type { h as h3 } from "horsies";';
+    const later = 'import { h } from "./h.ts";\nimport { int as h2 } from "perennial-engine";\nimport type { h as h3 } from "perennial-engine";';
 
-    expect(after('import { h, h as h2 } from "horsies";\nimport { h as h3 } from "horsies";', later)).toEqual(later.split("\n"));
+    expect(after('import { h, h as h2 } from "perennial-engine";\nimport { h as h3 } from "perennial-engine";', later)).toEqual(later.split("\n"));
   });
 
   test("a repeat inside one block stays, so the compiler reports it", () => {
-    const code = 'import { h } from "horsies";\nimport { h } from "horsies";';
+    const code = 'import { h } from "perennial-engine";\nimport { h } from "perennial-engine";';
 
     expect(mergeImports(code.split("\n"), new Set()).code).toEqual(code.split("\n"));
   });

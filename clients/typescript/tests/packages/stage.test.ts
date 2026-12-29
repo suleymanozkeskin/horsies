@@ -8,23 +8,24 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { binaryFileOf } from "./content.ts";
-import { readHorsiesManifest } from "./manifest.ts";
+import { readPerennialManifest } from "./manifest.ts";
 import { readPlatformList } from "./platforms.ts";
 import type { ReleasePlatform } from "./platforms.ts";
+import { PACK_TIMEOUT_MILLISECONDS } from "./pack-timeout.ts";
 import { stageFailedText, stageLint, stagePlatforms } from "./stage.ts";
 
 /** The committed list and manifest. */
-function committed(): { readonly rows: readonly ReleasePlatform[]; readonly manifest: ReturnType<typeof readHorsiesManifest> } {
+function committed(): { readonly rows: readonly ReleasePlatform[]; readonly manifest: ReturnType<typeof readPerennialManifest> } {
   const rows = readPlatformList();
 
   assert.ok(rows.ok);
 
-  return { rows: rows.value, manifest: readHorsiesManifest() };
+  return { rows: rows.value, manifest: readPerennialManifest() };
 }
 
 /** Run `check` with a new stage folder and a new addons folder, removed at the end. */
 function withFolders(check: (stageDir: string, addonsDir: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), "horsies-stage-test-"));
+  const root = mkdtempSync(join(tmpdir(), "perennial-stage-test-"));
 
   try {
     mkdirSync(join(root, "addons"));
@@ -86,7 +87,7 @@ describe("stagePlatforms", () => {
 
 /** Run `check` with a new stage folder and a new lint package folder (an `eslint-plugin` stand-in), removed at the end. */
 function withLintFolder(files: Readonly<Record<string, string>>, check: (stageDir: string, lintDir: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), "horsies-stage-lint-test-"));
+  const root = mkdtempSync(join(tmpdir(), "perennial-stage-lint-test-"));
 
   try {
     const lintDir = join(root, "eslint-plugin");
@@ -104,7 +105,7 @@ function withLintFolder(files: Readonly<Record<string, string>>, check: (stageDi
 }
 
 describe("stageLint", () => {
-  test("staged: the committed lint package, built, with its manifest without private, the license and the README", () => {
+  test("staged: the committed lint package, built, with its manifest without private, the license and the README", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withFolders((stageDir) => {
       const staged = stageLint(stageDir);
 
@@ -134,11 +135,11 @@ describe("stageLint", () => {
   });
 
   test("BuildFailed: a folder with no tsconfig.build.json", () => {
-    withLintFolder({ "package.json": '{"name":"@horsies/eslint-plugin"}' }, (stageDir, lintDir) => {
+    withLintFolder({ "package.json": '{"name":"eslint-plugin-perennial"}' }, (stageDir, lintDir) => {
       const staged = stageLint(stageDir, lintDir);
 
       assert.equal(staged.ok ? "staged" : staged.error.kind, "BuildFailed");
-      assert.match(staged.ok ? "" : stageFailedText(staged.error), /the build of @horsies\/eslint-plugin failed/u);
+      assert.match(staged.ok ? "" : stageFailedText(staged.error), /the build of eslint-plugin-perennial failed/u);
     });
   });
 });

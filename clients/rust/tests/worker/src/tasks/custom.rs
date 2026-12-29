@@ -1,52 +1,168 @@
-//! Tasks of the custom queue instance (Python `clients/python/tests/e2e/tasks/queues_custom.py`).
-//! In `Custom` queue mode every task names one of the configured queues.
+//! Custom-queue tasks (`high`, `normal`, `low`) for `Instance::CustomQueues` (v0.9.0).
 
-use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{blocking_task, task, TaskError};
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
+    TaskSpec, blocking,
+};
 
-/// The readiness task of a worker of the custom queue instance.
-#[task("e2e_custom_healthcheck", queue = "high")]
-pub async fn custom_healthcheck() -> Result<String, TaskError<Infallible>> {
-    Ok("ready".to_owned())
+use crate::instance::{HIGH_QUEUE, LOW_QUEUE, NORMAL_QUEUE, PRIORITY_ZERO_QUEUE};
+use crate::tasks::basic::DurationInput;
+
+pub struct CustomHealthcheck;
+#[perennial::task]
+impl Task for CustomHealthcheck {
+    const NAME: &'static str = "e2e_custom_healthcheck";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("ready".to_owned())
+    }
 }
 
-/// Python `e2e_high`.
-#[task("e2e_high", queue = "high")]
-pub async fn high() -> Result<String, TaskError<Infallible>> {
-    Ok("high".to_owned())
+pub struct HighTask;
+#[perennial::task]
+impl Task for HighTask {
+    const NAME: &'static str = "e2e_high";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("high".to_owned())
+    }
 }
 
-/// Python `e2e_normal`.
-#[task("e2e_normal", queue = "normal")]
-pub async fn normal() -> Result<String, TaskError<Infallible>> {
-    Ok("normal".to_owned())
+pub struct NormalTask;
+#[perennial::task]
+impl Task for NormalTask {
+    const NAME: &'static str = "e2e_normal";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(NORMAL_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("normal".to_owned())
+    }
 }
 
-/// Python `e2e_low`.
-#[task("e2e_low", queue = "low")]
-pub async fn low() -> Result<String, TaskError<Infallible>> {
-    Ok("low".to_owned())
+pub struct LowTask;
+#[perennial::task]
+impl Task for LowTask {
+    const NAME: &'static str = "e2e_low";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(LOW_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("low".to_owned())
+    }
 }
 
-/// A body that sleeps `duration_ms` on the `high` queue (cap 5).
-#[blocking_task("e2e_slow_high", queue = "high")]
-pub fn slow_high(duration_ms: u64) -> Result<String, TaskError<Infallible>> {
-    std::thread::sleep(Duration::from_millis(duration_ms));
-    Ok(format!("slept_{duration_ms}"))
+pub struct SlowHighTask;
+#[perennial::task]
+impl BlockingTask for SlowHighTask {
+    const NAME: &'static str = "e2e_slow_high";
+    type Input = DurationInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
+        std::thread::sleep(Duration::from_millis(input.duration_ms));
+        Ok(format!("slept_{}", input.duration_ms))
+    }
 }
 
-/// A body that sleeps `duration_ms` on the `normal` queue (cap 10).
-#[blocking_task("e2e_slow_normal", queue = "normal")]
-pub fn slow_normal(duration_ms: u64) -> Result<String, TaskError<Infallible>> {
-    std::thread::sleep(Duration::from_millis(duration_ms));
-    Ok(format!("slept_{duration_ms}"))
+pub struct SlowNormalTask;
+#[perennial::task]
+impl BlockingTask for SlowNormalTask {
+    const NAME: &'static str = "e2e_slow_normal";
+    type Input = DurationInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(NORMAL_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
+        std::thread::sleep(Duration::from_millis(input.duration_ms));
+        Ok(format!("slept_{}", input.duration_ms))
+    }
 }
 
-/// A body that sleeps `duration_ms` on the `low` queue (cap 20).
-#[blocking_task("e2e_slow_low", queue = "low")]
-pub fn slow_low(duration_ms: u64) -> Result<String, TaskError<Infallible>> {
-    std::thread::sleep(Duration::from_millis(duration_ms));
-    Ok(format!("slept_{duration_ms}"))
+pub struct SlowLowTask;
+#[perennial::task]
+impl BlockingTask for SlowLowTask {
+    const NAME: &'static str = "e2e_slow_low";
+    type Input = DurationInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(LOW_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
+        std::thread::sleep(Duration::from_millis(input.duration_ms));
+        Ok(format!("slept_{}", input.duration_ms))
+    }
+}
+
+/// The task of [`crate::instance::Instance::QueuePriorityOutOfBound`]: its queue's priority is outside 1 to 100.
+pub struct PriorityZeroTask;
+#[perennial::task]
+impl Task for PriorityZeroTask {
+    const NAME: &'static str = "e2e_priority_zero";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PRIORITY_ZERO_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok("never runs".to_owned())
+    }
 }

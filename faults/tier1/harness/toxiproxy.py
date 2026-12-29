@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Literal
 
+from faults.tier1.harness.http_error_body import read_error_body
+
 StreamDirection = Literal['upstream', 'downstream']
 
 
@@ -41,7 +43,7 @@ class ToxiproxyClient:
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
-            raw = exc.read()
+            raw = read_error_body(exc, method=method, url=url)
         if status not in allowed_statuses:
             detail = raw.decode('utf-8', errors='replace')
             raise RuntimeError(
@@ -105,6 +107,29 @@ class ToxiproxyClient:
             body={'enabled': enabled},
             allowed_statuses=(200,),
         )
+
+    def repoint_proxy(
+        self,
+        name: str,
+        *,
+        listen: str,
+        upstream: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Recreate ``name`` bound to ``listen`` pointing at ``upstream`` and return read-back."""
+        self._request('DELETE', f'/proxies/{name}', allowed_statuses=(204, 404))
+        self._request(
+            'POST',
+            '/proxies',
+            body={
+                'name': name,
+                'listen': listen,
+                'upstream': upstream,
+                'enabled': enabled,
+            },
+            allowed_statuses=(201, 200),
+        )
+        return self.get_proxy(name)
 
     def clear_toxics(self, proxy: str) -> None:
         toxics = self._request('GET', f'/proxies/{proxy}/toxics', allowed_statuses=(200,))

@@ -1,6 +1,6 @@
 //! The manifest types as static data for clients.
 //!
-//! `#[derive(horsies_core_derive::ManifestSchema)]` on a manifest struct or enum
+//! `#[derive(perennial_core_derive::ManifestSchema)]` on a manifest struct or enum
 //! records its schema from the type itself:
 //! - a struct of named fields is a record;
 //! - an enum with a serde `tag` is one record per variant, with a tag field,
@@ -11,8 +11,8 @@
 //! newtype with a bound implements it by hand next to its parser, so the
 //! bound has one definition. A `Vec` is a list and a `BTreeMap`
 //! with `String` keys a map of its values; their items are not
-//! containers. `horsies-codegen` renders [`PRODUCER_MANIFEST`],
-//! [`WORKER_MANIFEST`], [`SCHEDULER_MANIFEST`] and [`WORKFLOW_SPEC_DATA`]
+//! containers. `perennial-codegen` renders [`PRODUCER_MANIFEST`],
+//! [`WORKER_MANIFEST`] and [`SCHEDULER_MANIFEST`]
 //! for each client.
 //!
 //! [`SCHEDULE_PATTERN`] is the schema of the `pattern_json` text of the
@@ -29,16 +29,18 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveTime;
 
+use crate::core::config::app_databases::{AppDatabaseManifest, RelayWakeManifest};
 use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
     IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
 };
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{ParentCpu, ProfileRequest};
-use crate::core::task::Execution;
+#[cfg(test)]
+use crate::core::task::ExecutionMode;
 use crate::events::EventTypeName;
 use crate::manifest::{
-    DatabaseManifest, PoolRecycle, ProducerManifest, SchemaMode, SendManifest, SessionDatabase,
+    DatabaseManifest, PoolRecycle, ProducerManifest, SendManifest, SessionDatabase,
     PRODUCER_MANIFEST_VERSION,
 };
 use crate::scheduler_manifest::{
@@ -46,20 +48,15 @@ use crate::scheduler_manifest::{
     SchedulerManifest, SCHEDULER_MANIFEST_VERSION,
 };
 use crate::worker_manifest::{
-    ChildCommandManifest, ChildLaunchManifest, ChildProgram, ClaimLease, ClaimLimitsManifest,
-    ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers, HandlerManifest, Isolated,
-    IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit, MetricsEndpoint,
-    ParentPoolManifest, PausedWorkflowExpiry, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
-    PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, ResilienceManifest,
-    RetentionManifest, RetryAttemptLimit, SharedAsync, SharedPoolManifest, SharedRecycleManifest,
-    SharedThread, TaskLimit, TaskManifest, TerminalRecordRetention, WorkerClaimManifest,
-    WorkerDatabaseManifest, WorkerEndedSpans, WorkerLogLevel, WorkerManifest,
-    WorkerProfileManifest, WorkerStateRetention, WORKER_MANIFEST_VERSION,
-};
-use crate::workflow_engine::spec_data::{
-    SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
-    SpecSubWorkflowParams, SpecSuccessCase, SpecSuccessPolicy, SpecTaskOptions, WorkflowSpecData,
-    WORKFLOW_SPEC_DATA_VERSION,
+    ChildCommandManifest, ChildLaunchManifest, ChildProgram, ChildStartHookManifest, ClaimLease,
+    ClaimLimitsManifest, ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers,
+    HandlerManifest, Isolated, IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit,
+    MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
+    PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest,
+    SchedulerChoice, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
+    TaskLimit, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
+    WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest,
+    WORKER_MANIFEST_VERSION,
 };
 
 /// An inclusive integer range with the name of its constants
@@ -370,13 +367,14 @@ pub const PRODUCER_MANIFEST: ManifestModule = ManifestModule {
     reader: "the producer handle of the core",
     reader_short: "the producer handle",
     types: &[
-        <SchemaMode as ManifestItem>::ITEM,
         <SessionDatabase as ManifestItem>::ITEM,
         <PoolRecycle as ManifestItem>::ITEM,
         <TcpKeepalivesConfig as ManifestItem>::ITEM,
         <TcpUserTimeoutConfig as ManifestItem>::ITEM,
         <DatabaseManifest as ManifestItem>::ITEM,
         <SendManifest as ManifestItem>::ITEM,
+        <RelayWakeManifest as ManifestItem>::ITEM,
+        <AppDatabaseManifest as ManifestItem>::ITEM,
         <ProducerManifest as ManifestItem>::ITEM,
     ],
 };
@@ -419,18 +417,12 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <ClaimLease as ManifestItem>::ITEM,
         <ClusterWideCap as ManifestItem>::ITEM,
         <WorkerClaimManifest as ManifestItem>::ITEM,
+        <WakeUpCrashLimitChoice as ManifestItem>::ITEM,
         <RecoveryManifest as ManifestItem>::ITEM,
-        <WorkerStateRetention as ManifestItem>::ITEM,
-        <TerminalRecordRetention as ManifestItem>::ITEM,
-        <PausedWorkflowExpiry as ManifestItem>::ITEM,
         <QueueRetention as ManifestItem>::ITEM,
         <RetentionManifest as ManifestItem>::ITEM,
-        <RetryAttemptLimit as ManifestItem>::ITEM,
-        <ResilienceManifest as ManifestItem>::ITEM,
         <PayloadLimit as ManifestItem>::ITEM,
         <PayloadManifest as ManifestItem>::ITEM,
-        <Execution as ManifestItem>::ITEM,
-        <TaskManifest as ManifestItem>::ITEM,
         <EventTypeName as ManifestItem>::ITEM,
         <HandlerManifest as ManifestItem>::ITEM,
         <EventHandlers as ManifestItem>::ITEM,
@@ -438,8 +430,12 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <ChildCommandManifest as ManifestItem>::ITEM,
         <PreloadLaunch as ManifestItem>::ITEM,
         <ChildProgram as ManifestItem>::ITEM,
+        <ChildStartHookManifest as ManifestItem>::ITEM,
         <WorkerLogLevel as ManifestItem>::ITEM,
         <ChildLaunchManifest as ManifestItem>::ITEM,
+        <RelayWakeManifest as ManifestItem>::ITEM,
+        <AppDatabaseManifest as ManifestItem>::ITEM,
+        <SchedulerChoice as ManifestItem>::ITEM,
         <WorkerManifest as ManifestItem>::ITEM,
     ],
 };
@@ -484,28 +480,6 @@ pub const SCHEDULE_PATTERN: ManifestModule = ManifestModule {
         <DaySelector as ManifestItem>::ITEM,
         <CronSchedule as ManifestItem>::ITEM,
         <SchedulePattern as ManifestItem>::ITEM,
-    ],
-};
-
-/// A built workflow spec as data: what the Python client sends for a
-/// workflow start and for the child of a sub-workflow node.
-pub const WORKFLOW_SPEC_DATA: ManifestModule = ManifestModule {
-    root: "WorkflowSpecData",
-    version: WORKFLOW_SPEC_DATA_VERSION,
-    reader: "the core's spec data parser (`parse_workflow_spec_data`)",
-    reader_short: "`parse_workflow_spec_data`",
-    types: &[
-        <SpecDefinitionKey as ManifestItem>::ITEM,
-        <SpecOnError as ManifestItem>::ITEM,
-        <SpecOutput as ManifestItem>::ITEM,
-        <SpecSuccessCase as ManifestItem>::ITEM,
-        <SpecSuccessPolicy as ManifestItem>::ITEM,
-        <SpecJoin as ManifestItem>::ITEM,
-        <SpecTaskOptions as ManifestItem>::ITEM,
-        <SpecSubWorkflowParams as ManifestItem>::ITEM,
-        <SpecNodeBody as ManifestItem>::ITEM,
-        <SpecNode as ManifestItem>::ITEM,
-        <WorkflowSpecData as ManifestItem>::ITEM,
     ],
 };
 
@@ -775,7 +749,10 @@ mod tests {
                     };
                     let outside = [
                         bound.min.checked_sub(1),
-                        Some(bound.max + 1).filter(|_| bound.max < u64::from(u32::MAX)),
+                        bound
+                            .max
+                            .checked_add(1)
+                            .filter(|_| bound.max < u64::from(u32::MAX)),
                     ];
                     for value in outside.into_iter().flatten() {
                         let mut document = sample_text.clone();
@@ -936,13 +913,13 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MICROSECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
-                "TCP_USER_TIMEOUT_MS",
+                "TCP_USER_TIMEOUT_MICROS",
                 "POOL_SIZE",
                 "POOL_CONNECTIONS",
-                "RESERVATION_WINDOW_MICROS",
+                "RELAY_POLL_EVERY_MICROS",
                 "MANIFEST_VERSION"
             ]
         );
@@ -958,50 +935,50 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MICROSECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
-                "TCP_USER_TIMEOUT_MS",
-                "RESERVATION_WINDOW_MICROS",
+                "TCP_USER_TIMEOUT_MICROS",
                 "TASK_LIMIT",
-                "MEMORY_LIMIT_MB",
+                "MEMORY_LIMIT_BYTES",
                 "CHILD_POOL_CONNECTIONS",
                 "DEFAULT_EXECUTOR_THREADS",
                 "CHILD_POOL_MIN_SIZE",
                 "ISOLATED_CHILDREN",
                 "SHARED_ASYNC_CHILDREN",
                 "SHARED_ASYNC_SEATS",
+                "MAX_DRAIN_TIME_MICROS",
+                "DATABASE_STEP_CONNECTIONS",
                 "SHARED_THREAD_CHILDREN",
                 "SHARED_THREAD_SEATS",
-                "DRAIN_TIMEOUT_MS",
+                "DRAIN_TIMEOUT_MICROS",
                 "LISTEN_PORT",
                 "QUEUE_CONCURRENCY",
                 "QUEUE_PRIORITY",
-                "MILLISECONDS",
+                "MICROSECONDS",
                 "CLAIM_COUNT",
-                "CLAIMED_STALE_THRESHOLD_MS",
-                "STALE_THRESHOLD_MS",
-                "RECOVERY_GRACE_MS",
-                "RECOVERY_PASS_LIMIT",
-                "CHECK_INTERVAL_MS",
-                "AUDIT_INTERVAL_MS",
-                "HEARTBEAT_INTERVAL_MS",
-                "SNAPSHOT_INTERVAL_MS",
-                "WORKER_STATE_RETENTION_HOURS",
-                "TERMINAL_RECORD_RETENTION_HOURS",
-                "PAUSED_AGE_MICROS",
+                "WAKE_UP_CRASH_LIMIT",
+                "BEAT_INTERVAL_MICROS",
+                "SELF_STOP_AFTER_MICROS",
+                "LIVENESS_MARGIN_MICROS",
+                "CLAIM_LEASE_MICROS",
+                "SHUTDOWN_WAIT_LIMIT_MICROS",
+                "WAKE_UP_TIME_LIMIT_MICROS",
+                "WAKE_UP_TIME_SLICE_MICROS",
+                "WAKE_UP_LINGER_MICROS",
+                "CHECK_INTERVAL_MICROS",
+                "SNAPSHOT_INTERVAL_MICROS",
                 "RETENTION_DAYS",
-                "HISTORY_LEAF_HORIZON_DAYS",
-                "HEARTBEAT_LEAF_HORIZON_HOURS",
+                "CLUSTER_WINDOW_DAYS",
                 "MAINTENANCE_INTERVAL_SECONDS",
                 "SWEEP_INTERVAL_SECONDS",
                 "DELETE_BATCH_SIZE",
-                "RETRY_ATTEMPTS",
-                "RETRY_INITIAL_MS",
-                "RETRY_MAX_MS",
-                "POLL_INTERVAL_MS",
                 "PAYLOAD_BYTES",
+                "MAX_CHILD_START_HOOK_MICROS",
+                "RELAY_POLL_EVERY_MICROS",
+                "SCHEDULER_CHECK_INTERVAL_SECONDS",
                 "MANIFEST_VERSION",
+                "KEY_HORIZON_MICROS",
             ]
         );
     }
@@ -1031,8 +1008,8 @@ mod tests {
             ValueType::List(ItemType::Str)
         );
         assert_eq!(
-            <BTreeMap<String, Execution> as ManifestValue>::VALUE_TYPE,
-            ValueType::Map(ItemType::Named("Execution"))
+            <BTreeMap<String, ExecutionMode> as ManifestValue>::VALUE_TYPE,
+            ValueType::Map(ItemType::Named("ExecutionMode"))
         );
         assert_eq!(ItemType::of(ValueType::Bool).value(), ValueType::Bool);
         assert_eq!(
@@ -1269,7 +1246,7 @@ mod tests {
         );
         assert_eq!(
             (INTERVAL_EVERY_SECONDS.min, INTERVAL_EVERY_SECONDS.max),
-            (1, 31_536_000)
+            (1, u64::MAX)
         );
         assert_eq!(
             SCHEDULE_PATTERN

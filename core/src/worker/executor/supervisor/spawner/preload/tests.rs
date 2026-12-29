@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::worker::executor::protocol::{
-    ChildConnection, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, IsolatedChild,
-    PoolMaxSize, PoolMinSize, TaskSendPool,
+    ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
+    DatabaseUrl, IsolatedChild, PoolMaxSize, PoolMinSize,
 };
 use crate::worker::executor::supervisor::exit::{ChildExit, ReapedExit};
 use crate::worker::executor::supervisor::spawner::{
@@ -26,7 +26,7 @@ use crate::worker::executor::supervisor::spawner::{
 };
 
 /// The child test to run, set in the environment of a child process.
-const CHILD_TEST_ENV: &str = "HORSIES_PRELOAD_CHILD_TEST";
+const CHILD_TEST_ENV: &str = "PERENNIAL_PRELOAD_CHILD_TEST";
 
 /// The longest wait of a test for a child's bytes or exit.
 const TEST_WAIT: Duration = Duration::from_secs(20);
@@ -210,17 +210,27 @@ fn init() -> InitFrame {
     InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
-        database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
-        connection: ChildConnection::default(),
-        process_name: "horsies-child".to_owned(),
+        database: Some(ChildDatabaseInit {
+            database_url: DatabaseUrl::new("postgresql://preload@localhost/test".to_owned()),
+            connection: ChildConnection::default(),
+        }),
+        process_name: "perennial-child".to_owned(),
+        start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
+        stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+            1_048_576,
+        )
+        .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
                 max_size: PoolMaxSize::new(1).unwrap(),
                 check: false,
             },
-            task_send_pool: TaskSendPool::new(1).unwrap(),
         }),
+        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 
@@ -348,6 +358,51 @@ fn a_ready_preload_forks_each_child_and_the_spawner_reaps_it() {
     );
 }
 
+/// The preload process raises its OOM score before its `exec`, as every
+/// child does, and a child that it forks inherits the raised value. This
+/// process, the worker of the test, keeps its own value.
+#[test]
+fn a_forked_child_holds_the_raised_oom_score_of_the_preload_process() {
+    use crate::worker::executor::supervisor::spawner::oom_score::{
+        held_oom_score_adj, ScoreHolder, CHILD_OOM_SCORE_ADJ,
+    };
+    in_own_process(
+        "a_forked_child_holds_the_raised_oom_score_of_the_preload_process",
+        || {
+            let worker_before = held_oom_score_adj(ScoreHolder::ThisProcess);
+            assert!(
+                worker_before < CHILD_OOM_SCORE_ADJ,
+                "this test process has oom_score_adj {worker_before}: a child that inherits \
+                 it cannot show a raise to {CHILD_OOM_SCORE_ADJ}"
+            );
+            let spawner = Spawner::start().unwrap();
+            let handle = spawner.handle();
+            runtime().block_on(async {
+                let preload = ready_pid(handle.start_preload(plan("fork")).await);
+                let child = handle.spawn(exec_command()).await.unwrap();
+                assert_eq!(&first_bytes(&child), FORKED_MARK);
+
+                let held = [
+                    held_oom_score_adj(ScoreHolder::Child(preload)),
+                    held_oom_score_adj(ScoreHolder::Child(child.pid)),
+                ];
+                let worker_after = held_oom_score_adj(ScoreHolder::ThisProcess);
+
+                assert_eq!(held, [CHILD_OOM_SCORE_ADJ; 2]);
+                assert_eq!(worker_after, worker_before);
+                assert_eq!(
+                    close_and_wait(child).await,
+                    ChildExit::Reaped(ReapedExit::ExitedWith(7))
+                );
+            });
+            assert_eq!(
+                spawner.stop(TEST_WAIT),
+                crate::worker::executor::supervisor::SpawnerStopReport::AllReaped
+            );
+        },
+    );
+}
+
 #[test]
 fn a_refusal_at_the_start_is_answered_and_every_spawn_uses_exec() {
     in_own_process(
@@ -453,7 +508,7 @@ fn a_fork_with_no_answer_ends_at_its_bound_with_exec_and_a_killed_preload() {
 fn a_dead_preload_restarts_after_the_delay() {
     in_own_process("a_dead_preload_restarts_after_the_delay", || {
         let marker_dir =
-            std::env::temp_dir().join(format!("horsies-preload-{}", std::process::id()));
+            std::env::temp_dir().join(format!("perennial-preload-{}", std::process::id()));
         std::fs::create_dir_all(&marker_dir).unwrap();
         let behaviour = format!("exit_once:{}", marker_dir.display());
         let spawner = Spawner::start().unwrap();
@@ -480,7 +535,7 @@ fn the_sweep_reaps_a_landed_orphan_and_leaves_known_children_to_the_spawner() {
         "the_sweep_reaps_a_landed_orphan_and_leaves_known_children_to_the_spawner",
         || {
             let pid_file =
-                std::env::temp_dir().join(format!("horsies-orphan-{}", std::process::id()));
+                std::env::temp_dir().join(format!("perennial-orphan-{}", std::process::id()));
             let behaviour = format!("orphan:{}", pid_file.display());
             let spawner = Spawner::start().unwrap();
             let handle = spawner.handle();
@@ -632,7 +687,7 @@ const END_WAIT: Duration = Duration::from_secs(20);
 
 /// A file under the temporary directory, named after the test process.
 fn scratch_file(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("horsies-{name}-{}", std::process::id()))
+    std::env::temp_dir().join(format!("perennial-{name}-{}", std::process::id()))
 }
 
 /// The pids that a scripted process wrote to `path`, in order.
@@ -754,7 +809,7 @@ fn spawner_loop() -> SpawnerLoop {
 fn missing_program_plan() -> PreloadPlan {
     PreloadPlan {
         command: ChildCommand {
-            program: "/nonexistent/horsies-preload".into(),
+            program: "/nonexistent/perennial-preload".into(),
             args: Vec::new(),
         },
         mode: PreloadMode::Library,
@@ -1026,7 +1081,7 @@ fn with_the_preload_down_a_child_that_cannot_exec_is_a_spawn_failure() {
                 kill_process(preload);
                 wait_until_gone(preload).await;
                 let missing = ChildCommand {
-                    program: "/nonexistent/horsies-child".into(),
+                    program: "/nonexistent/perennial-child".into(),
                     args: Vec::new(),
                 };
                 assert!(matches!(

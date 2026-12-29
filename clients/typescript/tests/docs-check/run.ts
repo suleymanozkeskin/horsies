@@ -1,34 +1,34 @@
-// The docs check of TypeScript code blocks: every `ts` block of the TypeScript docs pages and of the skill files
-// compiles against the built package, with each compiler of the two lanes (tsc of TypeScript 7, bun check, tsc of
-// TypeScript 6.0). The rules of a block and of its markers are in `extract.ts`. Run from `clients/typescript/`:
+// The docs check of TypeScript code blocks: every `ts` block of the TypeScript docs pages, of the skill files and of
+// the package READMEs
+// compiles against the client's source, with each compiler of the two lanes (tsc of TypeScript 7, tsc of TypeScript
+// 6.0). The rules of a block and of its markers are in `extract.ts`. Run from `clients/typescript/`:
 //
-//   bun tests/docs-check/run.ts
+//   bun tests/docs-check/run.ts [repository folder]
 //
-// The docs pages root that has no folder is printed and passes: the docs pages are held on the docs branch until the
-// release, so on the other branches the check reads the skill files only. The skill files root must have a folder: a
-// missing one stops the run with its path. Exit status: 0 when every block passes; 1 when a root
-// or a page does not read or a block fails; 2 when a tool fails. Needs `bun`, and the floor compiler installed in
-// `ci/typescript-floor/`.
+// The folder argument reads the pages of another checkout of the repository (the client is this checkout's).
+//
+// Both roots must have a folder: a missing one stops the run with its path. Exit status: 0 when every block passes;
+// 1 when a root or a page does not read or a block fails; 2 when a tool fails. Needs `bun install --frozen-lockfile`
+// in `clients/typescript/` and in `clients/typescript/ci/typescript-floor/`.
 
 import { fileURLToPath } from "node:url";
 
-import { compileFailedText } from "../types/lanes.ts";
-import { type CheckReport, checkPages, type CompilerRun, compileSetupFailedText, type ExtractedPages } from "./check.ts";
+import { type CheckReport, checkPages, compileFailedText, type CompilerRun, compileSetupFailedText, type ExtractedPages } from "./check.ts";
 import { extractErrorText, SKIP_KINDS } from "./extract.ts";
-import { type DocRoot, type Page, readDocRoot, walkFailedText } from "./pages.ts";
+import { type DocRoot, type Page, readDocFile, readDocRoot, walkFailedText } from "./pages.ts";
 import { blockProblemText } from "./program.ts";
 
 /** The repository folder. */
-const REPOSITORY_DIR: string = fileURLToPath(new URL("../../../../", import.meta.url));
+const OWN_REPOSITORY_DIR: string = fileURLToPath(new URL("../../../../", import.meta.url));
 
-/**
- * The folders whose pages hold the checked blocks, from the repository folder. The docs pages are held on the docs
- * branch until the release, so that root may be absent. The skill files are in the package, so that root is required.
- */
+/** The folders whose pages hold the checked blocks, from the repository folder. */
 const DOC_ROOTS: readonly DocRoot[] = [
-  { path: "website/src/content/docs/typescript", presence: "mayBeAbsent" },
-  { path: "clients/typescript/horsies/.agents/skills/horsies", presence: "required" },
+  { path: "website/src/content/docs/typescript", presence: "required" },
+  { path: "clients/typescript/perennial/.agents/skills/perennial", presence: "required" },
 ];
+
+/** The docs files that stand outside the roots, from the repository folder: the READMEs of the packages. */
+const DOC_FILES: readonly string[] = ["clients/typescript/perennial/README.md", "clients/typescript/eslint-plugin/README.md"];
 
 /** The exit status of a run. */
 type Verdict = "passed" | "refused" | "toolFailed";
@@ -45,11 +45,11 @@ function worse(first: Verdict, second: Verdict): Verdict {
 }
 
 /** The pages of every root, each root printed; `refused` when a root does not read. */
-function rootPages(): readonly Page[] | "refused" {
+function rootPages(repositoryDir: string): readonly Page[] | "refused" {
   const pages: Page[] = [];
 
   for (const root of DOC_ROOTS) {
-    const read = readDocRoot(REPOSITORY_DIR, root);
+    const read = readDocRoot(repositoryDir, root);
 
     if (!read.ok) {
       console.error(walkFailedText(read.error));
@@ -68,6 +68,19 @@ function rootPages(): readonly Page[] | "refused" {
     }
   }
 
+  for (const path of DOC_FILES) {
+    const read = readDocFile(repositoryDir, path);
+
+    if (!read.ok) {
+      console.error(walkFailedText(read.error));
+
+      return "refused";
+    }
+
+    console.log(`${path}: 1 page`);
+    pages.push(read.value);
+  }
+
   return pages;
 }
 
@@ -75,7 +88,7 @@ function printBlocks(extracted: ExtractedPages): void {
   const skipCounts = SKIP_KINDS.map((kind) => `${extracted.skipped.filter((block) => block.skip === kind).length} ${kind}`);
 
   console.log(
-    `${counted(extracted.checkedBlocks, "checked block")}, ${counted(extracted.mustFailBlocks, "must-fail block")}, ` +
+    `${counted(extracted.checkedBlocks, "checked block")}, ` +
       `${counted(extracted.skipped.length, "skipped block")} (${skipCounts.join(", ")})`,
   );
 
@@ -96,8 +109,14 @@ function runVerdict(run: CompilerRun, fileCount: number): Verdict {
         console.error(`${run.compiler.name}: ${blockProblemText(problem)}`);
       }
 
+      const failingPages = [...new Set(run.problems.map((problem) => (problem.kind === "Diagnostic" ? problem.page : problem.file)))];
+
+      for (const failingPage of failingPages) {
+        console.log(`FAIL ${run.compiler.name}: ${failingPage}`);
+      }
+
       console.log(
-        `${run.compiler.name} (${run.compiler.lane} lane): ${counted(fileCount, "file")}: ${run.problems.length === 0 ? "passed" : "failed"}`,
+        `${run.compiler.name}: ${counted(fileCount, "file")}: ${run.problems.length === 0 ? "passed" : `failed, ${counted(run.problems.length, "problem")} on ${counted(failingPages.length, "page")}`}`,
       );
 
       return run.problems.length === 0 ? "passed" : "refused";
@@ -118,8 +137,8 @@ function reportVerdict(report: CheckReport): Verdict {
   }
 }
 
-function main(): Verdict {
-  const pages = rootPages();
+function main(repositoryDir: string): Verdict {
+  const pages = rootPages(repositoryDir);
 
   if (pages === "refused") {
     return "refused";
@@ -138,8 +157,8 @@ function main(): Verdict {
       }
 
       return "refused";
-    case "PackageNotBuilt":
     case "WorkFolderNotWritten":
+    case "PackageMissing":
       console.error(compileSetupFailedText(report.error));
 
       return "toolFailed";
@@ -147,5 +166,5 @@ function main(): Verdict {
 }
 
 if (import.meta.main) {
-  process.exitCode = EXIT_STATUS[main()];
+  process.exitCode = EXIT_STATUS[main(process.argv[2] ?? OWN_REPOSITORY_DIR)];
 }

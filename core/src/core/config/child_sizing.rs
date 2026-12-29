@@ -17,6 +17,9 @@
 
 use std::num::NonZeroU32;
 
+use crate::db::WORKER_RESERVED_CONNECTIONS;
+use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+
 use super::worker_profile::{
     ExecutorThreadCount, PoolConnectionCount, MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS,
 };
@@ -43,28 +46,42 @@ pub const SHARED_THREAD_SEATS_PER_POOL_CONNECTION: u32 = 10;
 /// thread child: the size that the most seats (256) derive.
 pub const SHARED_THREAD_POOL_CONNECTIONS_CAP: u32 = 26;
 
-/// The steady flushers of the batched success write.
+/// The steady flushers of the worker end batch.
 pub const FINALIZE_BATCH_FLUSHERS: u32 = 2;
 
 /// The connection of the parent pool that the claim loop uses while it
 /// claims.
 pub const PARENT_POOL_CLAIM_CONNECTIONS: u32 = 1;
 
-/// Connections of the parent pool that the claim loop and the flushers of
-/// the batched success write leave free for the other users of the pool:
-/// the reaper, the claimer heartbeat, the worker-state snapshot, and the
-/// writes of failures, retries and workflow nodes.
+/// Connections of the parent pool that the claim loop and the steady
+/// end-batch flushers leave free for the other users of the pool: the
+/// reaper, the worker beat, the worker-state snapshot, and the writes of
+/// failures, retries, and workflow transitions.
 pub const PARENT_POOL_RESERVE: u32 = 2;
 
 /// The fewest connections of the parent pool: the claim loop, the steady
-/// flushers of the batched success write and [`PARENT_POOL_RESERVE`].
-/// AppConfig validation refuses an explicit `ParentPool` size below it.
+/// end-batch flushers, and [`PARENT_POOL_RESERVE`]. AppConfig validation
+/// refuses an explicit `ParentPool` size below it.
 pub const PARENT_POOL_MIN_CONNECTIONS: u32 =
     PARENT_POOL_CLAIM_CONNECTIONS + FINALIZE_BATCH_FLUSHERS + PARENT_POOL_RESERVE;
 
 /// The fewest connections of a parent pool size derived from the seats of
 /// the worker: the minimum of an explicit size.
 pub const PARENT_POOL_CONNECTIONS_FLOOR: u32 = PARENT_POOL_MIN_CONNECTIONS;
+
+/// The attempt calls relayed from the children that run at once on a parent
+/// pool of `pool_connections` connections: at most
+/// [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`], and at most the connections that
+/// batch work may hold, so the connections of
+/// [`WORKER_RESERVED_CONNECTIONS`] stay free. More calls wait for a place;
+/// a waiting call fails nothing. A pool at the minimum of
+/// [`PARENT_POOL_MIN_CONNECTIONS`] gives 3 places.
+pub fn relay_places(pool_connections: u32) -> u32 {
+    let batch_limit = pool_connections
+        .saturating_sub(WORKER_RESERVED_CONNECTIONS.get())
+        .max(1);
+    batch_limit.min(ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER as u32)
+}
 
 /// Seats of the worker per connection of a derived parent pool size.
 pub const PARENT_SEATS_PER_POOL_CONNECTION: u32 = 10;
@@ -73,10 +90,25 @@ pub const PARENT_SEATS_PER_POOL_CONNECTION: u32 = 10;
 /// worker.
 pub const PARENT_POOL_CONNECTIONS_CAP: u32 = 20;
 
-/// The connections of the pool that task code opens in a child when it
-/// sends, for each event loop that it sends from, when the profile does not
-/// say.
-pub const DEFAULT_TASK_SEND_POOL_CONNECTIONS: u32 = 2;
+/// Default per-child connection count reserved for database steps (`0`
+/// disables database steps on the shared child pool).
+pub const DEFAULT_DATABASE_STEP_CONNECTIONS: u32 = 0;
+
+/// Validate a shared child's `database_step_connections` setting against the
+/// configured `database.pool_size`. Zero disables database steps and is always
+/// accepted.
+pub fn validate_database_step_connections(
+    connections: u32,
+    database_pool_size: u32,
+) -> Result<u32, String> {
+    if connections > database_pool_size {
+        return Err(format!(
+            "database_step_connections ({connections}) exceeds database.pool_size \
+             ({database_pool_size})"
+        ));
+    }
+    Ok(connections)
+}
 
 /// The fewest threads of a default executor size derived from the seats.
 pub const EXECUTOR_THREADS_FLOOR: u32 = 2;
@@ -251,5 +283,25 @@ mod tests {
         }
         assert_eq!(PARENT_POOL_MIN_CONNECTIONS, 5);
         assert_eq!(PARENT_POOL_CONNECTIONS_FLOOR, PARENT_POOL_MIN_CONNECTIONS);
+    }
+
+    #[test]
+    fn the_relay_places_leave_the_reserved_connections_free_and_stop_at_the_worker_bound() {
+        for (pool_connections, places) in [(5, 3), (6, 4), (10, 8), (11, 8), (20, 8)] {
+            assert_eq!(
+                relay_places(pool_connections),
+                places,
+                "{pool_connections} connections",
+            );
+        }
+    }
+
+    #[test]
+    fn database_step_connections_validation() {
+        assert_eq!(DEFAULT_DATABASE_STEP_CONNECTIONS, 0);
+        assert_eq!(validate_database_step_connections(0, 0), Ok(0));
+        assert_eq!(validate_database_step_connections(0, 5), Ok(0));
+        assert_eq!(validate_database_step_connections(5, 5), Ok(5));
+        assert!(validate_database_step_connections(6, 5).is_err());
     }
 }

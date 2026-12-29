@@ -1,10 +1,10 @@
 //! The core state of one process: the runtime, the process id stamp, the
 //! stop rule and the panic hook.
 //!
-//! - Importing `horsies._core` starts nothing: no runtime, no thread, no
+//! - Importing `perennial._core` starts nothing: no runtime, no thread, no
 //!   connection.
 //! - The first operation starts the core's runtime of the process
-//!   (`horsies_core::process_runtime`, shaped here: two workers, the log
+//!   (`perennial_core::process_runtime`, shaped here: two workers, the log
 //!   dispatch on each thread) and the log forwarder thread, and stamps them
 //!   with the process id. The core's pools and listener drive their
 //!   connections on that runtime. The callback thread starts later, at the
@@ -33,14 +33,14 @@ use std::num::NonZeroUsize;
 use std::panic::PanicHookInfo;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
-use horsies_core::process_runtime::{
-    process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
+use perennial_core::process_runtime::{
+    process_runtime, process_runtime_status, shape_process_runtime, ProcessRuntime,
+    ProcessRuntimeRefusal, ProcessRuntimeStatus, RuntimeShape, ShapeOutcome, ThreadStart,
 };
 use pyo3::prelude::*;
 use tokio::sync::watch;
 
-use crate::bridge::callback_thread::{CallbackThreadSlot, CALLBACK_QUEUE_CAPACITY};
-use crate::logging::{self, DrainOutcome, LogBridge, RecordLevel};
+use crate::logging::{self, DrainOutcome, LogBridge, LogStartFailure, RecordLevel};
 
 /// Worker threads of the runtime of a producer process. In the bridge
 /// measurement, two workers gave the same single-call latency as eight, and an
@@ -52,7 +52,7 @@ pub const PRODUCER_RUNTIME_WORKER_THREADS: usize = 2;
 pub const MAX_BLOCKING_THREADS: usize = 16;
 
 /// Name of the runtime worker threads.
-pub const RUNTIME_THREAD_NAME: &str = "horsies-core";
+pub const RUNTIME_THREAD_NAME: &str = "perennial-core";
 
 /// How long an aborting worker process waits for the log forwarder to hand
 /// the records in the channel to Python `logging`. A full channel is 8,192
@@ -132,8 +132,8 @@ pub struct Core {
     runtime: &'static ProcessRuntime,
     first_panic: OnceLock<PanicReport>,
     stop_signal: watch::Sender<bool>,
-    log: LogBridge,
-    callbacks: CallbackThreadSlot,
+    /// The log bridge of the process ([`logging::started_log`]).
+    log: &'static LogBridge,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -156,13 +156,8 @@ impl Core {
     }
 
     /// The log bridge of this process.
-    pub fn log(&self) -> &LogBridge {
-        &self.log
-    }
-
-    /// The callback thread of this process, started at the first callback.
-    pub fn callbacks(&self) -> &CallbackThreadSlot {
-        &self.callbacks
+    pub fn log(&self) -> &'static LogBridge {
+        self.log
     }
 
     /// Stop the core in this process: keep the first report, wake every call
@@ -171,7 +166,7 @@ impl Core {
     pub fn stop(&self, report: PanicReport) {
         let _write_failure_ignored = writeln!(
             std::io::stderr(),
-            "horsies: the core stopped in process {}: panic in {}: {}",
+            "perennial: the core stopped in process {}: panic in {}: {}",
             self.pid,
             report.subject,
             report.cause
@@ -200,7 +195,11 @@ pub fn core_for_call(py: Python<'_>) -> Result<&'static Core, CallRefusal> {
             let started = start_core()?;
             // Read the Python levels after the start lock is released: a
             // logging call can wait on a Python lock.
-            if let Err(error) = started.log.refresh_levels(py) {
+            let ready = started
+                .log
+                .refresh_levels(py)
+                .and_then(|()| logging::drain_at_interpreter_exit(py));
+            if let Err(error) = ready {
                 error.write_unraisable(py, None);
             }
             started
@@ -229,7 +228,9 @@ pub fn pure_call_refusal() -> Option<CallRefusal> {
 /// stopped still reports its last frames to the worker before it ends
 /// itself. Starts nothing.
 pub fn fork_refusal() -> Option<CallRefusal> {
-    let core = CORE.get()?;
+    let Some(core) = CORE.get() else {
+        return inherited_runtime_refusal();
+    };
     let this_pid = std::process::id();
     match core.pid == this_pid {
         false => Some(CallRefusal::ForkedAfterStart {
@@ -237,6 +238,22 @@ pub fn fork_refusal() -> Option<CallRefusal> {
             this_pid,
         }),
         true => None,
+    }
+}
+
+/// The fork refusal of a process where the core of this module has not
+/// started but the core's runtime runs in the parent: a task or handler
+/// child starts that runtime through the child host, so a process forked
+/// from such a child inherits it. Starts nothing.
+fn inherited_runtime_refusal() -> Option<CallRefusal> {
+    match process_runtime_status() {
+        ProcessRuntimeStatus::NotStarted | ProcessRuntimeStatus::Running => None,
+        ProcessRuntimeStatus::Inherited => match process_runtime() {
+            Err(ProcessRuntimeRefusal::ForkedAfterStart { core_pid, this_pid }) => {
+                Some(CallRefusal::ForkedAfterStart { core_pid, this_pid })
+            }
+            Err(ProcessRuntimeRefusal::StartFailed { .. }) | Ok(_) => None,
+        },
     }
 }
 
@@ -252,7 +269,10 @@ pub fn running_core() -> Option<&'static Core> {
 /// The state of the core in this process. Starts nothing.
 pub fn core_status() -> CoreStatus {
     match CORE.get() {
-        None => CoreStatus::NotStarted,
+        None => match inherited_runtime_refusal() {
+            Some(_) => CoreStatus::Inherited,
+            None => CoreStatus::NotStarted,
+        },
         Some(core) => match (core.pid == std::process::id(), core.stopped_report()) {
             (false, _) => CoreStatus::Inherited,
             (true, Some(_)) => CoreStatus::Stopped,
@@ -292,7 +312,7 @@ fn abort_after_background_panic(report: &PanicReport) -> ! {
     let pid = std::process::id();
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: panic in core background task {} in worker process {pid}: {}; the process \
+        "perennial: panic in core background task {} in worker process {pid}: {}; the process \
          aborts",
         report.subject,
         report.cause
@@ -323,7 +343,7 @@ fn flush_log_before_abort(core: &Core, report: &PanicReport) {
     };
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: {unsent} did not reach Python logging before the abort"
+        "perennial: {unsent} did not reach Python logging before the abort"
     );
 }
 
@@ -335,7 +355,7 @@ fn stop_after_background_panic(report: PanicReport) {
         None => {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
-                "horsies: panic in {} before the core started: {}",
+                "perennial: panic in {} before the core started: {}",
                 report.subject,
                 report.cause
             );
@@ -354,31 +374,30 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
     // Fix the panic rule: a rule set after this point could miss a panic of a
     // task that this start runs.
     let _rule_in_force = PANIC_RULE.get_or_init(|| PanicRule::StopCore);
-    let (log, records) = LogBridge::new();
-    let runtime = start_runtime(log.dispatch().clone()).map_err(CallRefusal::StartFailed)?;
-    logging::start_forwarder(records, &log.sink()).map_err(|error| {
-        CallRefusal::StartFailed(StartFailure::LogForwarderStartFailed {
-            cause: error.to_string(),
-        })
+    let log = logging::started_log().map_err(|LogStartFailure { cause }| {
+        CallRefusal::StartFailed(StartFailure::LogForwarderStartFailed { cause })
     })?;
+    let runtime = start_runtime(log.dispatch().clone())?;
     let (stop_signal, _first_receiver) = watch::channel(false);
-    let callbacks = CallbackThreadSlot::new(CALLBACK_QUEUE_CAPACITY, log.dispatch().clone());
     let core = Core {
         pid: std::process::id(),
         runtime,
         first_panic: OnceLock::new(),
         stop_signal,
         log,
-        callbacks,
     };
     // The start lock is held and the cell is empty, so this stores `core`.
     Ok(CORE.get_or_init(|| core))
 }
 
 /// Shape the core's runtime of the process for a Python process and start
-/// it. A runtime that runs already (an earlier start that failed after it,
-/// at the log forwarder) is used as it is: it has this shape.
-fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, StartFailure> {
+/// it. A runtime that runs already is used as it is: the child host of a
+/// worker child starts it with the shape of its child kind.
+///
+/// Errors: `ForkedAfterStart` when the runtime runs in another process (a
+/// task child starts it through the child host, and this process is a fork
+/// of that child); `StartFailed` when it could not be built.
+fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime, CallRefusal> {
     let shape = RuntimeShape {
         worker_threads: NonZeroUsize::new(PRODUCER_RUNTIME_WORKER_THREADS)
             .expect("the producer runtime has worker threads"),
@@ -392,8 +411,15 @@ fn start_runtime(dispatch: tracing::Dispatch) -> Result<&'static ProcessRuntime,
     match shape_process_runtime(shape) {
         ShapeOutcome::Shaped | ShapeOutcome::AlreadyRunning => {}
     }
-    process_runtime().map_err(|refusal| StartFailure::RuntimeBuildFailed {
-        cause: refusal.to_string(),
+    process_runtime().map_err(|refusal| match refusal {
+        ProcessRuntimeRefusal::ForkedAfterStart { core_pid, this_pid } => {
+            CallRefusal::ForkedAfterStart { core_pid, this_pid }
+        }
+        ProcessRuntimeRefusal::StartFailed { .. } => {
+            CallRefusal::StartFailed(StartFailure::RuntimeBuildFailed {
+                cause: refusal.to_string(),
+            })
+        }
     })
 }
 
@@ -459,7 +485,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// panic rule and the core are per process, so the tests that set them
     /// run in a child process of the test binary.
-    const CHILD_TEST_ENV: &str = "HORSIES_PROCESS_CORE_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_PROCESS_CORE_CHILD_TEST";
 
     /// The abort signal number on Linux and macOS.
     const SIGABRT: i32 = 6;
@@ -542,7 +568,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
         assert_eq!(output.status.signal(), Some(SIGABRT), "{stderr}");
         assert!(
             stderr.contains(
-                "horsies: panic in core background task thread rule-test-task in worker process"
+                "perennial: panic in core background task thread rule-test-task in worker process"
             ),
             "{stderr}"
         );
@@ -550,10 +576,10 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             .lines()
             .rev()
             .find(|line| line.starts_with("LOG "))
-            .unwrap_or_default();
+            .unwrap_or_else(|| panic!("expected a LOG record in stderr:\n{stderr}"));
         assert!(
             last_record.starts_with(&format!(
-                "LOG horsies.bridge ERROR panic in core background task thread rule-test-task: \
+                "LOG perennial.bridge ERROR panic in core background task thread rule-test-task: \
                  {PLANNED_PANIC}"
             )),
             "{stderr}"
@@ -595,7 +621,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             let globals = pyo3::types::PyDict::new(py);
             globals.set_item("core", &module)?;
             py.run(
-                c"encoded = core.encode_child_frame(core.ReadyFrame(pid=4321, rss_mb=25.0))
+                c"encoded = core.encode_preload_ready(4321)
 assert isinstance(encoded, bytes), encoded",
                 Some(&globals),
                 None,

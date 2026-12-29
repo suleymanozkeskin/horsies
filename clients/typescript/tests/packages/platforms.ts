@@ -5,11 +5,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { isArray, isPlainObject, isString } from "../../horsies/src/codec/values.ts";
-import { platformPackageName } from "../../horsies/src/native/addon-file.ts";
-import type { NativePlatform } from "../../horsies/src/native/addon-file.ts";
-import type { Result } from "../../horsies/src/wire/result.ts";
-import type { ParsedJson } from "../public-api/package.ts";
+import { isArray, isPlainObject, isString } from "./json.ts";
+import { platformPackageName } from "../../perennial/src/native/addon-file.ts";
+import type { NativePlatform } from "../../perennial/src/native/addon-file.ts";
+import type { Result } from "./json.ts";
+import type { ParsedJson } from "./json.ts";
 
 /** The committed platform list. */
 export const PLATFORM_LIST_FILE: string = fileURLToPath(new URL("../../../../.github/release-platforms.json", import.meta.url));
@@ -306,7 +306,8 @@ function buildOf(value: ParsedJson | undefined): NpmBuild | undefined {
     return undefined;
   }
 
-  const kind = value["kind"];
+  const kindField = value["kind"];
+  const kind = isString(kindField) ? kindField : "";
   const nodeVariant = value["node_variant"];
 
   switch (kind) {
@@ -331,7 +332,8 @@ function installOf(value: ParsedJson | undefined): NpmInstall | undefined {
     return undefined;
   }
 
-  const kind = value["kind"];
+  const kindField = value["kind"];
+  const kind = isString(kindField) ? kindField : "";
   const nodeVariant = value["node_variant"];
   const bunVariant = value["bun_variant"];
 

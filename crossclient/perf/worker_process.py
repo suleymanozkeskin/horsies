@@ -1,12 +1,9 @@
 """A worker process started with the public CLI, as an operator starts it.
 
-``horsies worker <locator> --profile <name> --log-level <level>`` is the same
-command in horsies 0.7.0 and in the current release. A telemetry level adds
-``--metrics-listen HOST:PORT`` (``telemetry_levels.py``). The harness runs the
-``horsies`` script of its own environment, with the working directory at the
-root of the checkout: the CLI adds a working directory that holds
-``pyproject.toml`` to ``sys.path``, so the worker imports the app module of
-that checkout.
+``perennial worker <locator>`` starts the worker of the app module in 0.9.0.
+The harness runs the ``perennial`` script of its own environment, with the
+working directory at the root of the checkout and ``PYTHONPATH`` pointing at
+the repository root so the worker imports the app module of that checkout.
 
 The worker writes its output to a file, never to a pipe: nothing reads a pipe
 while the worker runs, and a full pipe blocks the worker. The worker starts in
@@ -30,10 +27,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
-WORKER_SCRIPT_NAME: Final = 'horsies'
+WORKER_SCRIPT_NAME: Final = 'perennial'
 """The console script of the library (``[project.scripts]`` of both releases)."""
 
-WORKER_LOG_PREFIX: Final = 'horsies-perf-worker-'
+WORKER_LOG_PREFIX: Final = 'perennial-perf-worker-'
 
 KILL_WAIT: Final = timedelta(seconds=10)
 """How long the harness waits for a process group that it killed to exit."""
@@ -124,7 +121,7 @@ type WorkerStop = WorkerStopped | WorkerKilled
 
 
 def cli_script() -> Path:
-    """The ``horsies`` script of the environment that runs the harness. Pure:
+    """The ``perennial`` script of the environment that runs the harness. Pure:
     it does not check that the file exists; ``start_worker`` reports that."""
     return Path(sysconfig.get_path('scripts')) / WORKER_SCRIPT_NAME
 
@@ -133,16 +130,13 @@ def start_worker(
     *,
     script: Path,
     app_locator: str,
-    profile: str,
-    log_level: str,
     extra_arguments: tuple[str, ...],
     environment: Mapping[str, str],
     working_directory: Path,
     clock_ns: Callable[[], int],
 ) -> StartedWorker | WorkerStartFailed:
-    """Start ``script worker <app_locator> --profile <profile> --log-level
-    <log_level> <extra_arguments>`` in a new session. Starts a process; writes
-    a log file.
+    """Start ``script worker <app_locator> <extra_arguments>`` in a new
+    session. Starts a process; writes a log file.
 
     The process gets the environment of the harness with ``environment``
     added. Its output goes to a new log file in the temporary directory; the
@@ -152,10 +146,6 @@ def start_worker(
         str(script),
         'worker',
         app_locator,
-        '--profile',
-        profile,
-        '--log-level',
-        log_level,
         *extra_arguments,
     )
     try:

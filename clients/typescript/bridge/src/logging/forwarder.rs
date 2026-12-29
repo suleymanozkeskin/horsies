@@ -22,7 +22,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
-use super::bridge::{CoreLogRecord, DropCounts, LogSink, LOG_CHANNEL_CAPACITY};
+use super::bridge::{CoreLogRecord, DropCounts, LogSink, DRAIN_POLL_PAUSE};
 use super::format::{current_format, notice_line_in, record_line, LogFormatKind};
 use super::js_sink::{self, Handed, NotTaken, SINK_ANSWER_BOUND};
 use super::levels::{RecordLevel, LEVELS};
@@ -33,7 +33,7 @@ use crate::process_core::panic_rule::{background_task_panicked, take_panic_cause
 pub const FORWARD_BATCH: usize = 256;
 
 /// Name of the forwarder thread.
-pub const FORWARDER_THREAD_NAME: &str = "horsies-log-forwarder";
+pub const FORWARDER_THREAD_NAME: &str = "perennial-log-forwarder";
 
 /// Start the forwarder thread. The thread is detached: it runs for the life
 /// of the process.
@@ -78,7 +78,7 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
                 // Spill first and mark the forwarder stopped: under the abort
                 // rule the panic call below does not return, and its drain
                 // wait must not wait for this thread.
-                sink.records_handled(spill_all(&batch, records));
+                spill_the_rest(&batch, records, sink);
                 sink.mark_forwarder_stopped();
                 background_task_panicked(PanicReport {
                     subject: format!("thread {FORWARDER_THREAD_NAME}"),
@@ -139,7 +139,7 @@ fn settle_batch(sink: &LogSink, batch: &[CoreLogRecord], handed: Handed) {
 fn not_taken_notice(format: LogFormatKind, count: usize, reason: &NotTaken) -> String {
     notice_line_in(
         format,
-        format!("horsies: {count} log records go to stderr: {reason}"),
+        format!("perennial: {count} log records go to stderr: {reason}"),
     )
 }
 
@@ -185,13 +185,29 @@ fn drop_report(counts: DropCounts) -> Option<CoreLogRecord> {
     }
 }
 
-/// Write `batch` and the records in the channel, at most one channel's
-/// capacity, to stderr; the count of records taken.
-fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usize {
+/// The last step of a forwarder that panicked: close the channel, and write
+/// `batch` and every record that entered the channel to stderr. A later push
+/// writes its own record to stderr, so no record is lost. Bounded by the
+/// channel capacity and the pushes that are under way: a push between its
+/// count and its send waits for nothing.
+pub(super) fn spill_the_rest(
+    batch: &[CoreLogRecord],
+    records: &Receiver<CoreLogRecord>,
+    sink: &LogSink,
+) {
     write_stderr(batch);
-    let left: Vec<CoreLogRecord> = records.try_iter().take(LOG_CHANNEL_CAPACITY).collect();
-    write_stderr(&left);
-    batch.len() + left.len()
+    sink.records_handled(batch.len());
+    sink.close_to_pushes();
+    while sink.holds_records() {
+        match records.try_recv() {
+            Ok(record) => {
+                write_stderr(std::slice::from_ref(&record));
+                sink.records_handled(1);
+            }
+            Err(TryRecvError::Empty) => std::thread::sleep(DRAIN_POLL_PAUSE),
+            Err(TryRecvError::Disconnected) => return,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -203,7 +219,7 @@ mod tests {
         assert_eq!(
             not_taken_notice(LogFormatKind::TextLogs, 3, &NotTaken::SinkThrew),
             format!(
-                "horsies: 3 log records go to stderr: {}",
+                "perennial: 3 log records go to stderr: {}",
                 NotTaken::SinkThrew
             )
         );
@@ -214,11 +230,11 @@ mod tests {
         ))
         .expect("the JSON notice is one JSON object");
         assert_eq!(value["level"], "WARNING");
-        assert_eq!(value["logger"], "horsies.bridge");
+        assert_eq!(value["logger"], "perennial.bridge");
         assert_eq!(
             value["message"],
             format!(
-                "horsies: 3 log records go to stderr: {}",
+                "perennial: 3 log records go to stderr: {}",
                 NotTaken::SinkThrew
             )
         );
@@ -298,11 +314,13 @@ mod tests {
 
     #[test]
     fn a_spill_takes_the_batch_and_the_records_in_the_channel() {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
-        for message in ["c", "d", "e"] {
-            sender.send(record(message)).expect("the channel has room");
+        let (sink, receiver) = LogSink::new(8);
+        for message in ["a", "b", "c", "d", "e"] {
+            sink.push(record(message));
         }
-        assert_eq!(spill_all(&[record("a"), record("b")], &receiver), 5);
+        let batch: Vec<CoreLogRecord> = receiver.try_iter().take(2).collect();
+        spill_the_rest(&batch, &receiver, &sink);
+        assert!(!sink.holds_records(), "each record is handled once");
         assert!(receiver.try_recv().is_err());
     }
 }

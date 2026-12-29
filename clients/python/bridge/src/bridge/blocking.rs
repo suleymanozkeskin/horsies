@@ -129,7 +129,7 @@ where
             })
         });
         if let Ok(outcome) = slice {
-            let value = guarded_into_result(subject, outcome)?;
+            let value = guarded_into_result(py, subject, outcome)?;
             return value.into_py_any(py);
         }
         if let Err(signal_error) = py.check_signals() {

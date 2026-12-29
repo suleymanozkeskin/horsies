@@ -1,558 +1,678 @@
-//! Layer 2: several workers, caps, crash recovery and soft-cap leases
-//! (Python `clients/python/tests/e2e/test_layer2_cluster.py`).
+//! Layer 2: multi-worker distribution, custom queues + caps, cluster-wide cap,
+//! soft-cap prefetch, and worker crash recovery on live v0.9 workers.
 
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Duration;
 
-use horsies::{TaskInfoParts, TaskStatus};
-use horsies_test_support::process::TestProcess;
-use horsies_test_support::tokio_postgres::Client;
-use horsies_test_support::{poll, rows};
-use horsies_test_worker::harness::{failed_code, succeeded, Suite};
-use horsies_test_worker::instance::{Instance, Profile, CLUSTER_WIDE_CAP, CUSTOM_QUEUES};
-use horsies_test_worker::tasks::{basic, custom, retry};
+use perennial::{
+    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, BuiltInCode, Client, NoError,
+    QueueStateCode, Task, TaskRunOpenCode, TaskRunQueue, TaskRunRef, TaskRunState, Timestamp,
+    WaitAnswer, WaitError, sets::TaskRunEndFailure,
+};
+use perennial_test_support::process::TestProcess;
+use perennial_test_support::{poll, rows};
+use perennial_test_worker::harness::{
+    Must, READY_LIMIT, Suite, failed, succeeded, system_failure, wait_claimed, wait_running,
+};
+use perennial_test_worker::instance::{
+    CLUSTER_WIDE_CAP, HIGH_QUEUE, INSTANCE_ENV, Instance, LOW_QUEUE, Profile,
+};
+use perennial_test_worker::tasks::basic::{
+    DurationInput, Idempotent, Pid, PidInput, Slow, SlowIdempotent, SlowRetriedOnLoss,
+    SlowTokenInput, Stamp, TokenInput,
+};
+use perennial_test_worker::tasks::custom::{
+    HighTask, LowTask, NormalTask, SlowHighTask, SlowLowTask, SlowNormalTask,
+};
+use perennial_test_worker::tasks::retry::{RetryCode, RetryExhausted};
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
-
-/// The longest wait for the outcome of a task that a running worker runs.
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
-/// The worker id that no worker has: the owner of a claim whose worker died.
-const DEAD_WORKER_ID: &str = "dead_worker_00000000";
-
-/// The cap of a custom queue.
-fn queue_cap(name: &str) -> i64 {
-    CUSTOM_QUEUES
-        .iter()
-        .find(|(queue, _, _)| *queue == name)
-        .map(|(_, _, cap)| i64::from(*cap))
-        .unwrap_or_else(|| panic!("no custom queue {name}"))
-}
-
-/// The largest number of RUNNING tasks of `queue` during `duration`.
-async fn most_running(client: &Client, queue: Option<&str>, duration: Duration) -> i64 {
-    poll::max_during(duration, Duration::from_millis(50), async || match queue {
-        Some(queue) => {
-            rows::count(
-                client,
-                "SELECT count(*) FROM horsies_tasks WHERE status = 'RUNNING' AND queue_name = $1",
-                &[&queue],
-            )
-            .await
-        }
-        None => {
-            rows::count(
-                client,
-                "SELECT count(*) FROM horsies_tasks WHERE status = 'RUNNING'",
-                &[],
-            )
-            .await
-        }
-    })
-    .await
-}
-
-/// Make `task_id` a claim of a dead worker, claimed 10 s ago, whose lease
-/// ends at `lease_end` (an SQL interval from now).
-async fn claim_for_dead_worker(client: &Client, task_id: Uuid, lease_end: &str) {
-    let statement = format!(
-        "UPDATE horsies_tasks SET status = 'CLAIMED', \
-         attempt_claims = 1, first_claimed_at = NOW() - INTERVAL '10 seconds', claimed_at = NOW() - INTERVAL '10 seconds', claimed_by_worker_id = $2, \
-         claim_expires_at = NOW() + INTERVAL '{lease_end}' WHERE id = $1"
-    );
-    let changed = client
-        .execute(&statement, &[&task_id, &DEAD_WORKER_ID])
-        .await
-        .unwrap_or_else(|error| panic!("make task {task_id} a dead claim: {error}"));
-    assert_eq!(changed, 1, "task {task_id} is a PENDING live row");
-}
-
-/// Start `count` workers of `profile`, each ready.
-async fn workers(suite: &Suite, count: usize, profile: Profile) -> Vec<TestProcess> {
-    let mut started = Vec::with_capacity(count);
-    for _worker in 0..count {
-        started.push(suite.worker(profile).await);
-    }
-    started
-}
-
-/// Python: `test_layer2_cluster.py::test_multi_worker_distribution`.
 #[tokio::test]
 #[serial]
-async fn test_multi_worker_distribution() {
+async fn test_multiple_workers_distribute_tasks_in_parallel() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _workers = workers(&suite, 2, Profile::Isolated1).await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..10 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 500 })
-                .await
-                .expect("send"),
-        );
-    }
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    let client = suite.client().await;
-    let mut owners = std::collections::BTreeSet::new();
-    for handle in &handles {
-        let row = rows::read_task(&client, handle.task_id())
-            .await
-            .expect("a row");
-        assert_eq!(row.status, "COMPLETED");
-        let _new = owners.insert(row.worker_id.expect("the last owner"));
-    }
-    assert!(owners.len() >= 2, "one worker ran every task: {owners:?}");
-}
+    let _w1 = suite.worker(Profile::Isolated2).await;
+    let _w2 = suite.worker(Profile::Isolated2).await;
 
-/// Python: `test_layer2_cluster.py::test_multi_worker_no_double_execution`.
-#[tokio::test]
-#[serial]
-async fn test_multi_worker_no_double_execution() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _workers = workers(&suite, 2, Profile::Isolated2).await;
-    let idempotent = suite.function(basic::idempotent::function);
-    let mut handles = Vec::new();
-    for index in 0..20 {
-        handles.push(
-            idempotent
-                .send(basic::idempotent::Input {
-                    token: format!("multiworker_task_{index}"),
-                })
+    let mut runs = Vec::new();
+    for _ in 0..8 {
+        runs.push(
+            suite
+                .app
+                .send(Pid::call(PidInput { sleep_ms: 400 }))
                 .await
-                .expect("send"),
+                .must("send pid")
+                .run,
         );
     }
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert_eq!(suite.markers.count("idempotent-multiworker_task_"), 20);
-}
-
-/// Python: `test_layer2_cluster.py::test_stale_running_marked_failed_on_crash`.
-#[tokio::test]
-#[serial]
-async fn test_stale_running_marked_failed_on_crash() {
-    let suite = Suite::start(BIN, Instance::Recovery).await;
-    let client = suite.client().await;
-    let mut crashed = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::slow::function)
-        .send(basic::slow::Input {
-            duration_ms: 60_000,
-        })
-        .await
-        .expect("send");
-    rows::wait_for_task_status(&client, handle.task_id(), "RUNNING", RESULT_WAIT).await;
-    crashed.kill_group();
-    let _exit = crashed.wait_exit(Duration::from_secs(5)).await;
-    let _recovering = suite.worker(Profile::Isolated1).await;
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "WORKER_CRASHED");
-}
-
-/// Python: `test_layer2_cluster.py::test_cluster_cap_not_leaked_on_failure`.
-#[tokio::test]
-#[serial]
-async fn test_cluster_cap_not_leaked_on_failure() {
-    let suite = Suite::start(BIN, Instance::ClusterCap).await;
-    let _workers = workers(&suite, 2, Profile::Isolated2).await;
-    let failing = suite.function(basic::no_retry::function);
-    let mut failed = Vec::new();
-    for _task in 0..4 {
-        failed.push(failing.send(()).await.expect("send a failing task"));
-    }
-    for handle in &failed {
-        assert_eq!(failed_code(handle, RESULT_WAIT).await, "PERMANENT");
-    }
-    let slow = suite.function(basic::slow::function);
-    let mut completed = Vec::new();
-    for _task in 0..4 {
-        completed.push(
-            slow.send(basic::slow::Input { duration_ms: 300 })
-                .await
-                .expect("send a slow task"),
-        );
-    }
-    for handle in &completed {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-}
-
-/// Python: `test_layer2_cluster.py::test_retry_works_across_multiple_workers`.
-#[tokio::test]
-#[serial]
-async fn test_retry_works_across_multiple_workers() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _workers = workers(&suite, 2, Profile::Isolated2).await;
-    let exhausted = suite.function(retry::retry_exhausted::function);
-    let mut handles = Vec::new();
-    for _task in 0..10 {
-        handles.push(exhausted.send(()).await.expect("send"));
-    }
-    for handle in &handles {
-        assert_eq!(
-            failed_code(handle, Duration::from_secs(60)).await,
-            "TRANSIENT"
-        );
-        let info = handle
-            .info(TaskInfoParts::default())
-            .await
-            .expect("read the info");
-        assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 3));
-    }
-}
-
-/// Python: `test_layer2_cluster.py::test_concurrent_enqueue_during_processing`.
-#[tokio::test]
-#[serial]
-async fn test_concurrent_enqueue_during_processing() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::Isolated2).await;
-    let client = suite.client().await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..10 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 200 })
-                .await
-                .expect("send the first batch"),
-        );
-    }
-    rows::wait_for_task_status(&client, handles[0].task_id(), "COMPLETED", RESULT_WAIT).await;
-    for _task in 0..10 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 200 })
-                .await
-                .expect("send during processing"),
-        );
-    }
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-}
-
-/// Python: `test_layer2_cluster.py::test_cluster_wide_cap`.
-#[tokio::test]
-#[serial]
-async fn test_cluster_wide_cap() {
-    let suite = Suite::start(BIN, Instance::ClusterCap).await;
-    let _workers = workers(&suite, 2, Profile::Isolated2).await;
-    let client = suite.client().await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..6 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 500 })
-                .await
-                .expect("send"),
-        );
-    }
-    let running = most_running(&client, None, Duration::from_secs(4)).await;
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
+    let mut pids = BTreeSet::new();
+    for run in &runs {
+        pids.insert(succeeded(&suite.app, run, RESULT_WAIT).await);
     }
     assert!(
-        running > 0,
-        "no RUNNING task was seen: the check is vacuous"
-    );
-    assert!(
-        running <= i64::from(CLUSTER_WIDE_CAP),
-        "{running} tasks ran at once against a cap of {CLUSTER_WIDE_CAP}"
+        pids.len() >= 2,
+        "expected tasks distributed across multiple child processes, got {pids:?}"
     );
 }
 
-/// Python: `test_layer2_cluster.py::test_stale_claimed_requeued_and_completed`.
 #[tokio::test]
 #[serial]
-async fn test_stale_claimed_requeued_and_completed() {
-    let suite = Suite::start(BIN, Instance::Recovery).await;
-    let client = suite.client().await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 5 })
-        .await
-        .expect("send");
-    claim_for_dead_worker(&client, handle.task_id(), "5 minutes").await;
-    let _worker = suite.worker(Profile::Isolated1).await;
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, 10);
-    let row = rows::read_task(&client, handle.task_id())
-        .await
-        .expect("a row");
-    assert_ne!(row.worker_id.as_deref(), Some(DEAD_WORKER_ID));
-}
-
-/// Python: `test_layer2_cluster.py::test_single_worker_crash_remaining_continue`.
-#[tokio::test]
-#[serial]
-async fn test_single_worker_crash_remaining_continue() {
-    let suite = Suite::start(BIN, Instance::Default).await;
-    let client = suite.client().await;
-    let started = workers(&suite, 3, Profile::Isolated2).await;
-    let slow = suite.function(basic::slow::function);
-    let mut handles = Vec::new();
-    for _task in 0..20 {
-        handles.push(
-            slow.send(basic::slow::Input { duration_ms: 300 })
-                .await
-                .expect("send"),
-        );
-    }
-    rows::wait_for_task_status(&client, handles[0].task_id(), "RUNNING", RESULT_WAIT).await;
-    let mut started = started.into_iter();
-    let mut killed = started.next().expect("three workers");
-    killed.kill_group();
-    let _exit = killed.wait_exit(Duration::from_secs(5)).await;
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    let ids: Vec<Uuid> = handles.iter().map(|handle| handle.task_id()).collect();
-    let completed = rows::count(
-        &client,
-        "SELECT count(*) FROM horsies_task_history WHERE task_id = ANY($1) AND status = 'COMPLETED'",
-        &[&ids],
-    )
-    .await;
-    // The killed worker held at most its two running tasks.
-    assert!(completed >= 18, "{completed} of 20 tasks completed");
-    let owners = rows::count(
-        &client,
-        "SELECT count(DISTINCT last_claimed_worker_id) FROM horsies_task_history \
-         WHERE task_id = ANY($1) AND status = 'COMPLETED'",
-        &[&ids],
-    )
-    .await;
-    assert!(
-        owners >= 2,
-        "the two live workers ran the tasks: {owners} owners"
-    );
-}
-
-/// Python: `test_layer2_cluster.py::test_per_queue_concurrency_cap`.
-#[tokio::test]
-#[serial]
-async fn test_per_queue_concurrency_cap() {
+async fn test_custom_queues_run_and_pause_resume_works() {
     let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let _worker = suite.worker(Profile::Isolated8).await;
-    let client = suite.client().await;
-    let slow = suite.function(custom::slow_high::function);
-    let mut handles = Vec::new();
-    for _task in 0..10 {
-        handles.push(
-            slow.send(custom::slow_high::Input { duration_ms: 400 })
-                .await
-                .expect("send"),
-        );
-    }
-    let running = most_running(&client, Some("high"), Duration::from_secs(5)).await;
-    for handle in &handles {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert!(
-        running > 0,
-        "no RUNNING task was seen: the check is vacuous"
-    );
-    assert!(
-        running <= queue_cap("high"),
-        "{running} tasks of queue high ran at once"
-    );
-}
+    let _worker = suite.worker(Profile::Isolated4).await;
 
-/// Python: `test_layer2_cluster.py::test_per_queue_caps_independent_across_queues`.
-#[tokio::test]
-#[serial]
-async fn test_per_queue_caps_independent() {
-    let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let _worker = suite.worker(Profile::Isolated8).await;
-    let client = suite.client().await;
-    let high = suite.function(custom::slow_high::function);
-    let normal = suite.function(custom::slow_normal::function);
-    let mut high_handles = Vec::new();
-    let mut normal_handles = Vec::new();
-    for _task in 0..10 {
-        high_handles.push(
-            high.send(custom::slow_high::Input { duration_ms: 400 })
-                .await
-                .expect("send high"),
-        );
-        normal_handles.push(
-            normal
-                .send(custom::slow_normal::Input { duration_ms: 400 })
-                .await
-                .expect("send normal"),
-        );
-    }
-    let (most_high, most_normal) = tokio::join!(
-        most_running(&client, Some("high"), Duration::from_secs(5)),
-        most_running(&client, Some("normal"), Duration::from_secs(5)),
-    );
-    for handle in high_handles.iter().chain(&normal_handles) {
-        let _value = succeeded(handle, RESULT_WAIT).await;
-    }
-    assert!(most_high > 0 && most_normal > 0, "both queues ran");
-    assert!(most_high <= queue_cap("high"), "high: {most_high} at once");
-    assert!(
-        most_normal <= queue_cap("normal"),
-        "normal: {most_normal} at once"
-    );
-}
-
-/// Python: `test_layer2_cluster.py::test_queue_priority_ordering`.
-#[tokio::test]
-#[serial]
-async fn test_queue_priority_ordering() {
-    let suite = Suite::start(BIN, Instance::CustomQueues).await;
-    let low = suite.function(custom::slow_low::function);
-    let high = suite.function(custom::slow_high::function);
-    let mut ids = Vec::new();
-    for _task in 0..5 {
-        ids.push(
-            low.send(custom::slow_low::Input { duration_ms: 100 })
-                .await
-                .expect("send low")
-                .task_id(),
-        );
-    }
-    for _task in 0..5 {
-        ids.push(
-            high.send(custom::slow_high::Input { duration_ms: 100 })
-                .await
-                .expect("send high")
-                .task_id(),
-        );
-    }
-    let _worker = suite.worker(Profile::Isolated1).await;
-    let client = suite.client().await;
-    rows::wait_for_terminal(&client, &ids, RESULT_WAIT).await;
-    let mut ended = Vec::new();
-    for id in &ids {
-        let row = rows::read_task(&client, *id).await.expect("a row");
-        ended.push((row.terminal_at.expect("a terminal time"), row.queue_name));
-    }
-    ended.sort();
-    let high_first = ended
-        .iter()
-        .take(5)
-        .filter(|(_, queue)| queue == "high")
-        .count();
-    assert!(high_first >= 4, "completion order: {ended:?}");
-}
-
-/// Python: `test_layer2_cluster.py::test_softcap_lease_no_double_execution`.
-#[tokio::test]
-#[serial]
-async fn test_softcap_lease_no_double_execution() {
-    let suite = Suite::start(BIN, Instance::SoftCap).await;
-    let _workers = workers(&suite, 2, Profile::Isolated1).await;
-    let task = suite.function(basic::slow_idempotent::function);
-    let mut handles = Vec::new();
-    for index in 0..6 {
-        handles.push(
-            task.send(basic::slow_idempotent::Input {
-                token: format!("softcap_task_{index}"),
-                duration_ms: 1_500,
-            })
-            .await
-            .expect("send"),
-        );
-    }
-    for handle in &handles {
-        let _value = succeeded(handle, Duration::from_secs(60)).await;
-    }
-    assert_eq!(suite.markers.count("idempotent-softcap_task_"), 6);
-}
-
-/// Python: `test_layer2_cluster.py::test_softcap_expired_claim_requeued`.
-#[tokio::test]
-#[serial]
-async fn test_softcap_expired_claim_requeued() {
-    let suite = Suite::start(BIN, Instance::SoftCap).await;
-    let client = suite.client().await;
-    let token = "softcap_expired_claim";
-    let handle = suite
-        .function(basic::slow_idempotent::function)
-        .send(basic::slow_idempotent::Input {
-            token: token.to_owned(),
-            duration_ms: 100,
-        })
+    let h = suite.app.send(HighTask::call(())).await.must("send high");
+    let n = suite
+        .app
+        .send(NormalTask::call(()))
         .await
-        .expect("send");
-    claim_for_dead_worker(&client, handle.task_id(), "-5 seconds").await;
-    let _worker = suite.worker(Profile::Isolated1).await;
+        .must("send normal");
+    let l = suite.app.send(LowTask::call(())).await.must("send low");
+    assert_eq!(succeeded(&suite.app, &h.run, RESULT_WAIT).await, "high");
+    assert_eq!(succeeded(&suite.app, &n.run, RESULT_WAIT).await, "normal");
+    assert_eq!(succeeded(&suite.app, &l.run, RESULT_WAIT).await, "low");
+
+    suite
+        .app
+        .queues()
+        .pause("high", "layer2 pause test")
+        .await
+        .must("pause high queue");
+    let state = suite
+        .app
+        .queues()
+        .state("high")
+        .await
+        .must("read high queue state");
+    assert_eq!(state.state, QueueStateCode::Paused);
+    suite
+        .app
+        .queues()
+        .resume("high", "layer2 resume test")
+        .await
+        .must("resume high queue");
+
+    let slow = suite
+        .app
+        .send(SlowHighTask::call(DurationInput { duration_ms: 200 }))
+        .await
+        .must("send slow high");
     assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
-        format!("executed:{token}")
+        succeeded(&suite.app, &slow.run, RESULT_WAIT).await,
+        "slept_200"
     );
-    let row = rows::read_task(&client, handle.task_id())
-        .await
-        .expect("a row");
-    assert!(row.worker_id.is_some(), "the final owner is recorded");
-    assert_ne!(row.worker_id.as_deref(), Some(DEAD_WORKER_ID));
-    assert_eq!(suite.markers.count("idempotent-"), 1);
 }
 
-/// Python: `test_layer2_cluster.py::test_softcap_db_ledger_race_single_execution`.
-/// The ledger of each body run is its exclusive marker.
+/// A worker whose definitions put a task on a queue of priority 0 exits at `Client::create` with one problem: the
+/// check's `VALUE_OUT_OF_BOUND` of the queue's priority (the worker serves the queues of the definitions, so its
+/// settings hold no second copy to refuse). The refusal comes before any write, and the same database then serves a
+/// worker whose definitions pass the check.
 #[tokio::test]
 #[serial]
-async fn test_softcap_db_ledger_race_single_execution() {
+async fn test_a_queue_priority_outside_its_bound_refuses_the_worker_with_one_problem() {
+    let suite = Suite::start(BIN, Instance::CustomQueues).await;
+    let refused_env: Vec<(&'static str, String)> = suite
+        .process_env()
+        .into_iter()
+        .map(|(name, value)| match name {
+            INSTANCE_ENV => (name, Instance::QueuePriorityOutOfBound.name().to_owned()),
+            _ => (name, value),
+        })
+        .collect();
+    let mut refused = TestProcess::spawn(
+        "worker of a refused queue",
+        Path::new(BIN),
+        ["worker", "--profile", Profile::Isolated1.name()],
+        &refused_env,
+    );
+    let status = match refused.wait_exit_with_output(READY_LIMIT).await {
+        Some(status) => status,
+        None => panic!(
+            "the refused worker did not exit within {READY_LIMIT:?}\n{}",
+            refused.report()
+        ),
+    };
+    assert_eq!(status.code(), Some(1), "{}", refused.report());
+    let problems: usize = refused
+        .logs()
+        .iter()
+        .map(|line| line.matches("VALUE_OUT_OF_BOUND").count())
+        .sum();
+    assert_eq!(problems, 1, "{}", refused.report());
+    assert!(
+        refused.logs_contain(
+            "invalid Perennial config (1 item(s)); VALUE_OUT_OF_BOUND [queue priority_zero]: \
+             `priority` is 0; the bound is 1..=100"
+        ),
+        "{}",
+        refused.report()
+    );
+
+    let perennial_schemas: i64 = suite
+        .client()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'perennial'",
+            &[],
+        )
+        .await
+        .must("count the Perennial schema")
+        .get(0);
+    assert_eq!(perennial_schemas, 0, "the refused worker wrote nothing");
+
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let sent = suite.app.send(HighTask::call(())).await.must("send high");
+    assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, "high");
+}
+
+#[tokio::test]
+#[serial]
+async fn test_soft_cap_worker_completes_a_task() {
     let suite = Suite::start(BIN, Instance::SoftCap).await;
-    let _workers = workers(&suite, 2, Profile::Isolated1).await;
-    let task = suite.function(basic::slow_idempotent::function);
-    let mut handles = Vec::new();
-    for index in 0..20 {
-        handles.push(
-            task.send(basic::slow_idempotent::Input {
-                token: format!("ledger_{index}"),
-                duration_ms: 50,
-            })
-            .await
-            .expect("send"),
+    let _worker = suite.worker(Profile::Isolated2).await;
+    let slow = suite
+        .app
+        .send(Slow::call(DurationInput { duration_ms: 300 }))
+        .await
+        .must("send slow");
+    assert_eq!(
+        succeeded(&suite.app, &slow.run, RESULT_WAIT).await,
+        "slept_300"
+    );
+}
+
+/// The queue and the end instant of the first attempt of `run`.
+async fn queue_and_end(
+    app: &Client,
+    run: &TaskRunRef<DurationInput, String, NoError>,
+) -> (String, Timestamp) {
+    let state = app.state(run).await.must("state of an ended run");
+    let TaskRunQueue::OnQueue(on) = &state.queue else {
+        panic!("a sent run waits on a queue: {state:?}");
+    };
+    let attempts = app.attempts(run).await.must("attempts of an ended run");
+    let AttemptFacts::Ended(first) = &attempts[0] else {
+        panic!("expected an ended attempt: {attempts:?}");
+    };
+    let ended_at = match &first.end {
+        AttemptEnd::Completed { ended_at } => *ended_at,
+        other => panic!("expected a completed attempt, got {other:?}"),
+    };
+    (on.name.clone(), ended_at)
+}
+
+#[tokio::test]
+#[serial]
+async fn test_queue_priority_routing_and_caps() {
+    let suite = Suite::start(BIN, Instance::CustomQueues).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let queues = suite.app.queues();
+
+    // (a) queue priority: with the queues paused, five low-priority runs are sent before five high-priority
+    // runs; after the resume the high queue is claimed first.
+    queues
+        .pause("high", "priority order")
+        .await
+        .must("pause high");
+    queues
+        .pause("low", "priority order")
+        .await
+        .must("pause low");
+    let mut low_runs = Vec::new();
+    let mut high_runs = Vec::new();
+    for _ in 0..5 {
+        low_runs.push(
+            suite
+                .app
+                .send(SlowLowTask::call(DurationInput { duration_ms: 100 }))
+                .await
+                .must("send low")
+                .run,
         );
     }
-    for handle in &handles {
-        let _value = succeeded(handle, Duration::from_secs(60)).await;
+    for _ in 0..5 {
+        high_runs.push(
+            suite
+                .app
+                .send(SlowHighTask::call(DurationInput { duration_ms: 100 }))
+                .await
+                .must("send high")
+                .run,
+        );
     }
-    assert_eq!(suite.markers.count("idempotent-ledger_"), 20);
+    // The high queue is resumed first and the low queue once a high run is claimed: no low run can be claimed
+    // between the two resumes.
+    queues
+        .resume("high", "priority order")
+        .await
+        .must("resume high");
+    wait_claimed(&suite.app, &high_runs[0], RESULT_WAIT).await;
+    queues
+        .resume("low", "priority order")
+        .await
+        .must("resume low");
+    let mut ends = Vec::new();
+    for run in low_runs.iter().chain(high_runs.iter()) {
+        succeeded(&suite.app, run, RESULT_WAIT).await;
+        ends.push(queue_and_end(&suite.app, run).await);
+    }
+    ends.sort_by_key(|(_, ended_at)| *ended_at);
+    let high_first = ends
+        .iter()
+        .take(4)
+        .filter(|(queue, _)| queue.as_str() == HIGH_QUEUE.name())
+        .count();
+    assert_eq!(
+        high_first, 4,
+        "the first four ends belong to the high queue: {ends:?}"
+    );
+
+    // (b) run priority inside one queue: priority 1 starts before priority 100 although it was sent later.
+    queues
+        .pause("normal", "run priority")
+        .await
+        .must("pause normal");
+    let late_priority = suite
+        .app
+        .send(SlowNormalTask::call(DurationInput { duration_ms: 100 }).priority(100))
+        .await
+        .must("send priority 100")
+        .run;
+    let early_priority = suite
+        .app
+        .send(SlowNormalTask::call(DurationInput { duration_ms: 100 }).priority(1))
+        .await
+        .must("send priority 1")
+        .run;
+    queues
+        .resume("normal", "run priority")
+        .await
+        .must("resume normal");
+    succeeded(&suite.app, &late_priority, RESULT_WAIT).await;
+    succeeded(&suite.app, &early_priority, RESULT_WAIT).await;
+    let (_, first_end) = queue_and_end(&suite.app, &early_priority).await;
+    let (_, second_end) = queue_and_end(&suite.app, &late_priority).await;
+    assert!(
+        first_end <= second_end,
+        "priority 1 ends before priority 100"
+    );
+
+    // (c) the queue of one call overrides the queue of the task.
+    let rerouted = suite
+        .app
+        .send(HighTask::call(()).queue(LOW_QUEUE))
+        .await
+        .must("send a high task to the low queue")
+        .run;
+    assert_eq!(succeeded(&suite.app, &rerouted, RESULT_WAIT).await, "high");
+    let state = suite
+        .app
+        .state(&rerouted)
+        .await
+        .must("state of the rerouted run");
+    assert!(
+        matches!(&state.queue, TaskRunQueue::OnQueue(on) if on.name == LOW_QUEUE.name()),
+        "{state:?}"
+    );
 }
 
-/// Python: `test_layer2_cluster.py::test_softcap_owner_transition_after_worker_crash`.
 #[tokio::test]
 #[serial]
-async fn test_softcap_owner_transition_after_worker_crash() {
-    let suite = Suite::start(BIN, Instance::SoftCap).await;
-    let client = suite.client().await;
-    let mut first = suite.worker(Profile::Isolated1).await;
-    let blocker = suite
-        .function(basic::slow::function)
-        .send(basic::slow::Input { duration_ms: 6_000 })
+async fn test_queue_caps_hold_and_are_independent() {
+    let suite = Suite::start(BIN, Instance::CustomQueues).await;
+    let _worker = suite.worker(Profile::Isolated8).await;
+    let mut runs = Vec::new();
+    for _ in 0..8 {
+        runs.push(
+            suite
+                .app
+                .send(SlowHighTask::call(DurationInput { duration_ms: 400 }))
+                .await
+                .must("send slow high")
+                .run,
+        );
+        runs.push(
+            suite
+                .app
+                .send(SlowNormalTask::call(DurationInput { duration_ms: 400 }))
+                .await
+                .must("send slow normal")
+                .run,
+        );
+    }
+    let mut largest_high = 0_u64;
+    let mut largest_normal = 0_u64;
+    let mut both_at_once = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while std::time::Instant::now() < deadline {
+        let high = suite
+            .app
+            .queues()
+            .state("high")
+            .await
+            .must("high state")
+            .claimed;
+        let normal = suite
+            .app
+            .queues()
+            .state("normal")
+            .await
+            .must("normal state")
+            .claimed;
+        largest_high = largest_high.max(high);
+        largest_normal = largest_normal.max(normal);
+        both_at_once |= high > 0 && normal > 0;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        largest_high > 0 && largest_normal > 0,
+        "both queues ran: {largest_high} {largest_normal}"
+    );
+    assert!(
+        largest_high <= 5,
+        "the high queue is capped at 5, saw {largest_high}"
+    );
+    assert!(
+        largest_normal <= 10,
+        "the normal queue is capped at 10, saw {largest_normal}"
+    );
+    assert!(
+        both_at_once,
+        "the caps are independent: both queues ran at once"
+    );
+    for run in &runs {
+        succeeded(&suite.app, run, RESULT_WAIT).await;
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_cluster_cap_holds_across_two_workers() {
+    let suite = Suite::start(BIN, Instance::ClusterCap).await;
+    let _w1 = suite.worker(Profile::Isolated2).await;
+    let _w2 = suite.worker(Profile::Isolated2).await;
+    let mut runs = Vec::new();
+    for _ in 0..6 {
+        runs.push(
+            suite
+                .app
+                .send(Stamp::call(DurationInput { duration_ms: 500 }))
+                .await
+                .must("send stamp")
+                .run,
+        );
+    }
+    let database = suite.client().await;
+    let largest = poll::max_during(
+        Duration::from_secs(4),
+        Duration::from_millis(50),
+        async || rows::count_tasks_claimed_or_running(&database, "e2e_stamp").await,
+    )
+    .await;
+    assert!(largest > 0, "the stamps ran");
+    assert!(
+        largest <= i64::from(CLUSTER_WIDE_CAP),
+        "at most {CLUSTER_WIDE_CAP} attempts claimed or running in the cluster, saw {largest}"
+    );
+    for run in &runs {
+        let stamp = succeeded(&suite.app, run, RESULT_WAIT).await;
+        assert!(stamp.contains(':'));
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_two_workers_run_every_task_once() {
+    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let _first = suite.worker(Profile::Isolated2).await;
+    let _second = suite.worker(Profile::Isolated2).await;
+    let mut idempotent = Vec::new();
+    for index in 0..20 {
+        idempotent.push(
+            suite
+                .app
+                .send(Idempotent::call(TokenInput {
+                    token: format!("share-{index}"),
+                }))
+                .await
+                .must("send idempotent")
+                .run,
+        );
+    }
+    let exhausted = suite
+        .app
+        .send(RetryExhausted::call(()))
         .await
-        .expect("send the blocker");
-    rows::wait_for_task_status(&client, blocker.task_id(), "RUNNING", RESULT_WAIT).await;
-    let token = "softcap_owner_transition";
-    let handle = suite
-        .function(basic::slow_idempotent::function)
-        .send(basic::slow_idempotent::Input {
-            token: token.to_owned(),
-            duration_ms: 100,
-        })
+        .must("send retry_exhausted")
+        .run;
+    for run in &idempotent {
+        succeeded(&suite.app, run, RESULT_WAIT).await;
+    }
+    assert_eq!(suite.markers.count("idempotent-share-"), 20);
+    assert!(matches!(
+        failed(&suite.app, &exhausted, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::Transient { .. })
+    ));
+    assert_eq!(
+        suite.app.attempts(&exhausted).await.must("attempts").len(),
+        4
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them() {
+    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let first = suite.worker(Profile::Isolated2).await;
+    let token = format!("loss-{}", Uuid::new_v4().simple());
+    let plain = suite
+        .app
+        .send(Slow::call(DurationInput { duration_ms: 8_000 }))
         .await
-        .expect("send");
-    let first_owner = poll::poll_until(RESULT_WAIT, "the prefetched claim", async || {
-        let row = rows::read_task(&client, handle.task_id()).await?;
-        (row.status == "CLAIMED").then_some(row.worker_id).flatten()
+        .must("send slow")
+        .run;
+    let resilient = suite
+        .app
+        .send(SlowRetriedOnLoss::call(SlowTokenInput {
+            token: token.clone(),
+            duration_ms: 8_000,
+        }))
+        .await
+        .must("send slow retried on loss")
+        .run;
+    wait_running(&suite.app, &plain, RESULT_WAIT).await;
+    wait_running(&suite.app, &resilient, RESULT_WAIT).await;
+
+    // The worker dies with its children; a second worker takes over the recovery.
+    first.kill_group();
+    let _replacement = suite.worker(Profile::Isolated2).await;
+
+    let plain_end = failed(&suite.app, &plain, Duration::from_secs(90)).await;
+    assert_eq!(
+        system_failure(&plain_end),
+        TaskRunEndFailure::AttemptLostWithWorker
+    );
+    let plain_attempts = suite.app.attempts(&plain).await.must("attempts");
+    assert_eq!(plain_attempts.len(), 1, "{plain_attempts:?}");
+
+    assert_eq!(
+        succeeded(&suite.app, &resilient, Duration::from_secs(90)).await,
+        format!("done_{token}")
+    );
+    let attempts = suite.app.attempts(&resilient).await.must("attempts");
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert!(
+        matches!(
+            ended_attempt_of(&attempts[0]).end,
+            AttemptEnd::EndedByEngine {
+                code: perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                ..
+            }
+        ),
+        "{attempts:?}"
+    );
+    assert!(matches!(
+        ended_attempt_of(&attempts[1]).end,
+        AttemptEnd::Completed { .. }
+    ));
+    assert_eq!(
+        suite
+            .markers
+            .read(&format!("{token}-started"))
+            .map_or(0, |text| text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .count()),
+        2,
+        "the body started once on each worker"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn test_three_workers_one_killed_loses_at_most_its_own_runs() {
+    let suite = Suite::start(BIN, Instance::Recovery).await;
+    let _first = suite.worker(Profile::Isolated2).await;
+    let victim = suite.worker(Profile::Isolated2).await;
+    let _third = suite.worker(Profile::Isolated2).await;
+    let mut runs = Vec::new();
+    for _ in 0..20 {
+        runs.push(
+            suite
+                .app
+                .send(Slow::call(DurationInput { duration_ms: 300 }))
+                .await
+                .must("send slow")
+                .run,
+        );
+    }
+    poll::poll_until(RESULT_WAIT, "a run is running", async || {
+        let mut running = false;
+        for run in &runs {
+            let state = suite.app.state(run).await.ok()?;
+            running |= matches!(&state.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Running);
+        }
+        running.then_some(())
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    victim.kill_group();
+    let mut completed = 0;
+    for run in &runs {
+        match suite.app.wait(run, Duration::from_secs(90)).await {
+            Ok(WaitAnswer::Completed(_)) => completed += 1,
+            Err(end) => assert_eq!(
+                system_failure(&end),
+                TaskRunEndFailure::AttemptLostWithWorker
+            ),
+            other => panic!("a run is stuck after the crash: {other:?}"),
+        }
+    }
+    assert!(completed >= 18, "only {completed} of 20 runs completed");
+}
+
+fn ended_attempt_of(facts: &AttemptFacts) -> &AttemptEnded {
+    match facts {
+        AttemptFacts::Ended(ended) => ended,
+        other => panic!("expected an ended attempt, got {other:?}"),
+    }
+}
+
+fn started_lines(suite: &Suite, token: &str) -> usize {
+    suite
+        .markers
+        .read(&format!("{token}-started"))
+        .map_or(0, |text| {
+            text.lines().filter(|line| !line.is_empty()).count()
+        })
+}
+
+#[tokio::test]
+#[serial]
+async fn test_soft_cap_claims_run_each_task_once() {
+    let suite = Suite::start(BIN, Instance::SoftCap).await;
+    let _first = suite.worker(Profile::Isolated1).await;
+    let _second = suite.worker(Profile::Isolated1).await;
+    let mut runs = Vec::new();
+    for index in 0..20 {
+        let token = format!("soft-{index}");
+        let run = suite
+            .app
+            .send(SlowIdempotent::call(SlowTokenInput {
+                token: token.clone(),
+                duration_ms: 100,
+            }))
+            .await
+            .must("send slow idempotent")
+            .run;
+        runs.push((token, run));
+    }
+    for (token, run) in &runs {
+        assert_eq!(
+            succeeded(&suite.app, run, RESULT_WAIT).await,
+            format!("done_{token}")
+        );
+        assert_eq!(
+            started_lines(&suite, token),
+            1,
+            "{token} ran more than once"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worker() {
+    let suite = Suite::start(BIN, Instance::SoftCap).await;
+    let first = suite.worker(Profile::Isolated1).await;
+    let blocker = suite
+        .app
+        .send(Slow::call(DurationInput {
+            duration_ms: 20_000,
+        }))
+        .await
+        .must("send the blocker")
+        .run;
+    wait_running(&suite.app, &blocker, RESULT_WAIT).await;
+    let token = format!("prefetched-{}", Uuid::new_v4().simple());
+    let waiting = suite
+        .app
+        .send(SlowIdempotent::call(SlowTokenInput {
+            token: token.clone(),
+            duration_ms: 300,
+        }))
+        .await
+        .must("send the run that waits behind the blocker")
+        .run;
+    // The only child process is busy: the run is claimed ahead (prefetch) and has not started.
+    poll::poll_until(
+        RESULT_WAIT,
+        "the run is claimed ahead of a free child",
+        async || match suite.app.state(&waiting).await.ok()?.state {
+            TaskRunState::Open(open) if open.code == TaskRunOpenCode::Claimed => Some(()),
+            TaskRunState::Open(_) | TaskRunState::Ended(_) => None,
+        },
+    )
+    .await;
+    assert_eq!(started_lines(&suite, &token), 0);
+
     first.kill_group();
-    let _exit = first.wait_exit(Duration::from_secs(5)).await;
     let _second = suite.worker(Profile::Isolated1).await;
     assert_eq!(
-        succeeded(&handle, RESULT_WAIT).await,
-        format!("executed:{token}")
+        succeeded(&suite.app, &waiting, Duration::from_secs(90)).await,
+        format!("done_{token}")
     );
-    let row = rows::read_task(&client, handle.task_id())
-        .await
-        .expect("a row");
-    assert_ne!(row.worker_id, Some(first_owner));
-    assert_eq!(suite.markers.count("idempotent-"), 1);
+    assert_eq!(
+        started_lines(&suite, &token),
+        1,
+        "the claim ran more than once"
+    );
+    assert_eq!(
+        system_failure(&failed(&suite.app, &blocker, Duration::from_secs(90)).await),
+        TaskRunEndFailure::AttemptLostWithWorker
+    );
 }
