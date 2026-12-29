@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-pub use crate::core::sql_state::{SqlStateCode, SqlStateCodeRefused};
+pub use crate::core::sql_state::{SqlStateCode, SqlStateCodeRefused, SqlStateOf};
 use crate::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
     TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
@@ -715,39 +715,6 @@ pub trait CallerTransaction: Send {
     /// The SQLSTATE of a driver error that this transaction gave. Pure: it
     /// reads `error` and runs nothing.
     fn sql_state(error: &Self::Error) -> SqlStateOf;
-}
-
-/// What a driver error says about SQLSTATE.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SqlStateOf {
-    /// The server refused the statement with this SQLSTATE.
-    Database(SqlStateCode),
-    /// The server refused the statement, and the driver gave no SQLSTATE.
-    DatabaseCodeAbsent,
-    /// The server refused the statement, and the driver's code is not five
-    /// ASCII digits or uppercase letters. The caller still holds the driver
-    /// error with the text.
-    DatabaseCodeMalformed,
-    /// The connection of the transaction is gone, and the driver gave no
-    /// SQLSTATE: the driver reports its connection closed or broken after
-    /// the error. The server rolls back the transaction of a lost
-    /// connection.
-    ConnectionLost,
-    /// The error did not come from a server reply, and the connection is
-    /// not known to be gone (encoding, decoding, another driver failure).
-    NotADatabaseError,
-}
-
-impl SqlStateOf {
-    /// The classification of a server error whose driver code text is
-    /// `code`. Pure.
-    pub fn of_database_error_code(code: Option<&str>) -> Self {
-        match code.map(SqlStateCode::parse) {
-            Some(Ok(state)) => Self::Database(state),
-            Some(Err(_)) => Self::DatabaseCodeMalformed,
-            None => Self::DatabaseCodeAbsent,
-        }
-    }
 }
 
 /// Why a caller statement failed on the core's own transaction.
