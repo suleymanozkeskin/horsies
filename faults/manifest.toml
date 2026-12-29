@@ -5051,3 +5051,13 @@ id = "L51-two-primaries"
 requires = ["docker-tier2"]
 kind = "ROW"
 note = "The standby is promoted while the old primary lives, takes local writes and serves a worker: no end is acknowledged on the old primary, its worker stops itself, and each run ends once on the new primary"
+
+[[entry]]
+cell = "task-end-survives-outage/server-kill"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L52-server-kill"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGKILL of the PostgreSQL server while the end statement of two tasks waits inside it behind a held row, then a start on the same data: the end was not committed at the kill, and the worker stores each result once with one attempt"
