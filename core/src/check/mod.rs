@@ -22,6 +22,7 @@ pub(crate) mod generated_defaults;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
+pub(crate) mod problem;
 pub mod problem_code;
 pub mod report;
 pub(crate) mod rules;
