@@ -22,7 +22,7 @@ FILES_WITH_A_SERVER: Final = (
     TIER2_COMPOSE,
     REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'Dockerfile.faketime',
 )
-POSTGRES_IMAGE_RE: Final = re.compile(r'ghcr\.io/suleymanozkeskin/horsies/postgres:\S+')
+POSTGRES_IMAGE_RE: Final = re.compile(r'ghcr\.io/suleymanozkeskin/perennial/postgres:\S+')
 CORE_SOURCES_MOUNT: Final = '- ../../core/src:/workspace/core/src:ro'
 
 
@@ -40,7 +40,7 @@ def test_every_postgres_server_runs_the_same_pinned_image() -> None:
     assert all(images.values()), images
     pinned = {image for found in images.values() for image in found}
     assert len(pinned) == 1, images
-    assert re.fullmatch(r'ghcr\.io/suleymanozkeskin/horsies/postgres:\d+@sha256:[0-9a-f]{64}', pinned.pop())
+    assert re.fullmatch(r'ghcr\.io/suleymanozkeskin/perennial/postgres:\d+@sha256:[0-9a-f]{64}', pinned.pop())
 
 
 @pytest.mark.parametrize('service', ['runner', L49_ABOVE_BUDGET_SERVICE])

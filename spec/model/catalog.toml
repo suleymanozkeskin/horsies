@@ -4,7 +4,7 @@
 # - [retry]: the closed list of retry values. Every reason states one.
 # - [catalog.*]: the closed code lists. The lists of TransientCode, DeployCode, InvalidCallCode, BuiltInCode,
 #   WorkflowFailureCause, CancelCause, DeadlineCause, QuarantineReason and CheckProblemCode come from the core catalog
-#   (core/src/catalog/closed_codes.rs, core/src/check/problem_code.rs on program/durable-execution) with the v10
+#   (core/src/catalog/closed_codes.rs, core/src/check/problem_code.rs) with the v10
 #   changes listed in [catalog_changes]. tools/gen_code_sets.py reads the core and reports every difference.
 # - [remedy.CheckProblemCode]: the suggested fix of each check problem code, mirrored from the core enum
 #   (core/src/check/problem_code.rs, #[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every
