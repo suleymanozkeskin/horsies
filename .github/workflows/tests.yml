@@ -250,6 +250,7 @@ jobs:
           .github/scripts/test_release_job_graph.py
           .github/scripts/test_retry_release.py
           .github/scripts/test_landing_plan.py
+          .github/scripts/test_core_crates.py
           .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
           .github/scripts/test_sync_model_scripts.py
@@ -627,6 +628,7 @@ jobs:
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
       core_tests: ${{ steps.landing.outputs.core_tests }}
+      core_test_crates: ${{ steps.landing.outputs.core_test_crates }}
       rust_client_filters: ${{ steps.landing.outputs.rust_client_filters }}
       rust_client_modules: ${{ steps.landing.outputs.rust_client_modules }}
       rust_client_programs: ${{ steps.landing.outputs.rust_client_programs }}
@@ -897,7 +899,7 @@ jobs:
 
       - name: Check the core without the web feature
         if: inputs.scope != 'landing'
-        run: cargo check -p perennial-core --all-targets
+        run: cargo check $(python3 -I .github/scripts/core_crates.py packages) --all-targets
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1513,7 +1515,9 @@ jobs:
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           TESTS: ${{ needs.scope.outputs.core_tests }}
-        run: .github/scripts/cargo-test.sh --locked -p perennial-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
+          # The crates that have these tests, as arguments of cargo.
+          CRATES: ${{ needs.scope.outputs.core_test_crates }}
+        run: .github/scripts/cargo-test.sh --locked $CRATES --lib -- --test-threads 4 $TESTS
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

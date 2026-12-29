@@ -15,6 +15,9 @@
 //! public. The modules below a public module are listed by name; their own
 //! items are public through the `pub mod` that this test pins.
 //!
+//! A module of the plan can stand in another crate of the core (`tests/fixtures/crates.toml`). The
+//! root then exports it with `pub use`, and the scan reads its file there.
+//!
 //! The pinned lists are `tests/fixtures/public_surface/<module>.txt`, one
 //! entry for each line, sorted. `PERENNIAL_UPDATE_PUBLIC_SURFACE=1` writes them
 //! from the source; a reviewer reads the diff of the files.
@@ -29,6 +32,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+
+use crate::core_crates::{core_crates, CoreCrate};
 
 /// The public modules of the crate: the module plan. A module that is
 /// public only with a feature is listed with the others.
@@ -286,23 +291,65 @@ fn updating() -> bool {
     std::env::var_os("PERENNIAL_UPDATE_PUBLIC_SURFACE").is_some()
 }
 
+/// The public top-level modules of the crates of the core besides this one.
+fn modules_of_the_other_crates() -> BTreeSet<String> {
+    core_crates()
+        .iter()
+        .map(CoreCrate::source)
+        .filter(|source| *source != source_root())
+        .flat_map(|source| public_entries(&lex(&source.join("lib.rs"))))
+        .filter_map(|entry| entry.strip_prefix("mod ").map(str::to_owned))
+        .collect()
+}
+
+/// The public modules and the other exports of a root with the public `entries`. A `pub use` of
+/// a module of `elsewhere` is a public module.
+fn modules_and_exports(
+    entries: &BTreeSet<String>,
+    elsewhere: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut modules = BTreeSet::new();
+    let mut exports = BTreeSet::new();
+    for entry in entries {
+        let (kind, name) = entry
+            .split_once(' ')
+            .expect("an entry is a kind and a name");
+        let is_module = kind == "mod" || (kind == "use" && elsewhere.contains(name));
+        let _new = match is_module {
+            true => modules.insert(name.to_owned()),
+            false => exports.insert(name.to_owned()),
+        };
+    }
+    (modules, exports)
+}
+
+#[test]
+fn a_module_that_the_root_exports_from_another_crate_is_a_public_module() {
+    let root = "pub mod client; pub use perennial_core_db::{db, Row}; pub const TEXTS: u8 = 1;";
+    let trees: Vec<TokenTree> = TokenStream::from_str(root)
+        .expect("lex")
+        .into_iter()
+        .collect();
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    assert_eq!(
+        modules_and_exports(&public_entries(&trees), &names(&["db", "store"])),
+        (names(&["client", "db"]), names(&["Row", "TEXTS"])),
+    );
+}
+
 #[test]
 fn the_public_modules_of_the_root_are_the_module_plan() {
-    let entries = public_entries(&lex(&source_root().join("lib.rs")));
-    let modules: BTreeSet<String> = entries
-        .iter()
-        .filter_map(|entry| entry.strip_prefix("mod ").map(str::to_owned))
-        .collect();
+    let (modules, exports) = modules_and_exports(
+        &public_entries(&lex(&source_root().join("lib.rs"))),
+        &modules_of_the_other_crates(),
+    );
     let expected: BTreeSet<String> = PUBLIC_MODULES
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
     assert_eq!(modules, expected, "the public modules of lib.rs");
-    let exports: BTreeSet<String> = entries
-        .iter()
-        .filter(|entry| !entry.starts_with("mod "))
-        .map(|entry| entry.rsplit(' ').next().unwrap_or_default().to_owned())
-        .collect();
     let roots: BTreeSet<String> = ROOT_EXPORTS.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(exports, roots, "the root exports of lib.rs");
 }
@@ -310,7 +357,11 @@ fn the_public_modules_of_the_root_are_the_module_plan() {
 #[test]
 fn the_top_level_exports_of_each_public_module_are_pinned() {
     for module in PUBLIC_MODULES {
-        let file = module_file(&source_root(), module);
+        let file = core_crates()
+            .iter()
+            .map(|one| module_file(&one.source(), module))
+            .find(|file| file.is_file())
+            .unwrap_or_else(|| panic!("no crate of the core has the module `{module}`"));
         let entries = public_entries(&lex(&file));
         if updating() {
             write_pinned(module, &entries);
@@ -394,7 +445,9 @@ fn partial_code_methods(trees: &[TokenTree], found: &mut Vec<String>) {
 #[test]
 fn no_partial_code_method_remains() {
     let mut files = Vec::new();
-    source_files(&source_root(), &mut files);
+    for one in core_crates() {
+        source_files(&one.source(), &mut files);
+    }
     let mut violations: Vec<String> = Vec::new();
     for file in files {
         let mut found = Vec::new();
