@@ -10,6 +10,11 @@
 //! ended before that turn changed anything. Nothing that the engine wrote and did
 //! not read back is in it. It goes with the wake-up; the next wake-up of the run
 //! reads the whole segment.
+//!
+//! The decoded input of the segment stays beside the front ([`KeptInput`]): no
+//! statement changes the input of a segment, so a later turn neither reads nor
+//! decodes it. The bound of this memory: one decoded input for each open wake-up,
+//! at most the stored value limit of the cluster, for at most the linger window.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,11 +27,24 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::workflow_engine::durable::replay::{RecordedStepOutcomeRow, RecordedStepRow};
+use crate::workflow_engine::durable::replay::{
+    RecordedStepOutcomeRow, RecordedStepRow, SharedBytes,
+};
 
 /// The ended front that the turns of one wake-up share. A new one is empty.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct KeptFront(Arc<Mutex<EndedFront>>);
+pub(crate) struct KeptFront {
+    front: Arc<Mutex<EndedFront>>,
+    /// The input of the segment that the last turn ran; none before the first body.
+    input: Arc<Mutex<Option<KeptInput>>>,
+}
+
+/// The input of one segment, as its body gets it.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptInput {
+    pub(super) segment: i32,
+    pub(super) plain: SharedBytes,
+}
 
 /// The steps of one segment up to `through`, all ended, with their outcomes.
 #[derive(Debug, Default)]
@@ -130,8 +148,21 @@ impl KeptFront {
         front.through = front.through.max(through);
     }
 
+    /// The input that a turn kept. Shares its bytes.
+    pub(super) fn input(&self) -> Option<KeptInput> {
+        self.input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps `input` for the next turn.
+    pub(super) fn keep_input(&self, input: KeptInput) {
+        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(input);
+    }
+
     fn lock(&self) -> MutexGuard<'_, EndedFront> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.front.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -168,7 +199,7 @@ mod tests {
             outcome_kind: 1,
             error_code_id: None,
             error_code: None,
-            envelope: Some(step_seq.to_be_bytes().to_vec()),
+            envelope: Some(step_seq.to_be_bytes().to_vec().into()),
             signal: None,
         }
     }
@@ -217,5 +248,64 @@ mod tests {
         assert!(kept.outcomes_with(5, Vec::new()).is_empty());
         kept.keep(5, 6, &[step(6, ENDED)], &[outcome(6)]);
         assert_eq!(kept.steps_with(5, Vec::new()), [step(6, ENDED)]);
+    }
+
+    #[test]
+    fn linger_turns_share_outcome_envelopes_and_signals_without_copying() {
+        use chrono::{DateTime, Utc};
+
+        use crate::workflow_engine::durable::replay::{OutcomeSignal, StoredSignal};
+
+        let kept = KeptFront::default();
+        let mut steps = Vec::with_capacity(51);
+        let mut outcomes = Vec::with_capacity(51);
+        let mut expected_ptrs = Vec::with_capacity(50);
+        for seq in 1..=50_i32 {
+            steps.push(step(seq, ENDED));
+            let payload = vec![u8::try_from(seq).expect("seq fits u8"); 64 * 1024];
+            let shared = crate::workflow_engine::durable::replay::SharedBytes::new(payload);
+            expected_ptrs.push(shared.as_ptr());
+            outcomes.push(RecordedStepOutcomeRow {
+                step_seq: seq,
+                outcome_kind: 1,
+                error_code_id: None,
+                error_code: None,
+                envelope: Some(shared),
+                signal: None,
+            });
+        }
+        let signal = Arc::new(StoredSignal {
+            signal_seq: 99,
+            name: "paid".to_owned(),
+            payload: vec![b's'; 64 * 1024],
+            match_key_text: None,
+            match_key_digest: None,
+            arrived_at: DateTime::<Utc>::UNIX_EPOCH,
+            dedup_digest: uuid::Uuid::nil(),
+        });
+        let expected_signal_ptr = signal.payload.as_ptr();
+        steps.push(step(51, ENDED));
+        outcomes.push(RecordedStepOutcomeRow {
+            step_seq: 51,
+            outcome_kind: 1,
+            error_code_id: None,
+            error_code: None,
+            envelope: None,
+            signal: Some(OutcomeSignal::Read(signal)),
+        });
+
+        kept.keep(0, 51, &steps, &outcomes);
+        for _linger_turn in 0..5 {
+            let replayed = kept.outcomes_with(0, Vec::new());
+            assert_eq!(replayed.len(), 51);
+            for (index, expected_ptr) in expected_ptrs.iter().enumerate() {
+                let env = replayed[index].envelope.as_ref().expect("outcome envelope");
+                assert_eq!(env.as_ptr(), *expected_ptr);
+            }
+            let Some(OutcomeSignal::Read(ref replayed_signal)) = replayed[50].signal else {
+                panic!("expected OutcomeSignal::Read");
+            };
+            assert_eq!(replayed_signal.payload.as_ptr(), expected_signal_ptr);
+        }
     }
 }

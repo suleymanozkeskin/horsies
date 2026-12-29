@@ -23,7 +23,7 @@ use crate::test_support::LogCapture;
 
 /// The named statements of phase 1 of a first wake-up, in their order: the reads up to the
 /// lock of the run, the lock with the reads behind it, and the write of the step limit.
-const PHASE_ONE_STATEMENTS: [&str; 15] = [
+const PHASE_ONE_STATEMENTS: [&str; 14] = [
     "durable_frontier_read_wake_up_claimed_at",
     "durable_load_run_row",
     "durable_waits_load_open_wait",
@@ -36,7 +36,6 @@ const PHASE_ONE_STATEMENTS: [&str; 15] = [
     "end_hooks_read_run_facts",
     "end_hooks_read_version_hooks",
     "durable_frontier_load_inbox",
-    "durable_waits_load_open_wait",
     "durable_frontier_load_open_waits",
     "durable_phase1_store_segment_step_limit",
 ];

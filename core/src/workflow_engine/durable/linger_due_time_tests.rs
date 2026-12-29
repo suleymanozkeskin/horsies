@@ -356,3 +356,41 @@ async fn a_due_run_is_unclaimed_until_a_worker_holds_or_claims_it() {
     let _begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     assert!(!is_due(Vec::new()).await, "a claimed run is not unclaimed");
 }
+
+/// Phase 1 reuses its locked open-wait read instead of querying a third time
+/// and skips hook-owner reads (`end_hooks_read_run_facts` / `end_hooks_read_version_hooks`)
+/// when no step declares end hooks.
+#[tokio::test]
+async fn phase1_reuses_locked_open_wait_and_skips_hook_owner_reads_when_no_hooks() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let capture = crate::test_support::LogCapture::new();
+    {
+        let _installed = capture.set_default();
+        let _next_due = linger_turn(&fx, &begun, WaitUntil::NoTimeBound, StatementLog::Info).await;
+    }
+    let count = |name: &str| {
+        capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "perennial.sql")
+            .filter(|event| event.field("statement") == Some(name))
+            .count()
+    };
+    assert_eq!(
+        count("durable_waits_load_open_wait"),
+        2,
+        "phase 1 must read open wait twice (pre-lock + post-lock), not 3 times"
+    );
+    assert_eq!(
+        count("end_hooks_read_run_facts"),
+        0,
+        "phase 1 with no hooked steps must skip end_hooks_read_run_facts"
+    );
+    assert_eq!(
+        count("end_hooks_read_version_hooks"),
+        0,
+        "phase 1 with no hooked steps must skip end_hooks_read_version_hooks"
+    );
+}

@@ -431,7 +431,7 @@ impl DurableContext {
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_cursor(&DurableReplayOp::RecordedCall {
             kind,
-            target: target_text.to_owned(),
+            target: target_text,
             input_digest: Some(input_digest),
         })
         .await
@@ -729,7 +729,7 @@ fn recorded_rows(
             outcome_kind,
             error_code_id,
             error_code,
-            envelope: Some(envelope),
+            envelope: Some(envelope.into()),
             signal: None,
         },
     )

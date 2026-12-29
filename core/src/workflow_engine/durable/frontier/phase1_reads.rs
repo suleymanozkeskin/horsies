@@ -10,7 +10,7 @@
 //! may move into the statement of the lock: that one has its snapshot from before its wait.
 //!
 //! When phase 1 writes, the answers that are left are dropped, and the later reads go to the
-//! server. So the open waits of a wake-up with inbox items are read again after its writes.
+//! server. So a wake-up with inbox items reads its open waits after its writes.
 
 #![deny(
     clippy::too_many_lines,
@@ -35,11 +35,13 @@ pub(super) fn targets_of_one_transaction() -> i64 {
 }
 
 /// Sends the first reads of the wake-up `begun` in one round trip: its claim, the row of its
-/// run with the row lock, and its open wait. The claim is read before any lock.
+/// run with the row lock, and its open wait. The claim is read before any lock. The row leaves
+/// out the input that `kept_front` holds, as the call of phase 1 asks for it.
 pub(super) async fn read_up_to_the_lock_in(
     tx: &mut Transaction<'_>,
     begun: &BegunWakeUp,
     leaves: &LeafNames,
+    kept_front: &KeptFront,
     deadline: WorkDeadline,
 ) {
     let targets = targets_of_one_transaction();
@@ -47,6 +49,7 @@ pub(super) async fn read_up_to_the_lock_in(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
+    let kept_segment = kept_front.input().map(|input| input.segment);
     let claim = READ_WAKE_UP_CLAIMED_AT
         .bind()
         .value(&begun.workflow_run_id)
@@ -60,7 +63,7 @@ pub(super) async fn read_up_to_the_lock_in(
             LOAD_DURABLE_RUN_ROW,
             durable_run_row_sql(&leaves.run_leaf, true),
             &RUN_ROW_PARAMETERS,
-            vec![&run.workflow_run_id, &run.retention_class_id],
+            vec![&run.workflow_run_id, &run.retention_class_id, &kept_segment],
         ),
         open_wait_read(leaves, &run),
     ];
@@ -122,7 +125,6 @@ impl<'a> ReadsBehindTheLock<'a> {
         reads.push(AheadRead::of(
             &LOAD_INBOX_ITEMS.bind().value(run_id).finish(),
         ));
-        reads.push(open_wait_read(self.leaves, &self.run));
         reads.push(AheadRead::of(
             &LOAD_OPEN_WAITS.bind().value(run_id).finish(),
         ));

@@ -145,6 +145,9 @@ pub(crate) async fn read_declared_step_hook_plans_in(
     lists: BTreeMap<i32, EndHookList>,
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
+    if lists.is_empty() {
+        return Ok(StepHookPlan::empty());
+    }
     let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     StepHookPlan::read_in(tx, log, owner, lists, deadline).await
 }
@@ -223,8 +226,14 @@ pub(crate) async fn read_step_hook_plan_in(
     open: &BTreeSet<i32>,
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
-    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
+    if open.is_empty() {
+        return Ok(StepHookPlan::empty());
+    }
     let lists = read_hook_lists_in(tx, log, steps_leaf, run, open, deadline).await?;
+    if lists.is_empty() {
+        return Ok(StepHookPlan::empty());
+    }
+    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     StepHookPlan::read_in(tx, log, owner, lists, deadline).await
 }
 
