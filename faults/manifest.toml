@@ -5758,3 +5758,258 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "database_topologies_live"
 cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "C19/values"
+guarantee = "C19"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::each execution seat gives the fencing token of the first attempt of its run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D44p/reorder"
+guarantee = "D44p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_02_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_02_claims"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "P8-10/move-to-version"
+guarantee = "P8-10"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_03_pricing"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D43p/patch-across-a-deploy"
+guarantee = "D43p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ver_01_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ver_01_loans"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D01p/composition-worker-kill"
+guarantee = "D01p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "cmp_01_composition"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D60p/poison-wake-up"
+guarantee = "D60p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact flt_06_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "flt_06_poison_wake_up"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "O17p/app-database"
+guarantee = "O17p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact txn_02_storefront_on_its_own_database"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "txn_02_storefront"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "O16p/held-answer"
+guarantee = "O16p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_03_payouts"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R07p/start"
+guarantee = "R07p"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_never_after_a_rollback"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "caller_transaction_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "D04p/worker-kill"
+guarantee = "D04p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_06_fleet.test.ts::ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D04p/worker-kill"
+guarantee = "D04p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact ctl_06_a_supervisor_commands_other_runs_through_recorded_calls_across_a_worker_kill_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "ctl_06_fleet"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R14p/dedup-conflict"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sig_01_tickets.test.ts::sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/buffer-full"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sig_03_approvals.test.ts::sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R14p/dedup-conflict"
+guarantee = "R14p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sig_01_tickets"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "R14p/buffer-full"
+guarantee = "R14p"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sig_03_approvals"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "SC11/restart"
+guarantee = "SC11"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_sch_02_operations.test.ts::sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "SC11/restart"
+guarantee = "SC11"
+client = "rust"
+runner = "cargo"
+id = "perennial-e2e --exact sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "sch_02_operations"
+cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
+
+[[entry]]
+cell = "D15p/parallel-steps"
+guarantee = "D15p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: runStep (ok, declared error, retry, system failure), startStep, waitAll, stopSteps"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D45p/new-segment"
+guarantee = "D45p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O07p/commit-rollback"
+guarantee = "O07p"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::DatabaseStepTask: atomic app SQL + step record + tx.now.send commit, and savepoint rollback on declared error"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G1/fanout"
+guarantee = "G1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::graph_fanout: a graph run of two good files and one corrupt file completes on the live worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G1/fanout"
+guarantee = "G1"
+client = "rust"
+runner = "cargo"
+id = "standard-programs --exact a_batch_runs_on_a_live_worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "graph_fanout"
+cargo_manifest = "clients/rust/tests/programs/Cargo.toml"
+
+[[entry]]
+cell = "R14p/invoice-live"
+guarantee = "R14p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::acme-billing: invoice_lifecycle takes a finance approval with a reply and cancels in its charge-notice sleep"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O22p/aborted-transaction"
+guarantee = "O22p"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact caller_transaction_e2e::a_send_on_an_aborted_caller_transaction_is_refused_with_its_own_cause"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+cargo_features = ["sqlx", "tokio-postgres"]
+
+[[entry]]
+cell = "O22p/commit-rollback"
+guarantee = "O22p"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact caller_transaction_e2e::a_send_on_a_healthy_caller_transaction_commits_with_the_caller"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+cargo_features = ["sqlx", "tokio-postgres"]
