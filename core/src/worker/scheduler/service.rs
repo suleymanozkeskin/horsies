@@ -411,7 +411,7 @@ fn count_slot(
         FireSlotOutcome::Refused { cause, .. } => {
             report.slots_refused += 1;
             refused.push(RefusedFire {
-                schedule_name_id: due.schedule_name_id,
+                schedule: due.refused_schedule(),
                 cause,
             });
         }
@@ -520,7 +520,7 @@ impl SchedulerService {
         };
         let mut refused = Vec::new();
         let ticked = work.run(pass, &mut refused).await;
-        count_refused_fires(&self.pool, self.log, &self.telemetry, &refused).await;
+        count_refused_fires(&self.telemetry, &refused);
         ticked
     }
 
@@ -565,6 +565,9 @@ mod panic_boundary_tests {
         DueScheduleEntry {
             schedule_name_id,
             name: format!("schedule.{schedule_name_id}"),
+            owner: crate::worker::scheduler::state::DueScheduleOwner::Known(
+                crate::broker::schedules::ScheduleOwner::Code,
+            ),
             next_fire_at: DateTime::<Utc>::UNIX_EPOCH,
             firing_state: ScheduleFiringState::Firing,
         }
