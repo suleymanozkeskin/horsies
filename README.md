@@ -37,10 +37,11 @@ rules), and imperative durable functions run on the same engine. A graph
 node can run a durable function, and a durable function can start and
 wait on a graph.
 - **Redis-class queue speed and up to 1.88× Temporal throughput, mode for
-mode — on PostgreSQL:** 6,384 jobs/s on isolated processes (fastest
-across 10 tested Python queues, including Redis brokers), 19,442 jobs/s on
-shared async with full results stored, and 238–272 durable 10-step runs/s
-with steps in the process against 160–180 for Temporal's local activities,
+mode — on PostgreSQL:** with one job in each process, the Rust client is
+the fastest of the 10 queue libraries measured, Redis ones included (8,155
+jobs/s), and every client is faster than every other PostgreSQL queue.
+Durable functions reach 238–272 10-step runs/s with steps in the process,
+against 160–199 for Temporal's local activities,
 with about 40 % less CPU per step ([benchmarks](<!-- bench url -->)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
@@ -192,28 +193,31 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](<!-- bench url -->)):
 
-![Durable runs per second with 8 and with 96 runs open, 10 steps in each run. Steps in the process of the function: DBOS 3.9.0 419 and 426, Perennial 0.9.0 238 and 272, Temporal 1.33.0 with local activities 160 and 180. Steps dispatched to a worker: Perennial 64.1 and 115, Temporal 51.9 and 61.1, Inngest with its Python SDK 4.83 and 33.5, Hatchet 14.8 and 25.8. Perennial records each step before it starts and after it ends.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run. Every engine with its Python client. Steps in the process of the function: DBOS 3.9.0 443 and 457, Perennial 0.9.0 238 and 272, Temporal 1.33.0 with local activities 160 and 199. Steps dispatched to a worker: Perennial 64.1 and 115, Temporal 51.9 and 61.2, Inngest 4.83 and 34.8, Hatchet 15.2 and 25.8. Perennial records each step before it starts and after it ends.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs
 (**1.49×** Temporal 1.33.0's local activities, 160 runs/s) and **272
-runs/s** at 96 open runs (**1.51×** Temporal's 180 runs/s).
+runs/s** at 96 open runs (**1.37×** Temporal's 199 runs/s).
 Perennial commits each step start before the body runs and each
 step end before the next step starts; Temporal's local activities store
 their results only when the workflow task completes, so a crash runs the
 finished steps again.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
-(**1.88×** Temporal with raised limits, **4.46×** Hatchet Lite).
-- **No work, 8 processes × 1 job each (20,000 jobs):** **6,384 jobs/s**
-steady on isolated processes, storing full results in PostgreSQL —
-**#1 across 10 tested Python queues**, outpacing every tested Redis and
-PostgreSQL queue on the same workload.
-- **No work, 8 processes × 100 jobs each (20,000 jobs):** **19,442
-jobs/s** steady on shared async seats, storing full results in PostgreSQL
-— faster than Huey, Taskiq and Celery on Redis, and Procrastinate on
+(**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
+- **No work, 8 processes × 1 job each (20,000 jobs):** **8,155 jobs/s**
+steady with the Rust client, **the fastest of the 10 libraries measured**,
+on Redis or PostgreSQL. The Python client has 6,384 jobs/s and the
+TypeScript client 5,325: **every client is faster than every other
+PostgreSQL queue** in this test. All run on isolated processes and store
+full results in PostgreSQL.
+- **No work, 8 processes × 100 jobs each (20,000 jobs):** **19,729
+jobs/s** steady with the Rust client, 19,442 with Python and 19,020 with
+TypeScript, on shared async seats, storing full results in PostgreSQL —
+faster than Huey, Taskiq and Celery on Redis, and Procrastinate on
 PostgreSQL.
 
-![Jobs per second on 8 processes with one job each: Perennial 0.9.0 on PostgreSQL 6,384, ArdiQ 1.2.1 on Redis 6,232, Procrastinate 3.11.0 on PostgreSQL 2,886, Procrastinate 3.12.0 2,877, Dramatiq 2.2.1 2,095, AsyncTasQ 1.7.0 1,423, pgqueuer 2.0.0 on PostgreSQL 1,240, pgqueuer 2.4.0 1,196, Celery 5.7.0 1,151, Taskiq 0.13.0 895, RQ 3.0.0 549, Huey 3.5.4 398.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
+![Jobs per second on 8 processes with one job each: Perennial 0.9.0 with the Rust client on PostgreSQL 8,155, ArdiQ 1.2.1 on Redis 7,578, Perennial 0.9.0 with the Python client on PostgreSQL 6,384, Perennial 0.9.0 with the TypeScript client (Bun) on PostgreSQL 5,325, Procrastinate 3.11.0 on PostgreSQL 3,304, Procrastinate 3.12.0 on PostgreSQL 3,182, Dramatiq 2.2.1 on Redis 2,202, Taskiq 0.13.0 on Redis 2,118, AsyncTasQ 1.7.0 on Redis 1,822, Celery 5.7.0 on Redis 1,429, pgqueuer 2.0.0 on PostgreSQL 1,353, pgqueuer 2.4.0 on PostgreSQL 1,288, RQ 3.0.0 on Redis 549, Huey 3.5.4 on Redis 399.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
 
 **More work from each server you pay for.** Perennial records every step
 before it starts and after it ends, and still needs little CPU and little
