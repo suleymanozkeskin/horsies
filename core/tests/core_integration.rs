@@ -6,6 +6,7 @@
 
 mod db_statement_layer;
 mod held_leaf_statements;
+mod layer_rule;
 mod leaf_lock_order;
 mod listener_contract;
 mod log_message_errors;
