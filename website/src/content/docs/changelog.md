@@ -15,6 +15,10 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Removed
+- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
+
 ## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in

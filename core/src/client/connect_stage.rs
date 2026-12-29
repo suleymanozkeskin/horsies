@@ -42,7 +42,7 @@ use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::spawn_on_process_runtime;
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, PerennialDefect};
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use crate::worker::from_manifest::AppCodec;
 
 /// The stage of one client.
 pub(crate) enum ClientStage {
@@ -174,29 +174,6 @@ impl StageCell {
     }
 }
 
-/// The count of the registered names that `definitions` hold: an upper bound
-/// of the names that a client caches (tasks, queues, retention classes,
-/// published values, run limits).
-pub(crate) fn name_capacity_of(definitions: &AppDefinitions) -> usize {
-    let task_names: usize = definitions
-        .tasks
-        .iter()
-        .map(|task| 1 + usize::from(task.queue_name().is_some()) + task.published_value_names.len())
-        .sum();
-    let workflow_names: usize = definitions
-        .workflows
-        .iter()
-        .map(|workflow| workflow.published_value_names.len())
-        .sum();
-    definitions
-        .retention_classes
-        .len()
-        .saturating_add(definitions.run_limits.len())
-        .saturating_add(task_names)
-        .saturating_add(workflow_names)
-        .saturating_add(definitions.workflow_versions.len())
-}
-
 /// The app codec of `codec` as the value codec of a connected client.
 pub(crate) fn value_codec_of(codec: &AppCodec) -> Arc<dyn ValueCodec> {
     match codec {
@@ -242,10 +219,9 @@ impl ClientShared {
     /// `checked`, which never changes.
     pub(crate) fn detached(&self) -> Arc<Connected> {
         Arc::clone(self.detached.get_or_init(|| {
-            Arc::new(Connected::detached(
-                value_codec_of(&self.checked.config().codec),
-                name_capacity_of(self.checked.definitions()),
-            ))
+            Arc::new(Connected::detached(value_codec_of(
+                &self.checked.config().codec,
+            )))
         }))
     }
 }
@@ -346,7 +322,6 @@ async fn run_attempt(
             let connected = Arc::new(Connected::new(
                 ConnectedScope::Client(connection),
                 value_codec_of(&shared.checked.config().codec),
-                name_capacity_of(shared.checked.definitions()),
             ));
             settle_connected(&shared, connected).await
         }
