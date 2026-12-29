@@ -20,9 +20,9 @@ pub(crate) use crate::workflow_engine::version_move::{
     MoveTransition, TargetVersion,
 };
 pub(crate) use crate::workflow_engine::version_move::{
-    insert_version_move_event_in, move_to_version_locked_in, read_signal_not_accepted_in,
-    version_of_new_segment_in, BufferedSignals, PendingMove, RunAtNewSegment, RunVersions,
-    VersionMoveEvent, VersionOfNewSegment, VersionRunLimit,
+    insert_version_move_event_in, read_signal_not_accepted_in, version_of_new_segment_in,
+    BufferedSignals, PendingMove, RunAtNewSegment, RunVersions, VersionMoveEvent,
+    VersionOfNewSegment, VersionRunLimit,
 };
 pub(super) use replay::{end_wake_up_of_unsettled_move, UnsettledMove};
 pub(crate) use replay::{settle_move_replay, MoveReplay, VersionPair};
