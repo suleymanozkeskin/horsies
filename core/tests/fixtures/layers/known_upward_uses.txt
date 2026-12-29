@@ -1,6 +1,3 @@
-db db::failure -> store core::history::rerun::caller::SqlStateOf
-db db::transaction -> store core::history::rerun::caller::SqlStateOf
-db telemetry::hierarchy::commit -> store broker::error::BrokerError
 durable host -> worker telemetry::otlp::OtlpBodySpans
 durable host -> worker telemetry::otlp::OtlpEndedSpanMaker
 durable host -> worker telemetry::otlp::OtlpTraceError
@@ -68,21 +65,9 @@ model client::faults -> operations operations::operation::sealed
 model client::faults -> operations operations::operation::sealed::Sealed
 model core::config::child_sizing -> worker worker::executor::protocol::attempt_frames::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER
 model core::lifecycle::attempt -> db db::Row
-model core::task::send_types -> store broker::error::BrokerError
-model core::task::send_types -> store broker::result_types::BrokerRefusalCause
-model core::task::send_types -> store failure_cause::FailureCause
-model error_catalog -> store broker::error::BrokerError
-model error_catalog -> store broker::result_types::BrokerCheckCause
-model error_catalog -> store broker::result_types::BrokerOperationSource
-model error_catalog -> store broker::result_types::BrokerRefusalCause
-model error_catalog -> store broker::result_types::DatabaseErrorCode
-model error_catalog -> store broker::result_types::DatabaseOperationError
-model error_catalog -> store broker::result_types::DatabaseOperationFailedCode
-model error_catalog -> store failure_cause::FailureCause
 model events -> store events::from_feed::notice_of
 model events::feed_values -> worker worker::probation::MAX_IDS_PER_INCIDENT_GROUP
 model events::feed_values -> worker worker::probation::MAX_INCIDENT_SUSPECTS
-model refusal -> operations refusal::convert::Failure
 model refusal -> operations refusal::convert::RefusalOf
 model worker_manifest -> operations client::config::OtlpEndpointText
 model worker_manifest -> worker worker::scheduler::service::MAX_CHECK_INTERVAL_SECONDS
@@ -150,8 +135,6 @@ store broker::connected::schema_watch -> worker worker::liveness::SchemaStop
 store broker::ops::due_work -> core telemetry::fleet::FLEET_COUNT_LIMIT
 store broker::owed_notices -> worker worker::config::CLAIM_POLL_INTERVAL
 store feed::incident_suspects -> worker worker::probation::IncidentSuspectsPayload
-store text_forms::convert -> operations refusal::convert::Failure
-store text_forms::convert -> operations refusal::convert::RefusalOf
 store workflow_engine::stop_notices -> worker worker::cancel_router::CANCEL_CHANNEL
 store workflow_engine::value_refusal -> worker worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY
 worker worker::idle_timeout_at_start -> core broker::ops::check_live::settings::idle_timeout_problem

@@ -50,7 +50,7 @@ use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::retention_class_cache::RetentionClassCache;
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
-use crate::core::history::rerun::SqlStateOf;
+use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
