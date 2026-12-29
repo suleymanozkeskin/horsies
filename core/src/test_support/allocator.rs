@@ -22,6 +22,8 @@ thread_local! {
     /// The highest value of [`HELD_BYTES`] since the last
     /// [`start_peak_of_this_thread`] of this thread.
     static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
+    /// The number of heap allocations (`alloc`, `alloc_zeroed`, `realloc`) on this thread.
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The system allocator, with a count of the bytes that each thread holds.
@@ -45,6 +47,16 @@ pub(crate) fn start_peak_of_this_thread() {
 /// last [`start_peak_of_this_thread`].
 pub(crate) fn peak_bytes_of_this_thread() -> isize {
     PEAK_BYTES.with(Cell::get)
+}
+
+/// The number of heap allocations performed on the calling thread so far.
+pub(crate) fn alloc_count_of_this_thread() -> usize {
+    ALLOC_COUNT.with(Cell::get)
+}
+
+/// Increments the allocation counter of the calling thread without allocating.
+fn note_alloc_on_this_thread() {
+    let _noted = ALLOC_COUNT.try_with(|count| count.set(count.get().wrapping_add(1)));
 }
 
 /// Add `bytes` to the count of the calling thread, and raise its peak to the
@@ -71,6 +83,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: the caller meets the contract of `GlobalAlloc::alloc`.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
+            note_alloc_on_this_thread();
             count_on_this_thread(signed(layout.size()));
         }
         pointer
@@ -80,6 +93,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: the caller meets the contract of `GlobalAlloc::alloc_zeroed`.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
+            note_alloc_on_this_thread();
             count_on_this_thread(signed(layout.size()));
         }
         pointer
@@ -97,6 +111,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // every block of this allocator comes from `System`.
         let moved = unsafe { System.realloc(pointer, layout, new_size) };
         if !moved.is_null() {
+            note_alloc_on_this_thread();
             // The new block first: the peak counts both blocks of a move.
             count_on_this_thread(signed(new_size));
             count_on_this_thread(signed(layout.size()).wrapping_neg());
