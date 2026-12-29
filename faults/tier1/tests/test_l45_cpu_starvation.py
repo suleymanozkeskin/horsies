@@ -1,6 +1,6 @@
 """Fault Row L45: Worker container CPU quota starvation with CPU-bound ISOLATED children.
 
-Covers cell ``beats-independent-of-task-code/cpu-starve``:
+Covers cell ``L10/cpu-starve``:
 - Applies a strict Linux CFS CPU quota to the ``worker`` container via Docker
   Engine ``POST /containers/{id}/update`` (25 ms per 100 ms = 0.25 vCPU shared
   across the worker parent and all 4 CPU-bound ``ISOLATED`` children, a 16x
@@ -16,7 +16,7 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
   per-process CPU time).
 - Burns for longer than the fail-closed window ``W`` (``derive_l45_burn_s``), so
   a false fail-closed would show.
-- Verifies zero false fail-closed exits, zero ``WORKER_CRASHED`` retries,
+- Verifies zero false fail-closed exits, zero retries of a lost attempt,
   100% single-attempt completion, follow-up task health, and records runner
   heartbeat coverage (nominal beat count as a reference, not a bound; head gap
   from attempt start to first beat; inter-beat gaps; tail gap from last beat

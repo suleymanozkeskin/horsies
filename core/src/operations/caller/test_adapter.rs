@@ -286,8 +286,8 @@ const CALLER_STATEMENT_SOURCES: &[&str] = &[
     include_str!("../../broker/enqueue_task/caller_tx.rs"),
     include_str!("../../broker/outbox.rs"),
     include_str!("../../broker/outbox/held_workflow_calls.rs"),
-    include_str!("clock.rs"),
-    include_str!("signals/held.rs"),
+    include_str!("../../broker/caller_transaction/clock.rs"),
+    include_str!("../../broker/caller_transaction/held_signal.rs"),
     include_str!("rollback_only.rs"),
     include_str!("../../workflow_engine/start_statement/inline.rs"),
     include_str!("../../workflow_engine/start_statement/insert.rs"),
@@ -311,9 +311,11 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     let mut statements = Vec::new();
     statements.extend(crate::broker::enqueue_task::caller_tx_statements_for_column_check());
     statements.extend(crate::broker::outbox::caller_statements_for_column_check());
-    statements.extend(crate::operations::caller::clock::caller_statements_for_column_check());
     statements
-        .extend(crate::operations::caller::signals::held::caller_statements_for_column_check());
+        .extend(crate::broker::caller_transaction::clock::caller_statements_for_column_check());
+    statements.extend(
+        crate::broker::caller_transaction::held_signal::caller_statements_for_column_check(),
+    );
     statements
         .extend(crate::operations::caller::rollback_only::caller_statements_for_column_check());
     statements.extend(

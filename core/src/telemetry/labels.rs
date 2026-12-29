@@ -16,15 +16,14 @@
 //! metric handle takes its label values as these types, so a value outside
 //! the set of its label does not type-check.
 
-use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{
     BuiltInCode, CodeCatalog, CodeEnum, QuarantineReason, RunEndKind, SeatEndCode,
 };
+use crate::events::feed_codes::{FeedEventKind, HookNotStartedCause, ScheduleRefusalCause};
+use crate::events::held_call_codes;
 use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
-use crate::feed::packed::FeedEventKind;
-use crate::feed::refusal_codes;
+pub use crate::events::{RecoveryAction, ReleaseReason};
 use crate::telemetry::catalog::MetricId;
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome, UNDECLARED_LABEL};
 
 /// The name of a label.
@@ -182,7 +181,7 @@ pub enum ValueGroup {
     HookNotStartedCauses,
     /// The public text of each code with which the apply of a held call can
     /// refuse it, in the order of
-    /// [`refusal_codes`](crate::feed::refusal_codes).
+    /// [`held_call_codes`].
     HeldCallRefusals,
 }
 
@@ -208,7 +207,7 @@ impl ValueGroup {
                 .iter()
                 .map(|cause| cause.as_str())
                 .collect(),
-            Self::HeldCallRefusals => refusal_codes::all_texts(),
+            Self::HeldCallRefusals => held_call_codes::all_texts(),
         }
     }
 }
@@ -608,50 +607,6 @@ impl RefusedBeginState {
     }
 }
 
-/// Why the worker released a claimed task before it ran (the `reason` label
-/// of the claims-released metric, and the `reason` of a `ClaimReleased`
-/// event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
-pub enum ReleaseReason {
-    /// The worker is stopping.
-    PoolStopping,
-    /// No child could start.
-    PoolFailed,
-    /// Too many tasks wait for a slot.
-    QueueFull,
-    /// The task's route names a child kind that this worker does not run.
-    NoChildOfItsKind,
-    /// The runner heartbeats failed closed.
-    RunnerBeatsFailedClosed,
-    /// The worker stopped while the row waited for its queue cap.
-    HeldForQueueCap,
-    /// The claim pass found the workflow task not runnable.
-    WorkflowNotRunnable,
-    /// The claim pass returned a row of another class as `ISOLATED`.
-    ReturnedAsIsolated,
-    /// The claim pass returned a row of a task name that this worker does
-    /// not register, while another worker can run it.
-    RegisteredElsewhere,
-    /// The claim pass returned a row of a task name that no live worker can
-    /// run, while the grace of the row runs.
-    AwaitingCapableWorker,
-}
-
-impl ReleaseReason {
-    pub const ALL: [Self; 10] = [
-        Self::PoolStopping,
-        Self::PoolFailed,
-        Self::QueueFull,
-        Self::NoChildOfItsKind,
-        Self::RunnerBeatsFailedClosed,
-        Self::HeldForQueueCap,
-        Self::WorkflowNotRunnable,
-        Self::ReturnedAsIsolated,
-        Self::RegisteredElsewhere,
-        Self::AwaitingCapableWorker,
-    ];
-}
-
 impl LabelValue for ReleaseReason {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
         "pool_stopping",
@@ -799,31 +754,6 @@ impl LabelValue for ReplaceReason {
             Self::WakeUpStuck => 17,
         }
     }
-}
-
-/// What the reaper did to a task row (the `action` of a `TaskRecovered` event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
-pub enum RecoveryAction {
-    /// A stale RUNNING row failed.
-    RunningFailed,
-    /// A stale RUNNING row got a retry.
-    RunningRetried,
-    /// A stale CLAIMED row went back to PENDING.
-    ClaimRequeued,
-    /// An orphaned workflow task was cancelled.
-    OrphanCancelled,
-    /// A PENDING row passed its `good_until` and expired.
-    PendingExpired,
-}
-
-impl RecoveryAction {
-    pub const ALL: [Self; 5] = [
-        Self::RunningFailed,
-        Self::RunningRetried,
-        Self::ClaimRequeued,
-        Self::OrphanCancelled,
-        Self::PendingExpired,
-    ];
 }
 
 impl LabelValue for RecoveryAction {
@@ -977,8 +907,8 @@ impl LabelValue for HeldCallRefusalNotice {
     ]);
 
     fn position(self) -> u32 {
-        let text = refusal_codes::code_text(self);
-        let texts = refusal_codes::all_texts();
+        let text = held_call_codes::code_text(self);
+        let texts = held_call_codes::all_texts();
         let index = texts.iter().position(|listed| *listed == text);
         let position = index.unwrap_or(texts.len());
         u32::try_from(position)

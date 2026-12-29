@@ -13,29 +13,14 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::outbox::{DeferredCallRecord, HeldWriteError};
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
-use crate::core::history::rerun::CallerCommit;
+pub use crate::broker::caller_transaction::held_call::HeldCallAnswer;
+use crate::broker::outbox::HeldWriteError;
 use crate::operations::CallName;
 use crate::operations::LostReplyRepair;
 use crate::operations::{CallSite, StatementAccess};
 use crate::refusal::{Failure, RefusalOf};
 use crate::workflow_engine::start_statement::inline::InlineStartError;
 use crate::workflow_engine::start_statement::StartLimitDisposition;
-
-/// Where a held call was written, and the record that `call_answer` reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HeldCallAnswer {
-    /// Held in `perennial_caller_commands` on the Perennial database. The relay
-    /// applies it after the caller commits; `caller_transaction_xid` is the id
-    /// of the caller's transaction, for the commit watch.
-    SameDatabase {
-        call: DeferredCallRecord,
-        caller_transaction_xid: i64,
-    },
-    /// Deferred into the outbox of a separate app database.
-    AppOutbox { call: DeferredCallRecord },
-}
 
 /// One run that a start wrote in the caller's transaction. It exists when, and
 /// only when, that transaction commits.
@@ -71,23 +56,6 @@ pub enum CallerStartBatchAnswer {
     },
     /// Keyed, or on a separate app database: applied after the commit.
     Held(HeldCallAnswer),
-}
-
-impl HeldCallAnswer {
-    /// The answer with what the caller's transaction owes at its commit: the
-    /// relay notice of a row held on the Perennial database (under the id of
-    /// the caller's transaction that the answer carries), nothing for an
-    /// outbox row of a separate app database. Pure.
-    pub(crate) fn with_owed_notices(self) -> CallerCommit<HeldCallAnswer> {
-        let owed = match &self {
-            Self::SameDatabase {
-                caller_transaction_xid,
-                ..
-            } => OwedAtCommit::Notices(CallerTransactionId::from_i64(*caller_transaction_xid)),
-            Self::AppOutbox { .. } => OwedAtCommit::Nothing,
-        };
-        CallerCommit::new(self, owed)
-    }
 }
 
 /// The site of the statements on the caller's transaction.

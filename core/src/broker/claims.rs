@@ -556,22 +556,7 @@ pub struct ClaimWakeUpsOutcome {
     pub left: LeftInRoutes,
 }
 
-/// Retention class partition geometry loaded from `perennial_retention_classes`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetentionClassMeta {
-    Forever,
-    Period { leaf_days: u16 },
-}
-
-impl RetentionClassMeta {
-    /// The stored `kind` of the class (`perennial_retention_classes.kind`). Pure.
-    pub(crate) const fn kind_code(self) -> i16 {
-        match self {
-            Self::Period { .. } => 1,
-            Self::Forever => 2,
-        }
-    }
-}
+pub use crate::db::retention_class_cache::RetentionClassMeta;
 
 /// The key of the pre-begin read of one claimed attempt: its task run, the
 /// retention class of the task run's rows, and the attempt number that the

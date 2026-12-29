@@ -5,8 +5,8 @@ use super::{
     WaitEdgeSpec, WaitTarget, WorkflowRunDeadline,
 };
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
+use crate::core::keys::MatchKeyRule;
 use crate::core::task::ExecutionMode;
-use crate::workflow_engine::signals::MatchKeyRule;
 
 /// Reserved signal name automatically registered for every durable function
 /// workflow (`buffer_limit = 1`) and forbidden on graph workflows.

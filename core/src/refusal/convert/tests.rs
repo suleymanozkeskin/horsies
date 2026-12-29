@@ -28,7 +28,7 @@ use crate::broker::installation::InstallationQueryFailure;
 use crate::broker::migrations::{SchemaContent, SchemaInstallError};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::{ListenError, ListenerPlanError, SessionCheckFailure};
-use crate::broker::{BrokerError, EnqueueRefusal};
+use crate::broker::BrokerError;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::core::config::PostgresConfigError;
 use crate::core::history::errors::HistoryError;

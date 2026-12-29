@@ -2,9 +2,8 @@
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::core::history::names::FactTableSpec;
+pub use crate::core::periods::FOREVER_CLASS_KEY;
 use crate::db::{PartitionDdl, SqlIdentifier};
-
-pub const FOREVER_CLASS_KEY: &str = "forever";
 
 /// Resolves an optional caller retention class key, defaulting to `forever`.
 pub fn resolve_retention_class_key(requested: Option<&str>) -> &str {

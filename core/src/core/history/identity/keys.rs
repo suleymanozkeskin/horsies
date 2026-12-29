@@ -4,6 +4,7 @@ use chrono::Duration;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub use crate::core::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 use crate::core::value_codec::digest_plain_bytes;
 
 /// Domain tag for task run idempotency keys (`perennial_idempotency_keys`, subject kind 1).
@@ -83,11 +84,9 @@ pub fn no_creating_run_limit_key_digest() -> Uuid {
     digest_plain_bytes(DOMAIN_NO_CREATING_RUN_LIMIT_KEY, &[])
 }
 
-/// The most UTF-8 bytes of an idempotency key; a key has at least one.
-pub const IDEMPOTENCY_KEY_MAX_BYTES: usize = 255;
 pub const IDEMPOTENCY_SCOPE_VERSION: i16 = 1;
 /// The longest reservation window of a rerun's key (`RerunEnqueuePolicy`).
-/// A send's key takes a [`super::key_horizon::KeyHorizon`] instead.
+/// A send's key takes a [`KeyHorizon`](crate::core::keys::key_horizon::KeyHorizon) instead.
 pub const IDEMPOTENCY_WINDOW_MAX_DAYS: i64 = 30;
 const SCOPE_DOMAIN_V1: &[u8] = b"perennial.enqueue-key.v1";
 

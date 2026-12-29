@@ -10,19 +10,19 @@ Each ``(client, sub-case)`` runs as its own isolated pytest test and records its
 own ``RowRecord`` matching a distinct ``faults/manifest.toml`` ID so a result or
 failure in one client/sub-case never colours another cell:
 
-- ``L37-rust-L2`` / ``L37-ts-L2`` (``task-end-survives-outage/kill-in-finalize``):
+- ``L37-rust-L2`` / ``L37-ts-L2`` (``L2/kill-in-finalize``):
   ``SIGKILL`` while upstream finalize traffic is delayed in Toxiproxy, covering
   both non-retryable (``FAILED / ATTEMPT_LOST_WITH_WORKER``) and retryable
   (``COMPLETED`` on attempt 2 with ``<= 1`` fenced external write) tasks.
-- ``L37-rust-L3-start`` / ``L37-ts-L3-start`` (``unstarted-is-not-a-crash/clients``):
+- ``L37-rust-L3-start`` / ``L37-ts-L3-start`` (``R8/clients``):
   downstream ``reset_peer`` hitting ``perennial_start_attempt`` replies after
   commit, proven via ``perennial_finalize_unstarted_released_total{from="running"} >= 1``
   and public ``claim_count >= 2``.
 - ``L37-rust-L3-claim`` / ``L37-ts-L3-claim``
-  (``unstarted-is-not-a-crash/lost-claim-reply-clients``): downstream
+  (``R8/lost-claim-reply-clients``): downstream
   ``reset_peer`` during a 20-task claim burst, proving orphan ``CLAIMED`` rows
   are reclaimed within the lease + renew bound.
-- ``L37-rust-L5`` / ``L37-ts-L5`` (``no-overlapping-attempts/clients``):
+- ``L37-rust-L5`` / ``L37-ts-L5`` (``L17/clients``):
   ``SIGSTOP`` strictly on the worker parent PID while ``ISOLATED`` (retryable +
   default policy), ``SHARED_ASYNC``, and ``SHARED_THREAD`` children continue
   running past ``running_stale_threshold``, then ``SIGCONT``.
@@ -1112,15 +1112,14 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
     spec = _build_client_spec(env, client)
     fault_label = (
         f'{spec.display_name} worker downstream reset_peer '
-        f'(toxicity={L3_START_RESET_TOXICITY}) hitting perennial_start_attempt reply after commit'
+        f'(toxicity={L3_START_RESET_TOXICITY}) hitting the replies to the begin of claimed tasks after commit'
     )
     invariant_label = (
         f'{spec.display_name}: no task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; '
         'every task runs its body once and completes'
     )
     precondition_label = (
-        f'{spec.display_name} worker container built and created with --metrics-listen; '
-        'perennial_release_unstarted_attempt active'
+        f'{spec.display_name} worker container built and created with --metrics-listen'
     )
     if not _prepare_client_environment(
         env,

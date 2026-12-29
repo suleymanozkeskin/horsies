@@ -164,7 +164,6 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::error_catalog::{code_subsets, ErrorCatalog, ErrorClass, ErrorSlot, ERROR_CATALOGS};
 
     /// The derive's wire values equal the enum's own text form, member by
     /// member and in order.
@@ -513,50 +512,5 @@ mod tests {
             }
         }
         assert_eq!(marked, ["DatabaseErrorCode", "TaskSendErrorCode"],);
-    }
-
-    /// The call forms of the members that the `code` slot of `class` holds:
-    /// its one member, or each member of its code subset.
-    fn code_slot_forms(catalog: &ErrorCatalog, class: &ErrorClass) -> Vec<CallForms> {
-        let codes = catalog.code_catalog;
-        match class.slots.first() {
-            Some(ErrorSlot::CodeMember { member }) => vec![
-                codes
-                    .member_named(member)
-                    .unwrap_or_else(|| panic!("{}: {member} is not a member", class.type_name))
-                    .forms,
-            ],
-            Some(ErrorSlot::CodeSubset { subset }) => code_subsets()
-                .into_iter()
-                .find(|known| known.name == *subset)
-                .unwrap_or_else(|| panic!("{}: {subset} is not a code subset", class.type_name))
-                .members
-                .into_iter()
-                .map(|value| {
-                    codes
-                        .members
-                        .iter()
-                        .find(|member| member.value == value)
-                        .unwrap_or_else(|| panic!("{}: {value} is not a member", class.type_name))
-                        .forms
-                })
-                .collect(),
-            other => panic!("{} starts with {other:?}, not its code", class.type_name),
-        }
-    }
-
-    #[test]
-    fn the_four_async_context_classes_read_blocking_form_only_through_their_code_member() {
-        let mut marked: Vec<&str> = Vec::new();
-        for catalog in ERROR_CATALOGS {
-            for class in catalog.classes {
-                let forms = code_slot_forms(catalog, class);
-                if forms.contains(&CallForms::BlockingFormOnly) {
-                    assert_eq!(forms, [CallForms::BlockingFormOnly], "{}", class.type_name);
-                    marked.push(class.type_name);
-                }
-            }
-        }
-        assert_eq!(marked, ["DatabaseAsyncContext", "TaskSendAsyncContext"]);
     }
 }

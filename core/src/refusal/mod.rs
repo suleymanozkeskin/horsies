@@ -21,6 +21,7 @@ pub mod call_field;
 pub mod code;
 pub mod convert;
 pub mod defect;
+mod failure;
 pub mod ids;
 pub mod kind;
 mod panic_hook;
@@ -35,11 +36,12 @@ pub(crate) mod tests;
 
 pub use call_field::CallField;
 pub use code::RefusalCode;
-pub use convert::{Failure, RefusalOf};
+pub use convert::RefusalOf;
 pub use defect::{
     defect_of_panic, AbortNotConfirmed, ContractDefect, CoreComponent, DefectCause,
     DefectCauseCode, DefectSubject, PerennialDefect, StoredWhat, UnclassifiedSqlState, WirePath,
 };
+pub use failure::Failure;
 pub use ids::{
     BatchIndex, BatchIndexRefused, BoundedRunIds, KeyText, KeyTextRefused, NonEmptyRunIds, RunId,
     RunIdListRefused, RunsToReconcile, TaskRunId, WorkflowRunId,

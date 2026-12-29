@@ -15,19 +15,19 @@
 )]
 
 pub mod call_error;
-pub(crate) mod clock;
-pub mod database;
+#[cfg(test)]
+mod clock;
 pub mod failure;
 pub mod rollback_only;
-pub mod runner;
 pub mod signals;
 pub(crate) mod step_call;
 pub mod task_send;
 #[cfg(test)]
 pub(crate) mod test_adapter;
-pub mod values;
 pub mod workflow_start;
 
+// The run of a call on the caller's transaction and its values.
+pub use crate::broker::caller_transaction::{database, runner, values};
 // The answers and statement contract of the calls in a caller's transaction.
 pub use crate::broker::outbox::{
     CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
