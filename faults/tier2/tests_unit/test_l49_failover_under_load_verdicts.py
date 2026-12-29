@@ -255,7 +255,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     assert (
         f'pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = '
         f'match NonZeroU32::new({cfg.WORKER_RESERVED_CONNECTIONS}) {{'
-    ) in pool_rs
+    ) in sizing_rs
     assert 'Reserve::KeepFree(kept) => self.size.get() - kept.get(),' in pool_rs
 
     beats_rs = (REPO_ROOT / 'core/src/worker/runner_beats.rs').read_text(encoding='utf-8')
