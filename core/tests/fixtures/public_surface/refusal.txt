@@ -34,7 +34,6 @@ use REFUSAL_DETAIL_MAXIMUM_BYTES
 use RefusalCode
 use RefusalDetail
 use RefusalKind
-use RefusalOf
 use RefusalSubject
 use RegisteredName
 use RegisteredNameRefused
