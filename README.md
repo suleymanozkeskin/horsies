@@ -193,18 +193,21 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](<!-- bench url -->)):
 
-![Durable runs per second with 8 and with 96 runs open, 10 steps in each run. Every engine with its Python client. Steps in the process of the function: DBOS 3.9.0 443 and 457, Perennial 0.9.0 238 and 272, Temporal 1.33.0 with local activities 160 and 199. Steps dispatched to a worker: Perennial 64.1 and 115, Temporal 51.9 and 61.2, Inngest 4.83 and 34.8, Hatchet 15.2 and 25.8. Perennial records each step before it starts and after it ends.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. Engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Engines that record a step only after it ends, so a crash leaves no trace of the running step and it runs again: DBOS 3.9.0 443 and 457, Temporal with local activities 160 and 199, Inngest 4.83 and 34.8.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
-- **10-step inline durable workflows:** **238 runs/s** at 8 open runs
-(**1.49×** Temporal 1.33.0's local activities, 160 runs/s) and **272
-runs/s** at 96 open runs (**1.37×** Temporal's 199 runs/s).
-Perennial commits each step start before the body runs and each
-step end before the next step starts; Temporal's local activities store
-their results only when the workflow task completes, so a crash runs the
-finished steps again.
+- **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
+**272 runs/s** at 96. That is **4.60×** and **4.45×** Temporal 1.33.0's
+activities, which also record every step before it runs. Perennial commits
+each step start before the body runs and each step end before the next step
+starts.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
 (**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
+- **Engines that record a step only after it ends** write less, and a crash
+leaves no trace of the running step. DBOS is the fastest of them, with 443
+and 457 runs/s. Temporal's local activities store all results together when
+the workflow task completes, so a crash runs the finished steps again;
+Perennial's inline steps still have **1.49×** and **1.37×** their speed.
 - **No work, 8 processes × 1 job each (20,000 jobs):** **8,155 jobs/s**
 steady with the Rust client, **the fastest of the 10 libraries measured**,
 on Redis or PostgreSQL. The Python client has 6,384 jobs/s and the
