@@ -30,8 +30,9 @@ use opentelemetry_otlp::{Protocol, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::trace::{SpanData, SpanEvents, SpanLinks};
 use uuid::Uuid;
 
-mod commit;
-pub(crate) use commit::{read_commit_span_rows_in, submit_commit_spans, CommitSpanRows};
+use crate::telemetry::logs::{FieldForm, IdField};
+
+pub(crate) mod commit;
 
 /// The most span events one span carries. Source: the OpenTelemetry SDK
 /// span limit default (`OTEL_SPAN_EVENT_COUNT_LIMIT` = 128).
@@ -40,9 +41,21 @@ pub const SPAN_EVENT_MAXIMUM: usize = 128;
 /// The most span records that wait in the export queue.
 pub const SPAN_QUEUE_CAPACITY: usize = 1_024;
 
-/// The longest a flush waits for queued spans to leave. Source: the stop
-/// flush bound of the attempt span exporters in `core/src/telemetry/otlp.rs`.
-const SPAN_FLUSH_BOUND: Duration = crate::telemetry::otlp::STOP_FLUSH_BOUND;
+/// How long a child waits for the export of its last spans when it stops. The
+/// wait is bounded because an unreachable collector must not hold a child.
+pub(crate) const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
+
+/// The longest a flush waits for queued spans to leave: the stop flush bound of the attempt span exporters.
+const SPAN_FLUSH_BOUND: Duration = STOP_FLUSH_BOUND;
+
+/// The attribute of an id on a span: `key` with the text form of the API of
+/// the id (`wr_...`, `tr_...`, `wk_...`), made as the field of a log line is
+/// made, so a span and a log line never differ. A value that is no id of
+/// `field` keeps its own text, as it does on a line.
+pub(crate) fn id_attribute(key: &'static str, field: IdField, id: &FieldForm) -> KeyValue {
+    let text = field.api_text(id).unwrap_or_else(|| id.text());
+    KeyValue::new(key, text)
+}
 
 /// One span event: a name, a time and attributes of ids, names, codes and
 /// times only.

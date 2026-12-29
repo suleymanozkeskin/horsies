@@ -1,16 +1,6 @@
 db db::failure -> store core::history::rerun::caller::SqlStateOf
-db db::pool -> store broker::migrations::proof::InstallLockHeld
-db db::pool -> store broker::migrations::proof::SchemaChange
-db db::pool -> store broker::retention_class_cache::RetentionClassCache
-db db::pool -> store broker::send_defaults_cache::SendDefaultsCache
-db db::pool -> store core::history::partitions::drop_order::LEAVES_IN_DROP_ORDER
-db db::transaction -> store broker::migrations::proof::InstallLockHeld
-db db::transaction -> store broker::migrations::proof::SchemaChange
-db db::transaction -> store broker::retention_class_cache::RetentionClassCache
 db db::transaction -> store core::history::rerun::caller::SqlStateOf
-db telemetry::hierarchy::commit -> store broker::core_rows::RowDecodeError
 db telemetry::hierarchy::commit -> store broker::error::BrokerError
-db telemetry::hierarchy::commit -> worker telemetry::otlp::id_attribute
 durable host -> worker telemetry::otlp::OtlpBodySpans
 durable host -> worker telemetry::otlp::OtlpEndedSpanMaker
 durable host -> worker telemetry::otlp::OtlpTraceError
@@ -97,8 +87,6 @@ model error_catalog -> store broker::result_types::DatabaseOperationError
 model error_catalog -> store broker::result_types::DatabaseOperationFailedCode
 model error_catalog -> store failure_cause::FailureCause
 model events -> store events::from_feed::notice_of
-model events -> telemetry telemetry::labels::RecoveryAction
-model events -> telemetry telemetry::labels::ReleaseReason
 model events::feed_values -> worker worker::probation::MAX_IDS_PER_INCIDENT_GROUP
 model events::feed_values -> worker worker::probation::MAX_INCIDENT_SUSPECTS
 model refusal -> operations refusal::convert::Failure
