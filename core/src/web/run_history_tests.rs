@@ -54,7 +54,7 @@ async fn the_events_of_a_run_have_names_and_a_page_costs_the_same_for_a_long_run
     assert_eq!(page["has_more"], true);
     assert_eq!(page["entries"].as_array().map(Vec::len), Some(3));
     assert!(types(&second).contains(&"WakeUpEnded"), "{second}");
-    assert_eq!((short_run, long_run), (12, 12));
+    assert_eq!((short_run, long_run), (11, 11));
     h.teardown().await;
 }
 

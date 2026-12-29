@@ -17,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -94,11 +95,52 @@ pub(crate) static READ_REFUSED_CALLS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8, ParameterType::Int8],
 );
 
-/// One refused call, as its row tells it.
+/// One refused call, as its row tells it (used by pure count tests).
+#[cfg(test)]
 struct RefusedRow {
     refusal: HeldCallRefusalNotice,
     applied_at: DateTime<Utc>,
     read_at: DateTime<Utc>,
+}
+
+/// Counts refused calls inline by refusal code without building a row vector.
+struct RefusedCallCounter {
+    index: HashMap<&'static str, usize>,
+    by_code: Vec<RefusedCallCount>,
+}
+
+impl RefusedCallCounter {
+    fn new() -> Self {
+        Self {
+            index: HashMap::new(),
+            by_code: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, refusal: HeldCallRefusalNotice) {
+        let key = code_text(refusal);
+        match self.index.get(key).copied() {
+            Some(pos) => {
+                self.by_code[pos].calls = self.by_code[pos].calls.saturating_add(1);
+            }
+            None => {
+                let pos = self.by_code.len();
+                let _prev = self.index.insert(key, pos);
+                self.by_code.push(RefusedCallCount { refusal, calls: 1 });
+            }
+        }
+    }
+
+    fn finish(mut self, window: Duration) -> RefusedHeldCalls {
+        self.by_code.sort_by(|left, right| {
+            let texts = || code_text(left.refusal).cmp(code_text(right.refusal));
+            right.calls.cmp(&left.calls).then_with(texts)
+        });
+        RefusedHeldCalls {
+            window,
+            by_code: self.by_code,
+        }
+    }
 }
 
 /// Reads the refused held calls of the last [`REFUSED_CALLS_WINDOW`].
@@ -122,67 +164,62 @@ pub async fn read_refused_calls(
     let rows = query_on(&mut conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let refused = rows
-        .iter()
-        .map(decode_row)
-        .collect::<Result<Vec<RefusedRow>, RefusedCallsError>>()?;
-    Ok(counted(&refused, REFUSED_CALLS_MAXIMUM))
+    let mut counter = RefusedCallCounter::new();
+    for row in &rows {
+        counter.record(decode_refusal(row)?);
+    }
+    let window = match rows.last() {
+        Some(oldest) if rows.len() >= REFUSED_CALLS_MAXIMUM => {
+            let statement = &READ_REFUSED_CALLS;
+            let shape = |cause: RowDecodeError| RefusedCallsError::Broker(BrokerError::from(cause));
+            let applied_at: DateTime<Utc> =
+                column(oldest, statement, "applied_at").map_err(shape)?;
+            let read_at: DateTime<Utc> = column(oldest, statement, "read_at").map_err(shape)?;
+            (read_at - applied_at).to_std().unwrap_or(Duration::ZERO)
+        }
+        Some(_) | None => REFUSED_CALLS_WINDOW,
+    };
+    Ok(counter.finish(window))
 }
 
-fn decode_row(row: &crate::db::Row) -> Result<RefusedRow, RefusedCallsError> {
+fn decode_refusal(row: &crate::db::Row) -> Result<HeldCallRefusalNotice, RefusedCallsError> {
     let statement = &READ_REFUSED_CALLS;
     let shape = |cause: RowDecodeError| RefusedCallsError::Broker(BrokerError::from(cause));
     let kind_code: i16 = column(row, statement, "kind").map_err(shape)?;
-    let detail: Option<Vec<u8>> = column(row, statement, "answer_detail").map_err(shape)?;
+    let detail: Option<&[u8]> = column(row, statement, "answer_detail").map_err(shape)?;
     let kind = CallerCommandKind::from_db_code(kind_code).ok_or_else(|| {
         RefusedCallsError::StoredRefusal {
             cause: format!("unknown caller command kind {kind_code}"),
         }
     })?;
     let answer = CallerCommandAnswerCode::Refused.to_db_code();
-    let refusal = match decode_command_answer(kind, answer, detail.as_deref())? {
-        CallAnswerOutcome::RefusedAtApply(refusal) => notice_of(&refusal),
+    match decode_command_answer(kind, answer, detail)? {
+        CallAnswerOutcome::RefusedAtApply(refusal) => Ok(notice_of(&refusal)),
         other @ (CallAnswerOutcome::Applied(_)
         | CallAnswerOutcome::NotYetApplied
         | CallAnswerOutcome::NotCommittedYet
         | CallAnswerOutcome::NotCommitted
-        | CallAnswerOutcome::OutcomeUnknowable(_)) => {
-            return Err(RefusedCallsError::StoredRefusal {
-                cause: format!("the answer of a refused call reads as {other:?}"),
-            })
-        }
-    };
-    Ok(RefusedRow {
-        refusal,
-        applied_at: column(row, statement, "applied_at").map_err(shape)?,
-        read_at: column(row, statement, "read_at").map_err(shape)?,
-    })
+        | CallAnswerOutcome::OutcomeUnknowable(_)) => Err(RefusedCallsError::StoredRefusal {
+            cause: format!("the answer of a refused call reads as {other:?}"),
+        }),
+    }
 }
 
 /// The counts of `newest`, the refused calls of the window from the newest on,
 /// of which a read takes at most `maximum`. Pure.
+#[cfg(test)]
 fn counted(newest: &[RefusedRow], maximum: usize) -> RefusedHeldCalls {
-    let mut by_code: Vec<RefusedCallCount> = Vec::new();
+    let mut counter = RefusedCallCounter::new();
     for row in newest {
-        match by_code.iter_mut().find(|one| one.refusal == row.refusal) {
-            Some(one) => one.calls = one.calls.saturating_add(1),
-            None => by_code.push(RefusedCallCount {
-                refusal: row.refusal,
-                calls: 1,
-            }),
-        }
+        counter.record(row.refusal);
     }
-    by_code.sort_by(|left, right| {
-        let texts = || code_text(left.refusal).cmp(code_text(right.refusal));
-        right.calls.cmp(&left.calls).then_with(texts)
-    });
     let window = match newest.last() {
         Some(oldest) if newest.len() >= maximum => (oldest.read_at - oldest.applied_at)
             .to_std()
             .unwrap_or(Duration::ZERO),
         Some(_) | None => REFUSED_CALLS_WINDOW,
     };
-    RefusedHeldCalls { window, by_code }
+    counter.finish(window)
 }
 
 #[cfg(test)]
