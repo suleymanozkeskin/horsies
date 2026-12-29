@@ -225,20 +225,20 @@ fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
 }
 
 /// The step kinds whose members are the awaited steps of a suspend.
-const MEMBER_KINDS: [DurableStepKind; 3] = [
-    DurableStepKind::WaitFirst,
-    DurableStepKind::WaitAll,
-    DurableStepKind::StopSteps,
+const MEMBER_KIND_CODES: &[i16] = &[
+    DurableStepKind::WaitFirst.to_db_code(),
+    DurableStepKind::WaitAll.to_db_code(),
+    DurableStepKind::StopSteps.to_db_code(),
 ];
 
 /// The entry states of an awaited step whose end may arrive while the
 /// wake-up lingers. A waiting entry is in flight too once it is due
 /// ([`DUE_WAITING_STATE`]): a worker with a free seat of its mode claims it
 /// at the doorbell of its send.
-const IN_FLIGHT_STATES: [AttemptQueueState; 3] = [
-    AttemptQueueState::Claimed,
-    AttemptQueueState::Begun,
-    AttemptQueueState::StopRequested,
+const IN_FLIGHT_STATE_CODES: &[i16] = &[
+    AttemptQueueState::Claimed.to_db_code(),
+    AttemptQueueState::Begun.to_db_code(),
+    AttemptQueueState::StopRequested.to_db_code(),
 ];
 
 /// The entry state of an awaited step that is in flight once its due time
@@ -264,11 +264,8 @@ pub(super) async fn read_linger(
 ) -> Result<LingerReading, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &READ_LINGER_CHECKOUT, deadline).await?;
-    let member_kinds: Vec<i16> = MEMBER_KINDS.iter().map(|kind| kind.to_db_code()).collect();
-    let in_flight_states: Vec<i16> = IN_FLIGHT_STATES
-        .iter()
-        .map(|state| state.to_db_code())
-        .collect();
+    let member_kinds: &[i16] = MEMBER_KIND_CODES;
+    let in_flight_states: &[i16] = IN_FLIGHT_STATE_CODES;
     let started = DurableStepState::Started.to_db_code();
     let queued_task = DurableStepKind::QueuedTask.to_db_code();
     let due_waiting = DUE_WAITING_STATE.to_db_code();

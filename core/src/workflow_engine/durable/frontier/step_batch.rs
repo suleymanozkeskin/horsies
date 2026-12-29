@@ -140,7 +140,7 @@ impl DurableContext {
                 item.plain_input.replay_bytes(),
             );
             let op = DurableReplayOp::TaskStep {
-                task_name: task_name.clone(),
+                task_name: &task_name,
                 input_digest,
             };
             match self

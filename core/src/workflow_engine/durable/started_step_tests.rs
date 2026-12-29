@@ -165,8 +165,11 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
         &mut tx,
         StatementLog::Off,
         &run_leaf,
-        run,
-        fx.wf_rc_id,
+        crate::broker::workflow_reads::WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: fx.wf_rc_id,
+        },
+        None,
         false,
         deadline,
     )
