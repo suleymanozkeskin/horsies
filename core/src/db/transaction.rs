@@ -218,22 +218,26 @@ impl TransactionCommand {
     /// `deadline`. Where `idle` says so, a `BEGIN` also sets the bound of the idle
     /// transaction, in the same message: the time left of the unit, and the longest
     /// end of a statement after its deadline
-    /// ([`IdleBoundAtBegin::statement_after_begin`]). The two statements are one
+    /// ([`IdleBoundAtBegin::push_statement_after_begin`]). The two statements are one
     /// `Query` message of the simple query protocol, which the server answers with one
     /// `ReadyForQuery`: no pipeline, which a transaction pooler may not keep on one
     /// server session. Reads the monotonic clock.
     pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
         let sql = self.sql();
-        let set_bound = match self {
+        match self {
             TransactionCommand::Begin(_, _) => {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
-                idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
+                let bound = left.saturating_add(WORST_END_AFTER_DEADLINE);
+                if !idle.needs_statement_after_begin(bound) {
+                    return Cow::Borrowed(sql);
+                }
+                let mut combined = String::with_capacity(sql.len() + 72);
+                combined.push_str(sql);
+                combined.push_str("; ");
+                IdleBoundAtBegin::push_statement_after_begin(bound, &mut combined);
+                Cow::Owned(combined)
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => None,
-        };
-        match set_bound {
-            Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
-            None => Cow::Borrowed(sql),
+            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => Cow::Borrowed(sql),
         }
     }
 }
@@ -1326,6 +1330,31 @@ mod tests {
         assert_eq!(
             FailedTransactionOutcome::of(&failure),
             FailedTransactionOutcome::NotCommitted
+        );
+    }
+
+    #[test]
+    fn db_transaction_begin_text_under_pgbouncer_makes_one_alloc() {
+        use crate::db::idle_transaction::ServerIdleLimit;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let cmd = TransactionCommand::Begin(
+            IsolationLevel::ReadCommitted,
+            PermitReturns::OwedUntilCommit,
+        );
+        let idle = IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::NoLimit);
+        let deadline = WorkDeadline::runner_beat(Duration::from_secs(10));
+
+        let before = alloc_count_of_this_thread();
+        let text = cmd.text(idle, deadline);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert!(text.starts_with("BEGIN ISOLATION LEVEL READ COMMITTED"));
+        assert!(text.contains("; SET LOCAL idle_in_transaction_session_timeout = '"));
+        assert!(text.ends_with("ms'"));
+        assert_eq!(
+            allocs, 1,
+            "PgBouncer BEGIN + SET LOCAL text must make 1 String alloc (was 3), got {allocs}"
         );
     }
 }
