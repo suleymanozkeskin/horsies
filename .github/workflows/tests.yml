@@ -246,6 +246,9 @@ jobs:
           .github/scripts/test_run_scenarios.py
           .github/scripts/test_lock_files_agree.py
           .github/scripts/test_run_scopes.py
+          .github/scripts/test_release_crates.py
+          .github/scripts/test_release_job_graph.py
+          .github/scripts/test_retry_release.py
           .github/scripts/test_landing_plan.py
           .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
