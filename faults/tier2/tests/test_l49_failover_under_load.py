@@ -18,17 +18,15 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    ``min(I, F) + E`` before the repoint); else INCONCLUSIVE. Claims: ``unheld_ends`` equals the
    oversized count, each oversized end is sent at most once on the wire, emits
    ``AttemptRecordEndWriteSpanEnded``, and is recovered ``WORKER_CRASHED`` by recovery.
-4. ``L49-past-span``: a span cut of the main pool with the liveness lock held. Seats 9-16 finish
-   before the cut; the liveness session, the reaper and the producer return after
-   ``session_restore_s`` (6 s fast / 20 s default); only ``worker-pg`` (PgBouncer) stays cut past
-   ``held_span_s``. Each worker's 8 cut ends are released in two waves
-   (``derive_l49_past_span_layout``): 4 at the cut, so their spans end in the cut, and 4 at
-   ``wave_two_release_s`` (17 s fast / 71 s default), so their spans are open the return
-   allowance after the return (28 s fast / 119 s default). Each cut end is judged by its own
-   span: given up and recovered ``WORKER_CRASHED``, stored once, or either in the band between.
-   ``perennial_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
-   end not read by the beat read bound is INCONCLUSIVE. This is not the full failover past the
-   span: on fast the span equals ``RB``, so a full outage past the span ends in exit 79.
+4. ``L49-past-span``: an outage longer than ``self_stop_after`` under load. All 64 seats are busy;
+   seats 9-16 of each worker finish before the cut, and the bodies of the other 32 end in the
+   outage, so the workers hold their ends. The reaper and the producer move to the promoted
+   standby while the 4 workers stay cut. In 0.9.0 the end-write span equals ``self_stop_after``
+   (``core/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
+   self-stop. Claims: every worker stops with exit code 5 within the bounds of
+   ``derive_l49_past_span_self_stop_window``; no held end is acknowledged in the outage; all 4
+   workers are marked dead; recovery ends each cut attempt once with ``ATTEMPT_LOST_WITH_WORKER``;
+   the reaper stays up.
 
 Not exercised by these rows:
 - No claim while the gate is closed: in the outage no claim can succeed with or without the gate,
