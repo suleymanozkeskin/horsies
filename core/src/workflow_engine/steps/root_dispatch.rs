@@ -77,12 +77,11 @@ use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
 };
+pub(crate) use crate::workflow_engine::started_entries::owe_start_notices_on_routes_in;
+#[cfg(test)]
+pub(crate) use crate::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
 use crate::workflow_engine::value_refusal::ValueRefusal;
 use crate::workflow_engine::wake_up::BegunWakeUp;
-
-/// The payload of the notice that a start owes on a route. No reader uses
-/// it: a worker's doorbell takes any payload.
-const START_NOTICE_PAYLOAD: &str = "start";
 
 /// The statement names of the writes of started roots.
 pub(super) const ROOT_ROUTE_PRIORITIES_UPSERT: &str = "graph_steps_upsert_route_priorities";
@@ -90,7 +89,6 @@ pub(super) const ROOT_TASK_RUNS_INSERT: &str = "graph_steps_insert_step_task_run
 pub(super) const ROOT_ATTEMPT_QUEUE_INSERT: &str = "graph_steps_insert_step_attempt_queue_rows";
 pub(super) const ROOT_CHILD_RUNS_INSERT: &str = "graph_steps_insert_child_workflow_runs_with_feed";
 pub(super) const ROOT_WAKE_UP_QUEUE_INSERT: &str = "graph_steps_insert_child_wake_up_queue_rows";
-pub(crate) const ROOT_ROUTE_NOTICES_OWE: &str = "graph_steps_owe_start_route_notices";
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     ROOT_ROUTE_PRIORITIES_UPSERT,
@@ -359,17 +357,6 @@ static INSERT_CHILD_WAKE_UP_QUEUE_ROWS: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $10 priorities
         ParameterType::Int2Array,        // $11 states (1 or 6)
     ],
-);
-
-static OWE_START_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    ROOT_ROUTE_NOTICES_OWE,
-    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id::text, $2) \
-     FROM ( \
-         SELECT DISTINCT route_id \
-         FROM unnest($1::int4[]) AS u(route_id) \
-         ORDER BY route_id \
-     ) r",
-    &[ParameterType::Int4Array, ParameterType::Text],
 );
 
 /// What a started root's entry waits for. The codes are those of the entry's
@@ -2062,32 +2049,6 @@ async fn owe_route_notices_in(
     routes: &[i32],
 ) -> Result<(), BrokerError> {
     owe_start_notices_on_routes_in(tx, ctx.log, routes, ctx.deadline).await
-}
-
-/// Owes one `start` notice on each distinct route of `routes`; none when
-/// empty. Writes in `tx`; it does not commit.
-pub(crate) async fn owe_start_notices_on_routes_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    routes: &[i32],
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    if routes.is_empty() {
-        return Ok(());
-    }
-    let routes = routes.to_vec();
-    let _owed = query_in(
-        tx,
-        log,
-        &OWE_START_ROUTE_NOTICES
-            .bind()
-            .value(&routes)
-            .value(&START_NOTICE_PAYLOAD)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    Ok(())
 }
 
 #[cfg(test)]
