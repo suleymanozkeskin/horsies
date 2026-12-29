@@ -2,27 +2,27 @@
 
 Calibrated under ``default-bounds`` (``database_outage_tolerance=tolerate(60s, 256 MiB)``,
 ``fail_closed_window=150s``, ``regain_bound=95s``). One independent verdict per matrix cell
-under ``task-end-survives-outage`` so no cell colors another:
+of the promise ``L4`` so no cell colors another:
 
-- ``L1-refuse`` (``task-end-survives-outage/refuse``): Toxiproxy ``enabled=False`` on
+- ``L1-refuse`` (``L4/refuse``): Toxiproxy ``enabled=False`` on
   ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` tasks across 2s (control below
   the old 3.5s retry span), 5s, and a long refusal (``refuse_long_outage_s``: 30s inside
   the 60s declared tolerance on ``default-bounds``, 6s inside the 8s tolerance on ``fast``)
   proving survival past the old 3.5s span; proves both ``fault_worker`` and
   ``fault_worker_session`` backends connected before outage, dropped to 0 after disable,
   and still 0 before restore.
-- ``L1-blackhole`` (``task-end-survives-outage/blackhole``): Toxiproxy ``timeout=0`` silent
+- ``L1-blackhole`` (``L4/blackhole``): Toxiproxy ``timeout=0`` silent
   packet drop on ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` (30s = 20s child
   ``FINALIZING_MARKER_END`` + 10s parent held-end window); proves both ``fault_worker`` and
   ``fault_worker_session`` backends remain open in ``pg_stat_activity`` right before restore
   (distinguishing blackhole from refuse) and ``perennial_finalize_held_ends >= 1`` during the outage.
-- ``L1-pause`` (``task-end-survives-outage/pause``): ``docker pause postgres`` (frozen server,
+- ``L1-pause`` (``L4/pause``): ``docker pause postgres`` (frozen server,
   live TCP sockets) for ``ISOLATED`` (30s = 20s child ``FINALIZING_MARKER_END`` + 10s parent
   held-end window); proves finalize survival only (statement-deadline enforcement is verified
   separately), with two closed-result database protocol probes
   (``PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT``) taken after returning markers and before
   unpause, and ``perennial_finalize_held_ends >= 1`` during the pause.
-- ``L1-modes`` (``task-end-survives-outage/modes``): active ``refuse`` (2s control, 5s past
+- ``L1-modes`` (``L4/modes``): active ``refuse`` (2s control, 5s past
   old 3.5s span) across ``SHARED_ASYNC``, ``SHARED_THREAD``, and a simultaneous 64-row
   ``SHARED_ASYNC`` batch end.
 
@@ -1483,7 +1483,7 @@ async def _execute_l1_row(
 @pytest.mark.fault_row('L1-refuse')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-refuse (task-end-survives-outage/refuse): 2s control, 5s, and the long refusal."""
+    """Fault Row L1-refuse (L4/refuse): 2s control, 5s, and the long refusal."""
     timing = fault_env.timing
     long_s = refuse_long_outage_s(timing)
     await _execute_l1_row(
@@ -1505,7 +1505,7 @@ async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L1-blackhole')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_blackhole_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-blackhole (task-end-survives-outage/blackhole): 30s silent packet drop."""
+    """Fault Row L1-blackhole (L4/blackhole): 30s silent packet drop."""
     await _execute_l1_row(
         fault_env,
         row_id='L1-blackhole',
@@ -1525,7 +1525,7 @@ async def test_l01_blackhole_at_finalize(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L1-pause')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_pause_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-pause (task-end-survives-outage/pause): 30s frozen PostgreSQL container."""
+    """Fault Row L1-pause (L4/pause): 30s frozen PostgreSQL container."""
     await _execute_l1_row(
         fault_env,
         row_id='L1-pause',
@@ -1546,7 +1546,7 @@ async def test_l01_pause_at_finalize(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L1-modes')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_modes_and_batch_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-modes (task-end-survives-outage/modes): SHARED_ASYNC, SHARED_THREAD, 64-row batch."""
+    """Fault Row L1-modes (L4/modes): SHARED_ASYNC, SHARED_THREAD, 64-row batch."""
     await _execute_l1_row(
         fault_env,
         row_id='L1-modes',
@@ -1894,7 +1894,7 @@ async def _wait_single_task_read_with_livez(
 @pytest.mark.fault_row('L1-lock')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-lock (``task-end-survives-outage/lock``): table lock at finalize.
+    """Fault Row L1-lock (``L4/lock``): table lock at finalize.
 
     Holds an ACCESS EXCLUSIVE lock on the redesigned end-path tables
     (``perennial.perennial_attempt_queue`` and ``perennial.perennial_task_run_ends``)

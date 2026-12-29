@@ -2517,7 +2517,7 @@ def _l44_subcase_proof_label(sub: L44SubcaseObservation) -> str:
 
 
 def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
-    """Decide ``L44-net-cut`` (``no-overlapping-attempts/net-cut``). Pure.
+    """Decide ``L44-net-cut`` (``L17/net-cut``). Pure.
 
     Proves strictly from public observables (real ``/proc/<pid>/status`` samples,
     container exit status, PostgreSQL server timestamps, public ``TaskDetail``,
@@ -2639,7 +2639,7 @@ def _l44_silent_peer_fault(obs: L44Observation) -> L44SilentPeerFaultProven | L4
 
 
 def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
-    """Decide ``L44-silent-peer`` (``crash-detected/silent-peer``). Pure.
+    """Decide ``L44-silent-peer`` (``L2/silent-peer``). Pure.
 
     Evaluates server release of the disconnected worker's PostgreSQL backends
     (held past recovery with server keepalives OFF; released within the derived
@@ -3844,7 +3844,7 @@ def attempt_recorded_by_kind(phases: object) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class L20Observation:
-    """Observed external facts for L20 (``task-end-survives-outage/sigterm-in-outage``)."""
+    """Observed external facts for L20 (``L12/sigterm-in-outage``)."""
 
     expected_tasks: int
     nominal_outage_s: float
@@ -4011,7 +4011,7 @@ def decide_l20_verdict(obs: L20Observation) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L21Observation:
-    """Observed external facts for L21 (``task-end-survives-outage/past-regain-bound``)."""
+    """Observed external facts for L21 (``L5/past-regain-bound``)."""
 
     expected_tasks: int
     regain_bound_s: float
@@ -4678,7 +4678,7 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
 
 @dataclass(frozen=True, slots=True)
 class L1LockObservation:
-    """External observables for ``L1-lock`` (``task-end-survives-outage/lock``).
+    """External observables for ``L1-lock`` (``L4/lock``).
 
     Measures an ``ISOLATED`` task whose finalize write is blocked by
     ``LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE`` held past the
@@ -4744,7 +4744,7 @@ class L1LockObservation:
 
 
 def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
-    """Decide ``L1-lock`` (``task-end-survives-outage/lock``). Pure.
+    """Decide ``L1-lock`` (``L4/lock``). Pure.
 
     Invariant: holding ``ACCESS EXCLUSIVE`` on ``perennial_tasks`` past the worker's
     end-write span ``min(RB, F)`` by a named margin while an ``ISOLATED`` end write
@@ -4951,7 +4951,7 @@ def _send_in_green(proof: str) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L47Observation:
-    """Observables for one ``(client, driver)`` in L47 (``send-in/conn-lost-before-commit``).
+    """Observables for one ``(client, driver)`` in L47 (``O22p/conn-lost-before-commit``).
 
     ``open_backend_proven``: while the transaction was open, the server showed exactly one backend
     of its application name, ``idle in transaction``, connected from the proxy. ``post_fault_error``
@@ -5062,7 +5062,7 @@ def decide_l47_verdict(obs: L47Observation) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L48SendInObservation:
-    """Observables for one ``(client, driver)`` in L48-send-in (``send-in/lost-commit-reply``) plus its control.
+    """Observables for one ``(client, driver)`` in L48-send-in (``O22p/send-in-lost-commit-reply``) plus its control.
 
     ``post_fault_error`` is an operational error of the main steps; ``control_error`` one of the
     uncommitted control. ``*open_backend_proven`` as in ``L47Observation``.
@@ -5219,7 +5219,7 @@ def decide_l48_send_in_verdict(obs: L48SendInObservation) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L48RerunInObservation:
-    """Observables for one ``(client, driver)`` in L48-rerun-in (``rerun-in-caller-tx/lost-commit-reply``).
+    """Observables for one ``(client, driver)`` in L48-rerun-in (``O22p/rerun-in-caller-tx-lost-commit-reply``).
 
     Error and proof fields as in ``L48SendInObservation``.
     """

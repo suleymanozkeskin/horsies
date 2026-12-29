@@ -2445,7 +2445,7 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
     entries = {e.id: e for e in loaded.value.entries if e.id in expected_ids}
     assert set(entries.keys()) == expected_ids
     for e in entries.values():
-        assert e.cell == 'task-end-survives-outage/failover-under-load'
+        assert e.cell in ('L4/failover-under-load', 'L5/failover-under-load')
         assert e.runner is RunnerKind.HARNESS_ROW
         assert e.requires == (Requirement.DOCKER_TIER2,)
     for row_id in ('L49-bytes-fill', 'L49-count-fill'):

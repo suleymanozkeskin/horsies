@@ -1,6 +1,6 @@
 """Tier 2 Fault Row L26: frozen old primary (``docker pause``, TCP alive) during failover.
 
-Proves ``sync-replication-no-loss/frozen-old-primary`` (calibrated on ``default-bounds``):
+Proves ``P13/frozen-old-primary`` (calibrated on ``default-bounds``):
 - ``pg-primary`` is frozen with ``docker pause`` while client proxies remain enabled and TCP
   sockets remain alive (no RST/EOF from the old primary).
 - Statement-deadline termination and dead-connection discard are proven on an isolated

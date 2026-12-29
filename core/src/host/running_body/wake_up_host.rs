@@ -343,6 +343,126 @@ impl PostgresWakeUpCommitter {
         Self { pool, log }
     }
 
+    /// Commits the end of the wake-up that `request` names, with the one
+    /// statement of its way to end. A run end, a quarantine and a new segment are
+    /// committed by the body already: nothing runs for them.
+    async fn commit_end(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpCommitOutcome, WakeUpCommitError> {
+        let released = match request.ended_how {
+            SeatEndCode::WorkflowRunEnded
+            | SeatEndCode::QuarantinedWorkflowRun
+            | SeatEndCode::NewSegment => return Ok(WakeUpCommitOutcome::AlreadyCommittedByBody),
+            SeatEndCode::Suspended => self.suspend(request).await,
+            SeatEndCode::ReArmed => self.rearm(request).await,
+            SeatEndCode::Yielded => self.yield_run(request).await,
+            SeatEndCode::DatabaseCallFailed => {
+                self.release_after_a_stop(request, EngineStopCause::DatabaseCallFailed)
+                    .await
+            }
+            SeatEndCode::DatabaseStatementRefused => {
+                self.release_after_a_stop(request, EngineStopCause::DatabaseStatementRefused)
+                    .await
+            }
+            SeatEndCode::RecordUnreadable => {
+                self.release_after_a_stop(request, EngineStopCause::RecordUnreadable)
+                    .await
+            }
+            SeatEndCode::ResultRefusedByValueCodec => {
+                self.release_after_a_stop(request, EngineStopCause::ResultRefusedByValueCodec)
+                    .await
+            }
+            SeatEndCode::CrashedAloneInFreshChildProcess
+            | SeatEndCode::TimeLimitAloneInOwnCode
+            | SeatEndCode::BlockedSharedEventLoop
+            | SeatEndCode::StuckChildKilled => self.record_blamed_crash(request).await,
+            SeatEndCode::WorkerShutdownDrainBound
+            | SeatEndCode::WorkerLost
+            | SeatEndCode::LostWithSharedChildProcess
+            | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+            | SeatEndCode::EndNotRecorded
+            | SeatEndCode::LostInReusedChildProcess
+            | SeatEndCode::TimeLimitOnSharedSeat
+            | SeatEndCode::TimeLimitInDatabaseCall
+            | SeatEndCode::BodyEnded
+            | SeatEndCode::StoppedAtStopRequest
+            | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+            | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::StoredInputUnreadable
+            | SeatEndCode::SeatOccupantLeaseExpired
+            | SeatEndCode::SeatDefect
+            | SeatEndCode::InlineStepStoppedByDatabaseFailure => {
+                self.record_unblamed_end(request).await
+            }
+        };
+        released
+            .map(WakeUpCommitOutcome::Committed)
+            .map_err(classify_commit_broker_error)
+    }
+
+    /// Suspends the run of `request` until its next due time or a wake.
+    async fn suspend(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let suspend = SuspendWakeUpRequest {
+            workflow_run_id: request.workflow_run_id,
+            retention_class_id: request.retention_class_id,
+            worker_id: request.worker_id,
+            claim_generation: request.claim_generation,
+            steps_recorded: request.steps_recorded,
+            next_due_at: request.next_due_at,
+            next_route_id: request.next_route_id,
+        };
+        suspend_wake_up(&self.pool, self.log, &suspend).await
+    }
+
+    /// Arms the run of `request` again for its due time.
+    ///
+    /// # Panics
+    ///
+    /// When the request has no due time: the turn gives every re-arm one
+    /// (`WakeUpBodyDecision::ReArm`).
+    async fn rearm(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let next_due_at = request.next_due_at.unwrap_or_else(|| {
+            panic!(
+                "the re-arm commit of workflow run {} generation {} has no due time",
+                request.workflow_run_id, request.claim_generation
+            )
+        });
+        let rearm = RearmWakeUpRequest {
+            workflow_run_id: request.workflow_run_id,
+            retention_class_id: request.retention_class_id,
+            worker_id: request.worker_id,
+            claim_generation: request.claim_generation,
+            steps_recorded: request.steps_recorded,
+            next_due_at,
+            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
+            next_route_id: request.next_route_id,
+        };
+        rearm_wake_up(&self.pool, self.log, &rearm).await
+    }
+
+    /// Yields the run of `request`: another wake-up goes on with it.
+    async fn yield_run(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let yielded = YieldWakeUpRequest {
+            workflow_run_id: request.workflow_run_id,
+            retention_class_id: request.retention_class_id,
+            worker_id: request.worker_id,
+            claim_generation: request.claim_generation,
+            steps_recorded: request.steps_recorded,
+            next_route_id: request.next_route_id,
+        };
+        yield_wake_up(&self.pool, self.log, &yielded).await
+    }
+
     /// Releases the wake-up of `request`, whose engine stopped for `cause`: the
     /// run is due again after the delay that the release gives.
     async fn release_after_a_stop(
@@ -350,19 +470,59 @@ impl PostgresWakeUpCommitter {
         request: &WakeUpCommitRequest,
         cause: EngineStopCause,
     ) -> Result<WakeUpReleaseOutcome, BrokerError> {
-        let steps_recorded = StepsRecorded::at_end(request.ended_how, request.steps_recorded);
-        let release = WakeUpCrashRecordRequest {
+        let failure = WakeUpFailureKind::EngineStopped {
+            cause,
+            steps_recorded: StepsRecorded::at_end(request.ended_how, request.steps_recorded),
+        };
+        self.record_failure(request, failure).await
+    }
+
+    /// Records the end of `request` as a crash that the run is blamed for.
+    async fn record_blamed_crash(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let failure = WakeUpFailureKind::BlamedCrash {
+            ended_how: request.ended_how,
+            exit: None,
+            steps_recorded: StepsRecorded::at_end(request.ended_how, request.steps_recorded),
+            next_due_at: request.next_due_at,
+            next_route_id: request.next_route_id,
+        };
+        self.record_failure(request, failure).await
+    }
+
+    /// Records the end of `request` as one that the run is not blamed for.
+    async fn record_unblamed_end(
+        &self,
+        request: &WakeUpCommitRequest,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let failure = WakeUpFailureKind::UnblamedSeatEnd {
+            ended_how: request.ended_how,
+            exit: None,
+            steps_recorded: StepsRecorded::at_end(request.ended_how, request.steps_recorded),
+            next_due_at: request.next_due_at,
+            next_route_id: request.next_route_id,
+        };
+        self.record_failure(request, failure).await
+    }
+
+    /// Records `failure` for the wake-up of `request`: the run is released, or it
+    /// is quarantined at its crash limit.
+    async fn record_failure(
+        &self,
+        request: &WakeUpCommitRequest,
+        failure: WakeUpFailureKind,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let record = WakeUpCrashRecordRequest {
             workflow_run_id: request.workflow_run_id,
             retention_class_id: request.retention_class_id,
             worker_id: request.worker_id,
             claim_generation: request.claim_generation,
             crash_limit: request.crash_limit,
-            failure: WakeUpFailureKind::EngineStopped {
-                cause,
-                steps_recorded,
-            },
+            failure,
         };
-        record_wake_up_crash_or_quarantine(&self.pool, self.log, &release).await
+        record_wake_up_crash_or_quarantine(&self.pool, self.log, &record).await
     }
 }
 
@@ -398,166 +558,12 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
 }
 
 impl WakeUpCommitter for PostgresWakeUpCommitter {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one match over the ways a wake-up ends; each arm builds the request of its own statement"
-    )]
     fn commit<'a>(
         &'a self,
         request: &'a WakeUpCommitRequest,
     ) -> Pin<Box<dyn Future<Output = Result<WakeUpCommitOutcome, WakeUpCommitError>> + Send + 'a>>
     {
-        Box::pin(async move {
-            if matches!(
-                request.ended_how,
-                SeatEndCode::WorkflowRunEnded
-                    | SeatEndCode::QuarantinedWorkflowRun
-                    | SeatEndCode::NewSegment
-            ) {
-                return Ok(WakeUpCommitOutcome::AlreadyCommittedByBody);
-            }
-
-            let res = match request.ended_how {
-                SeatEndCode::DatabaseCallFailed => {
-                    self.release_after_a_stop(request, EngineStopCause::DatabaseCallFailed)
-                        .await
-                }
-                SeatEndCode::DatabaseStatementRefused => {
-                    self.release_after_a_stop(request, EngineStopCause::DatabaseStatementRefused)
-                        .await
-                }
-                SeatEndCode::RecordUnreadable => {
-                    self.release_after_a_stop(request, EngineStopCause::RecordUnreadable)
-                        .await
-                }
-                SeatEndCode::ResultRefusedByValueCodec => {
-                    self.release_after_a_stop(request, EngineStopCause::ResultRefusedByValueCodec)
-                        .await
-                }
-                SeatEndCode::Suspended => {
-                    suspend_wake_up(
-                        &self.pool,
-                        self.log,
-                        &SuspendWakeUpRequest {
-                            workflow_run_id: request.workflow_run_id,
-                            retention_class_id: request.retention_class_id,
-                            worker_id: request.worker_id,
-                            claim_generation: request.claim_generation,
-                            steps_recorded: request.steps_recorded,
-                            next_due_at: request.next_due_at,
-                            next_route_id: request.next_route_id,
-                        },
-                    )
-                    .await
-                }
-                SeatEndCode::ReArmed => {
-                    rearm_wake_up(
-                        &self.pool,
-                        self.log,
-                        &RearmWakeUpRequest {
-                            workflow_run_id: request.workflow_run_id,
-                            retention_class_id: request.retention_class_id,
-                            worker_id: request.worker_id,
-                            claim_generation: request.claim_generation,
-                            steps_recorded: request.steps_recorded,
-                            // The turn gives every re-arm its due time
-                            // (`WakeUpBodyDecision::ReArm`).
-                            next_due_at: request.next_due_at.unwrap_or_else(|| {
-                                panic!(
-                                    "the re-arm commit of workflow run {} generation {} has \
-                                         no due time",
-                                    request.workflow_run_id, request.claim_generation
-                                )
-                            }),
-                            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
-                            next_route_id: request.next_route_id,
-                        },
-                    )
-                    .await
-                }
-                SeatEndCode::Yielded => {
-                    yield_wake_up(
-                        &self.pool,
-                        self.log,
-                        &YieldWakeUpRequest {
-                            workflow_run_id: request.workflow_run_id,
-                            retention_class_id: request.retention_class_id,
-                            worker_id: request.worker_id,
-                            claim_generation: request.claim_generation,
-                            steps_recorded: request.steps_recorded,
-                            next_route_id: request.next_route_id,
-                        },
-                    )
-                    .await
-                }
-                code @ (SeatEndCode::CrashedAloneInFreshChildProcess
-                | SeatEndCode::TimeLimitAloneInOwnCode
-                | SeatEndCode::BlockedSharedEventLoop
-                | SeatEndCode::StuckChildKilled) => {
-                    record_wake_up_crash_or_quarantine(
-                        &self.pool,
-                        self.log,
-                        &WakeUpCrashRecordRequest {
-                            workflow_run_id: request.workflow_run_id,
-                            retention_class_id: request.retention_class_id,
-                            worker_id: request.worker_id,
-                            claim_generation: request.claim_generation,
-                            crash_limit: request.crash_limit,
-                            failure: WakeUpFailureKind::BlamedCrash {
-                                ended_how: code,
-                                exit: None,
-                                steps_recorded: StepsRecorded::at_end(code, request.steps_recorded),
-                                next_due_at: request.next_due_at,
-                                next_route_id: request.next_route_id,
-                            },
-                        },
-                    )
-                    .await
-                }
-                code @ (SeatEndCode::WorkflowRunEnded
-                | SeatEndCode::QuarantinedWorkflowRun
-                | SeatEndCode::NewSegment
-                | SeatEndCode::WorkerShutdownDrainBound
-                | SeatEndCode::WorkerLost
-                | SeatEndCode::LostWithSharedChildProcess
-                | SeatEndCode::KilledAsNeighbourOfBlockedLoop
-                | SeatEndCode::EndNotRecorded
-                | SeatEndCode::LostInReusedChildProcess
-                | SeatEndCode::TimeLimitOnSharedSeat
-                | SeatEndCode::TimeLimitInDatabaseCall
-                | SeatEndCode::BodyEnded
-                | SeatEndCode::StoppedAtStopRequest
-                | SeatEndCode::KilledAsNeighbourOfStuckOccupant
-                | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
-                | SeatEndCode::StoredInputUnreadable
-                | SeatEndCode::SeatOccupantLeaseExpired
-                | SeatEndCode::SeatDefect
-                | SeatEndCode::InlineStepStoppedByDatabaseFailure) => {
-                    record_wake_up_crash_or_quarantine(
-                        &self.pool,
-                        self.log,
-                        &WakeUpCrashRecordRequest {
-                            workflow_run_id: request.workflow_run_id,
-                            retention_class_id: request.retention_class_id,
-                            worker_id: request.worker_id,
-                            claim_generation: request.claim_generation,
-                            crash_limit: request.crash_limit,
-                            failure: WakeUpFailureKind::UnblamedSeatEnd {
-                                ended_how: code,
-                                exit: None,
-                                steps_recorded: StepsRecorded::at_end(code, request.steps_recorded),
-                                next_due_at: request.next_due_at,
-                                next_route_id: request.next_route_id,
-                            },
-                        },
-                    )
-                    .await
-                }
-            };
-
-            res.map(WakeUpCommitOutcome::Committed)
-                .map_err(classify_commit_broker_error)
-        })
+        Box::pin(self.commit_end(request))
     }
 
     fn reconcile_outcome_unknown<'a>(
@@ -898,11 +904,6 @@ async fn commit_with_reconciliation(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::too_many_lines,
-    clippy::wildcard_enum_match_arm,
-    reason = "a test shows one whole turn; its last arm fails the test with the outcome that came"
-)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -939,6 +940,7 @@ mod tests {
         WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
         HEADER_BYTES,
     };
+    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
     use crate::workflow_engine::wake_up::{
         begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, ClaimWakeUpsRequest,
         WakeUpClaimRouteInput,
@@ -991,6 +993,36 @@ mod tests {
         }
     }
 
+    /// A committer that notes in `observed` whether the body was dropped, as
+    /// `body_dropped` says, when the commit came. Every commit is answered.
+    fn committer_that_notes_the_drop(
+        body_dropped: &Arc<AtomicBool>,
+        observed: &Arc<AtomicBool>,
+    ) -> MockCommitter {
+        MockCommitter {
+            body_dropped_flag: Arc::clone(body_dropped),
+            observed_body_dropped_at_commit: Arc::clone(observed),
+            commit_calls: Arc::new(AtomicUsize::new(0)),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        }
+    }
+
+    /// The frame of a wake-up that ended, and the linger wakes that it handled.
+    fn ended(outcome: WakeUpTurnOutcome) -> (WakeUpEndedFrame, u32) {
+        match outcome {
+            WakeUpTurnOutcome::Ended {
+                frame,
+                linger_wakes_handled,
+                ..
+            } => (frame, linger_wakes_handled),
+            other @ (WakeUpTurnOutcome::Stuck(_) | WakeUpTurnOutcome::EnginePanicked(_)) => {
+                panic!("expected Ended, got {other:?}")
+            }
+        }
+    }
+
     struct DropRecorder(Arc<AtomicBool>);
     impl Drop for DropRecorder {
         fn drop(&mut self) {
@@ -1027,9 +1059,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn protocol_wake_up_frames_round_trip_cleanly() {
-        let wu = WakeUpFrame {
+    /// A wake-up frame with a value in each field that can have one.
+    fn wake_up_frame() -> WakeUpFrame {
+        WakeUpFrame {
             workflow_run_id: Uuid::new_v4(),
             retention_class_id: 2,
             workflow_version_id: 11,
@@ -1057,12 +1089,16 @@ mod tests {
             run_trace_id: Uuid::new_v4(),
             run_span_id: 11,
             wake_up_span_id: 12,
-        };
+        }
+    }
+
+    /// Each frame that the parent sends about the wake-up `wu`.
+    fn parent_frames_of(wu: &WakeUpFrame) -> Vec<ParentFrame> {
         let lease = RunLease::Until {
             remaining_micros: RunLeaseMicros::new(30_000_000).unwrap(),
         };
 
-        let parent_frames = vec![
+        vec![
             ParentFrame::RunWakeUp {
                 wake_up: wu.clone(),
                 run_lease: lease,
@@ -1085,20 +1121,12 @@ mod tests {
                 claim_generation: wu.claim_generation,
                 cause: WakeUpCancelCause::WorkerStop,
             },
-        ];
+        ]
+    }
 
-        for frame in parent_frames {
-            let encoded = encode_parent_frame(&frame).expect("encode parent wake-up frame");
-            let meta = &encoded.head()[HEADER_BYTES..];
-            let mut body = Vec::with_capacity(encoded.body_len());
-            for slice in encoded.body_slices() {
-                body.extend_from_slice(slice);
-            }
-            let decoded = decode_parent_frame(meta, body).expect("decode parent wake-up frame");
-            assert_eq!(decoded, frame);
-        }
-
-        let child_frames = vec![
+    /// Each frame that the child sends about the wake-up `wu`.
+    fn child_frames_of(wu: &WakeUpFrame) -> Vec<ChildFrame> {
+        vec![
             ChildFrame::WakeUpEnded(WakeUpEndedFrame {
                 dispatch: Some(DispatchNumber::new(4).unwrap()),
                 workflow_run_id: wu.workflow_run_id,
@@ -1130,9 +1158,24 @@ mod tests {
                 phase: WakeUpPhase::InlineStep,
                 work: StuckWork::new(1, 0, vec![LeftoverName::cut("wake_up_body")]).unwrap(),
             }),
-        ];
+        ]
+    }
 
-        for frame in child_frames {
+    #[test]
+    fn protocol_wake_up_frames_round_trip_cleanly() {
+        let wu = wake_up_frame();
+        for frame in parent_frames_of(&wu) {
+            let encoded = encode_parent_frame(&frame).expect("encode parent wake-up frame");
+            let meta = &encoded.head()[HEADER_BYTES..];
+            let mut body = Vec::with_capacity(encoded.body_len());
+            for slice in encoded.body_slices() {
+                body.extend_from_slice(slice);
+            }
+            let decoded = decode_parent_frame(meta, body).expect("decode parent wake-up frame");
+            assert_eq!(decoded, frame);
+        }
+
+        for frame in child_frames_of(&wu) {
             let encoded = encode_child_frame(&frame).expect("encode child wake-up frame");
             let meta = &encoded.head()[HEADER_BYTES..];
             let mut body = Vec::with_capacity(encoded.body_len());
@@ -1244,19 +1287,53 @@ mod tests {
         );
     }
 
+    /// A turn whose time limit of 40 ms fires while its body is in `phase`: the body
+    /// drops before the commit, and the wake-up ends with `expected_code`.
+    async fn assert_time_limit_drops_the_body_before_the_commit(
+        seat_kind: WakeUpSeatKind,
+        phase: WakeUpPhase,
+        expected_code: SeatEndCode,
+    ) {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let observed = Arc::new(AtomicBool::new(false));
+        let committer = committer_that_notes_the_drop(&body_dropped, &observed);
+        let hosted = test_hosted(seat_kind, 40, 0, 150);
+        let (_tx, mut rx) = mpsc::channel(4);
+        let bd = Arc::clone(&body_dropped);
+
+        let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
+            let recorder = DropRecorder(Arc::clone(&bd));
+            async move {
+                let _recorder = recorder;
+                let _guard = ctx.phase.enter(phase);
+                // Wait until cancel fires cooperatively.
+                ctx.cancel.cancelled().await;
+                WakeUpBodyDecision::Suspend {
+                    steps_recorded: 0,
+                    next_due_at: None,
+                    linger: SuspendLinger::CommitNow,
+                }
+            }
+        })
+        .await
+        .expect("time limit turn ends cleanly within grace");
+
+        assert!(
+            observed.load(Ordering::SeqCst),
+            "body must drop before commit for {seat_kind:?} {phase:?}"
+        );
+        let (frame, _linger_wakes) = ended(out);
+        assert_eq!(frame.ended_how, expected_code.to_db_code());
+        assert_eq!(frame.phase_at_end, phase);
+        assert!(frame.body_dropped_before_commit);
+    }
+
     #[tokio::test]
     async fn body_is_strictly_dropped_before_final_commit_on_clean_suspend_and_time_limit() {
         // 1. Clean suspend path.
         let body_dropped = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicBool::new(false));
-        let committer = MockCommitter {
-            body_dropped_flag: Arc::clone(&body_dropped),
-            observed_body_dropped_at_commit: Arc::clone(&observed),
-            commit_calls: Arc::new(AtomicUsize::new(0)),
-            reconcile_calls: Arc::new(AtomicUsize::new(0)),
-            fail_first_with_outcome_unknown: false,
-            reconcile_resolution: LostReplyResolution::RunAbsent,
-        };
+        let committer = committer_that_notes_the_drop(&body_dropped, &observed);
         let hosted = test_hosted(WakeUpSeatKind::Alone, 500, 0, 100);
         let (_tx, mut rx) = mpsc::channel(4);
         let bd = Arc::clone(&body_dropped);
@@ -1276,14 +1353,10 @@ mod tests {
         .expect("clean suspend succeeds");
 
         assert!(observed.load(Ordering::SeqCst));
-        match out {
-            WakeUpTurnOutcome::Ended { frame, .. } => {
-                assert_eq!(frame.ended_how, SeatEndCode::Suspended.to_db_code());
-                assert!(frame.body_dropped_before_commit);
-                assert_eq!(frame.steps_recorded, 2);
-            }
-            other => panic!("expected Ended, got {other:?}"),
-        }
+        let (frame, _linger_wakes) = ended(out);
+        assert_eq!(frame.ended_how, SeatEndCode::Suspended.to_db_code());
+        assert!(frame.body_dropped_before_commit);
+        assert_eq!(frame.steps_recorded, 2);
 
         // 2. Time limit firing in ReplayOrUserCode on Alone -> code 9, Shared -> code 17,
         //    and inside PerennialDbCall -> code 18; in ALL cases body drops strictly before commit!
@@ -1304,49 +1377,8 @@ mod tests {
                 SeatEndCode::TimeLimitInDatabaseCall,
             ),
         ] {
-            let body_dropped = Arc::new(AtomicBool::new(false));
-            let observed = Arc::new(AtomicBool::new(false));
-            let committer = MockCommitter {
-                body_dropped_flag: Arc::clone(&body_dropped),
-                observed_body_dropped_at_commit: Arc::clone(&observed),
-                commit_calls: Arc::new(AtomicUsize::new(0)),
-                reconcile_calls: Arc::new(AtomicUsize::new(0)),
-                fail_first_with_outcome_unknown: false,
-                reconcile_resolution: LostReplyResolution::RunAbsent,
-            };
-            let hosted = test_hosted(seat_kind, 40, 0, 150);
-            let (_tx, mut rx) = mpsc::channel(4);
-            let bd = Arc::clone(&body_dropped);
-
-            let out = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |ctx| {
-                let recorder = DropRecorder(Arc::clone(&bd));
-                async move {
-                    let _recorder = recorder;
-                    let _guard = ctx.phase.enter(phase);
-                    // Wait until cancel fires cooperatively.
-                    ctx.cancel.cancelled().await;
-                    WakeUpBodyDecision::Suspend {
-                        steps_recorded: 0,
-                        next_due_at: None,
-                        linger: SuspendLinger::CommitNow,
-                    }
-                }
-            })
-            .await
-            .expect("time limit turn ends cleanly within grace");
-
-            assert!(
-                observed.load(Ordering::SeqCst),
-                "body must drop before commit for {seat_kind:?} {phase:?}"
-            );
-            match out {
-                WakeUpTurnOutcome::Ended { frame, .. } => {
-                    assert_eq!(frame.ended_how, expected_code.to_db_code());
-                    assert_eq!(frame.phase_at_end, phase);
-                    assert!(frame.body_dropped_before_commit);
-                }
-                other => panic!("expected Ended({expected_code:?}), got {other:?}"),
-            }
+            assert_time_limit_drops_the_body_before_the_commit(seat_kind, phase, expected_code)
+                .await;
         }
     }
 
@@ -1606,14 +1638,7 @@ mod tests {
     async fn linger_wake_runs_second_turn_and_suspend_linger_now_preempts_cleanly() {
         let body_dropped = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicBool::new(false));
-        let committer = MockCommitter {
-            body_dropped_flag: Arc::clone(&body_dropped),
-            observed_body_dropped_at_commit: Arc::clone(&observed),
-            commit_calls: Arc::new(AtomicUsize::new(0)),
-            reconcile_calls: Arc::new(AtomicUsize::new(0)),
-            fail_first_with_outcome_unknown: false,
-            reconcile_resolution: LostReplyResolution::RunAbsent,
-        };
+        let committer = committer_that_notes_the_drop(&body_dropped, &observed);
         let hosted = test_hosted(WakeUpSeatKind::Shared, 2_000, 500, 100);
         let (tx, mut rx) = mpsc::channel(4);
 
@@ -1644,20 +1669,12 @@ mod tests {
         .expect("linger cycle completes");
         driver.await.unwrap();
 
-        match out {
-            WakeUpTurnOutcome::Ended {
-                frame,
-                linger_wakes_handled,
-                ..
-            } => {
-                assert_eq!(linger_wakes_handled, 1);
-                // Each run counts the steps of the whole wake-up: 1, then 2.
-                assert_eq!(frame.steps_recorded, 2);
-                assert!(frame.body_dropped_before_commit);
-                assert!(observed.load(Ordering::SeqCst));
-            }
-            other => panic!("expected Ended after linger, got {other:?}"),
-        }
+        let (frame, linger_wakes_handled) = ended(out);
+        assert_eq!(linger_wakes_handled, 1);
+        // Each run counts the steps of the whole wake-up: 1, then 2.
+        assert_eq!(frame.steps_recorded, 2);
+        assert!(frame.body_dropped_before_commit);
+        assert!(observed.load(Ordering::SeqCst));
     }
 
     /// A linger wake that comes while the body runs is kept: the body that
@@ -1710,18 +1727,10 @@ mod tests {
         .await
         .expect("the wake-up ends");
         assert!(started.elapsed() < Duration::from_secs(5), "no linger wait");
-        match out {
-            WakeUpTurnOutcome::Ended {
-                frame,
-                linger_wakes_handled,
-                ..
-            } => {
-                assert_eq!(linger_wakes_handled, 1);
-                assert_eq!(frame.ended_how, SeatEndCode::WorkflowRunEnded.to_db_code());
-                assert_eq!(frame.steps_recorded, 3);
-            }
-            other => panic!("expected Ended, got {other:?}"),
-        }
+        let (frame, linger_wakes_handled) = ended(out);
+        assert_eq!(linger_wakes_handled, 1);
+        assert_eq!(frame.ended_how, SeatEndCode::WorkflowRunEnded.to_db_code());
+        assert_eq!(frame.steps_recorded, 3);
     }
 
     /// The linger time of the due time tests.
@@ -1819,32 +1828,28 @@ mod tests {
         assert!(!no_linger.is_open_at(started));
     }
 
-    #[tokio::test]
-    async fn outcome_unknown_reconciles_already_settled_and_retries_rolled_back_commit() {
-        // Case A: OutcomeUnknown where DB already settled -> 1 commit, 1 reconcile, no duplicate retry.
-        let body_dropped_a = Arc::new(AtomicBool::new(false));
-        let commit_calls_a = Arc::new(AtomicUsize::new(0));
-        let reconcile_calls_a = Arc::new(AtomicUsize::new(0));
-        let committer_a = MockCommitter {
-            body_dropped_flag: Arc::clone(&body_dropped_a),
-            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
-            commit_calls: Arc::clone(&commit_calls_a),
-            reconcile_calls: Arc::clone(&reconcile_calls_a),
+    /// What a turn did whose first commit lost its reply.
+    struct TurnAfterLostReply {
+        outcome: WakeUpTurnOutcome,
+        commits: usize,
+        reconciles: usize,
+    }
+
+    /// A turn whose body suspends and whose first commit loses its reply. The
+    /// reconcile then answers `resolution`.
+    async fn turn_after_a_lost_reply(resolution: LostReplyResolution) -> TurnAfterLostReply {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let committer = MockCommitter {
             fail_first_with_outcome_unknown: true,
-            reconcile_resolution: LostReplyResolution::AlreadySettled {
-                wake_up_ended_how: Some(SeatEndCode::Suspended),
-                run_state: WorkflowRunState::Active,
-                run_ended_at: None,
-            },
+            reconcile_resolution: resolution,
+            ..committer_that_notes_the_drop(&body_dropped, &Arc::new(AtomicBool::new(false)))
         };
         let hosted = test_hosted(WakeUpSeatKind::Alone, 500, 0, 100);
         let (_tx, mut rx) = mpsc::channel(4);
-        let bd = Arc::clone(&body_dropped_a);
-
-        let out_a = WakeUpHost::run_turn(&hosted, &committer_a, &mut rx, move |_ctx| {
-            let r = DropRecorder(Arc::clone(&bd));
+        let outcome = WakeUpHost::run_turn(&hosted, &committer, &mut rx, move |_ctx| {
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
             async move {
-                let _r = r;
+                let _recorder = recorder;
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: 1,
                     next_due_at: None,
@@ -1853,12 +1858,26 @@ mod tests {
             }
         })
         .await
-        .expect("reconciled already settled");
+        .expect("the lost reply is reconciled");
+        TurnAfterLostReply {
+            outcome,
+            commits: committer.commit_calls.load(Ordering::SeqCst),
+            reconciles: committer.reconcile_calls.load(Ordering::SeqCst),
+        }
+    }
 
-        assert_eq!(commit_calls_a.load(Ordering::SeqCst), 1);
-        assert_eq!(reconcile_calls_a.load(Ordering::SeqCst), 1);
+    #[tokio::test]
+    async fn outcome_unknown_reconciles_already_settled_and_retries_rolled_back_commit() {
+        // Case A: OutcomeUnknown where DB already settled -> 1 commit, 1 reconcile, no duplicate retry.
+        let settled = turn_after_a_lost_reply(LostReplyResolution::AlreadySettled {
+            wake_up_ended_how: Some(SeatEndCode::Suspended),
+            run_state: WorkflowRunState::Active,
+            run_ended_at: None,
+        })
+        .await;
+        assert_eq!((settled.commits, settled.reconciles), (1, 1));
         assert!(matches!(
-            out_a,
+            settled.outcome,
             WakeUpTurnOutcome::Ended {
                 reconciled_after_outcome_unknown: true,
                 commit_outcome: None,
@@ -1867,41 +1886,14 @@ mod tests {
         ));
 
         // Case B: OutcomeUnknown where DB rolled back -> 2 commits (idempotent retry), 1 reconcile.
-        let body_dropped_b = Arc::new(AtomicBool::new(false));
-        let commit_calls_b = Arc::new(AtomicUsize::new(0));
-        let reconcile_calls_b = Arc::new(AtomicUsize::new(0));
-        let committer_b = MockCommitter {
-            body_dropped_flag: Arc::clone(&body_dropped_b),
-            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
-            commit_calls: Arc::clone(&commit_calls_b),
-            reconcile_calls: Arc::clone(&reconcile_calls_b),
-            fail_first_with_outcome_unknown: true,
-            reconcile_resolution: LostReplyResolution::StillClaimedAndBegun {
-                began_at: Utc::now(),
-                run_state: WorkflowRunState::Active,
-            },
-        };
-        let (_tx2, mut rx2) = mpsc::channel(4);
-        let bd2 = Arc::clone(&body_dropped_b);
-
-        let out_b = WakeUpHost::run_turn(&hosted, &committer_b, &mut rx2, move |_ctx| {
-            let r = DropRecorder(Arc::clone(&bd2));
-            async move {
-                let _r = r;
-                WakeUpBodyDecision::Suspend {
-                    steps_recorded: 1,
-                    next_due_at: None,
-                    linger: SuspendLinger::CommitNow,
-                }
-            }
+        let rolled_back = turn_after_a_lost_reply(LostReplyResolution::StillClaimedAndBegun {
+            began_at: Utc::now(),
+            run_state: WorkflowRunState::Active,
         })
-        .await
-        .expect("reconciled rolled-back commit");
-
-        assert_eq!(commit_calls_b.load(Ordering::SeqCst), 2);
-        assert_eq!(reconcile_calls_b.load(Ordering::SeqCst), 1);
+        .await;
+        assert_eq!((rolled_back.commits, rolled_back.reconciles), (2, 1));
         assert!(matches!(
-            out_b,
+            rolled_back.outcome,
             WakeUpTurnOutcome::Ended {
                 reconciled_after_outcome_unknown: true,
                 commit_outcome: Some(WakeUpCommitOutcome::Committed(
@@ -1912,85 +1904,95 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn wake_up_host_end_to_end_postgres_commit_suspends_begun_run() {
-        let db = TestDatabase::create().await;
+    /// The registration of a worker that serves version 1 of the durable function
+    /// `host.wf`, whose runs have the retention class `class`.
+    fn registration_of_host_wf(class: RetentionClassDeclaration) -> RegistrationRequest {
+        RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 5501,
+                hostname: "host-e2e".to_owned(),
+                process_name: "wu-host-e2e".to_owned(),
+                capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
+                configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            },
+            prefetch_buffer: 0,
+            retention_classes: vec![class],
+            error_codes: vec![],
+            queues: vec![QueueDeclaration {
+                name: "default".to_owned(),
+                priority: 50,
+                permit_limit: Some(4),
+                stripe_count: Some(2),
+            }],
+            run_limits: vec![],
+            tasks: vec![],
+            workflows: vec![WorkflowDeclaration {
+                name: "host.wf".to_owned(),
+                form: WorkflowForm::DurableFunction,
+                signals: vec![],
+                published_value_names: vec![],
+            }],
+            workflow_versions: vec![WorkflowVersionDeclaration {
+                workflow_name: "host.wf".to_owned(),
+                body: WorkflowVersionBody::DurableFunction {
+                    segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                    observed_definitions: vec![],
+                    sent_definitions: vec![],
+                },
+                version: 1,
+                wake_up_queue: "default".to_owned(),
+                wake_up_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+                run_limit: None,
+                run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                run_hooks: vec![],
+                step_definitions: vec![],
+                signals: vec![],
+                retention: Some(RetentionKind::Period { days: 14 }),
+            }],
+            code_schedules: crate::CodeSchedules::NoSet,
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            },
+        }
+    }
+
+    /// The registered ids of `host.wf` that a start and a claim of it name.
+    struct HostWf {
+        worker_id: i32,
+        retention_class_id: i16,
+        version_id: i32,
+        queue_id: i16,
+        route_id: i32,
+    }
+
+    /// Registers a worker that serves `host.wf` in `db` and opens the partitions.
+    /// Answers the registered ids and the pool of the worker.
+    async fn registered_host_wf(db: &TestDatabase) -> (HostWf, Arc<CorePool>) {
         let mut reg_client = crate::test_support::connect(db.url()).await;
         let rc = RetentionClassDeclaration {
             family: RetentionFamily::Workflow,
             kind: RetentionKind::Period { days: 14 },
         };
-        let ids = register_worker(
-            &mut reg_client,
-            &RegistrationRequest {
-                worker: WorkerIdentity {
-                    pid: 5501,
-                    hostname: "host-e2e".to_owned(),
-                    process_name: "wu-host-e2e".to_owned(),
-                    capabilities: vec![1],
-                    death_span: TEST_DEATH_SPAN,
-                    settle_span: TEST_SETTLE_SPAN,
-                    claim_lease: TEST_CLAIM_LEASE,
-                    configuration: crate::broker::registries::StartedConfiguration::NoProfile,
-                },
-                prefetch_buffer: 0,
-                retention_classes: vec![rc],
-                error_codes: vec![],
-                queues: vec![QueueDeclaration {
-                    name: "default".to_owned(),
-                    priority: 50,
-                    permit_limit: Some(4),
-                    stripe_count: Some(2),
-                }],
-                run_limits: vec![],
-                tasks: vec![],
-                workflows: vec![WorkflowDeclaration {
-                    name: "host.wf".to_owned(),
-                    form: WorkflowForm::DurableFunction,
-                    signals: vec![],
-                    published_value_names: vec![],
-                }],
-                workflow_versions: vec![WorkflowVersionDeclaration {
-                    workflow_name: "host.wf".to_owned(),
-                    body: WorkflowVersionBody::DurableFunction {
-                        segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-                        observed_definitions: vec![],
-                        sent_definitions: vec![],
-                    },
-                    version: 1,
-                    wake_up_queue: "default".to_owned(),
-                    wake_up_priority: 50,
-                    execution_mode: ExecutionMode::Isolated,
-                    run_limit: None,
-                    run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
-                    run_hooks: vec![],
-                    step_definitions: vec![],
-                    signals: vec![],
-                    retention: Some(RetentionKind::Period { days: 14 }),
-                }],
-                code_schedules: crate::CodeSchedules::NoSet,
-                cluster_settings: ClusterSettingsDeclaration {
-                    stored_value_limit: 8_388_608,
-                    cluster_cap: None,
-                    worker_snapshot_days: 7,
-                    incident_record_days: 30,
-                    request_record_days: 1,
-                    batches_at_once: 4,
-                    lock_entries_for_other_apps:
-                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
-                },
-            },
-        )
-        .await
-        .unwrap();
+        let ids = register_worker(&mut reg_client, &registration_of_host_wf(rc))
+            .await
+            .unwrap();
 
         let pool = Arc::new(core_pool_for_test_url(db.url()));
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
             .unwrap();
-        let rc_id = ids.retention_classes[&rc];
         let v_id = ids.workflow_versions[&("host.wf".to_owned(), 1)];
-        let q_id = ids.queues["default"];
         let route_id: i32 = db
             .client()
             .query_one(
@@ -2001,12 +2003,24 @@ mod tests {
             .await
             .unwrap()
             .get(0);
+        let wf = HostWf {
+            worker_id: ids.worker_id,
+            retention_class_id: ids.retention_classes[&rc],
+            version_id: v_id,
+            queue_id: ids.queues["default"],
+            route_id,
+        };
+        (wf, pool)
+    }
 
-        let item = WorkflowStartItem::new("host.wf", Some(1), rc_id, b"{}".to_vec());
+    /// Starts one run of `host.wf`. Answers the id of the run.
+    async fn start_host_wf(pool: &CorePool, wf: &HostWf) -> Uuid {
+        let item =
+            WorkflowStartItem::new("host.wf", Some(1), wf.retention_class_id, b"{}".to_vec());
         let prepared =
             prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
         let started = start_workflow(
-            &pool,
+            pool,
             StatementLog::Off,
             NoticeDrain::LeaveInOutbox,
             &prepared,
@@ -2014,23 +2028,28 @@ mod tests {
         )
         .await
         .unwrap();
-        let run_id = match started.item {
-            crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
-                workflow_run_id,
-                ..
+        match started.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
             } => workflow_run_id,
-            other => panic!("expected Started, got {other:?}"),
-        };
+            other @ StartWorkflowItemOutcome::Replayed { .. } => {
+                panic!("expected Started, got {other:?}")
+            }
+        }
+    }
 
+    /// Claims the wake-up of the one run of `host.wf` and begins it. Answers the
+    /// claim generation.
+    async fn claim_and_begin(pool: &CorePool, wf: &HostWf) -> i64 {
         let claimed = claim_wake_ups(
-            &pool,
+            pool,
             StatementLog::Off,
             &ClaimWakeUpsRequest {
-                worker_id: ids.worker_id,
+                worker_id: wf.worker_id,
                 routes: vec![WakeUpClaimRouteInput {
-                    route_id,
-                    workflow_version_id: v_id,
-                    queue_id: q_id,
+                    route_id: wf.route_id,
+                    workflow_version_id: wf.version_id,
+                    queue_id: wf.queue_id,
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
@@ -2042,27 +2061,36 @@ mod tests {
         .unwrap();
         let wu = &claimed.claimed[0];
         let begun = begin_wake_up(
-            &pool,
+            pool,
             StatementLog::Off,
             &BeginWakeUpRequest {
                 workflow_run_id: wu.workflow_run_id,
-                retention_class_id: rc_id,
-                worker_id: ids.worker_id,
+                retention_class_id: wf.retention_class_id,
+                worker_id: wf.worker_id,
                 claim_generation: wu.claim_generation,
-                served_version_ids: Some(vec![v_id]),
+                served_version_ids: Some(vec![wf.version_id]),
                 crash_limit: Some(3),
             },
         )
         .await
         .unwrap();
         assert!(matches!(begun, BeginWakeUpOutcome::Begun(_)));
+        wu.claim_generation
+    }
+
+    #[tokio::test]
+    async fn wake_up_host_end_to_end_postgres_commit_suspends_begun_run() {
+        let db = TestDatabase::create().await;
+        let (wf, pool) = registered_host_wf(&db).await;
+        let run_id = start_host_wf(&pool, &wf).await;
+        let claim_generation = claim_and_begin(&pool, &wf).await;
 
         let hosted = HostedWakeUp {
             dispatch: None,
             workflow_run_id: run_id,
-            retention_class_id: rc_id,
-            worker_id: ids.worker_id,
-            claim_generation: wu.claim_generation,
+            retention_class_id: wf.retention_class_id,
+            worker_id: wf.worker_id,
+            claim_generation,
             seat_kind: WakeUpSeatKind::Alone,
             body_place: WakeUpBodyPlace::RuntimeTask,
             body_hosting: BodyHosting::RuntimeTasks,

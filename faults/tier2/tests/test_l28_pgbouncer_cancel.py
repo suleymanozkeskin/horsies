@@ -1,6 +1,6 @@
 """Tier 2 Fault Row L28: statement cancel through PgBouncer transaction mode, with and without peering.
 
-Proves ``pooler-support/cancel`` as two independent row verdicts so neither sub-case colors the other:
+Proves ``P12/cancel`` as two independent row verdicts so neither sub-case colors the other:
 - ``L28-peered``: runs two transaction-mode PgBouncer v1.24.1 instances with ``[peers]`` configured
   (``pgbouncer-peer-1`` / ``pgbouncer-peer-2``, proven via ``SHOW CONFIG`` / ``SHOW PEERS``) behind a
   deterministic wire-level ``PgBouncerCancelRouter`` routing 100% of query connections to peer 1 and
@@ -321,7 +321,7 @@ async def _cleanup_pgbouncer_and_backends(
 
 
 # --------------------------------------------------------------------------- #
-# L28-peered (pooler-support/cancel with PgBouncer peering)
+# L28-peered (P12/cancel with PgBouncer peering)
 # --------------------------------------------------------------------------- #
 
 
@@ -663,7 +663,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# L28-unpeered (pooler-support/cancel without PgBouncer peering)
+# L28-unpeered (P12/cancel without PgBouncer peering)
 # --------------------------------------------------------------------------- #
 
 
