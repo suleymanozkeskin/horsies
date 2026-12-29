@@ -187,6 +187,7 @@ mod wake_ups;
 mod worker_telemetry;
 mod workflows;
 
+pub use crate::core::declarations::{AppCodec, AppDefinitions};
 pub use notices::HeldCommandRelayEnd;
 pub(crate) use serve::log_settlement;
 #[cfg(test)]
@@ -210,15 +211,10 @@ use crate::broker::installation::InstallationId;
 use crate::broker::outbox::AppDatabaseInstallationCheck;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
-use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeSchedules, QueueDeclaration, RegistrationError,
-    RetentionClassDeclaration, RunLimitDeclaration, SegmentStepLimit, TaskDeclaration,
-    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
-};
+use crate::broker::registries::RegistrationError;
 use crate::client::{AttemptApp, ConnectInputsRefused};
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::core::history::errors::HistoryError;
-use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfigError;
 use crate::db::CheckoutFailure;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
@@ -241,81 +237,6 @@ use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
 /// The log target of the boot step records: the worker logger of the clients.
 pub const WORKER_BOOT: &str = "perennial.worker";
-
-/// The app's definitions that a worker registers, besides its served
-/// queues and its process: the registration input. The client bridges
-/// build it from their `Definitions`; the API passes them at run time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppDefinitions {
-    /// The queues that the tasks and the workflows of the app declare: name,
-    /// priority and cap. The check refuses a priority outside 1 to 100 for
-    /// each of them, with or without a worker.
-    pub queues: Vec<QueueDeclaration>,
-    pub retention_classes: Vec<RetentionClassDeclaration>,
-    pub error_codes: Vec<String>,
-    pub run_limits: Vec<RunLimitDeclaration>,
-    pub tasks: Vec<TaskDeclaration>,
-    pub workflows: Vec<WorkflowDeclaration>,
-    pub workflow_versions: Vec<WorkflowVersionDeclaration>,
-    pub code_schedules: CodeSchedules,
-    pub cluster_settings: ClusterSettingsDeclaration,
-}
-
-impl AppDefinitions {
-    /// The segment step limit of the durable function `name` version `version`,
-    /// from its checked declaration; none for a graph or an absent version.
-    pub fn durable_segment_limit(&self, name: &str, version: i16) -> Option<SegmentStepLimit> {
-        self.workflow_versions.iter().find_map(|declared| {
-            match (
-                &declared.body,
-                declared.workflow_name == name && declared.version == version,
-            ) {
-                (WorkflowVersionBody::DurableFunction { segment_limit, .. }, true) => {
-                    Some(*segment_limit)
-                }
-                (WorkflowVersionBody::DurableFunction { .. }, false)
-                | (WorkflowVersionBody::Graph, true | false) => None,
-            }
-        })
-    }
-
-    /// The segment step limit of each durable function version, by workflow
-    /// name and version.
-    pub fn durable_segment_limits(
-        &self,
-    ) -> std::collections::HashMap<(String, i16), SegmentStepLimit> {
-        self.workflow_versions
-            .iter()
-            .filter_map(|declared| match &declared.body {
-                WorkflowVersionBody::DurableFunction { segment_limit, .. } => Some((
-                    (declared.workflow_name.clone(), declared.version),
-                    *segment_limit,
-                )),
-                WorkflowVersionBody::Graph => None,
-            })
-            .collect()
-    }
-}
-
-/// How the app stores its values.
-#[derive(Clone)]
-pub enum AppCodec {
-    /// The values are stored as the client encoded them.
-    PlainValues,
-    /// The values pass this codec (for example an encryption) on their way
-    /// to and from the database.
-    Codec(Arc<dyn ValueCodec>),
-}
-
-impl AppCodec {
-    /// The codec in the form of the coordinator. Pure.
-    fn as_coordinator_codec(&self) -> Option<Arc<dyn ValueCodec>> {
-        match self {
-            Self::PlainValues => None,
-            Self::Codec(codec) => Some(Arc::clone(codec)),
-        }
-    }
-}
 
 /// Everything a worker process starts from.
 pub struct WorkerStart {

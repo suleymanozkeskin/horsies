@@ -339,8 +339,9 @@ async fn run_limit_findings(
             reuse_from_code: column(row, &RUN_LIMIT_ROWS, "place_reuse_from")?,
             when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
             key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
-            scope: RunLimitScope::from_i16(scope_code)
-                .map_err(|error| registry_row_failure(format_args!("run limit {name:?}"), error))?,
+            scope: RunLimitScope::from_i16(scope_code).map_err(|error| {
+                registry_row_failure(format_args!("run limit {name:?}"), error.into())
+            })?,
         };
         let Some(limit) = declared.run_limits.iter().find(|limit| limit.name == name) else {
             continue;
@@ -448,7 +449,7 @@ fn stored_form(
 ) -> Result<WorkflowForm, BrokerError> {
     let code: i16 = column(row, statement, "form")?;
     WorkflowForm::from_i16(code)
-        .map_err(|error| registry_row_failure(format_args!("workflow {workflow:?}"), error))
+        .map_err(|error| registry_row_failure(format_args!("workflow {workflow:?}"), error.into()))
 }
 
 /// The stored ids of the names that the versions of this build use.
