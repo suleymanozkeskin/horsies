@@ -483,14 +483,7 @@ impl PooledConnection {
         }
         let mut tx = self.begin(isolation, deadline).await?;
         let result = tx
-            .query_leaf(
-                name,
-                CommitOfRun::ShowsNothing,
-                sql,
-                parameter_types,
-                values,
-                deadline,
-            )
+            .query_leaf(name, sql, parameter_types, values, deadline)
             .await;
         Ok((tx, result))
     }
