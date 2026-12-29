@@ -2573,6 +2573,7 @@ async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
             checkout_wait: bound,
             idle_ping: crate::db::IdlePing::Off,
             max_age: crate::db::ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol: crate::db::StatementProtocol::PreparedPerConnection,
         },
         std::sync::Arc::new(connect),
