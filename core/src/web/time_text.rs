@@ -13,13 +13,10 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
 use serde::{Serialize, Serializer};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::repeat::{write_run_id_text, RUN_ID_TEXT_LEN};
 use crate::text_forms::TextFormKind;
-
-const RUN_ID_CHECKSUM_DOMAIN: &[u8] = b"perennial.text_form.v1\0";
-const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Fixed-capacity ASCII buffer on the stack for zero-allocation serde formatting.
 struct StackAscii<const N: usize> {
@@ -36,8 +33,7 @@ impl<const N: usize> StackAscii<N> {
     }
 
     fn as_str(&self) -> &str {
-        // Every byte pushed is ASCII.
-        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+        std::str::from_utf8(&self.buf[..self.len]).expect("the buffer holds only whole texts")
     }
 }
 
@@ -54,42 +50,6 @@ impl<const N: usize> std::fmt::Write for StackAscii<N> {
     }
 }
 
-/// Encodes a 16-byte run UUID (`TaskRunId` or `WorkflowRunId`) into its 33-byte
-/// canonical API text form on the stack (`0` heap allocations).
-fn format_run_id_stack(kind: TextFormKind, id: Uuid, out: &mut [u8; 33]) -> &str {
-    let mut raw = [0u8; 22];
-    raw[0] = kind.format_version();
-    raw[1] = kind.kind_byte();
-    raw[2..18].copy_from_slice(id.as_bytes());
-    let mut hasher = Sha256::new();
-    hasher.update(RUN_ID_CHECKSUM_DOMAIN);
-    hasher.update(&raw[..18]);
-    let digest = hasher.finalize();
-    raw[18..22].copy_from_slice(&digest[..4]);
-
-    let prefix = kind.prefix().as_bytes();
-    out[0] = prefix[0];
-    out[1] = prefix[1];
-    out[2] = prefix[2];
-    let mut pos = 3usize;
-    let mut chunks = raw.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out[pos] = B64URL[((n >> 18) & 0x3f) as usize];
-        out[pos + 1] = B64URL[((n >> 12) & 0x3f) as usize];
-        out[pos + 2] = B64URL[((n >> 6) & 0x3f) as usize];
-        out[pos + 3] = B64URL[(n & 0x3f) as usize];
-        pos += 4;
-    }
-    if let [a] = chunks.remainder() {
-        let n = u32::from(*a) << 16;
-        out[pos] = B64URL[((n >> 18) & 0x3f) as usize];
-        out[pos + 1] = B64URL[((n >> 12) & 0x3f) as usize];
-        pos += 2;
-    }
-    std::str::from_utf8(&out[..pos]).unwrap_or("")
-}
-
 struct StackRunId {
     kind: TextFormKind,
     id: Uuid,
@@ -97,15 +57,15 @@ struct StackRunId {
 
 impl Serialize for StackRunId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut buf = [0u8; 33];
-        serializer.serialize_str(format_run_id_stack(self.kind, self.id, &mut buf))
+        let mut buf = [0u8; RUN_ID_TEXT_LEN];
+        serializer.serialize_str(write_run_id_text(self.kind, self.id, &mut buf))
     }
 }
 
 /// The API text form of a task run id (`tr_...`), as a JSON string.
 pub(crate) fn task_run<S: Serializer>(id: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut buf = [0u8; 33];
-    serializer.serialize_str(format_run_id_stack(TextFormKind::TaskRunId, *id, &mut buf))
+    let mut buf = [0u8; RUN_ID_TEXT_LEN];
+    serializer.serialize_str(write_run_id_text(TextFormKind::TaskRunId, *id, &mut buf))
 }
 
 /// The API text form of an optional task run id: `null` or `tr_...`.
@@ -124,8 +84,8 @@ pub(crate) fn optional_task_run<S: Serializer>(
 
 /// The API text form of a workflow run id (`wr_...`), as a JSON string.
 pub(crate) fn workflow_run<S: Serializer>(id: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut buf = [0u8; 33];
-    serializer.serialize_str(format_run_id_stack(
+    let mut buf = [0u8; RUN_ID_TEXT_LEN];
+    serializer.serialize_str(write_run_id_text(
         TextFormKind::WorkflowRunId,
         *id,
         &mut buf,
@@ -415,13 +375,13 @@ mod tests {
         let id_b = Uuid::from_u128(0xfedc_ba98_7654_3210_0123_4567_89ab_cdef);
 
         // Verify exact byte-for-byte parity with canonical text_forms and pydantic_json_utc.
-        let mut stack_buf = [0u8; 33];
+        let mut stack_buf = [0u8; RUN_ID_TEXT_LEN];
         assert_eq!(
-            format_run_id_stack(TextFormKind::TaskRunId, id_a, &mut stack_buf),
+            write_run_id_text(TextFormKind::TaskRunId, id_a, &mut stack_buf),
             task_run_text(id_a).expect("task id text"),
         );
         assert_eq!(
-            format_run_id_stack(TextFormKind::WorkflowRunId, id_b, &mut stack_buf),
+            write_run_id_text(TextFormKind::WorkflowRunId, id_b, &mut stack_buf),
             workflow_run_text(id_b).expect("workflow id text"),
         );
 

@@ -187,6 +187,7 @@ core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
 core/src/broker/queue_pauses.rs	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
+core/src/broker/repeat.rs	CHECKED	usize	ENVELOPE_HEADER_LEN + 16	no
 core/src/broker/repeat.rs	CHECKSUM_DOMAIN	&[u8]	b"perennial.text_form.v1\0"	no
 core/src/broker/repeat.rs	CHECKSUM_LEN	usize	4	no
 core/src/broker/repeat.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
@@ -749,6 +750,7 @@ core/src/test_runtime/engine.rs	OWNER_SETTLE_SPAN	Duration	Duration::from_secs(2
 core/src/test_runtime/engine.rs	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_support/allocator.rs	ALLOC_COUNT	Cell<usize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/commit_waits.rs	MEASURED_RUNS	usize	5	no

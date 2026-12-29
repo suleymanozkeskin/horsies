@@ -108,6 +108,40 @@ fn b64url_encoded_len(raw_len: usize) -> usize {
         }
 }
 
+/// The bytes of the text of a run id: its prefix and the base64url text of the header, the
+/// 16 bytes of the id and the checksum.
+pub(crate) const RUN_ID_TEXT_LEN: usize =
+    PREFIX_LEN + (ENVELOPE_HEADER_LEN + 16 + CHECKSUM_LEN).div_ceil(3) * 4 - 2;
+
+/// Writes the text form of the run id `id` of `kind` (a task run id or a workflow run id)
+/// into `out`, with no allocation: the text that `to_text` of that id gives. Pure.
+pub(crate) fn write_run_id_text(
+    kind: TextFormKind,
+    id: Uuid,
+    out: &mut [u8; RUN_ID_TEXT_LEN],
+) -> &str {
+    const CHECKED: usize = ENVELOPE_HEADER_LEN + 16;
+    let mut raw = [0_u8; CHECKED + CHECKSUM_LEN];
+    raw[0] = kind.format_version();
+    raw[1] = kind.kind_byte();
+    raw[ENVELOPE_HEADER_LEN..CHECKED].copy_from_slice(id.as_bytes());
+    let mut hasher = Sha256::new();
+    hasher.update(CHECKSUM_DOMAIN);
+    hasher.update(&raw[..CHECKED]);
+    let digest = hasher.finalize();
+    raw[CHECKED..].copy_from_slice(&digest[..CHECKSUM_LEN]);
+
+    out[..PREFIX_LEN].copy_from_slice(kind.prefix().as_bytes());
+    for (group, text) in raw.chunks(3).zip(out[PREFIX_LEN..].chunks_mut(4)) {
+        let byte = |index: usize| u32::from(group.get(index).copied().unwrap_or_default());
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for (place, letter) in text.iter_mut().enumerate() {
+            *letter = B64URL_ALPHABET[((bits >> (18 - 6 * place)) & 0x3f) as usize];
+        }
+    }
+    std::str::from_utf8(out).expect("the prefix and the alphabet are ASCII")
+}
+
 fn encode_base64url_nopad(input: &[u8]) -> String {
     let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
     let mut chunks = input.chunks_exact(3);
