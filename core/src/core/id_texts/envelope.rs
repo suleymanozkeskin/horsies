@@ -11,7 +11,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::base64url::{b64url_encoded_len, decode_base64url_nopad, append_base64url_nopad_parts};
+use super::base64url::{append_base64url_nopad_parts, b64url_encoded_len, decode_base64url_nopad};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
