@@ -8,7 +8,7 @@
 //!    answers with its own row; an id that another command holds is refused; a
 //!    lost row answers that the record is gone;
 //! 4. the decision from the state that the locked row holds (a version move
-//!    then checks the static facts of its version: `durable::version_move`);
+//!    then checks the static facts of its version: `version_move`);
 //! 5. the compare-and-swap, the current quarantine row deleted when the command
 //!    lifts a quarantine, the event (the cause, the command id, the issuer and
 //!    the operator reason), the state change notice, the operator command row,
@@ -53,8 +53,8 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, Transaction, WorkDeadline,
 };
 use crate::refusal::RegisteredName;
-use crate::workflow_engine::durable::version_move;
 use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
+use crate::workflow_engine::version_move;
 
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub(crate) use decide::{decide, CommandDecision, RunStanding, TransitionEvent};
