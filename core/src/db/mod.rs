@@ -58,7 +58,7 @@ mod payload;
 mod pool;
 mod pooling_check;
 pub(crate) mod retention_class_cache;
-mod row_decode;
+pub(crate) mod row_decode;
 mod schema;
 pub(crate) mod send_defaults_cache;
 mod server_writes;
@@ -93,7 +93,6 @@ pub(crate) use idle_transaction::body_limits_sql;
 pub(crate) use install_lock::{
     InstallLockHeld, InstallLockTry, InstallLockTryFailure, TRY_INSTALL_LOCK,
 };
-pub use row_decode::RowDecodeError;
 pub use schema::PERENNIAL_SCHEMA;
 pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a

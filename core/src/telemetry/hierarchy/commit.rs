@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, Row, RowDecodeError, SqlScript, Transaction, WorkDeadline};
+use crate::db::row_decode::RowDecodeError;
+use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
 use crate::telemetry::hierarchy::id_attribute;
 use crate::telemetry::logs::{FieldForm, IdField};
 

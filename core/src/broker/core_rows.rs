@@ -13,7 +13,7 @@ use crate::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
-pub use crate::db::RowDecodeError;
+pub use crate::db::row_decode::RowDecodeError;
 
 /// Whether the broker logs each core statement it runs
 /// (`PostgresConfig::echo`).
