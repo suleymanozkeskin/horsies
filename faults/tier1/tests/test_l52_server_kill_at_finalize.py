@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import timedelta
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 import pytest
@@ -63,12 +63,14 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
     db_url = fault_env.direct_db_url
     run_id = fault_env.new_run_id('l52')
     await fault_env.start_worker_ready()
+    refs: list[Any] = []
     task_ids: list[str] = []
     for index in range(TASKS):
         sent = await send_task(
             fault_l36_end_shared_async, run_id=run_id, case_id='l52', item_idx=index, hold_timeout_s=HOLD_TIMEOUT_S,
         )
         assert is_ok(sent), sent
+        refs.append(sent.ok_value.ref)
         task_ids.append(str(sent.ok_value.task_id))
     for index in range(TASKS):
         await asyncio.to_thread(fault_env.wait_marker, run_id, f'l52_{index:02d}_ready.json', timeout_s=MARKER_TIMEOUT_S)
@@ -77,6 +79,7 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
     server_exit_code: int | None = None
     server_started_again = False
     post_fault_error: str | None = None
+    ends: list[str] = []
     holder = await psycopg.AsyncConnection.connect(db_url)
     try:
         await holder.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
@@ -98,9 +101,11 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
         await asyncio.to_thread(wait_postgres, db_url, timeout_s=SERVER_READY_TIMEOUT_S)
         server_started_again = True
 
-        for index, task_id in enumerate(task_ids):
-            detail = await wait_task_detail(app, task_id, timeout_s=RESULT_TIMEOUT_S)
-            end = await app.wait(detail.ref, max_wait=timedelta(0))
+        for index, ref in enumerate(refs):
+            detail = await wait_task_detail(app, ref, timeout_s=RESULT_TIMEOUT_S)
+            # The ref of the send knows its task, so the value comes back decoded. A ref of a bare id does not.
+            end = await app.wait(ref, max_wait=timedelta(0))
+            ends.append(repr(end))
             completed += int(end == perennial.Completed(f'l36_ok:l52:{index}'))
             single_attempts += int(len(detail.attempts) == 1)
         end_rows_after = await asyncio.to_thread(_end_rows, db_url, task_ids)
@@ -122,6 +127,6 @@ async def test_l52_server_kill_at_finalize(fault_env: FaultEnv) -> None:
         clients='Python', precondition='fsync=on, synchronous_commit=on', verdict=decision.verdict, calibrated=False,
         summary=f'{decision.verdict.value} ({decision.reason}): {decision.fault_proof or post_fault_error or ""}',
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True, fault_proof=decision.fault_proof,
-        metrics={'profile': fault_env.timing.name, 'cell_error': post_fault_error},
+        metrics={'profile': fault_env.timing.name, 'cell_error': post_fault_error, 'ends': ends},
     )
     await fault_env.verify_and_record(record, expected_task_ids=task_ids)
