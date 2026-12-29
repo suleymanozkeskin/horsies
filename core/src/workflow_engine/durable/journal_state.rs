@@ -35,28 +35,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::broker::workflow_reads::StepFailureCode;
 use crate::catalog::{CancelCause, DeadlineCause, LimitPlace, RunEndKind, WorkflowRunState};
-use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN,
-    STORED_WRAPPER_MAXIMUM,
+    CodecRole, CodecRoot, ValueCodec, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
 };
 use crate::operations::reads::public_state::{
-    PublicLiveWakeUp, PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
-    PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
+    PublicLiveWakeUp, PublicTaskRunLifecycle, PublicWorkflowRunFacts,
 };
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::workflow_engine::args_merge::EndJoinNotMetDetail;
 use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, EndFailure, ObservedFact, TaskEndFailure, TaskEndOutcome,
+    ChangeMemberRefusal, EndFailure, TaskEndFailure, TaskEndOutcome,
 };
 use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
 use crate::workflow_engine::durable::waits::ChangeAnswer;
 use crate::workflow_engine::signals::ReplyNotComingCause;
+pub(crate) use crate::workflow_engine::stored_run::{
+    StoredObservedFact, StoredTaskRunState, StoredValueNotDecoded, StoredWorkflowRunEnd,
+    StoredWorkflowRunState,
+};
 
 /// Binary magic for step kind 11 (`RecordedRead`) outcome envelopes.
 pub(crate) const JOURNAL_READ_MAGIC: &[u8; 4] = b"HJR1";
@@ -71,109 +70,6 @@ pub(crate) const FRAME_HEADER_BYTES: usize = 4 + 4 + 1;
 // ---------------------------------------------------------------------------
 // Codec-free stored state and answer types
 // ---------------------------------------------------------------------------
-
-/// Codec-free end metadata of a workflow run; user value bytes stay in a raw
-/// slot on [`StoredWorkflowRunState`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StoredWorkflowRunEnd {
-    Completed {
-        ended_at: DateTime<Utc>,
-    },
-    Failed {
-        code: String,
-        message: Option<String>,
-        ended_at: DateTime<Utc>,
-    },
-    SystemFailure {
-        code: StepFailureCode,
-        message: Option<String>,
-        ended_at: DateTime<Utc>,
-    },
-    Cancelled {
-        cause: CancelCause,
-        ended_at: DateTime<Utc>,
-    },
-    DeadlinePassed {
-        cause: DeadlineCause,
-        ended_at: DateTime<Utc>,
-    },
-    EndJoinNotMet {
-        ended_at: DateTime<Utc>,
-    },
-}
-
-/// Codec-free stored form of [`PublicWorkflowRunState`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredWorkflowRunState {
-    /// Non-value facts (`idempotency_key` is always `None` here).
-    pub run: PublicWorkflowRunFacts,
-    pub live_wake_up: Option<PublicLiveWakeUp>,
-    pub end: Option<StoredWorkflowRunEnd>,
-    /// Raw codec-framed `key_text` (`CodecRole::KeyText`, root `run.workflow_run_id`).
-    pub stored_key_text: Option<Vec<u8>>,
-    /// Raw codec-framed `Completed.value` (`Output`), `Failed.data` (`ErrorData`),
-    /// or `EndJoinNotMet` detail (`ErrorData`), root `run.root_workflow_run_id`.
-    pub stored_end_value: Option<Vec<u8>>,
-}
-
-/// Codec-free stored form of [`PublicTaskRunState`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredTaskRunState {
-    /// Non-value facts (`idempotency_key` is always `None` here).
-    pub run: PublicTaskRunFacts,
-    /// Lifecycle (`result` and `error_data` are always `None` when `Ended`).
-    pub state: PublicTaskRunLifecycle,
-    pub limit_place: LimitPlace,
-    pub key_codec_root: CodecRoot,
-    pub value_codec_root: CodecRoot,
-    /// Raw codec-framed `key_text` (`CodecRole::KeyText`, `key_codec_root`).
-    pub stored_key_text: Option<Vec<u8>>,
-    /// Raw codec-framed `result` (`CodecRole::Output`, `value_codec_root`).
-    pub stored_result: Option<Vec<u8>>,
-    /// Raw codec-framed `error_data` (`CodecRole::ErrorData`, `value_codec_root`).
-    pub stored_error_data: Option<Vec<u8>>,
-}
-
-/// Codec-free stored form of [`ObservedFact`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StoredObservedFact {
-    WorkflowEnded {
-        state: WorkflowRunState,
-        ended_at: DateTime<Utc>,
-        cancel_cause: Option<CancelCause>,
-        deadline_cause: Option<DeadlineCause>,
-        failure: Option<EndFailure>,
-        stored_result: Option<Vec<u8>>,
-        codec_root: Uuid,
-    },
-    WorkflowState {
-        state: Box<StoredWorkflowRunState>,
-        state_change_seq: i32,
-    },
-    WorkflowPublished {
-        step_seq: i32,
-        publish_count: i32,
-        value_name_id: i32,
-        stored_value: Vec<u8>,
-        codec_role: CodecRole,
-        codec_root: Uuid,
-    },
-    TaskEnded {
-        outcome: TaskEndOutcome,
-        ended_at: DateTime<Utc>,
-        cancel_cause: Option<CancelCause>,
-        deadline_cause: Option<DeadlineCause>,
-        failure: Option<TaskEndFailure>,
-        stored_result: Option<Vec<u8>>,
-        codec_root: CodecRoot,
-    },
-    TaskPublished {
-        publish_count: i32,
-        value_name_id: i32,
-        stored_value: Vec<u8>,
-        codec_root: CodecRoot,
-    },
-}
 
 /// Codec-free stored form of [`ChangeAnswer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,306 +141,6 @@ pub(crate) enum StoredRecordedWaitAnswer {
 // ---------------------------------------------------------------------------
 // Public decoding with ValueCodec + ValueErased
 // ---------------------------------------------------------------------------
-
-/// Why a stored value of the record was not decoded.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum StoredValueNotDecoded {
-    /// The codec of this worker failed or is not configured. The stored value
-    /// says nothing about it: it can decode when the codec works again.
-    #[error("{0}")]
-    CodecFailed(ValueCodecError),
-    /// The stored value does not read, with any codec.
-    #[error("{0}")]
-    Unreadable(String),
-}
-
-impl StoredValueNotDecoded {
-    /// The class of `cause`, which stopped the decode of `what`. Pure.
-    pub(crate) fn of(what: &str, cause: ValueCodecError) -> Self {
-        match cause.is_failure_of_the_codec() {
-            true => Self::CodecFailed(cause),
-            false => Self::Unreadable(format!("{what} did not decode: {cause}")),
-        }
-    }
-}
-
-impl From<String> for StoredValueNotDecoded {
-    fn from(cause: String) -> Self {
-        Self::Unreadable(cause)
-    }
-}
-
-fn decode_value_with_erasure(
-    codec: Option<&dyn ValueCodec>,
-    stored: &[u8],
-    role: CodecRole,
-    root: CodecRoot,
-) -> Result<DecodedValue, StoredValueNotDecoded> {
-    let ctx = CodecContext::new(role, root);
-    match decode_stored_bytes(codec, stored, &ctx) {
-        Ok(plain) => Ok(DecodedValue::Decoded(plain)),
-        Err(ValueCodecError::Erased(erased)) => Ok(DecodedValue::Erased(erased)),
-        Err(other) => Err(StoredValueNotDecoded::of(
-            &format!("stored {role} value"),
-            other,
-        )),
-    }
-}
-
-fn decode_key_with_erasure(
-    codec: Option<&dyn ValueCodec>,
-    stored: &[u8],
-    root: CodecRoot,
-) -> Result<RunKeyText, StoredValueNotDecoded> {
-    match decode_value_with_erasure(codec, stored, CodecRole::KeyText, root)? {
-        DecodedValue::Decoded(plain) => String::from_utf8(plain)
-            .map(RunKeyText::Decoded)
-            .map_err(|_| "stored idempotency key is not UTF-8".to_owned().into()),
-        DecodedValue::Erased(erased) => Ok(RunKeyText::Erased(erased)),
-    }
-}
-
-impl StoredWorkflowRunState {
-    /// Decodes raw codec-framed user values with `codec` into the full public state.
-    pub(crate) fn decode_public(
-        &self,
-        codec: Option<&dyn ValueCodec>,
-    ) -> Result<PublicWorkflowRunState, StoredValueNotDecoded> {
-        let mut run = self.run.clone();
-        run.idempotency_key = match self.stored_key_text.as_deref() {
-            Some(raw) => Some(decode_key_with_erasure(
-                codec,
-                raw,
-                CodecRoot::workflow_run(run.workflow_run_id),
-            )?),
-            None => None,
-        };
-        let root = CodecRoot::workflow_run(run.root_workflow_run_id);
-        let end = match &self.end {
-            None => None,
-            Some(stored_end) => Some(decode_workflow_end(
-                stored_end,
-                self.stored_end_value.as_deref(),
-                codec,
-                root,
-            )?),
-        };
-        Ok(PublicWorkflowRunState {
-            run,
-            live_wake_up: self.live_wake_up.clone(),
-            end,
-        })
-    }
-}
-
-fn decode_workflow_end(
-    end: &StoredWorkflowRunEnd,
-    raw_value: Option<&[u8]>,
-    codec: Option<&dyn ValueCodec>,
-    root: CodecRoot,
-) -> Result<PublicWorkflowRunEnd, StoredValueNotDecoded> {
-    Ok(match end {
-        StoredWorkflowRunEnd::Completed { ended_at } => PublicWorkflowRunEnd::Completed {
-            value: match raw_value {
-                Some(raw) => Some(decode_value_with_erasure(
-                    codec,
-                    raw,
-                    CodecRole::Output,
-                    root,
-                )?),
-                None => None,
-            },
-            ended_at: *ended_at,
-        },
-        StoredWorkflowRunEnd::Failed {
-            code,
-            message,
-            ended_at,
-        } => PublicWorkflowRunEnd::Failed {
-            code: code.clone(),
-            message: message.clone(),
-            data: match raw_value {
-                Some(raw) => Some(decode_value_with_erasure(
-                    codec,
-                    raw,
-                    CodecRole::ErrorData,
-                    root,
-                )?),
-                None => None,
-            },
-            ended_at: *ended_at,
-        },
-        StoredWorkflowRunEnd::SystemFailure {
-            code,
-            message,
-            ended_at,
-        } => PublicWorkflowRunEnd::SystemFailure {
-            code: *code,
-            message: message.clone(),
-            ended_at: *ended_at,
-        },
-        StoredWorkflowRunEnd::Cancelled { cause, ended_at } => PublicWorkflowRunEnd::Cancelled {
-            cause: *cause,
-            ended_at: *ended_at,
-        },
-        StoredWorkflowRunEnd::DeadlinePassed { cause, ended_at } => {
-            PublicWorkflowRunEnd::DeadlinePassed {
-                cause: *cause,
-                ended_at: *ended_at,
-            }
-        }
-        StoredWorkflowRunEnd::EndJoinNotMet { ended_at } => {
-            decode_end_join_not_met(raw_value, *ended_at, codec, root)?
-        }
-    })
-}
-
-fn decode_end_join_not_met(
-    raw_value: Option<&[u8]>,
-    ended_at: DateTime<Utc>,
-    codec: Option<&dyn ValueCodec>,
-    root: CodecRoot,
-) -> Result<PublicWorkflowRunEnd, StoredValueNotDecoded> {
-    let raw = raw_value.ok_or_else(|| "an unmet end join stores no detail".to_owned())?;
-    match decode_value_with_erasure(codec, raw, CodecRole::ErrorData, root)? {
-        DecodedValue::Decoded(json) => {
-            let detail: EndJoinNotMetDetail = serde_json::from_slice(&json)
-                .map_err(|err| format!("end join detail did not decode: {err}"))?;
-            let total = u32::try_from(detail.total_not_completed)
-                .map_err(|_| "end join total exceeds u32".to_owned())?;
-            Ok(PublicWorkflowRunEnd::EndJoinNotMet {
-                not_completed: detail.not_completed_node_ids,
-                total,
-                ended_at,
-            })
-        }
-        DecodedValue::Erased(erased) => {
-            Ok(PublicWorkflowRunEnd::EndJoinNotMetErased { erased, ended_at })
-        }
-    }
-}
-
-impl StoredTaskRunState {
-    /// Decodes raw codec-framed user values with `codec` into the full public state.
-    pub(crate) fn decode_public(
-        &self,
-        codec: Option<&dyn ValueCodec>,
-    ) -> Result<PublicTaskRunState, StoredValueNotDecoded> {
-        let mut run = self.run.clone();
-        run.idempotency_key = match self.stored_key_text.as_deref() {
-            Some(raw) => Some(decode_key_with_erasure(codec, raw, self.key_codec_root)?),
-            None => None,
-        };
-        let state = match &self.state {
-            PublicTaskRunLifecycle::Live(live) => PublicTaskRunLifecycle::Live(live.clone()),
-            PublicTaskRunLifecycle::Ended(end) => {
-                let mut decoded_end = (**end).clone();
-                decoded_end.result = match self.stored_result.as_deref() {
-                    Some(raw) => Some(decode_value_with_erasure(
-                        codec,
-                        raw,
-                        CodecRole::Output,
-                        self.value_codec_root,
-                    )?),
-                    None => None,
-                };
-                decoded_end.error_data = match self.stored_error_data.as_deref() {
-                    Some(raw) => Some(decode_value_with_erasure(
-                        codec,
-                        raw,
-                        CodecRole::ErrorData,
-                        self.value_codec_root,
-                    )?),
-                    None => None,
-                };
-                PublicTaskRunLifecycle::Ended(Box::new(decoded_end))
-            }
-        };
-        Ok(PublicTaskRunState {
-            run,
-            state,
-            limit_place: self.limit_place,
-        })
-    }
-}
-
-impl StoredObservedFact {
-    /// Decodes any embedded state with `codec`.
-    pub(crate) fn decode_public(
-        &self,
-        codec: Option<&dyn ValueCodec>,
-    ) -> Result<ObservedFact, StoredValueNotDecoded> {
-        Ok(match self {
-            Self::WorkflowEnded {
-                state,
-                ended_at,
-                cancel_cause,
-                deadline_cause,
-                failure,
-                stored_result,
-                codec_root,
-            } => ObservedFact::WorkflowEnded {
-                state: *state,
-                ended_at: *ended_at,
-                cancel_cause: *cancel_cause,
-                deadline_cause: *deadline_cause,
-                failure: failure.clone(),
-                stored_result: stored_result.clone(),
-                codec_root: *codec_root,
-            },
-            Self::WorkflowState {
-                state,
-                state_change_seq,
-            } => ObservedFact::WorkflowState {
-                state: Box::new(state.decode_public(codec)?),
-                state_change_seq: *state_change_seq,
-            },
-            Self::WorkflowPublished {
-                step_seq,
-                publish_count,
-                value_name_id,
-                stored_value,
-                codec_role,
-                codec_root,
-            } => ObservedFact::WorkflowPublished {
-                step_seq: *step_seq,
-                publish_count: *publish_count,
-                value_name_id: *value_name_id,
-                stored_value: stored_value.clone(),
-                codec_role: *codec_role,
-                codec_root: *codec_root,
-            },
-            Self::TaskEnded {
-                outcome,
-                ended_at,
-                cancel_cause,
-                deadline_cause,
-                failure,
-                stored_result,
-                codec_root,
-            } => ObservedFact::TaskEnded {
-                outcome: *outcome,
-                ended_at: *ended_at,
-                cancel_cause: *cancel_cause,
-                deadline_cause: *deadline_cause,
-                failure: failure.clone(),
-                stored_result: stored_result.clone(),
-                codec_root: *codec_root,
-            },
-            Self::TaskPublished {
-                publish_count,
-                value_name_id,
-                stored_value,
-                codec_root,
-            } => ObservedFact::TaskPublished {
-                publish_count: *publish_count,
-                value_name_id: *value_name_id,
-                stored_value: stored_value.clone(),
-                codec_root: *codec_root,
-            },
-        })
-    }
-}
 
 impl StoredChangeAnswer {
     /// Decodes any embedded state with `codec`.
@@ -1920,12 +1516,13 @@ mod pure_tests {
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
     use crate::core::defaults::{ERROR_MESSAGE_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-    use crate::core::history::reads::detail::RunQueue;
+    use crate::core::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
     use crate::core::lifecycle::attempt::AttemptQueueState;
     use crate::core::task::info::{InvocationKind, TaskRunOrigin};
-    use crate::core::value_codec::{encode_stored_bytes, ValueCodec, CODEC_HEADER_CUSTOM};
+    use crate::core::value_codec::{encode_stored_bytes, CodecContext, CODEC_HEADER_CUSTOM};
     use crate::operations::reads::public_state::{
-        OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd,
+        OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd, PublicTaskRunFacts,
+        PublicWorkflowRunEnd,
     };
     use crate::workflow_engine::change_waiters::{FailureMessage, TokenMismatch};
 

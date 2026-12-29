@@ -46,7 +46,6 @@ mod end_statement_tests;
 mod engine_failure_tests;
 #[cfg(test)]
 mod exactly_once_tests;
-pub mod expected_run;
 pub mod frontier;
 #[cfg(test)]
 mod frontier_row_read_tests;
@@ -74,7 +73,6 @@ mod linger_due_time_tests;
 #[cfg(test)]
 mod lost_inline_end_tests;
 pub(crate) mod observed_definitions;
-pub(crate) mod origin;
 #[cfg(test)]
 mod part4_facts_tests;
 #[cfg(test)]
@@ -162,23 +160,34 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, RowDecodeError,
-    StatementLog,
+    column, execute_in, execute_unnamed_in, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowStepKind;
-use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
+use crate::catalog::QuarantineReason;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
+#[cfg(test)]
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
+pub use crate::workflow_engine::call_candidates::CallCandidates;
+pub(crate) use crate::workflow_engine::expected_run;
+pub(crate) use crate::workflow_engine::run_events::{
+    insert_durable_workflow_event_in, lookup_error_code_id_in, stored_error_code_of,
+    DurableWorkflowEvent,
+};
+pub(crate) use crate::workflow_engine::run_origin as origin;
+pub use crate::workflow_engine::run_origin::{HookSubject, WorkflowRunOrigin};
+pub(crate) use crate::workflow_engine::run_origin::{OriginFacts, RunLineage};
+pub use crate::workflow_engine::stored_run::{
+    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
+};
 pub use call_input::CallInput;
 pub(crate) use database_step::{
     database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
@@ -203,8 +212,6 @@ pub use inline_step::{
 };
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
-pub use origin::{HookSubject, WorkflowRunOrigin};
-pub(crate) use origin::{OriginFacts, RunLineage};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -215,12 +222,7 @@ pub(crate) use segments::commit_new_segment;
 pub use segments::{
     check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
-pub use step_definitions::CallCandidates;
 pub use version_move::MoveDifference;
-
-/// Magic prefix for engine-encoded durable step metadata stored in
-/// `perennial_workflow_run_steps.static_input` (`segment IS NOT NULL`).
-const DURABLE_STEP_META_MAGIC: &[u8; 4] = b"HDS1";
 
 /// Engine error code written when a task run is cancelled via `stop_steps`.
 pub const ERROR_CODE_STOPPED_BY_WORKFLOW_CODE: &str = "STOPPED_BY_WORKFLOW_CODE";
@@ -230,414 +232,6 @@ pub const ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING: &str = "CANCELLED_BY_WORKFLOW
 pub const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
 /// Engine error code written when a `publish()` value exceeds `stored_value_limit`.
 pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
-
-// ---------------------------------------------------------------------------
-// Step kind & state codes matching `perennial_workflow_run_steps` CHECKs verbatim
-// ---------------------------------------------------------------------------
-
-/// Step kind codes matching `perennial_workflow_run_steps.kind` (`1..=19`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[repr(i16)]
-pub enum DurableStepKind {
-    QueuedTask = 1,
-    InlineTask = 2,
-    DatabaseTask = 3,
-    ChildWorkflow = 4,
-    Sleep = 5,
-    SignalWait = 6,
-    RecordedCommand = 7,
-    PublishedValue = 8,
-    RecordedValue = 9,
-    SignalReply = 10,
-    RecordedRead = 11,
-    SignalOrStart = 12,
-    WaitFirst = 13,
-    WaitAll = 14,
-    StopSteps = 15,
-    Signal = 16,
-    JoinNode = 17,
-    Send = 18,
-    Start = 19,
-}
-
-impl DurableStepKind {
-    pub const fn to_db_code(self) -> i16 {
-        self as i16
-    }
-
-    /// The same kind, as the reads of a run name it. Pure.
-    pub const fn as_read(self) -> WorkflowStepKind {
-        match self {
-            Self::QueuedTask => WorkflowStepKind::QueuedTask,
-            Self::InlineTask => WorkflowStepKind::InlineTask,
-            Self::DatabaseTask => WorkflowStepKind::DatabaseTask,
-            Self::ChildWorkflow => WorkflowStepKind::ChildWorkflow,
-            Self::Sleep => WorkflowStepKind::Sleep,
-            Self::SignalWait => WorkflowStepKind::SignalWait,
-            Self::RecordedCommand => WorkflowStepKind::RecordedCommand,
-            Self::PublishedValue => WorkflowStepKind::PublishedValue,
-            Self::RecordedValue => WorkflowStepKind::RecordedValue,
-            Self::SignalReply => WorkflowStepKind::SignalReply,
-            Self::RecordedRead => WorkflowStepKind::RecordedRead,
-            Self::SignalOrStart => WorkflowStepKind::SignalOrStart,
-            Self::WaitFirst => WorkflowStepKind::WaitForFirst,
-            Self::WaitAll => WorkflowStepKind::WaitForAll,
-            Self::StopSteps => WorkflowStepKind::StopSteps,
-            Self::Signal => WorkflowStepKind::Signal,
-            Self::JoinNode => WorkflowStepKind::Join,
-            Self::Send => WorkflowStepKind::Send,
-            Self::Start => WorkflowStepKind::Start,
-        }
-    }
-
-    /// Whether a step of this kind succeeds with no outcome row: a sleep and
-    /// a `stop_steps` end with no value. Pure.
-    pub const fn succeeds_without_outcome_row(self) -> bool {
-        match self {
-            Self::Sleep | Self::StopSteps => true,
-            Self::QueuedTask
-            | Self::InlineTask
-            | Self::DatabaseTask
-            | Self::ChildWorkflow
-            | Self::SignalWait
-            | Self::RecordedCommand
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
-            | Self::RecordedRead
-            | Self::SignalOrStart
-            | Self::WaitFirst
-            | Self::WaitAll
-            | Self::Signal
-            | Self::JoinNode
-            | Self::Send
-            | Self::Start => false,
-        }
-    }
-
-    /// Whether the step row holds its [`DurableStepMetadata`] `"HDS1"` record
-    /// in `static_input`. The wait steps hold their stored members there
-    /// instead, and the sleeps and the stop hold none. Pure.
-    pub const fn carries_metadata(self) -> bool {
-        match self {
-            Self::QueuedTask
-            | Self::InlineTask
-            | Self::DatabaseTask
-            | Self::ChildWorkflow
-            | Self::RecordedCommand
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
-            | Self::RecordedRead
-            | Self::SignalOrStart
-            | Self::Signal
-            | Self::Send
-            | Self::Start => true,
-            Self::Sleep
-            | Self::SignalWait
-            | Self::WaitFirst
-            | Self::WaitAll
-            | Self::StopSteps
-            | Self::JoinNode => false,
-        }
-    }
-
-    /// Whether a cancelled step of this kind always names its cancel cause:
-    /// the kinds whose work ended cancelled with a stopper, or a sleep stopped
-    /// by workflow code. The other kinds carry none by design. Pure.
-    pub const fn carries_cancel_cause(self) -> bool {
-        match self {
-            Self::QueuedTask
-            | Self::InlineTask
-            | Self::DatabaseTask
-            | Self::ChildWorkflow
-            | Self::Sleep => true,
-            Self::SignalWait
-            | Self::RecordedCommand
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
-            | Self::RecordedRead
-            | Self::SignalOrStart
-            | Self::WaitFirst
-            | Self::WaitAll
-            | Self::StopSteps
-            | Self::Signal
-            | Self::JoinNode
-            | Self::Send
-            | Self::Start => false,
-        }
-    }
-
-    pub const fn from_db_code(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::QueuedTask),
-            2 => Some(Self::InlineTask),
-            3 => Some(Self::DatabaseTask),
-            4 => Some(Self::ChildWorkflow),
-            5 => Some(Self::Sleep),
-            6 => Some(Self::SignalWait),
-            7 => Some(Self::RecordedCommand),
-            8 => Some(Self::PublishedValue),
-            9 => Some(Self::RecordedValue),
-            10 => Some(Self::SignalReply),
-            11 => Some(Self::RecordedRead),
-            12 => Some(Self::SignalOrStart),
-            13 => Some(Self::WaitFirst),
-            14 => Some(Self::WaitAll),
-            15 => Some(Self::StopSteps),
-            16 => Some(Self::Signal),
-            17 => Some(Self::JoinNode),
-            18 => Some(Self::Send),
-            19 => Some(Self::Start),
-            _ => None,
-        }
-    }
-
-    /// Whether a task run carries the state of a step of this kind: the step
-    /// ends when its task run ends, and the task run has its own feed events.
-    /// Every other kind is a step with no task run: it writes its own step
-    /// change event.
-    pub const fn carries_task_run(self) -> bool {
-        match self {
-            Self::QueuedTask | Self::InlineTask | Self::DatabaseTask => true,
-            Self::ChildWorkflow
-            | Self::Sleep
-            | Self::SignalWait
-            | Self::RecordedCommand
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
-            | Self::RecordedRead
-            | Self::SignalOrStart
-            | Self::WaitFirst
-            | Self::WaitAll
-            | Self::StopSteps
-            | Self::Signal
-            | Self::JoinNode
-            | Self::Send
-            | Self::Start => false,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::QueuedTask => "queued_task",
-            Self::InlineTask => "inline_task",
-            Self::DatabaseTask => "database_task",
-            Self::ChildWorkflow => "child_workflow",
-            Self::Sleep => "sleep",
-            Self::SignalWait => "signal_wait",
-            Self::RecordedCommand => "recorded_command",
-            Self::PublishedValue => "published_value",
-            Self::RecordedValue => "recorded_value",
-            Self::SignalReply => "signal_reply",
-            Self::RecordedRead => "recorded_read",
-            Self::SignalOrStart => "signal_or_start",
-            Self::WaitFirst => "wait_first",
-            Self::WaitAll => "wait_all",
-            Self::StopSteps => "stop_steps",
-            Self::Signal => "signal",
-            Self::JoinNode => "join_node",
-            Self::Send => "send",
-            Self::Start => "start",
-        }
-    }
-}
-
-/// Step state codes matching `perennial_workflow_run_steps.state` (`1..=8`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(i16)]
-pub enum DurableStepState {
-    Pending = 1,
-    Ready = 2,
-    Started = 3,
-    Succeeded = 4,
-    Failed = 5,
-    Skipped = 6,
-    Cancelled = 7,
-    KeptRunning = 8,
-}
-
-impl DurableStepState {
-    pub const fn to_db_code(self) -> i16 {
-        self as i16
-    }
-
-    pub const fn from_db_code(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::Pending),
-            2 => Some(Self::Ready),
-            3 => Some(Self::Started),
-            4 => Some(Self::Succeeded),
-            5 => Some(Self::Failed),
-            6 => Some(Self::Skipped),
-            7 => Some(Self::Cancelled),
-            8 => Some(Self::KeptRunning),
-            _ => None,
-        }
-    }
-
-    pub const fn is_ended(self) -> bool {
-        (self as i16) >= 4
-    }
-}
-
-/// Sub-classification for `kind = 9` (`RecordedValue`) durable steps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(u8)]
-pub enum DurableRecordSubtype {
-    #[default]
-    UserRecord = 0,
-    Patch = 1,
-    Now = 2,
-    NewId = 3,
-    /// The refusal of a `new_segment` call: it names the open steps that
-    /// the call met, so a replay gives the same refusal.
-    SegmentRefusal = 4,
-}
-
-impl DurableRecordSubtype {
-    pub const fn to_u8(self) -> u8 {
-        self as u8
-    }
-
-    pub const fn from_u8(raw: u8) -> Option<Self> {
-        match raw {
-            0 => Some(Self::UserRecord),
-            1 => Some(Self::Patch),
-            2 => Some(Self::Now),
-            3 => Some(Self::NewId),
-            4 => Some(Self::SegmentRefusal),
-            _ => None,
-        }
-    }
-}
-
-/// Compact engine metadata stored in `perennial_workflow_run_steps.static_input`
-/// for durable function steps (`segment IS NOT NULL`).
-///
-/// Allows replay verification to distinguish `JOURNAL_MISMATCH` (target name,
-/// version, patch ID, or record subtype changed) from `STEP_INPUT_CHANGED`
-/// (same operation & target identity, changed `input_digest`), and lets
-/// `ENDING` drain determine `ChildAtParentEnd` without replaying user code.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurableStepMetadata {
-    pub target_name: String,
-    pub target_version: Option<i16>,
-    pub when_parent_ends: ChildAtParentEnd,
-    pub record_subtype: DurableRecordSubtype,
-}
-
-impl DurableStepMetadata {
-    pub fn for_target(target_name: impl Into<String>) -> Self {
-        Self {
-            target_name: target_name.into(),
-            target_version: None,
-            when_parent_ends: ChildAtParentEnd::Cancel,
-            record_subtype: DurableRecordSubtype::UserRecord,
-        }
-    }
-
-    pub fn for_child(
-        workflow_name: impl Into<String>,
-        version: Option<i16>,
-        when_parent_ends: ChildAtParentEnd,
-    ) -> Self {
-        Self {
-            target_name: workflow_name.into(),
-            target_version: version,
-            when_parent_ends,
-            record_subtype: DurableRecordSubtype::UserRecord,
-        }
-    }
-
-    pub fn for_record(name: impl Into<String>, subtype: DurableRecordSubtype) -> Self {
-        Self {
-            target_name: name.into(),
-            target_version: None,
-            when_parent_ends: ChildAtParentEnd::Cancel,
-            record_subtype: subtype,
-        }
-    }
-
-    /// Encodes metadata into compact `"HDS1"` binary framing.
-    pub fn encode(&self) -> Vec<u8> {
-        let name_bytes = self.target_name.as_bytes();
-        let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
-        let mut out = Vec::with_capacity(4 + 1 + 1 + 1 + 2 + 4 + name_bytes.len());
-        out.extend_from_slice(DURABLE_STEP_META_MAGIC);
-        let policy_byte: u8 = match self.when_parent_ends {
-            ChildAtParentEnd::Cancel => 0,
-            ChildAtParentEnd::KeepRunning => 1,
-        };
-        out.push(policy_byte);
-        out.push(self.record_subtype.to_u8());
-        match self.target_version {
-            Some(ver) => {
-                out.push(1);
-                out.extend_from_slice(&ver.to_be_bytes());
-            }
-            None => {
-                out.push(0);
-            }
-        }
-        out.extend_from_slice(&name_len.to_be_bytes());
-        out.extend_from_slice(&name_bytes[..name_len as usize]);
-        out
-    }
-
-    /// Decodes compact `"HDS1"` metadata bytes.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 4 + 1 + 1 + 1 + 4 {
-            return None;
-        }
-        if &bytes[0..4] != DURABLE_STEP_META_MAGIC {
-            return None;
-        }
-        let when_parent_ends = match bytes[4] {
-            0 => ChildAtParentEnd::Cancel,
-            1 => ChildAtParentEnd::KeepRunning,
-            _ => return None,
-        };
-        let record_subtype = DurableRecordSubtype::from_u8(bytes[5])?;
-        let mut pos = 6;
-        let target_version = match bytes[pos] {
-            0 => {
-                pos += 1;
-                None
-            }
-            1 => {
-                pos += 1;
-                if bytes.len() < pos + 2 {
-                    return None;
-                }
-                let ver = i16::from_be_bytes([bytes[pos], bytes[pos + 1]]);
-                pos += 2;
-                Some(ver)
-            }
-            _ => return None,
-        };
-        if bytes.len() < pos + 4 {
-            return None;
-        }
-        let name_len =
-            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
-        pos += 4;
-        if bytes.len() != pos.checked_add(name_len)? {
-            return None;
-        }
-        let target_name = std::str::from_utf8(&bytes[pos..]).ok()?.to_owned();
-        Some(Self {
-            target_name,
-            target_version,
-            when_parent_ends,
-            record_subtype,
-        })
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Suspension signal, handles, body outcomes, and turn outcomes
@@ -960,12 +554,6 @@ static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Text],
 );
 
-static LOOKUP_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
-    "durable_lookup_error_code_id",
-    "SELECT error_code_id FROM perennial.perennial_error_codes WHERE code = $1",
-    &[ParameterType::Text],
-);
-
 static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
     "durable_emit_publish_change_notice",
     "INSERT INTO perennial.perennial_run_change_notices ( \
@@ -989,19 +577,6 @@ static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "durable_owe_run_change",
     "SELECT perennial.perennial_owe_run_change($1)",
     &[ParameterType::Uuid],
-);
-
-/// Registers a code with the id after the highest one. It writes nothing, and
-/// gives no row, when another writer holds the code or that id: the statement
-/// waits for the end of that writer first.
-static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
-    "durable_ensure_error_code_id",
-    "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
-     SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
-     FROM perennial.perennial_error_codes \
-     ON CONFLICT DO NOTHING \
-     RETURNING error_code_id",
-    &[ParameterType::Text],
 );
 
 /// Resolves or registers the code of an engine catalog (a built-in code, a
@@ -1044,47 +619,6 @@ pub(crate) fn refuse_undeclarable_end_code(
     };
     declared_error_code_of(code)?;
     end
-}
-
-/// The error code `code` of the stored error of `holder`. Pure.
-///
-/// Errors: `code` breaks the rules of an error code.
-pub(crate) fn stored_error_code_of(
-    code: &str,
-    holder: &str,
-) -> Result<ErrorCodeText, ContractBreach> {
-    ErrorCodeText::parse(code).map_err(|refusal| {
-        ContractBreach::does_not_decode(
-            format!("the error code of {holder}"),
-            format!("its {} bytes are refused: {refusal}", code.len()),
-        )
-    })
-}
-
-/// Resolves or registers an error code name in `perennial_error_codes`, in a
-/// READ COMMITTED transaction.
-///
-/// Two writers that register two new codes at once compute the same id. The
-/// later one waits for the earlier one, writes nothing, and computes its id
-/// again in a new snapshot. So each pass after the first one follows a commit
-/// of another writer, and the deadline of the unit bounds the passes: a
-/// statement after it fails.
-pub(crate) async fn lookup_error_code_id_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    code: &ErrorCodeText,
-    deadline: WorkDeadline,
-) -> Result<i32, BrokerError> {
-    let code = code.as_str();
-    loop {
-        for statement in [&LOOKUP_ERROR_CODE_ID, &ENSURE_ERROR_CODE_ID] {
-            let bound = statement.bind().value(&code).finish();
-            let rows = query_in(tx, log, &bound, deadline).await?;
-            if let Some(row) = rows.first() {
-                return Ok(column(row, statement, "error_code_id")?);
-            }
-        }
-    }
 }
 
 /// Parameters for persisting a durable `publish` step (`kind = 8`).
@@ -1343,105 +877,4 @@ pub(crate) fn resolved_signal_event_at(
     } else {
         arrived_at + chrono::TimeDelta::microseconds(1)
     }
-}
-
-/// One workflow run event that a durable path writes: its kind, code, step,
-/// data and, for a state change, the stored state that the run has after it.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DurableWorkflowEvent<'data> {
-    pub at: DateTime<Utc>,
-    pub kind: WorkflowEventKind,
-    pub code: Option<i16>,
-    pub step_seq: Option<i32>,
-    pub data: Option<&'data [u8]>,
-    /// The state after the event: `Some` exactly for a state change event.
-    pub state_after: Option<WorkflowRunState>,
-}
-
-/// Inserts a workflow event row and its paired `perennial_feed_pending` row
-/// atomically in the same SQL statement. The packed event carries the step and
-/// the state after the event in its trailer.
-pub(crate) async fn insert_durable_workflow_event_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    events_leaf: &str,
-    run: (Uuid, i16),
-    event: &DurableWorkflowEvent<'_>,
-    deadline: WorkDeadline,
-) -> Result<i64, BrokerError> {
-    let (workflow_run_id, retention_class_id) = run;
-    let kind = event.kind.to_db_code();
-    let state_after: Option<i16> = event.state_after.map(WorkflowRunState::to_db_code);
-    let sql = format!(
-        "WITH ins AS ( \
-             INSERT INTO perennial.{events_leaf} ( \
-                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
-             ) VALUES ( \
-                 $1, nextval('perennial.perennial_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
-             ) \
-             RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
-         ), \
-         feed AS ( \
-             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
-             SELECT \
-                 pg_current_xact_id()::text::bigint, \
-                 nextval('perennial.perennial_feed_pending_seq'), \
-                 1::smallint, \
-                 perennial.perennial_feed_event( \
-                     8::smallint, \
-                     ins.workflow_run_id, \
-                     NULL::uuid, \
-                     ins.kind, \
-                     ins.code, \
-                     ins.seq, \
-                     ins.at, \
-                     perennial.perennial_feed_workflow_event_data(ins.data, ins.step_seq, $8::smallint), \
-                     NULL::text \
-                 ) \
-             FROM ins \
-         ) \
-         SELECT seq FROM ins"
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        "durable_insert_workflow_event_with_feed",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-            ParameterType::Int2,
-        ],
-        &[
-            &workflow_run_id,
-            &event.at,
-            &event.step_seq,
-            &kind,
-            &event.code,
-            &retention_class_id,
-            &event.data,
-            &state_after,
-        ],
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(ContractBreach::impossible(
-            format!("the event of workflow run {workflow_run_id}"),
-            "its insert answered no row",
-        )
-        .into());
-    };
-    row.try_get("seq").map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-            statement: "durable_insert_workflow_event_with_feed",
-            column: "seq",
-            cause,
-        })
-    })
 }

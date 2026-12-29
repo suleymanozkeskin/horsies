@@ -22,7 +22,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, TextFormError, TextFormKind};
-use crate::operations::reads::ExpectedForm;
 use crate::refusal::RegisteredName;
 
 /// The definition that the ref of a context call names. Its serialized form is
@@ -32,6 +31,39 @@ pub enum RefDefinition {
     Named(String),
     /// The ref was made from an id alone.
     NotKnown,
+}
+
+/// The form that the ref of a call names for its workflow run. A client has
+/// one ref type for each form, so a ref made from an id alone names it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum ExpectedForm {
+    /// The call takes a run of either form.
+    Any,
+    Graph,
+    DurableFunction,
+}
+
+impl ExpectedForm {
+    /// The form that a ref of the form `named` expects. `None`: the call names
+    /// no form. Pure.
+    pub(crate) const fn of(named: Option<WorkflowForm>) -> Self {
+        match named {
+            None => Self::Any,
+            Some(WorkflowForm::Graph) => Self::Graph,
+            Some(WorkflowForm::DurableFunction) => Self::DurableFunction,
+        }
+    }
+
+    /// Whether the call takes a run of the form `found`. Pure.
+    pub(crate) const fn takes(self, found: WorkflowForm) -> bool {
+        match (self, found) {
+            (Self::Any, WorkflowForm::Graph | WorkflowForm::DurableFunction)
+            | (Self::Graph, WorkflowForm::Graph)
+            | (Self::DurableFunction, WorkflowForm::DurableFunction) => true,
+            (Self::Graph, WorkflowForm::DurableFunction)
+            | (Self::DurableFunction, WorkflowForm::Graph) => false,
+        }
+    }
 }
 
 /// What the ref of a context call names for its workflow run.

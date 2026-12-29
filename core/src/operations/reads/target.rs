@@ -31,6 +31,7 @@ use crate::refusal::{
     CoreComponent, DefectCause, Failure, NameKind, NamedTarget, RefusalKind, RegisteredName,
     StoredWhat, TaskRunId, WorkflowRunId,
 };
+pub use crate::workflow_engine::expected_run::ExpectedForm;
 
 /// The definition that the ref of a call names for its run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,39 +80,6 @@ fn run_of_another_definition(kind: NameKind, found: &str, detail: &str) -> Failu
             },
             CoreComponent::Conversion,
         ),
-    }
-}
-
-/// The form that the ref of a call names for its workflow run. A client has
-/// one ref type for each form, so a ref made from an id alone names it too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum ExpectedForm {
-    /// The call takes a run of either form.
-    Any,
-    Graph,
-    DurableFunction,
-}
-
-impl ExpectedForm {
-    /// The form that a ref of the form `named` expects. `None`: the call names
-    /// no form. Pure.
-    pub(crate) const fn of(named: Option<WorkflowForm>) -> Self {
-        match named {
-            None => Self::Any,
-            Some(WorkflowForm::Graph) => Self::Graph,
-            Some(WorkflowForm::DurableFunction) => Self::DurableFunction,
-        }
-    }
-
-    /// Whether the call takes a run of the form `found`. Pure.
-    pub(crate) const fn takes(self, found: WorkflowForm) -> bool {
-        match (self, found) {
-            (Self::Any, WorkflowForm::Graph | WorkflowForm::DurableFunction)
-            | (Self::Graph, WorkflowForm::Graph)
-            | (Self::DurableFunction, WorkflowForm::DurableFunction) => true,
-            (Self::Graph, WorkflowForm::DurableFunction)
-            | (Self::DurableFunction, WorkflowForm::Graph) => false,
-        }
     }
 }
 
