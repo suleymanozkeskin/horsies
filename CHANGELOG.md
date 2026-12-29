@@ -8,6 +8,28 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Upgrade
+- **Stop every 0.9.0 worker and every 0.9.0 app before a 0.9.1 process
+  starts.** 0.9.1 raises the oldest version that the database serves, and a
+  0.9.0 process does not work on it. An install with a live 0.9.0 worker is
+  refused.
+
+### Added
+- **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
+  TypeScript and Rust clients. The database shows the attempt begun, and its
+  worker lives and does not hold it. The body has normally run to its end and
+  only the record of the end is lost, so `PROCESS_LOSS_CODES` does not hold
+  the code: a retry policy retries it only when it names the code itself.
+
+### Fixed
+- **A failover to an asynchronous standby no longer leaves an attempt open
+  while its worker lives.** When the failover lost the commit of an end, the
+  new primary showed the attempt as running on a worker that had already ended
+  it, and the run stayed open until that worker stopped. Its place in the
+  queue and in its run limit stayed taken too. The worker now finds such an
+  attempt after its reconnect, once in each death span and at its stop, and
+  ends it with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
+
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
