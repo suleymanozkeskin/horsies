@@ -19,15 +19,7 @@ guarantees = [
   "R28p", "G4", "G6", "G8", "R38p", "G9", "W5", "G15", "SC2", "SC3", "SC5", "SC9",
   "O20p", "K12", "H2", "H1", "S9", "C4", "R08p", "O13", "O3", "K10", "K11", "K4",
   "D26p", "P11", "P12", "P13", "S23",
-  # No promise of spec/model/promises.toml states these. Their entries say what the tests check.
-  "async-failover-loss-bounded",
-  "fencing-token",
-  "cancel",
-  "db-clock",
-  "retention-horizons",
-  "liveness-after-failover",
-  "connection-bounds",
-  "type-contract",
+  "C24", "R21", "P14", "H15", "L18", "P15", "L19", "K16", "P16",
 ]
 
 [[entry]]
@@ -106,8 +98,8 @@ cargo_target = "lib"
 note = "A live output chunk written after a post-commit reset takes the number after the committed chunk, a stale attempt fence is refused after lease loss, and bigint bytes_through tracks cumulative stored bytes"
 
 [[entry]]
-cell = "async-failover-loss-bounded/task-end-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-task-end"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -443,8 +435,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "async-failover-loss-bounded/crash-at-most-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-crash"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -964,8 +956,8 @@ requires = ["docker-toxiproxy"]
 kind = "ROW"
 
 [[entry]]
-cell = "async-failover-loss-bounded/no-overlapping-attempts-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-attempt-overlap"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -1033,8 +1025,8 @@ kind = "LINK"
 note = "Live workers, isolated and shared async: a worker is stopped with SIGSTOP in its body, its attempt ends as lost, and an operator reruns the task. The late write of the frozen attempt has the same attempt number as the rerun and a smaller token, and the store refuses it."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::a_token_read_outside_a_run_is_refused"
@@ -1044,8 +1036,8 @@ cargo_target = "lib"
 note = "The core refuses a fencing token read outside a run (FencingTokenRefused::NotInARun). A Rust Attempt exists only inside a body, so no client call reads a token outside a run: the guarantee is the core refusal."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::work_started_with_plain_tokio_spawn_reads_no_token"
@@ -1055,8 +1047,8 @@ cargo_target = "lib"
 note = "Work that a body starts with a plain tokio::spawn has no run: it reads no token."
 
 [[entry]]
-cell = "fencing-token/not-in-a-run"
-guarantee = "fencing-token"
+cell = "C24/not-in-a-run"
+guarantee = "C24"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact host::running_body::run_work::tests::the_attempt_facts_read_outside_a_run_are_refused"
@@ -1868,8 +1860,8 @@ cargo_target = "lib"
 note = "State-5 stop request resolves final cancellation against racing worker end write"
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/integration/test_task_cancel_lost_reply.py::test_a_cancel_whose_reply_is_lost_once_is_repaired_in_the_call_and_answers_applied_and_the_run_ends_cancelled_once"
@@ -1878,8 +1870,8 @@ kind = "LINK"
 note = "A cancel whose reply is lost once answers Applied (the repair gives the stored answer, not a refusal of a second cancel) and the run ends Cancelled once. Fails with the repair of a lost reply off."
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact operations::commands::run_commands::tests::a_lost_reply_of_a_cancel_names_the_same_call_and_the_same_command_answers_the_stored_answer"
@@ -1889,8 +1881,8 @@ cargo_target = "lib"
 note = "Core: a lost cancel names the same call, and the same command answers the stored answer."
 
 [[entry]]
-cell = "cancel/lost-reply"
-guarantee = "cancel"
+cell = "R21/lost-reply"
+guarantee = "R21"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::repeat_fault_tests::a_run_command_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repeat_answers_already_applied"
@@ -1957,8 +1949,8 @@ kind = "ROW"
 note = "libfaketime +/-10 min on workers, schedulers and producers (test_l8_clock_skew.py): leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches the stated producer skew"
 
 [[entry]]
-cell = "db-clock/worker-skew"
-guarantee = "db-clock"
+cell = "P14/worker-skew"
+guarantee = "P14"
 client = "python"
 runner = "harness-row"
 id = "L8"
@@ -2364,11 +2356,11 @@ runner = "ts-unit"
 id = "clients/typescript/tests/integration/writes.test.ts::loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "The send retry is the retry of the shared core under giveUpAfter (not 4 enqueues and waits of 200, 400, 800 ms of 0.8.2): a reply lost until giveUpAfter gives MAYBE_SENT."
+note = "The send retry is the retry of the shared core under giveUpAfter: a reply lost until giveUpAfter gives MAYBE_SENT."
 
 [[entry]]
-cell = "async-failover-loss-bounded/send-resend-same-task-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-repeated-send"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3122,19 +3114,8 @@ cargo_target = "lib"
 note = "A start whose commit reply is lost on the wire answers OutcomeUnknown; the repeat of its parsed text returns Repaired with the first call committed and the first start's run, and writes no second run"
 
 [[entry]]
-cell = "retention-horizons/after-retention"
-guarantee = "retention-horizons"
-client = "core"
-runner = "cargo"
-id = "perennial-core --exact broker::workflow_start::tests::a_root_start_whose_id_range_is_closed_is_refused_and_writes_nothing"
-requires = ["postgres-createdb"]
-kind = "LINK"
-cargo_target = "lib"
-note = "A root workflow start whose id falls in a closed id range is refused with IdRangeNotOpen that names the range and writes no run, no wake-up and no feed event; a start of an open class still starts. Fails with the closed-range refusal off."
-
-[[entry]]
-cell = "async-failover-loss-bounded/workflow-start-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-workflow-start"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3247,8 +3228,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "async-failover-loss-bounded/node-advance-once-async-failover"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-node-advance"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3698,8 +3679,8 @@ fast_inconclusive_reasons = ["producer_waiters_not_proven"]
 note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call bound 30 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
 
 [[entry]]
-cell = "async-failover-loss-bounded/negative"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-control"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L46"
@@ -3729,8 +3710,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PostgreSQL failover past exit_upper_bound_s: a worker that holds only ended bodies stops with exit code 5 in the derived [exit_lower, exit_upper]; the repointed peer reaper declares it dead after death_span and ends both attempts with ATTEMPT_LOST_WITH_WORKER, strictly after that exit and after pg_promoted_epoch + death_span"
 
 [[entry]]
-cell = "liveness-after-failover/no-claim-before-regain"
-guarantee = "liveness-after-failover"
+cell = "L18/no-claim-before-regain"
+guarantee = "L18"
 client = "python"
 runner = "harness-row"
 id = "L39B"
@@ -3822,8 +3803,8 @@ kind = "ROW"
 note = "PostgreSQL max_connections exhaustion (SQLSTATE 53300): retryable send errors, ride-through below W, fail-closed past W, recovery after release"
 
 [[entry]]
-cell = "connection-bounds/silent-socket"
-guarantee = "connection-bounds"
+cell = "P15/silent-socket"
+guarantee = "P15"
 client = "python"
 runner = "harness-row"
 id = "L44-socket"
@@ -3862,8 +3843,8 @@ kind = "LINK"
 note = "give_up_after outside 0 to the 64-bit microseconds is refused at create."
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::formula_counts_listener_and_worker_beat_without_liveness_lock"
@@ -3872,8 +3853,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::workload_sizing_gives_zero_child_db_conns_for_tasks_only_and_full_wake_up_pools_for_workflows"
@@ -3882,8 +3863,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L19/core-fit"
+guarantee = "L19"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::connection_fit::tests::database_step_connections_are_counted_per_shared_child"
@@ -3892,8 +3873,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
+cell = "L5/silent-peer"
+guarantee = "L5"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact worker::liveness::fault_tests::fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly"
@@ -4169,15 +4150,15 @@ cargo_target = "lib"
 note = "Idempotency key outlives dropped task history leaf and replays cleanly until its keep window expires"
 
 [[entry]]
-cell = "retention-horizons/start-after-retention"
-guarantee = "retention-horizons"
+cell = "H15/start-after-retention"
+guarantee = "H15"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::workflow_start::tests::a_root_start_whose_id_range_is_closed_is_refused_and_writes_nothing"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "The same test as workflow-start-once/after-retention: a root start into a closed range (retention ended) is refused and writes nothing."
+note = "A root workflow start whose id is in a closed id range is refused with IdRangeNotOpen that names the range and writes no run, no wake-up and no feed event; a start of an open class still starts. Fails with the closed-range refusal off."
 
 [[entry]]
 cell = "H1/operational-sweeps-and-bounds"
@@ -4466,7 +4447,7 @@ runner = "ts-e2e"
 id = "clients/typescript/tests/e2e/notice_handler_live.test.ts::a throwing handler takes the next event"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "Uses ops.onNotice (the handler child and onHandlerChildStart hook of 0.8.2 are not in the 0.9.0 TypeScript client)."
+note = "Uses ops.onNotice."
 
 [[entry]]
 cell = "O3/overflow"
@@ -4788,8 +4769,8 @@ kind = "LINK"
 note = "A value that does not read back ends RETURN_TYPE_MISMATCH on each execution kind and the worker serves on."
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "K16/core-schema"
+guarantee = "K16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact manifest_schema::tests::a_manifest_built_from_the_data_parses_for_every_variant_and_bound_end"
@@ -4798,8 +4779,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "K16/core-schema"
+guarantee = "K16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact manifest_schema::tests::a_value_past_a_bound_is_refused"
@@ -4808,8 +4789,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_row_rules_equivalence_proof"
@@ -4818,8 +4799,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_ddl_checks_row_rules"
@@ -4828,8 +4809,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "type-contract/core-schema"
-guarantee = "type-contract"
+cell = "P16/row-rules"
+guarantee = "P16"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact sql_tests::v57::v57_ddl_checks_readable"
@@ -5003,8 +4984,8 @@ kind = "ROW"
 note = "SIGKILL of the synchronous primary after six accepted signals to suspended durable runs, and promotion of the standby: each signal is taken once by its run on the promoted standby"
 
 [[entry]]
-cell = "async-failover-loss-bounded/signals"
-guarantee = "async-failover-loss-bounded"
+cell = "P13/async-signals"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L50-signals-async"

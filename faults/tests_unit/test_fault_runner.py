@@ -86,19 +86,6 @@ from faults.runner.safety import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / 'faults' / 'manifest.toml'
-# What no active promise of spec/model/promises.toml states. A name leaves this set when a promise states it.
-WITHOUT_A_PROMISE = frozenset(
-    {
-        'async-failover-loss-bounded',
-        'cancel',
-        'connection-bounds',
-        'db-clock',
-        'fencing-token',
-        'liveness-after-failover',
-        'retention-horizons',
-        'type-contract',
-    },
-)
 
 
 def _sample_entry(
@@ -127,21 +114,21 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert isinstance(res, Ok), res
     manifest = res.value
 
-    # 77 promises of spec/model/promises.toml and the 8 names of WITHOUT_A_PROMISE
-    assert len(manifest.guarantees) == 85
+    # Each is a promise of spec/model/promises.toml.
+    assert len(manifest.guarantees) == 86
 
-    # Every cell in the matrix (203 distinct cells after retiring the 17
+    # Every cell in the matrix (204 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
     # wake-up, lost-reply repeat, refused begin, rerun token, suspend race, pooler scenario,
     # end write boundary and failover form proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 203
+    assert len(cell_kind_by_cell) == 204
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 83
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 117
+    assert kind_counts[CellKind.LINK] == 118
     assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
@@ -201,14 +188,14 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert lock_entries[0].id == 'L1-lock'
 
 
-def test_every_guarantee_is_an_active_promise_or_a_name_without_one() -> None:
+def test_every_guarantee_is_an_active_promise() -> None:
     manifest = load_manifest(MANIFEST_PATH)
     assert isinstance(manifest, Ok), manifest
     promises = tomllib.loads((REPO_ROOT / 'spec' / 'model' / 'promises.toml').read_text(encoding='utf-8'))['promises']
     active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
     listed = set(manifest.value.guarantees)
 
-    assert listed - active == WITHOUT_A_PROMISE
+    assert listed <= active
     assert listed == {entry.guarantee for entry in manifest.value.entries}
     assert [entry.cell for entry in manifest.value.entries if not entry.cell.startswith(f'{entry.guarantee}/')] == []
 

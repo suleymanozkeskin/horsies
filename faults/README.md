@@ -387,7 +387,7 @@ faults/run --all --i-understand-this-drops-databases
 
 ### Guarantee Ids
 
-The `guarantee` of an entry is a promise id of `spec/model/promises.toml`, which has the text of the promise. The `cell` is `<guarantee>/<what the entry does>`. A few guarantees have a name in the place of an id, because no promise states them; `WITHOUT_A_PROMISE` in `tests_unit/test_fault_runner.py` lists them. A promise id and a row id can look alike: `L4` in `--guarantee L4` is the promise, and `L4` in the table above is a row.
+The `guarantee` of an entry is a promise id of `spec/model/promises.toml`, which has the text of the promise. The `cell` is `<guarantee>/<what the entry does>`. A promise id and a row id can look alike: `L4` in `--guarantee L4` is the promise, and `L4` in the table above is a row.
 
 ### Entry Forms
 
