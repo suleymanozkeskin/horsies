@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::core_crates::{core_crates, place_in_the_core};
+
 /// The fact tables in the order of the drop: the task tables, then the workflow tables. The
 /// test `the_order_is_the_one_of_the_fact_tables` compares it with the source.
 const DROP_ORDER: [&str; 14] = [
@@ -395,13 +397,17 @@ fn library_sources(folder: &Path, found: &mut Vec<PathBuf>) {
 
 #[test]
 fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    library_sources(&root, &mut files);
+    for one in core_crates() {
+        let root = one.source();
+        let mut of_crate = Vec::new();
+        library_sources(&root, &mut of_crate);
+        files.extend(of_crate.into_iter().map(|file| (root.clone(), file)));
+    }
     let mut faults = Vec::new();
     let mut exempt_seen = BTreeSet::new();
     let mut checked = 0;
-    for file in files {
+    for (root, file) in files {
         let source = fs::read_to_string(&file).expect("read a source file");
         let library = source
             .split("\n#[cfg(test)]\nmod tests {")
@@ -456,7 +462,7 @@ fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
 
 #[test]
 fn the_order_is_the_one_of_the_fact_tables() {
-    let names = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core/history/names.rs");
+    let names = place_in_the_core("core/history/names.rs");
     let source = fs::read_to_string(names).expect("read names.rs");
     let tables = source
         .split("pub const TASK_FACT_TABLES")

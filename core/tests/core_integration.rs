@@ -24,6 +24,10 @@ mod writer_inventory;
 #[path = "common/production_sources.rs"]
 mod production_sources;
 
+/// The crates of the core, for the scans that read their source.
+#[path = "common/core_crates.rs"]
+mod core_crates;
+
 /// The test databases of the core, once for the whole program: it keeps one template for each process.
 #[allow(dead_code)]
 #[path = "../src/test_support/database.rs"]

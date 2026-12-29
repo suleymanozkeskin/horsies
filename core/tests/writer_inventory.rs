@@ -26,6 +26,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use crate::core_crates::core_crates;
 use crate::test_database;
 
 /// Installs the embedded 0.9.0 compact baseline into the test template, in
@@ -332,6 +333,24 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
     collected
 }
 
+/// The literals of each active production module of the core, by the path from the source
+/// folder of its crate.
+fn literals_of_the_core() -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    for one in core_crates() {
+        let source = one.source();
+        for (file, literals) in active_production_rust_files(&source) {
+            let relative = file
+                .strip_prefix(&source)
+                .expect("module file under src/")
+                .to_string_lossy()
+                .replace('\\', "/");
+            found.push((relative, literals));
+        }
+    }
+    found
+}
+
 /// A write named with the schema compacts to the form of a write with no
 /// schema, so the scans below find it in core statements, which name the
 /// schema, and in baseline functions, which do not.
@@ -353,7 +372,6 @@ fn a_write_with_or_without_the_schema_compacts_to_one_form() {
 fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairing() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let baseline_dir = manifest_dir.join("baseline");
-    let src_dir = manifest_dir.join("src");
 
     // 1. Scan all core/baseline/*.sql files.
     let mut sql_files: Vec<PathBuf> = fs::read_dir(&baseline_dir)
@@ -498,11 +516,11 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         "perennial_wake_up_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1, 2, 6, 7"
     );
 
-    // 3. Scan active production Rust modules under core/src/: zero direct inserts.
-    let active_files = active_production_rust_files(&src_dir);
+    // 3. Scan active production Rust modules of the core: zero direct inserts.
+    let active_files = literals_of_the_core();
     assert!(
         active_files.len() > 20,
-        "expected to walk active core/src module tree, found only {} files",
+        "expected to walk the active module tree of the core, found only {} files",
         active_files.len()
     );
 
@@ -511,12 +529,7 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     let mut rust_leaf_feed_violations = Vec::new();
     let mut rust_superseded_violations = Vec::new();
     let mut rust_workflow_end_violations = Vec::new();
-    for (path, literals) in &active_files {
-        let rel = path
-            .strip_prefix(&src_dir)
-            .expect("under src/")
-            .to_string_lossy()
-            .replace('\\', "/");
+    for (rel, literals) in &active_files {
         for lit in literals {
             let compact = compact_sql(lit);
             if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS") {
@@ -611,11 +624,10 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
             }
         }
     }
-    let src_dir = manifest_dir.join("src");
-    for (path, literals) in active_production_rust_files(&src_dir) {
+    for (path, literals) in literals_of_the_core() {
         for literal in literals {
             if changes_a_wake_up_record(&compact_sql(&literal)) {
-                changes.push(format!("{}: {literal}", path.display()));
+                changes.push(format!("{path}: {literal}"));
             }
         }
     }
