@@ -4,13 +4,8 @@
 use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
-use super::bounded_values::BoundedCount;
+use super::bounded_values::{BoundedCount, MAX_BODY_BYTES};
 use super::run_work::{CancelCause, RunCancelSignal};
-
-/// PostgreSQL cannot store a field of 1 GiB or more, so a larger input or
-/// result could never be saved. This bound changes no outcome: it only fails
-/// earlier.
-pub const MAX_BODY_BYTES: u64 = (1 << 30) - 1;
 
 /// The bound of the end-path work of a run, per byte of the largest body
 /// plus one. An end path makes at most 6 passes over the text of its result

@@ -1,7 +1,12 @@
 //! A text and a whole number that are always inside their bound: each is built
-//! only through its checked constructor.
+//! only through its checked constructor. And the bound of the body of a frame.
 
 use serde::{Serialize, Serializer};
+
+/// PostgreSQL cannot store a field of 1 GiB or more, so a larger input or
+/// result could never be saved. This bound changes no outcome: it only fails
+/// earlier.
+pub const MAX_BODY_BYTES: u64 = (1 << 30) - 1;
 
 /// Text of at most `MAX_CHARS` characters (Unicode scalar values, as
 /// Python's `len`).

@@ -8,7 +8,7 @@ use crate::core::codec::to_json_bytes;
 use crate::operations::wire::WIRE_META_MAXIMUM;
 
 use super::values::{ReportedResult, ReportedValue};
-pub use crate::host::running_body::end_path::MAX_BODY_BYTES;
+pub use crate::host::running_body::bounded_values::MAX_BODY_BYTES;
 
 /// The header: the metadata length (`u32`) and the body length (`u64`),
 /// big-endian (Python `struct.Struct('>IQ')`).
