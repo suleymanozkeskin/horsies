@@ -31,9 +31,9 @@
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
-    batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
+    batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_owned_in_caller,
     run_entries_of, CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb,
-    HeldCallOrigin, HeldWrite, HeldWriteError, Keying, RunDefinition,
+    HeldCallOrigin, HeldWriteError, HeldWriteOwned, Keying, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -66,20 +66,27 @@ use uuid::Uuid;
 async fn hold_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     main_database: &AppDatabaseName,
-    held: &HeldWrite<'_>,
+    held: HeldWriteOwned,
     items: &[PreparedWorkflowStart],
 ) -> Result<CallerCommit<HeldCallAnswer>, HeldWriteError> {
-    let caller_transaction = hold_starts_in_caller(run, held, items).await?;
+    let HeldWriteOwned {
+        command_id,
+        verb,
+        payload,
+        definition,
+    } = held;
+    let caller_transaction =
+        hold_starts_owned_in_caller(run, command_id, verb, payload, items).await?;
     Ok(CallerCommit::new(
         HeldCallAnswer::SameDatabase {
             call: DeferredCallRecord {
                 app_database: main_database.clone(),
                 storage: DeferredCallStorage::SameDbHeld,
-                verb: held.verb,
-                command_id: held.command_id,
+                verb,
+                command_id,
                 caller_transaction: Some(caller_transaction),
                 run_entries: run_entries_of(items),
-                definition: held.definition.clone(),
+                definition,
             },
             caller_transaction_xid: caller_transaction.as_i64(),
         },
@@ -271,17 +278,17 @@ impl StartWorkflowInCaller {
             } => {
                 let payload = encode_start_payload(&prepared, origin)
                     .map_err(|error| error.failure(&site))?;
-                let held = HeldWrite {
+                let held = HeldWriteOwned {
                     command_id: prepared.workflow_run_id,
                     verb: DeferredVerb::of(
                         CallerCommandKind::WorkflowStart,
                         Keying::of_once(&prepared.once),
                     ),
-                    payload: &payload,
+                    payload,
                     definition,
                 };
                 let items = std::slice::from_ref(&prepared);
-                hold_on_perennial(&mut run, &main_database, &held, items).await
+                hold_on_perennial(&mut run, &main_database, held, items).await
             }
             StartSource::Outbox(row) => defer(row, &mut run).await,
         };
@@ -441,16 +448,16 @@ impl StartWorkflowBatchInCaller {
             } => {
                 let payload = encode_start_batch_payload(&prepared, origin)
                     .map_err(|error| error.failure(&site))?;
-                let held = HeldWrite {
+                let held = HeldWriteOwned {
                     command_id: Self::command_id(&prepared),
                     verb: DeferredVerb::of(
                         CallerCommandKind::WorkflowStartBatch,
                         batch_keying(&prepared.items),
                     ),
-                    payload: &payload,
+                    payload,
                     definition,
                 };
-                hold_on_perennial(&mut run, &main_database, &held, &prepared.items).await
+                hold_on_perennial(&mut run, &main_database, held, &prepared.items).await
             }
             StartBatchSource::Outbox(row) => defer(row, &mut run).await,
         };
