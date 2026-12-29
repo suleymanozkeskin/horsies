@@ -61,6 +61,7 @@ from faults.runner.resolve import (
     cargo_package_selector,
     ts_title_pattern,
     _extract_regex_titles,
+    _pytest_node_matches,
     resolve_entries,
     strip_js_comments,
 )
@@ -115,20 +116,20 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     manifest = res.value
 
     # Each is a promise of spec/model/promises.toml.
-    assert len(manifest.guarantees) == 86
+    assert len(manifest.guarantees) == 111
 
-    # Every cell in the matrix (204 distinct cells after retiring the 17
+    # Every cell in the matrix (261 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
     # wake-up, lost-reply repeat, refused begin, rerun token, suspend race, pooler scenario,
-    # end write boundary and failover form proof cells), deriving each cell's
+    # end write boundary, failover form and guarantees page proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 204
+    assert len(cell_kind_by_cell) == 261
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 83
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 118
+    assert kind_counts[CellKind.LINK] == 175
     assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
@@ -423,6 +424,21 @@ def test_manifest_schema_accepts_a_judge_policy(tmp_path: Path, body: str) -> No
     path = tmp_path / 'judge.toml'
     path.write_text(_JUDGE_ROW_HEAD + body + 'kind = "ROW"\n', encoding='utf-8')
     assert isinstance(load_manifest(path), Ok)
+
+
+@pytest.mark.parametrize(('entry_id', 'loads'), [('a/test_b.py', True), ('a/test_b.py::test_c', True), ('a/test_b', False)])
+def test_a_pytest_entry_names_a_test_or_a_whole_file(tmp_path: Path, entry_id: str, loads: bool) -> None:
+    path = tmp_path / 'pytest.toml'
+    path.write_text(_JUDGE_ROW_HEAD + f'runner = "pytest"\nid = "{entry_id}"\nrequires = []\nkind = "LINK"\n', encoding='utf-8')
+    assert isinstance(load_manifest(path), Ok) is loads
+
+
+def test_a_whole_file_resolves_only_when_the_file_has_a_test() -> None:
+    collected = {'a/test_b.py::test_c[x]'}
+    assert _pytest_node_matches('a/test_b.py', collected)
+    assert _pytest_node_matches('a/test_b.py::test_c', collected)
+    assert not _pytest_node_matches('a/test_b.py::test', collected)
+    assert not _pytest_node_matches('a/test_other.py', collected)
 
 
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:

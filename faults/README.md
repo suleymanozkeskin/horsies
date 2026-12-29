@@ -393,7 +393,7 @@ The `guarantee` of an entry is a promise id of `spec/model/promises.toml`, which
 
 | Runner | `id` | Notes |
 | --- | --- | --- |
-| `pytest` | `<repo-relative file>::<node id>` | A parametrized test matches by prefix. |
+| `pytest` | `<repo-relative file>::<node id>`, or `<repo-relative file>` | A parametrized test matches by prefix. A file with no node id runs all its tests, and one that fails makes the entry `RED`. |
 | `cargo` | `<crate> --exact <test path>` | `cargo_target` is `lib` or a test file name. A crate of the root workspace is selected with `-p`. A crate outside it (`clients/rust/tests/worker`, `clients/rust/tests/e2e`) names `cargo_manifest`, the repo-relative path of its `Cargo.toml`, and is selected with `--manifest-path`. `cargo_target` is required to resolve. |
 | `ts-e2e`, `ts-unit` | `<repo-relative *.test.ts file>::<test title>` | The title is the string or template literal of the `test(` call. A template title may be written as in the source (its `${...}` holes match anything) or as its static text before the first hole (a test made once per mode). `--ts-runtime bun` runs `bun test`; `--ts-runtime node` runs `node --test` and reports `NOT_EXERCISED` for a file that imports `bun:test`. |
 

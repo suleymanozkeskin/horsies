@@ -226,7 +226,8 @@ def _run_pytest_collect(
 def _pytest_node_matches(target: str, collected: set[str]) -> bool:
     if target in collected:
         return True
-    prefix = f'{target}['
+    # A whole file matches each test of the file, and a test matches each of its parameters.
+    prefix = f'{target}::' if '::' not in target else f'{target}['
     return any(node.startswith(prefix) for node in collected)
 
 
