@@ -31,8 +31,11 @@ use super::seats::{
 };
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::client::{AttemptAppFacts, IdClock};
+use crate::core::config::child_sizing::{
+    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_PATIENCE,
+};
 use crate::core::config::{PostgresConfig, SessionDatabase};
-use crate::db::KeptOpen;
+use crate::db::{Growth, KeptOpen};
 pub use crate::host::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
@@ -529,6 +532,24 @@ fn task_pool_of(kind: TaskChild) -> ChildPool {
     }
 }
 
+/// How the wake-up pool of a task child grows to its size: by need in a shared async child, whose
+/// many seats can ask at one moment, and at once in the other kinds. Pure.
+fn growth_of(kind: TaskChild) -> Growth {
+    match kind {
+        TaskChild::Isolated(_) | TaskChild::SharedThread(_) => Growth::AtOnce,
+        TaskChild::SharedAsync(child) => {
+            let seats = u32::try_from(child.seats.get())
+                .ok()
+                .and_then(NonZeroU32::new)
+                .expect("a shared async child has 1 to MAX_SEATS_PER_SHARED_ASYNC_CHILD seats");
+            Growth::ByNeed {
+                free_size: shared_async_connections_opened_at_once(seats).into(),
+                patience: SHARED_ASYNC_POOL_PATIENCE,
+            }
+        }
+    }
+}
+
 /// The connections of a task child that only its database steps use. An
 /// isolated child has none: its one wake-up runs one transaction after the
 /// other on its one connection. Pure.
@@ -678,6 +699,7 @@ fn wake_up_database_of(
     open_wake_up_database(
         &config,
         kept_open_of(pool),
+        growth_of(kind),
         pool.check,
         init.notice_forwarding,
         step_connections_of(kind),

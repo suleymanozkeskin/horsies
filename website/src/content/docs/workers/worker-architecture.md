@@ -136,6 +136,7 @@ One worker opens at most these connections to the Perennial database:
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
 
+- The table gives the most. A shared child process with async seats opens 1 connection for each 20 seats (at least 2) at once. It opens more, up to the most, only when a call waited 5 ms for a returned connection. So a worker near its database holds fewer connections than one on a slow network.
 - An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
 - `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
 - `perennial check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.

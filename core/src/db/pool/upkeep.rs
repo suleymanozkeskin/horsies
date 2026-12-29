@@ -2,7 +2,8 @@
 //!
 //! - It opens the connections that the pool keeps open ([`KeptOpen`]).
 //! - It closes the connections that waited in the pool longer than its bound
-//!   ([`IdleClose`]), and leaves the pool at least the kept ones.
+//!   ([`IdleClose`]), and leaves the pool at least the kept ones. A pool that grew by need then
+//!   waits again before it grows ([`super::Growth`]).
 //!
 //! A close pass and a checkout take the same lock of the pool for a connection: the pass
 //! takes it out, or the checkout does, never both. A checked-out connection is not in the pool,
@@ -10,6 +11,7 @@
 //! connections that no checkout needs wait at the old end, where a pass begins.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool::managed::{Object, Pool, PoolError, Timeouts, WeakPool};
@@ -18,7 +20,7 @@ use tokio::time::Instant;
 
 use super::{
     checkout_timeouts, ConnectionHome, ConnectionState, CoreConnection, CoreManager, KeptOpen,
-    PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
+    Places, PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
 };
 use crate::core::width::usize_of_u32;
 use crate::db::failure::ConnectError;
@@ -56,7 +58,12 @@ impl Upkeep {
     /// For a pool on the runtime of its checkouts whose plan asks for upkeep: a defect of its
     /// builder ([`super::CorePool::on_checkout_runtime`]). That runtime does not run when the
     /// pool is built.
-    pub(super) fn start(pool: &Pool<CoreManager>, plan: &PoolPlan, home: ConnectionHome) -> Self {
+    pub(super) fn start(
+        pool: &Pool<CoreManager>,
+        places: &Arc<Places>,
+        plan: &PoolPlan,
+        home: ConnectionHome,
+    ) -> Self {
         let kept_open = plan.sizing.kept_open();
         match (kept_open, plan.idle_close, home) {
             (KeptOpen::NoConnections, IdleClose::Never, _) => return Self::NoTask,
@@ -70,6 +77,7 @@ impl Upkeep {
         let work = UpkeepWork {
             kept_open,
             idle_close: plan.idle_close,
+            places: Arc::clone(places),
             timeouts: checkout_timeouts(plan.checkout_wait),
             role: plan.role,
         };
@@ -101,6 +109,7 @@ impl Drop for Upkeep {
 struct UpkeepWork {
     kept_open: KeptOpen,
     idle_close: IdleClose,
+    places: Arc<Places>,
     timeouts: Timeouts,
     role: PoolRole,
 }
@@ -128,6 +137,7 @@ impl UpkeepWork {
                 let now = Instant::now();
                 if due <= now {
                     let pass = close_idle(&strong, self.kept_open, bound, now);
+                    self.places.settle(strong.status().size);
                     self.log(&pass);
                     close_pass_at = Some(now + pass.next_after.max(CLOSE_PASS_INTERVAL));
                 }

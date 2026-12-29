@@ -10,6 +10,7 @@ use super::host::{
 };
 use crate::broker::PoolProfile;
 use crate::core::config::app_databases::AppDatabases;
+use crate::db::Growth;
 use crate::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
     SendManifest, SessionDatabase, WholeMicroseconds,
@@ -85,6 +86,7 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
         },
         profile: PoolProfile::Child {
             kept_open: kept_open_of(pool),
+            growth: Growth::AtOnce,
             check: pool.check,
         },
     })
@@ -169,6 +171,7 @@ mod tests {
             setup.profile,
             PoolProfile::Child {
                 kept_open: KeptOpen::Connections(NonZeroU32::new(1).expect("1 is above 0")),
+                growth: Growth::AtOnce,
                 check: true,
             }
         );
@@ -219,6 +222,7 @@ mod tests {
             setup.profile,
             PoolProfile::Child {
                 kept_open: KeptOpen::NoConnections,
+                growth: Growth::AtOnce,
                 check: false,
             }
         );

@@ -39,7 +39,7 @@ use crate::core::config::PostgresConfig;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::db::{ConnectionEnvironment, CorePool, KeptOpen};
+use crate::db::{ConnectionEnvironment, CorePool, Growth, KeptOpen};
 use crate::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
     InlineStepCall,
@@ -528,6 +528,7 @@ fn pool_of_one(fx: &DurableFixture) -> (CoreHandle, StepHost) {
     };
     let profile = PoolProfile::Child {
         kept_open: KeptOpen::NoConnections,
+        growth: Growth::AtOnce,
         check: false,
     };
     let handle =

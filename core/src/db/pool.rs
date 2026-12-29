@@ -102,8 +102,11 @@ pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
+mod growth;
 mod upkeep;
 
+pub use growth::Growth;
+use growth::{Place, Places, PlacesClosed};
 pub use upkeep::IdleClose;
 use upkeep::Upkeep;
 
@@ -287,13 +290,14 @@ pub enum KeptOpen {
     Connections(NonZeroU32),
 }
 
-/// A pool size, its reserve, and the connections it keeps open. Only
-/// [`PoolSizing::new`] and [`PoolSizing::keeping_open`] build it.
+/// A pool size, its reserve, the connections it keeps open and how it grows. Only
+/// [`PoolSizing::new`], [`PoolSizing::keeping_open`] and `growing` build it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolSizing {
     size: NonZeroU32,
     reserve: Reserve,
     kept_open: KeptOpen,
+    growth: Growth,
 }
 
 /// A pool size that cannot work.
@@ -314,7 +318,7 @@ pub enum PoolSizingError {
 impl PoolSizing {
     /// Checks that the size is 1 to [`POSTGRES_MAX_BACKENDS`] and that the
     /// reserve leaves at least one connection for batches. The pool keeps no
-    /// connection open ([`KeptOpen::NoConnections`]).
+    /// connection open ([`KeptOpen::NoConnections`]) and grows at once.
     pub fn new(size: u32, reserve: Reserve) -> Result<PoolSizing, PoolSizingError> {
         let Some(size) = NonZeroU32::new(size) else {
             return Err(PoolSizingError::SizeZero);
@@ -331,11 +335,13 @@ impl PoolSizing {
                 size,
                 reserve,
                 kept_open,
+                growth: Growth::AtOnce,
             }),
             Reserve::KeepFree(kept) if kept.get() < size.get() => Ok(PoolSizing {
                 size,
                 reserve,
                 kept_open,
+                growth: Growth::AtOnce,
             }),
             Reserve::KeepFree(kept) => Err(PoolSizingError::ReserveNotBelowSize {
                 size: size.get(),
@@ -365,6 +371,16 @@ impl PoolSizing {
     /// The connections the pool keeps open.
     pub fn kept_open(&self) -> KeptOpen {
         self.kept_open
+    }
+
+    /// This sizing with the growth `growth`. Pure.
+    pub(crate) fn growing(self, growth: Growth) -> PoolSizing {
+        PoolSizing { growth, ..self }
+    }
+
+    /// How the pool opens connections up to its size.
+    pub(crate) fn growth(&self) -> Growth {
+        self.growth
     }
 
     pub fn size(&self) -> u32 {
@@ -885,6 +901,8 @@ pub struct PoolStatus {
 /// One core pool.
 pub struct CorePool {
     pool: Pool<CoreManager>,
+    /// What the pool may have open now ([`Growth`]).
+    places: Arc<Places>,
     /// The task that opens the kept connections and closes the idle ones; it ends with this value.
     _upkeep: Upkeep,
     plan: PoolPlan,
@@ -1019,6 +1037,7 @@ impl CorePool {
                 size: NonZeroU32::MIN,
                 reserve: Reserve::NoReserve,
                 kept_open: KeptOpen::NoConnections,
+                growth: Growth::AtOnce,
             },
             idle_close: IdleClose::Never,
             ..self.plan
@@ -1075,9 +1094,11 @@ impl CorePool {
                 batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
-        let upkeep = Upkeep::start(&pool, &plan, home);
+        let places = Arc::new(Places::of(plan.sizing));
+        let upkeep = Upkeep::start(&pool, &places, &plan, home);
         CorePool {
             pool,
+            places,
             _upkeep: upkeep,
             deadlines,
             plan,
@@ -1303,12 +1324,20 @@ impl CorePool {
         wait: Duration,
     ) -> Result<PooledConnection, CheckoutFailure> {
         let permit = self.pass_gate(class).await?;
+        let role = self.plan.role;
+        let place = match self.places.take().await {
+            Ok(place) => place,
+            Err(PlacesClosed) => return Err(CheckoutFailure::PoolClosed { role }),
+        };
         let remaining = wait.saturating_sub(started.elapsed());
-        let object = self
-            .pool
-            .timeout_get(&checkout_timeouts(remaining))
-            .await
-            .map_err(|error| self.checkout_failure(error, started))?;
+        let object = match self.pool.timeout_get(&checkout_timeouts(remaining)).await {
+            Ok(object) => object,
+            Err(error) => {
+                drop(place);
+                self.places.settle(self.pool.status().size);
+                return Err(self.checkout_failure(error, started));
+            }
+        };
         let mut connection = PooledConnection {
             object: Some(object),
             disposition: Disposition::Discard,
@@ -1337,8 +1366,8 @@ impl CorePool {
             in_transaction: false,
             retention_classes: Arc::clone(&self.retention_classes),
             _permit: permit,
+            _place: place,
         };
-        let role = self.plan.role;
         let connect = &self.connect;
         let checked = &mut connection;
         let _passed = self
@@ -1406,6 +1435,7 @@ impl CorePool {
     /// out connections end when their guards drop.
     pub fn close(&self) {
         self.pool.close();
+        self.places.close();
         match &self.gate {
             ReserveGate::Ungated => {}
             ReserveGate::KeepFree { batch_permits } => batch_permits.close(),
@@ -1569,6 +1599,9 @@ pub struct PooledConnection {
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     _permit: GatePermit,
+    /// The place in the pool. It is freed after the drop of the guard gave the connection back:
+    /// a field drops after the body of `Drop`.
+    _place: Place,
 }
 
 /// The answer of a statement that ran with a follower

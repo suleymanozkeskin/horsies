@@ -52,9 +52,9 @@ use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, EnvironmentError, IdleClose, IdlePing, KeptOpen, LoopWork,
-    OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
-    SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
+    ConnectionEnvironment, CorePool, EnvironmentError, Growth, IdleClose, IdlePing, KeptOpen,
+    LoopWork, OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError,
+    Reserve, SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
     WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
 };
 use crate::manifest::{PoolIdleClose, PoolRecycle};
@@ -88,8 +88,12 @@ pub enum PoolProfile {
     /// `check` pings every pooled connection at checkout
     /// ([`IdlePing::EveryCheckout`], Python
     /// `check=ConnectionPool.check_connection`); without `check` it pings
-    /// none.
-    Child { kept_open: KeptOpen, check: bool },
+    /// none. It opens connections up to its size as `growth` tells.
+    Child {
+        kept_open: KeptOpen,
+        growth: Growth,
+        check: bool,
+    },
     /// The handle of a monitoring command (`perennial web`, `perennial metrics`):
     /// the pools of a producer, whose connections are
     /// [`ConnectPurpose::MonitoringReads`]: a URL with no
@@ -504,6 +508,7 @@ impl CoreHandle {
         let config = self.config.with_exact_pool(connections);
         let profile = PoolProfile::Child {
             kept_open: KeptOpen::NoConnections,
+            growth: Growth::AtOnce,
             check,
         };
         let plan = main_pool_plan(&config, profile).map_err(|cause| PoolSettingsError::Sizing {
@@ -721,8 +726,12 @@ pub(crate) fn main_pool_plan(
     let plan = pool_plan(config, shape.role, shape.reserve, runtime_protocol(config))?;
     match profile {
         PoolProfile::Producer | PoolProfile::Worker | PoolProfile::Monitoring => Ok(plan),
-        PoolProfile::Child { kept_open, check } => Ok(PoolPlan {
-            sizing: plan.sizing.keeping_open(kept_open)?,
+        PoolProfile::Child {
+            kept_open,
+            growth,
+            check,
+        } => Ok(PoolPlan {
+            sizing: plan.sizing.keeping_open(kept_open)?.growing(growth),
             idle_ping: match check {
                 true => IdlePing::EveryCheckout,
                 false => IdlePing::Off,
@@ -1244,6 +1253,7 @@ mod tests {
             PoolProfile::Worker,
             PoolProfile::Child {
                 kept_open: KeptOpen::NoConnections,
+                growth: Growth::AtOnce,
                 check: false,
             },
         ] {
@@ -1278,6 +1288,7 @@ mod tests {
             &config(),
             PoolProfile::Child {
                 kept_open: kept(2),
+                growth: Growth::AtOnce,
                 check: true,
             },
         )
@@ -1302,6 +1313,7 @@ mod tests {
             &config(),
             PoolProfile::Child {
                 kept_open: KeptOpen::NoConnections,
+                growth: Growth::AtOnce,
                 check: false,
             },
         )
@@ -1317,6 +1329,7 @@ mod tests {
             &config(),
             PoolProfile::Child {
                 kept_open: kept(9),
+                growth: Growth::AtOnce,
                 check: false,
             },
             &ConnectionEnvironment::isolated(),
@@ -1958,6 +1971,7 @@ mod kept_session_tests {
             &config,
             PoolProfile::Child {
                 kept_open: KeptOpen::Connections(NonZeroU32::new(2).expect("two")),
+                growth: Growth::AtOnce,
                 check: true,
             },
             &ConnectionEnvironment::isolated(),

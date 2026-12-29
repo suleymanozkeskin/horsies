@@ -22,6 +22,10 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **A shared async child process opens its connections by need.** It opens 1 for
+  each 20 seats at once, and more, up to 1 for each 10 seats, only when a call
+  waited 5 ms for a returned connection. The most connections of a worker do
+  not change.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

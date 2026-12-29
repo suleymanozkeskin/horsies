@@ -16,6 +16,7 @@
 //! constant are in the Python module. Pure.
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 
@@ -44,6 +45,27 @@ pub const SHARED_ASYNC_SEATS_PER_POOL_CONNECTION: u32 = 10;
 /// The most connections of a pool size derived from the seats of a shared
 /// async child.
 pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = 40;
+
+/// Seats of a shared async child per connection that its pool opens at once. Above that size the
+/// pool grows by need, up to [`SHARED_ASYNC_POOL_RULE`]. Engine tuning, from the durable benchmark
+/// of 2026-12-27 (8 children, 96 open runs, the server on the same host): 40 connections gave the
+/// throughput of 80. No answer depends on it.
+pub const SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE: u32 = 20;
+
+/// How long a wake-up waits for a returned connection before the pool of a shared async child
+/// grows by one. Engine tuning: a shorter wait opens more connections near the server, a longer
+/// one lets a pool on a slow network grow later. No answer depends on it.
+pub const SHARED_ASYNC_POOL_PATIENCE: Duration = Duration::from_millis(5);
+
+/// Seats of a shared async child per connection of the pool of its database steps, when no
+/// setting names the size. A step holds its connection for its whole body, so this size does not
+/// follow the pool of the wake-ups. The value is the one of the released version, from the
+/// measurement of child pools of 2026-11-11.
+pub const DATABASE_STEP_SEATS_PER_CONNECTION: u32 = 10;
+
+/// The most connections of the pool of the database steps that the seats of a shared async child
+/// derive.
+pub const DATABASE_STEP_CONNECTIONS_CAP: u32 = 40;
 
 /// Seats of a shared thread child per connection of a derived pool size.
 pub const SHARED_THREAD_SEATS_PER_POOL_CONNECTION: u32 = 10;
@@ -129,6 +151,7 @@ pub const SHARED_ASYNC_EXECUTOR_THREADS_CAP: u32 = 32;
 
 // Every derived size fits the bound of the value it becomes.
 const _: () = assert!(SHARED_ASYNC_POOL_CONNECTIONS_CAP <= MAX_CHILD_POOL_CONNECTIONS);
+const _: () = assert!(DATABASE_STEP_CONNECTIONS_CAP <= MAX_CHILD_POOL_CONNECTIONS);
 const _: () = assert!(SHARED_THREAD_POOL_CONNECTIONS_CAP <= MAX_CHILD_POOL_CONNECTIONS);
 const _: () = assert!(PARENT_POOL_CONNECTIONS_CAP <= MAX_CHILD_POOL_CONNECTIONS);
 const _: () = assert!(SHARED_ASYNC_EXECUTOR_THREADS_CAP <= MAX_EXECUTOR_THREADS);
@@ -179,6 +202,20 @@ pub const SHARED_ASYNC_POOL_RULE: SeatRule = SeatRule::from_constants(
     SHARED_ASYNC_POOL_CONNECTIONS_CAP,
 );
 
+/// The rule of the size up to which the pool of a shared async child opens a connection at once.
+pub const SHARED_ASYNC_OPENED_AT_ONCE_RULE: SeatRule = SeatRule::from_constants(
+    SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE,
+    POOL_CONNECTIONS_FLOOR,
+    SHARED_ASYNC_POOL_CONNECTIONS_CAP,
+);
+
+/// The rule of the pool of the database steps of a shared async child.
+pub const DATABASE_STEP_POOL_RULE: SeatRule = SeatRule::from_constants(
+    DATABASE_STEP_SEATS_PER_CONNECTION,
+    POOL_CONNECTIONS_FLOOR,
+    DATABASE_STEP_CONNECTIONS_CAP,
+);
+
 /// The pool size rule of a shared thread child.
 pub const SHARED_THREAD_POOL_RULE: SeatRule = SeatRule::from_constants(
     SHARED_THREAD_SEATS_PER_POOL_CONNECTION,
@@ -211,6 +248,17 @@ fn derived_connections(size: u32) -> PoolConnectionCount {
 /// The pool size that a shared async child with `seats` seats derives.
 pub fn shared_async_pool_connections(seats: NonZeroU32) -> PoolConnectionCount {
     derived_connections(SHARED_ASYNC_POOL_RULE.size(seats))
+}
+
+/// The connections that the pool of a shared async child with `seats` seats opens at once.
+pub fn shared_async_connections_opened_at_once(seats: NonZeroU32) -> PoolConnectionCount {
+    derived_connections(SHARED_ASYNC_OPENED_AT_ONCE_RULE.size(seats))
+}
+
+/// The size of the pool of the database steps that a shared async child with `seats` seats
+/// derives.
+pub fn shared_async_database_step_connections(seats: NonZeroU32) -> PoolConnectionCount {
+    derived_connections(DATABASE_STEP_POOL_RULE.size(seats))
 }
 
 /// The pool size that a shared thread child with `seats` seats derives.
@@ -258,6 +306,36 @@ mod tests {
         for (count, connections) in [(1, 2), (24, 3), (64, 7), (256, 26)] {
             assert_eq!(
                 shared_thread_pool_connections(seats(count)).get(),
+                connections,
+                "{count} seats",
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_async_pool_opens_half_of_its_size_at_once_above_the_floor() {
+        for (count, at_once) in [
+            (1, 2),
+            (20, 2),
+            (40, 2),
+            (41, 3),
+            (100, 5),
+            (800, 40),
+            (1000, 40),
+        ] {
+            assert_eq!(
+                shared_async_connections_opened_at_once(seats(count)).get(),
+                at_once,
+                "{count} seats",
+            );
+        }
+    }
+
+    #[test]
+    fn the_database_steps_have_a_connection_for_each_ten_seats() {
+        for (count, connections) in [(1, 2), (20, 2), (100, 10), (400, 40), (1000, 40)] {
+            assert_eq!(
+                shared_async_database_step_connections(seats(count)).get(),
                 connections,
                 "{count} seats",
             );

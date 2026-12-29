@@ -40,7 +40,7 @@ use crate::client::AttemptAppFacts;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
 use crate::core::workflow::WorkflowVersionNumber;
-use crate::db::KeptOpen;
+use crate::db::{Growth, KeptOpen};
 use crate::events::RunTrace;
 use crate::host::{
     AppCode, AppCodeParts, AppCodec, DurableBodyFuture, DurableContextHandle, WorkflowCode,
@@ -307,6 +307,7 @@ pub(super) fn wake_up_context(
     let wake_ups = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::NoneOfTheirOwn,
