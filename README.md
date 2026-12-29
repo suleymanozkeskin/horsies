@@ -207,12 +207,7 @@ What is on record for one step, and what a crash does to it:
 
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
 **272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
-1.33.0's activities, its most durable mode, and it is more durable: a
-Perennial inline step is on record before its body runs, with every attempt
-and its end and cause. The start of a Temporal activity is written to its
-history [only when the activity
-closes](https://docs.temporal.io/references/events#activitytaskstarted), and
-a retry keeps only the last attempt.
+1.33.0's activities, with the record that the table above shows.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
 (**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
