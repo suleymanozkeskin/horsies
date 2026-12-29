@@ -35,6 +35,7 @@ from ._app import (
     DatabaseStatementFailed as DatabaseStatementFailed,
     DefaultedOption as DefaultedOption,
     DefinitionDefaults as DefinitionDefaults,
+    IdleClose as IdleClose,
     InvalidConfig as InvalidConfig,
     IsolatedProcesses as IsolatedProcesses,
     KeyedSendItem as KeyedSendItem,
