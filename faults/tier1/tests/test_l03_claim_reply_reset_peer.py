@@ -683,15 +683,14 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         row='L3-start',
         fault=(
             f'Downstream reset_peer (toxicity={L3_START_RESET_TOXICITY}) hitting '
-            'perennial_start_attempt reply after commit'
+            'the replies to the begin of claimed tasks after commit'
         ),
         invariant=(
-            'No task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; lost start replies '
-            'release the RUNNING row back to PENDING with no attempt charged and every task '
-            'runs its body once and completes'
+            'No task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; every task '
+            'runs its body once and completes in one attempt'
         ),
         clients='Python',
-        precondition='worker --metrics-listen enabled; perennial_release_unstarted_attempt active',
+        precondition='worker --metrics-listen enabled',
         verdict=decision.verdict,
         calibrated=False,
         summary=(
