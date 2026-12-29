@@ -5,7 +5,7 @@
 //! `lock_timeout` and its `statement_timeout` from the session. The default of
 //! a role or of a database can be far below the time that the statement needs:
 //! it would cancel the statement at each pass. So the caller sets both for the
-//! statement, and resets both to the defaults of the session after it.
+//! statement, and gives the session its own values back after it.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,7 +21,7 @@ use std::time::Duration;
 use crate::broker::core_rows::{query_on, StatementLog};
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    ParameterType, PartitionDdlBound, PooledConnection, SqlScript, StatementFailure,
+    ParameterType, PartitionDdlBound, PooledConnection, SessionSetup, SqlScript, StatementFailure,
     TypedStatement, WorkDeadline,
 };
 
@@ -36,6 +36,10 @@ static RESET_SESSION_TIMEOUTS: SqlScript = SqlScript::new(
     "partition_reset_session_timeouts",
     "RESET lock_timeout; RESET statement_timeout",
 );
+
+/// The name of the script of the session in errors and logs, when it runs again
+/// after [`RESET_SESSION_TIMEOUTS`].
+const SET_UP_SESSION_AGAIN: &str = "partition_set_up_session_again";
 
 /// The two timeouts of one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,8 +90,9 @@ pub(crate) async fn set_session_timeouts_on(
     }
 }
 
-/// Resets both timeouts of `connection` to the defaults of its session. A
-/// reset that fails discards the connection, so no later statement runs under
+/// Gives the session of `connection` its own timeouts back: the values of the
+/// server, and then the limits that the core sets when a connection opens
+/// ([`SessionSetup::Ran`]). A step that fails discards the connection, so no later statement runs under
 /// the timeouts of another.
 pub(crate) async fn reset_session_timeouts_on(
     connection: &mut PooledConnection,
@@ -98,7 +103,16 @@ pub(crate) async fn reset_session_timeouts_on(
     let reset = connection
         .run_script(&RESET_SESSION_TIMEOUTS, timeouts.settings_deadline())
         .await;
-    if reset.is_err() {
+    let set_up = match (reset, connection.session_setup().clone()) {
+        (Ok(()), SessionSetup::Ran(script)) => {
+            connection
+                .run_script_text(SET_UP_SESSION_AGAIN, &script, timeouts.settings_deadline())
+                .await
+        }
+        (Ok(()), SessionSetup::SharedSession) => Ok(()),
+        (Err(failure), _) => Err(failure),
+    };
+    if set_up.is_err() {
         connection.discard();
     }
 }

@@ -203,7 +203,7 @@ impl Stepper<'_> {
     async fn is_ending(&self, run: Uuid) -> Result<bool, StepError> {
         let pool = &self.worker.pool;
         let rows = pool
-            .query(
+            .read(
                 CheckoutClass::Reserved,
                 &WORKFLOW_RUN_IS_ENDING.bind().value(&run).finish(),
                 pool.worker_parent_work_deadline(),

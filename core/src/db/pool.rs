@@ -82,7 +82,8 @@ use super::failure::{
 };
 use super::feed_tap::FeedTap;
 use super::idle_transaction::{
-    session_idle_bound_sql, IdleBoundAtBegin, ServerIdleLimit, READ_SERVER_IDLE_LIMIT_SQL,
+    session_idle_bound_sql, session_statement_limit_sql, IdleBoundAtBegin, ServerIdleLimit,
+    READ_SERVER_IDLE_LIMIT_SQL,
 };
 use super::install_lock::InstallLockHeld;
 use super::leaf_statements::{
@@ -96,9 +97,10 @@ use super::send_defaults_cache::SendDefaultsCache;
 use super::statement::{
     begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form,
     query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_unnamed,
-    query_rows_with_follower, run_command, AttemptError, BoundStatement, CountedFirstRows,
-    CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun, ParameterBytes, ParameterType,
-    SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    query_rows_with_follower, run_command, AttemptError, BoundStatement, CommitOfRun,
+    CountedFirstRows, CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun,
+    ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
+    CANCEL_REQUEST_BOUND,
 };
 use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
@@ -523,6 +525,16 @@ impl PoolDeadlines {
             .saturating_add(WORST_END_AFTER_DEADLINE)
     }
 
+    /// The time after which the server ends a statement of the pool that runs with
+    /// no transaction around it. The core cancels no such statement that writes, so
+    /// without a limit one that waits for a lock would hold its session for as long
+    /// as the lock is held. It is the bound of an idle transaction, for the same
+    /// reason: after it no caller waits for an answer. PostgreSQL does not end the
+    /// wait of a commit by it.
+    fn session_limit(&self) -> Duration {
+        self.idle_transaction_bound()
+    }
+
     fn leaf_creation_deadline(&self, lock_wait: Duration, lock_steps: NonZeroU32) -> WorkDeadline {
         WorkDeadline::partition_ddl(self.leaf_creation_bound(lock_wait, lock_steps))
     }
@@ -648,6 +660,7 @@ pub(crate) struct CoreManager {
     protocol: StatementProtocol,
     home: ConnectionHome,
     idle_transaction_bound: Duration,
+    session_limit: Duration,
 }
 
 impl Manager for CoreManager {
@@ -671,7 +684,7 @@ impl Manager for CoreManager {
             &client,
             self.protocol,
             &self.plan,
-            self.idle_transaction_bound,
+            (self.idle_transaction_bound, self.session_limit),
         )
         .await?;
         Ok(CoreConnection {
@@ -735,22 +748,26 @@ async fn set_up_session(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     plan: &ConnectPlan,
-    idle_transaction_bound: Duration,
+    (idle_transaction_bound, session_limit): (Duration, Duration),
 ) -> Result<(IdleBoundAtBegin, SessionSetup), ConnectError> {
     let bound = plan.attempt_bound();
     let setup = async {
         match protocol {
             StatementProtocol::PreparedPerConnection => {
                 let script = format!(
-                    "{KEPT_SESSION_SETUP_SQL}; {}",
-                    session_idle_bound_sql(idle_transaction_bound)
+                    "{KEPT_SESSION_SETUP_SQL}; {}; {}",
+                    session_idle_bound_sql(idle_transaction_bound),
+                    session_statement_limit_sql(session_limit)
                 );
                 client
                     .batch_execute(&script)
                     .await
                     .map(|()| {
                         let ran = SessionSetup::Ran(script.into());
-                        (IdleBoundAtBegin::HeldBySession, ran)
+                        let held = IdleBoundAtBegin::HeldBySession {
+                            statement_limit: session_limit,
+                        };
+                        (held, ran)
                     })
                     .map_err(|error| (KEPT_SESSION_SETUP_SQL, error))
             }
@@ -1146,6 +1163,7 @@ impl CorePool {
             protocol: plan.protocol,
             home,
             idle_transaction_bound: deadlines.idle_transaction_bound(),
+            session_limit: deadlines.session_limit(),
         };
         let config = PoolConfig {
             max_size: usize_of_u32(plan.sizing.size()),
@@ -1483,6 +1501,21 @@ impl CorePool {
         connection.query(statement, deadline).await
     }
 
+    /// Checks out a connection within `deadline` and runs one statement that only
+    /// reads on it, within the same `deadline` ([`PooledConnection::read`]).
+    pub async fn read(
+        &self,
+        class: CheckoutClass,
+        statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        let mut connection = self
+            .checkout_before(class, deadline)
+            .await
+            .map_err(|cause| not_sent(statement, cause))?;
+        connection.read(statement, deadline).await
+    }
+
     /// Checks out a connection within `deadline` and runs one statement on
     /// it, within the same `deadline`.
     pub async fn execute(
@@ -1801,6 +1834,16 @@ fn split_pair(
             BoundedOutcome::Abandoned { bound, cancel },
             FollowerOutcome::NotTold,
         ),
+        (BoundedOutcome::NotAnswered { .. }, Some(_)) => {
+            unreachable!("a pair whose statement has its answer is cancelled at its bound")
+        }
+        (BoundedOutcome::NotAnswered { bound }, None) => (
+            BoundedOutcome::NotAnswered { bound },
+            FollowerOutcome::NotTold,
+        ),
+        (BoundedOutcome::EndedAtItsLimit { .. }, _) => {
+            unreachable!("a pair sets no limit of its own")
+        }
         (
             BoundedOutcome::Completed(Ok(_))
             | BoundedOutcome::CompletedAfterCancel { result: Ok(_), .. },
@@ -1821,17 +1864,64 @@ impl PooledConnection {
     /// row read before an error counts. A caller that drops the run before
     /// it ends leaves the connection discarded, so it leaves its pool at the
     /// drop of the guard whatever it carried.
+    ///
+    /// No transaction is open on this connection, so the statement commits at its
+    /// end, and the core never cancels it ([`CommitOfRun`]). Use [`Self::read`] for a
+    /// statement that only reads.
     pub async fn query(
         &mut self,
         statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        self.query_showing(statement, CommitOfRun::ShowsItsWrites, deadline)
+            .await
+    }
+
+    /// Runs one statement that writes and locks no row, with no transaction around
+    /// it, and reads every row. The core cancels it at `deadline`.
+    ///
+    /// Tests run it in a session whose transactions are read-only, so PostgreSQL
+    /// refuses a statement that writes (25006).
+    ///
+    /// Errors: as [`Self::query`].
+    pub async fn read(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        #[cfg(test)]
+        self.set_read_only_proof("on").await;
+        let answer = self
+            .query_showing(statement, CommitOfRun::ShowsNothing, deadline)
+            .await;
+        #[cfg(test)]
+        self.set_read_only_proof("off").await;
+        answer
+    }
+
+    /// [`Self::query`] inside the open transaction of this connection.
+    pub(super) async fn query_in_transaction(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Vec<Row>, StatementFailure> {
+        self.query_showing(statement, CommitOfRun::ShowsNothing, deadline)
+            .await
+    }
+
+    /// Runs `statement`, whose commit shows `commit` to others.
+    async fn query_showing(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        commit: CommitOfRun,
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, commit, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let read = LargestRow::default();
         let outcome = run_bounded(
@@ -1921,7 +2011,8 @@ impl PooledConnection {
     /// `deadline` bounds the pair. When it ends after the answer of
     /// `statement` came, the pool cancels the follower, and the answer of
     /// `statement` stands: also when the follower gives no answer within the
-    /// cancel grace ([`split_pair`]). The connection is discarded then.
+    /// cancel grace ([`split_pair`]). The connection is discarded then. When it
+    /// ends before that answer, nothing is cancelled: `statement` can write.
     ///
     /// Errors: as [`Self::query`], for `statement`.
     async fn pair_in_one_round_trip(
@@ -1938,20 +2029,41 @@ impl PooledConnection {
             sent_statements::record(follower_name);
             self.sent_by_name.record(follower_name);
         }
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let left = self.time_left(name, deadline)?;
+        let bound = deadline.statement_bound();
+        let target = self.cancel_target();
+        self.start_run(&Bounding::NeverCancelled {
+            wait: left,
+            bound,
+            limit: ServerLimit::NotAtTheDeadline,
+        });
         let (sent, read) = (ParameterBytes::default(), LargestRow::default());
         let (follower_sent, follower_read) = (ParameterBytes::default(), LargestRow::default());
         let first_answer = FirstAnswer::default();
-        // On the heap: the pair holds the runs of two statements.
-        let pair = Box::pin(query_rows_with_follower(
-            &self.pooled().client,
-            (statement, &sent, &read),
-            (follower, &follower_sent, &follower_read),
-            prepared_follower,
-            &first_answer,
-        ));
-        let outcome = run_bounded(pair, bounding).await;
+        let outcome = {
+            // On the heap: the pair holds the runs of two statements.
+            let mut pair = Box::pin(query_rows_with_follower(
+                &self.pooled().client,
+                (statement, &sent, &read),
+                (follower, &follower_sent, &follower_read),
+                prepared_follower,
+                &first_answer,
+            ));
+            match tokio::time::timeout(left, &mut pair).await {
+                Ok(result) => BoundedOutcome::Completed(result),
+                // The statement has committed, and the commit of its follower waits
+                // for no standby: a cancel request can end only the follower.
+                Err(_elapsed) if first_answer.is_there() => {
+                    cancel_and_wait(pair.as_mut(), bound, target).await
+                }
+                Err(_elapsed) => BoundedOutcome::NotAnswered { bound },
+            }
+        };
+        if let BoundedOutcome::CompletedAfterCancel { .. } | BoundedOutcome::Abandoned { .. } =
+            &outcome
+        {
+            self.disposition = Disposition::Discard;
+        }
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
         self.carried(
@@ -2005,6 +2117,21 @@ impl PooledConnection {
         }
     }
 
+    /// Tests only: turns the read-only default of the session `on` before a read
+    /// that runs alone, and `off` after it. A pool for a transaction pooler has no
+    /// session of its own, and proves nothing. A failed setting has no answer here:
+    /// the next run on the connection meets its cause.
+    #[cfg(test)]
+    pub(crate) async fn set_read_only_proof(&self, turned: &'static str) {
+        match (self.protocol, self.disposition) {
+            (StatementProtocol::PreparedPerConnection, Disposition::Reusable) => {
+                let set = format!("SET default_transaction_read_only = {turned}");
+                let _set = run_command(&self.pooled().client, &set).await;
+            }
+            (StatementProtocol::PreparedPerConnection | StatementProtocol::UnnamedOnly, _) => {}
+        }
+    }
+
     /// Tests only: whether each statement of this connection stops at a site
     /// of its own: its task has a step gate ([`super::step_gate`]), or its
     /// database has a watch ([`super::statement_sites`]).
@@ -2036,7 +2163,11 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<Followed, StatementFailure> {
         let rows = self.query(statement, deadline).await?;
-        let follower = match self.query(follower, deadline).await {
+        // The commit of a follower waits for no standby, so a cancel is safe.
+        let ran = self
+            .query_showing(follower, CommitOfRun::ShowsNothing, deadline)
+            .await;
+        let follower = match ran {
             Ok(_rows) => {
                 self.hold_follower(follower, deadline).await;
                 FollowerEnd::Ran
@@ -2074,7 +2205,7 @@ impl PooledConnection {
             Disposition::Reusable => {}
             Disposition::Discard | Disposition::CommitWaits => return,
         }
-        let Ok(bounding) = self.bounding(name, deadline) else {
+        let Ok(bounding) = self.bounding(name, CommitOfRun::ShowsNothing, deadline) else {
             return;
         };
         self.discard();
@@ -2086,7 +2217,9 @@ impl PooledConnection {
             }
             BoundedOutcome::Completed(Err(_))
             | BoundedOutcome::CompletedAfterCancel { .. }
-            | BoundedOutcome::Abandoned { .. } => self.discard(),
+            | BoundedOutcome::Abandoned { .. }
+            | BoundedOutcome::EndedAtItsLimit { .. }
+            | BoundedOutcome::NotAnswered { .. } => self.discard(),
         }
     }
 
@@ -2094,17 +2227,41 @@ impl PooledConnection {
     /// `deadline`. The parameter bytes that it sent count toward the payload
     /// limit of the connection, whatever its outcome. A caller that drops
     /// the run before it ends leaves the connection discarded.
+    ///
+    /// No transaction is open on this connection, so the statement commits at its
+    /// end, and the core never cancels it ([`CommitOfRun`]).
     pub async fn execute(
         &mut self,
         statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        self.execute_showing(statement, CommitOfRun::ShowsItsWrites, deadline)
+            .await
+    }
+
+    /// [`Self::execute`] inside the open transaction of this connection.
+    pub(super) async fn execute_in_transaction(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        self.execute_showing(statement, CommitOfRun::ShowsNothing, deadline)
+            .await
+    }
+
+    /// Runs `statement`, whose commit shows `commit` to others.
+    async fn execute_showing(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        commit: CommitOfRun,
         deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, commit, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let outcome = run_bounded(
             execute_count(&self.pooled().client, self.protocol, statement, &sent),
@@ -2318,19 +2475,8 @@ impl PooledConnection {
         statement: &'static str,
         outcome: BoundedOutcome<T>,
     ) -> Result<T, StatementFailure> {
-        let answer = self.settle(statement, outcome);
-        self.answer_at_its_site(statement, answer).await
-    }
-
-    /// Tests only: `answer` as the watch of this database says
-    /// ([`Self::settle_at_its_site`]).
-    #[cfg(test)]
-    async fn answer_at_its_site<T>(
-        &mut self,
-        statement: &'static str,
-        answer: Result<T, StatementFailure>,
-    ) -> Result<T, StatementFailure> {
         use super::statement_sites::AfterReply;
+        let answer = self.settle(statement, outcome);
         match std::mem::replace(&mut self.after_reply, AfterReply::Give) {
             AfterReply::Give => answer,
             AfterReply::HoldThenGive(hold) => {
@@ -2352,14 +2498,18 @@ impl PooledConnection {
         }
     }
 
-    /// Prepares the connection for one run: it is discarded unless the run
-    /// settles ([`Self::settle`]), and its notice slot is empty, so a mark
+    /// Prepares the connection for one run: unless the run settles
+    /// ([`Self::settle`]), it is discarded, or it waits for the answer to a commit
+    /// ([`Disposition::CommitWaits`]). And its notice slot is empty, so a mark
     /// read after the reply belongs to this run.
-    fn start_run(&mut self) {
+    fn start_run(&mut self, bounding: &Bounding) {
         #[cfg(test)]
         self.statements_sent
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.disposition = Disposition::Discard;
+        self.disposition = match bounding {
+            Bounding::Unbounded | Bounding::CancelAfter { .. } => Disposition::Discard,
+            Bounding::NeverCancelled { .. } => Disposition::CommitWaits,
+        };
         self.pooled().notices.clear();
     }
 
@@ -2397,7 +2547,9 @@ impl PooledConnection {
 
     /// Runs one transaction-control command (simple query protocol, no
     /// parameters) within `deadline`, with the same three outcomes as a
-    /// statement. A `COMMIT` is never cancelled ([`Self::commit_command`]).
+    /// statement. A `COMMIT` is never cancelled ([`CommitOfRun`]): with no reply at
+    /// its deadline it is `OutcomeUnknown`, and its connection waits for the reply
+    /// ([`kept_commits`]).
     pub(crate) async fn command(
         &mut self,
         command: TransactionCommand,
@@ -2407,65 +2559,31 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
+        let bounding = match command {
+            TransactionCommand::Begin(_, _) | TransactionCommand::Rollback(_) => {
+                self.bounding(name, CommitOfRun::ShowsNothing, deadline)?
+            }
+            TransactionCommand::Commit(PermitReturns::AtOnce) => {
+                self.bounding(name, CommitOfRun::ShowsItsWrites, deadline)?
+            }
+            // The return of the permits before the `COMMIT` can wait for a lock. The
+            // server ends it at the deadline (the text of the command sets the limit),
+            // so its answer has the grace more to come.
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                Bounding::NeverCancelled {
+                    wait: self.time_left(name, deadline)?.saturating_add(CANCEL_GRACE),
+                    bound: deadline.statement_bound(),
+                    limit: ServerLimit::AtTheDeadline,
+                }
+            }
+        };
         let text = command.text(self.pooled().idle_bound_at_begin, deadline);
-        if let TransactionCommand::Commit(returns) = command {
-            return self.commit_command(name, &text, returns, deadline).await;
-        }
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        self.start_run(&bounding);
         let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
         let answer = self.settle_at_its_site(name, outcome).await;
-        answer
-    }
-
-    /// Runs the commit command `text` within `deadline`, and never cancels it.
-    ///
-    /// The command of a transaction that owes permits first runs a statement
-    /// that can wait for a lock. The server ends that statement at the deadline
-    /// (the command sets the limit), so the answer has [`CANCEL_GRACE`] more to
-    /// come.
-    ///
-    /// Errors: `NotSent` when the deadline passed before the command;
-    /// `StatementRefused`: nothing committed; `OutcomeUnknown`: the reply was
-    /// lost, or it did not come in time
-    /// ([`UnknownOutcomeCause::CommitNotAnswered`]). After the last one, and
-    /// after a drop of this future, the connection waits for the answer
-    /// ([`kept_commits`]).
-    async fn commit_command(
-        &mut self,
-        name: &'static str,
-        text: &str,
-        returns: PermitReturns,
-        deadline: WorkDeadline,
-    ) -> Result<(), StatementFailure> {
-        let left = self.time_left(name, deadline)?;
-        let bound = deadline.statement_bound();
-        let (wait, refused_at_limit) = match returns {
-            PermitReturns::AtOnce => (left, CancelContext::NotCancelled),
-            PermitReturns::OwedUntilCommit => (
-                left.saturating_add(CANCEL_GRACE),
-                CancelContext::CancelledAfter(bound),
-            ),
-        };
-        self.start_run();
-        self.disposition = Disposition::CommitWaits;
-        let command = run_command(&self.pooled().client, text);
-        let answer = match tokio::time::timeout(wait, command).await {
-            Ok(Ok(())) => self.settle(name, BoundedOutcome::Completed(Ok(()))),
-            Ok(Err(attempt)) => {
-                self.disposition = Disposition::Reusable;
-                Err(self.classify(name, attempt, refused_at_limit))
-            }
-            Err(_elapsed) => Err(StatementFailure::OutcomeUnknown {
-                statement: name,
-                cause: UnknownOutcomeCause::CommitNotAnswered { bound },
-            }),
-        };
-        #[cfg(test)]
-        let answer = self.answer_at_its_site(name, answer).await;
         answer
     }
 
@@ -2492,8 +2610,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
+        self.start_run(&bounding);
         let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
@@ -2535,15 +2653,15 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        self.start_run();
+        let bounding = Bounding::Unbounded;
+        self.start_run(&bounding);
         let mut cancel = CancelOnDrop {
             arm: CancelArm::Armed {
                 statement: name,
                 target: self.cancel_target(),
             },
         };
-        let outcome =
-            run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
         cancel.disarm();
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
@@ -2569,6 +2687,7 @@ impl PooledConnection {
     pub(crate) async fn query_unnamed(
         &mut self,
         name: &'static str,
+        commit: CommitOfRun,
         sql: &str,
         parameter_types: &[ParameterType],
         values: &[&dyn crate::db::SizedValue],
@@ -2577,8 +2696,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, commit, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let read = LargestRow::default();
         let outcome = run_bounded(
@@ -2628,6 +2747,7 @@ impl PooledConnection {
     pub(crate) async fn query_leaf(
         &mut self,
         name: &'static str,
+        commit: CommitOfRun,
         sql: &str,
         parameter_types: &[ParameterType],
         values: &[&dyn crate::db::SizedValue],
@@ -2640,7 +2760,7 @@ impl PooledConnection {
         match self.protocol {
             StatementProtocol::UnnamedOnly => {
                 return self
-                    .query_unnamed(name, sql, parameter_types, values, deadline)
+                    .query_unnamed(name, commit, sql, parameter_types, values, deadline)
                     .await;
             }
             StatementProtocol::PreparedPerConnection => {}
@@ -2648,8 +2768,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, commit, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let read = LargestRow::default();
         let prepared = std::sync::OnceLock::new();
@@ -2735,11 +2855,12 @@ impl PooledConnection {
             sent_statements::record(name);
             self.sent_by_name.record(name);
         }
-        let bounding = match self.bounding(BEGIN_STATEMENT_NAME, deadline) {
-            Ok(bounding) => bounding,
-            Err(failure) => return Some(Err(failure)),
-        };
-        self.start_run();
+        let bounding =
+            match self.bounding(BEGIN_STATEMENT_NAME, CommitOfRun::ShowsNothing, deadline) {
+                Ok(bounding) => bounding,
+                Err(failure) => return Some(Err(failure)),
+            };
+        self.start_run(&bounding);
         let begin_text = begin.text(self.pooled().idle_bound_at_begin, deadline);
         let sent = ParameterBytes::default();
         let read = LargestRow::default();
@@ -2849,6 +2970,11 @@ impl PooledConnection {
                     },
                 })
             }
+            BoundedOutcome::EndedAtItsLimit { .. } | BoundedOutcome::NotAnswered { .. } => {
+                unreachable!(
+                    "a `BEGIN` with its first statement commits nothing, so it is cancelled"
+                )
+            }
         }
     }
 
@@ -2899,8 +3025,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.wait_at_step_gate(name).await;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let read = LargestRow::default();
         let outcome = run_bounded(
@@ -2919,6 +3045,7 @@ impl PooledConnection {
     pub(crate) async fn execute_unnamed(
         &mut self,
         name: &'static str,
+        commit: CommitOfRun,
         sql: &str,
         parameter_types: &[ParameterType],
         values: &[&dyn crate::db::SizedValue],
@@ -2927,8 +3054,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, commit, deadline)?;
+        self.start_run(&bounding);
         let sent = ParameterBytes::default();
         let outcome = run_bounded(
             execute_count_unnamed(&self.pooled().client, sql, parameter_types, values, &sent),
@@ -2962,8 +3089,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
+        self.start_run(&bounding);
         let sql = ddl.sql();
         let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
         #[cfg(not(test))]
@@ -2989,8 +3116,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.wait_at_step_gate(name).await;
-        let bounding = self.bounding(name, deadline)?;
-        self.start_run();
+        let bounding = self.bounding(name, CommitOfRun::ShowsNothing, deadline)?;
+        self.start_run(&bounding);
         let mut cancel = CancelOnDrop {
             arm: CancelArm::Armed {
                 statement: name,
@@ -3009,12 +3136,22 @@ impl PooledConnection {
     fn bounding(
         &self,
         statement: &'static str,
+        commit: CommitOfRun,
         deadline: WorkDeadline,
     ) -> Result<Bounding, StatementFailure> {
-        Ok(Bounding::CancelAfter {
-            left: self.time_left(statement, deadline)?,
-            bound: deadline.statement_bound(),
-            target: Box::new(self.cancel_target()),
+        let left = self.time_left(statement, deadline)?;
+        let bound = deadline.statement_bound();
+        Ok(match commit {
+            CommitOfRun::ShowsNothing => Bounding::CancelAfter {
+                left,
+                bound,
+                target: Box::new(self.cancel_target()),
+            },
+            CommitOfRun::ShowsItsWrites => Bounding::NeverCancelled {
+                wait: left,
+                bound,
+                limit: ServerLimit::NotAtTheDeadline,
+            },
         })
     }
 
@@ -3085,6 +3222,14 @@ impl PooledConnection {
                         cancel,
                     },
                 })
+            }
+            BoundedOutcome::EndedAtItsLimit { refusal, bound } => {
+                self.disposition = Disposition::Reusable;
+                Err(self.classify(statement, refusal, CancelContext::CancelledAfter(bound)))
+            }
+            BoundedOutcome::NotAnswered { bound } => {
+                self.disposition = Disposition::CommitWaits;
+                Err(commit_not_answered(statement, bound))
             }
         }
     }
@@ -3291,7 +3436,16 @@ fn success_reply<T>(
     }
 }
 
-/// Whether the core cancelled the statement after its bound.
+/// The outcome of a run that can commit writes and has no reply at its deadline.
+fn commit_not_answered(statement: &'static str, bound: Duration) -> StatementFailure {
+    StatementFailure::OutcomeUnknown {
+        statement,
+        cause: UnknownOutcomeCause::CommitNotAnswered { bound },
+    }
+}
+
+/// Whether the core, or a limit that the run set for itself, ended the statement
+/// after its bound.
 #[derive(Clone, Copy, Debug)]
 enum CancelContext {
     NotCancelled,
@@ -3406,6 +3560,25 @@ enum Bounding {
         bound: Duration,
         target: Box<CancelTarget>,
     },
+    /// The run can commit writes ([`CommitOfRun::ShowsItsWrites`]): after `wait`
+    /// with no reply its outcome is unknown, and the server goes on with it.
+    /// `bound` is the declared bound of the deadline, for the error.
+    NeverCancelled {
+        wait: Duration,
+        bound: Duration,
+        limit: ServerLimit,
+    },
+}
+
+/// Whether the server ends the work of a run that the core does not cancel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerLimit {
+    /// The run set `statement_timeout` to its deadline: a refusal by it is a
+    /// refusal at the bound of the run.
+    AtTheDeadline,
+    /// The server ends the work later than the deadline, by the limit of the
+    /// session ([`PoolDeadlines::session_limit`]), or never.
+    NotAtTheDeadline,
 }
 
 /// How a bounded run ended.
@@ -3422,6 +3595,38 @@ enum BoundedOutcome<T> {
         bound: Duration,
         cancel: CancelRequestOutcome,
     },
+    /// The server ended the run at the limit that the run set for itself. No
+    /// cancel request was sent.
+    EndedAtItsLimit {
+        refusal: AttemptError,
+        bound: Duration,
+    },
+    /// No reply to a run that the core does not cancel. The server goes on with
+    /// it.
+    NotAnswered { bound: Duration },
+}
+
+/// Sends the cancel request of a run that reached its `bound`, and waits
+/// [`CANCEL_GRACE`] for its reply.
+async fn cancel_and_wait<T, F>(
+    mut run: std::pin::Pin<&mut F>,
+    bound: Duration,
+    target: CancelTarget,
+) -> BoundedOutcome<T>
+where
+    F: std::future::Future<Output = Result<T, AttemptError>>,
+{
+    let cancel = target.send().await;
+    match tokio::time::timeout(CANCEL_GRACE, run.as_mut()).await {
+        Ok(result) => BoundedOutcome::CompletedAfterCancel { result, bound },
+        Err(_elapsed) => BoundedOutcome::Abandoned { bound, cancel },
+    }
+}
+
+/// Whether the server ended the statement of `refusal` with `query_canceled`
+/// (57014), as it does at a `statement_timeout`. Pure.
+fn is_cancelled(refusal: &AttemptError) -> bool {
+    refusal.error.code() == Some(&SqlState::QUERY_CANCELED)
 }
 
 async fn run_bounded<T, F>(future: F, bounding: Bounding) -> BoundedOutcome<T>
@@ -3438,13 +3643,18 @@ where
             tokio::pin!(future);
             match tokio::time::timeout(left, &mut future).await {
                 Ok(result) => BoundedOutcome::Completed(result),
-                Err(_elapsed) => {
-                    let cancel = target.send().await;
-                    match tokio::time::timeout(CANCEL_GRACE, &mut future).await {
-                        Ok(result) => BoundedOutcome::CompletedAfterCancel { result, bound },
-                        Err(_elapsed) => BoundedOutcome::Abandoned { bound, cancel },
-                    }
+                Err(_elapsed) => cancel_and_wait(future, bound, *target).await,
+            }
+        }
+        Bounding::NeverCancelled { wait, bound, limit } => {
+            match (tokio::time::timeout(wait, future).await, limit) {
+                (Ok(Err(refusal)), ServerLimit::AtTheDeadline) if is_cancelled(&refusal) => {
+                    BoundedOutcome::EndedAtItsLimit { refusal, bound }
                 }
+                (Ok(result), ServerLimit::AtTheDeadline | ServerLimit::NotAtTheDeadline) => {
+                    BoundedOutcome::Completed(result)
+                }
+                (Err(_elapsed), _) => BoundedOutcome::NotAnswered { bound },
             }
         }
     }

@@ -701,6 +701,7 @@ async fn assert_each_run_used_the_held_statement(
         let answer = connection
             .query_unnamed(
                 "test_runs_of_a_held_statement",
+                crate::db::CommitOfRun::ShowsNothing,
                 "SELECT coalesce(sum(generic_plans + custom_plans), 0)::int8 \
                  FROM pg_prepared_statements WHERE statement = $1",
                 &[ParameterType::Text],

@@ -50,7 +50,9 @@ use super::idle_transaction::IdleBoundAtBegin;
 use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::retention_class_cache::RetentionClassCache;
-use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
+use super::statement::{
+    BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SqlScript,
+};
 use crate::core::length::postgres_millis_setting;
 use crate::core::sql_state::SqlStateOf;
 
@@ -481,7 +483,14 @@ impl PooledConnection {
         }
         let mut tx = self.begin(isolation, deadline).await?;
         let result = tx
-            .query_leaf(name, sql, parameter_types, values, deadline)
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         Ok((tx, result))
     }
@@ -569,7 +578,10 @@ impl Transaction<'_> {
         self.ensure_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
-        let result = self.connection.query(statement, deadline).await;
+        let result = self
+            .connection
+            .query_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -585,7 +597,10 @@ impl Transaction<'_> {
         self.ensure_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
-        let result = self.connection.execute(statement, deadline).await;
+        let result = self
+            .connection
+            .execute_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -606,7 +621,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .query_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -650,7 +672,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .execute_unnamed(name, sql, parameter_types, values, deadline)
+            .execute_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -675,7 +704,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .query_leaf(name, sql, parameter_types, values, deadline)
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result

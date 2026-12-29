@@ -8,9 +8,9 @@ use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
 use crate::db::{
-    BoundStatement, CheckoutClass, CorePool, DiscardReason, Followed, FromSql, NotSentCause,
-    ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue, SqlScript,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    BoundStatement, CheckoutClass, CommitOfRun, CorePool, DiscardReason, Followed, FromSql,
+    NotSentCause, ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SizedValue,
+    SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 pub use crate::db::row_decode::RowDecodeError;
@@ -155,7 +155,8 @@ async fn checkout(
 }
 
 /// Runs one statement on a checked-out connection and reads every row,
-/// within `deadline`.
+/// within `deadline`. The statement can write, so the core never cancels it
+/// ([`CommitOfRun`]). Use [`read_on`] for one that only reads.
 pub(crate) fn query_on<'a>(
     connection: &'a mut PooledConnection,
     log: StatementLog,
@@ -165,6 +166,20 @@ pub(crate) fn query_on<'a>(
     Box::pin(async move {
         log.log(statement.statement());
         connection.query(statement, deadline).await
+    })
+}
+
+/// Runs one statement that writes and locks no row on a checked-out connection
+/// and reads every row, within `deadline` ([`PooledConnection::read`]).
+pub(crate) fn read_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    statement: &'a BoundStatement<'_>,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        connection.read(statement, deadline).await
     })
 }
 
@@ -309,6 +324,8 @@ pub(crate) fn execute_unnamed_in<'a>(
 }
 
 /// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
+/// The statement can write or lock rows, so the core never cancels it. Use
+/// [`read_unnamed_on`] for one that only reads.
 pub(crate) fn query_unnamed_on<'a>(
     connection: &'a mut PooledConnection,
     log: StatementLog,
@@ -321,9 +338,47 @@ pub(crate) fn query_unnamed_on<'a>(
     Box::pin(async move {
         log.log_text(name, sql);
         connection
-            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .query_unnamed(
+                name,
+                CommitOfRun::ShowsItsWrites,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await
             .map(|answer| answer.rows)
+    })
+}
+
+/// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
+/// The statement writes and locks no row ([`PooledConnection::read`]).
+pub(crate) fn read_unnamed_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    name: &'static str,
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a dyn SizedValue],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        #[cfg(test)]
+        connection.set_read_only_proof("on").await;
+        let answer = connection
+            .query_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
+            .await;
+        #[cfg(test)]
+        connection.set_read_only_proof("off").await;
+        answer.map(|answer| answer.rows)
     })
 }
 
@@ -331,6 +386,8 @@ pub(crate) fn query_unnamed_on<'a>(
 /// runs for each job: the connection holds it prepared after its first use
 /// ([`PooledConnection::query_leaf`]). A query that runs once for a leaf
 /// goes through [`query_unnamed_on`].
+/// The statement can write or lock rows, so the core never cancels it. Use
+/// [`read_leaf_on`] for one that only reads.
 pub(crate) fn query_leaf_on<'a>(
     connection: &'a mut PooledConnection,
     log: StatementLog,
@@ -343,9 +400,50 @@ pub(crate) fn query_leaf_on<'a>(
     Box::pin(async move {
         log.log_text(name, sql);
         connection
-            .query_leaf(name, sql, parameter_types, values, deadline)
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsItsWrites,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await
             .map(|answer| answer.rows)
+    })
+}
+
+/// Runs on `connection`, within `deadline`, a query that names a leaf and
+/// runs for each job: the connection holds it prepared after its first use
+/// ([`PooledConnection::query_leaf`]). A query that runs once for a leaf
+/// goes through [`query_unnamed_on`].
+/// The statement writes and locks no row ([`PooledConnection::read`]).
+pub(crate) fn read_leaf_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    name: &'static str,
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a dyn SizedValue],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        #[cfg(test)]
+        connection.set_read_only_proof("on").await;
+        let answer = connection
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
+            .await;
+        #[cfg(test)]
+        connection.set_read_only_proof("off").await;
+        answer.map(|answer| answer.rows)
     })
 }
 

@@ -681,7 +681,7 @@ async fn a_backend_killed_during_a_statement_leaves_the_outcome_unknown() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_statement_past_its_bound_is_cancelled_and_refused() {
+async fn a_read_past_its_bound_is_cancelled_and_refused() {
     let database = TestDatabase::create().await;
     let pool = database.pool(
         PoolRole::Main,
@@ -696,7 +696,7 @@ async fn a_statement_past_its_bound_is_cancelled_and_refused() {
     let pid = backend_pid(&mut connection).await;
     let seconds: f64 = 30.0;
     let failure = connection
-        .query(
+        .read(
             &SLEEP.bind().value(&seconds).finish(),
             WorkDeadline::caller_work(Duration::from_millis(300)),
         )
@@ -2002,13 +2002,13 @@ async fn sync_standby_rows(client: &Client, id: Uuid) -> i64 {
     row.try_get(0).expect("count column")
 }
 
-fn assert_replication_wait_cancelled(failure: &StatementFailure, statement: &str) {
+fn assert_commit_not_answered(failure: &StatementFailure, statement: &str) {
     match failure {
         StatementFailure::OutcomeUnknown {
             statement: failed,
-            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+            cause: UnknownOutcomeCause::CommitNotAnswered { .. },
         } => assert_eq!(*failed, statement),
-        other => panic!("expected OutcomeUnknown ReplicationWaitCancelled, got {other:?}"),
+        other => panic!("expected OutcomeUnknown CommitNotAnswered, got {other:?}"),
     }
     assert_eq!(failure.transience(), Transience::Transient);
 }
@@ -2052,17 +2052,15 @@ fn sync_standby_pool(url: &str, protocol: StatementProtocol) -> CorePool {
     )
 }
 
-/// An autocommit write whose commit waits for the absent standby: the core
-/// cancels the wait at the deadline, the server answers success after the
-/// replication-wait warning, and the core reports the outcome as unknown.
-/// The row is on the primary. Under the extended protocol the commit runs at
-/// `Sync`, after `CommandComplete`, so the warning comes between the two.
+/// An autocommit write whose commit waits for the absent standby: the core does
+/// not cancel the wait. The outcome is unknown at the deadline, and no other
+/// session reads the row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "sync-standby-fixture-tests"),
     ignore = "needs a server with an absent synchronous standby, PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
 )]
-async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
+async fn an_autocommit_write_that_waits_for_a_standby_is_unknown_and_nobody_reads_it() {
     let url = required_sync_standby_url();
     let (reader, reader_driver) = local_commit_session(&url).await;
     for protocol in [
@@ -2082,12 +2080,12 @@ async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
             )
             .await
             .expect_err("the write is not a confirmed commit");
-        assert_replication_wait_cancelled(&failure, "stmt_test_insert_sync_standby_item");
+        assert_commit_not_answered(&failure, "stmt_test_insert_sync_standby_item");
         assert_discarded(&mut connection).await;
         assert_eq!(
             sync_standby_rows(&reader, id).await,
-            1,
-            "{protocol:?}: the write committed on the primary",
+            0,
+            "{protocol:?}: a write that no standby has was read",
         );
         drop(connection);
         pool.close();
@@ -2128,13 +2126,7 @@ async fn a_commit_that_waits_for_a_standby_is_unknown_and_nobody_reads_it() {
         .commit(WorkDeadline::caller_work(SYNC_STANDBY_WRITE_BOUND))
         .await
         .expect_err("the COMMIT is not confirmed");
-    match &failure {
-        StatementFailure::OutcomeUnknown {
-            statement: perennial_core::db::COMMIT_STATEMENT_NAME,
-            cause: UnknownOutcomeCause::CommitNotAnswered { .. },
-        } => {}
-        other => panic!("expected CommitNotAnswered, got {other:?}"),
-    }
+    assert_commit_not_answered(&failure, perennial_core::db::COMMIT_STATEMENT_NAME);
     assert_eq!(
         FailedTransactionOutcome::of(&failure),
         FailedTransactionOutcome::Unknown
