@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
+pub use crate::events::feed_codes::HookNotStartedCause;
 
 /// The id of one registered hook target (`perennial_hook_targets.hook_target_id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -214,56 +215,6 @@ pub struct HookOwnerRun {
     /// The span of the run: the parent span of the hook runs of its end. The
     /// hook runs of a step end have the span of the step as their parent.
     pub run_span_id: i64,
-}
-
-/// Why one hook started no run. The end goes on, and the owner run gets the
-/// event 'end hook not started' with this cause as its code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HookNotStartedCause {
-    /// A workflow target whose run would be deeper than the tree depth bound.
-    DepthLimitReached,
-    /// A target whose `REFUSE` run limit had no free place for the key.
-    RunLimitFull,
-    /// A task target whose task a later deploy made a database step task,
-    /// which runs only inside a wake-up.
-    TargetIsNotAQueuedTask,
-}
-
-impl HookNotStartedCause {
-    /// Every cause, in code order.
-    pub const ALL: [Self; 3] = [
-        Self::DepthLimitReached,
-        Self::RunLimitFull,
-        Self::TargetIsNotAQueuedTask,
-    ];
-
-    /// The stored event code.
-    pub const fn to_db_code(self) -> i16 {
-        match self {
-            Self::DepthLimitReached => 1,
-            Self::RunLimitFull => 2,
-            Self::TargetIsNotAQueuedTask => 3,
-        }
-    }
-
-    /// The cause of a stored event code.
-    pub const fn from_db_code(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::DepthLimitReached),
-            2 => Some(Self::RunLimitFull),
-            3 => Some(Self::TargetIsNotAQueuedTask),
-            _ => None,
-        }
-    }
-
-    /// The text of the cause in a metric label and in the web views.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DepthLimitReached => "DEPTH_LIMIT_REACHED",
-            Self::RunLimitFull => "RUN_LIMIT_FULL",
-            Self::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
-        }
-    }
 }
 
 /// The run that one hook started.
