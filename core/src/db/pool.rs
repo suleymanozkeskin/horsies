@@ -1738,6 +1738,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -1846,7 +1847,7 @@ impl PooledConnection {
             prepared_follower,
             &first_answer,
         ));
-        let outcome = run_bounded(pair, bounding).await;
+        let outcome = run_bounded(pair, bounding, || self.cancel_target()).await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
         self.carried(
@@ -1973,7 +1974,12 @@ impl PooledConnection {
             return;
         };
         self.discard();
-        let read = run_bounded(prepared_form(&self.pooled().client, follower), bounding).await;
+        let read = run_bounded(
+            prepared_form(&self.pooled().client, follower),
+            bounding,
+            || self.cancel_target(),
+        )
+        .await;
         match read {
             BoundedOutcome::Completed(Ok(prepared)) => {
                 self.disposition = Disposition::Reusable;
@@ -2004,6 +2010,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count(&self.pooled().client, self.protocol, statement, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2288,7 +2295,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let text = command.text(self.pooled().idle_bound_at_begin, deadline);
-        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2321,7 +2331,10 @@ impl PooledConnection {
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2369,8 +2382,12 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome =
-            run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            run_command(&self.pooled().client, sql),
+            Bounding::Unbounded,
+            || self.cancel_target(),
+        )
+        .await;
         cancel.disarm();
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
@@ -2418,6 +2435,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2495,6 +2513,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2580,6 +2599,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2733,6 +2753,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             query_first_rows_unnamed(&self.pooled().client, sql, parameters, most, &sent, &read),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2760,6 +2781,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count_unnamed(&self.pooled().client, sql, parameter_types, values, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2792,7 +2814,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
-        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2824,7 +2849,10 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         cancel.disarm();
         self.settle(name, outcome)
     }
@@ -2850,7 +2878,6 @@ impl PooledConnection {
         Ok(Bounding::CancelAfter {
             left,
             bound: deadline.statement_bound(),
-            target: Box::new(self.cancel_target()),
         })
     }
 
@@ -3193,7 +3220,10 @@ fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
     }
 }
 
-/// The bound of one run, with what a cancel needs.
+/// The bound of one run. The [`CancelTarget`] is built lazily only if the
+/// run actually hits its deadline, avoiding a heap allocation and TLS/token
+/// clones on every normal statement.
+#[derive(Clone, Copy)]
 enum Bounding {
     /// No deadline: [`PooledConnection::run_schema_change_in_transaction`] only. Its caller
     /// holds a [`CancelOnDrop`] for the time of the run.
@@ -3201,11 +3231,7 @@ enum Bounding {
     /// After `left` the core sends a cancel request, then waits
     /// [`CANCEL_GRACE`]. `bound` is the declared bound of the deadline, for
     /// the error.
-    CancelAfter {
-        left: Duration,
-        bound: Duration,
-        target: Box<CancelTarget>,
-    },
+    CancelAfter { left: Duration, bound: Duration },
 }
 
 /// How a bounded run ended.
@@ -3224,22 +3250,19 @@ enum BoundedOutcome<T> {
     },
 }
 
-async fn run_bounded<T, F>(future: F, bounding: Bounding) -> BoundedOutcome<T>
+async fn run_bounded<T, F, C>(future: F, bounding: Bounding, make_cancel: C) -> BoundedOutcome<T>
 where
     F: std::future::Future<Output = Result<T, AttemptError>>,
+    C: FnOnce() -> CancelTarget,
 {
     match bounding {
         Bounding::Unbounded => BoundedOutcome::Completed(future.await),
-        Bounding::CancelAfter {
-            left,
-            bound,
-            target,
-        } => {
+        Bounding::CancelAfter { left, bound } => {
             tokio::pin!(future);
             match tokio::time::timeout(left, &mut future).await {
                 Ok(result) => BoundedOutcome::Completed(result),
                 Err(_elapsed) => {
-                    let cancel = target.send().await;
+                    let cancel = make_cancel().send().await;
                     match tokio::time::timeout(CANCEL_GRACE, &mut future).await {
                         Ok(result) => BoundedOutcome::CompletedAfterCancel { result, bound },
                         Err(_elapsed) => BoundedOutcome::Abandoned { bound, cancel },
@@ -3599,8 +3622,29 @@ mod tests {
 
     #[tokio::test]
     async fn an_unbounded_run_is_completed() {
-        let outcome = run_bounded(async { Ok::<u64, AttemptError>(7) }, Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            async { Ok::<u64, AttemptError>(7) },
+            Bounding::Unbounded,
+            || unreachable!("unbounded run builds no cancel target"),
+        )
+        .await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(7))));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn completed_bounded_run_builds_no_cancel_target() {
+        let cancel_builds = std::sync::atomic::AtomicUsize::new(0);
+        let bounding = Bounding::CancelAfter {
+            left: Duration::from_secs(10),
+            bound: Duration::from_secs(10),
+        };
+        let outcome = run_bounded(async { Ok::<u64, AttemptError>(42) }, bounding, || {
+            cancel_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            unreachable!("completing run must never construct CancelTarget")
+        })
+        .await;
+        assert!(matches!(outcome, BoundedOutcome::Completed(Ok(42))));
+        assert_eq!(cancel_builds.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// A run with no deadline (a schema change) that its caller drops before
