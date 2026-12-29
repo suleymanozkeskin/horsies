@@ -1,6 +1,6 @@
 """Fault Rows L15-{python,rust,ts}-{cold,refuse,pause}: Mounted web UI & fleet collector under DB failure.
 
-One independent manifest row per (client, sub-case) under ``web-under-db-failure/db-stop``
+One independent manifest row per (client, sub-case) under ``O13/db-stop``
 so no client or sub-case colors another:
 
 - ``L15-{python,rust,ts}-cold``: Cold boot of observe-only web mount (nested at

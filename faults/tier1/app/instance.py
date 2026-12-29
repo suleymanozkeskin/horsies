@@ -874,7 +874,7 @@ def fault_l5_zombie_default_policy(
     case_id: str = 'isolated_default_policy',
     hold_timeout_s: float = 90.0,
 ) -> Result[AttemptOutcomePayload, TaskError]:
-    """Default no-retry policy variant of L5 (crash-at-most-once/stalled-parent)."""
+    """Default no-retry policy variant of L5 (L3/stalled-parent)."""
     return _run_l5_sync_body(
         runtime,
         run_id=run_id,
