@@ -45,6 +45,10 @@ LAYER_FILE: Final[str] = 'core/tests/fixtures/layers/modules.toml'
 KNOWN_USES_FILE: Final[str] = 'core/tests/fixtures/layers/known_upward_uses.txt'
 REVERT_CHECKS: Final[str] = 'ci/revert-checks.toml'
 FOLDERS_WITH_COMMANDS: Final[tuple[str, ...]] = ('ci/', '.github/', 'scripts/', 'faults/')
+# The keywords that can stand directly before a path.
+KEYWORDS: Final[frozenset[str]] = frozenset(
+    {'as', 'dyn', 'else', 'for', 'if', 'impl', 'in', 'match', 'mut', 'move', 'ref', 'return', 'where', 'while'},
+)
 INCLUDE_MACROS: Final[frozenset[str]] = frozenset({'include_str', 'include_bytes', 'include'})
 
 
@@ -649,6 +653,8 @@ class SourceEditor:
 
     def _path(self, at: int) -> int:
         """Rewrites the path at `at`; gives the index after it."""
+        if self.lexed.tokens[at].text in KEYWORDS:
+            return at + 1
         tokens = self.lexed.tokens
         before = tokens[at - 1].text if at else ''
         end = at
