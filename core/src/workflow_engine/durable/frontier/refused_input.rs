@@ -130,7 +130,7 @@ impl DurableContext {
         let stop = StopCheck::WithTheLock { step_seq };
         self.fence_before_hook_targets(step.end_hooks, stop).await?;
         let target = DetailTarget::task(step.task_name);
-        if let Err(refused) = step.candidates.require(step_seq, step.task_name, target) {
+        if let Err(refused) = require_candidate(step.candidates, step_seq, step.task_name, target) {
             return Err(self.refusal_on_an_active_run(refused, stop).await);
         }
         let _listed = self.listed_step_task(step_seq, step.task_name).await?;
