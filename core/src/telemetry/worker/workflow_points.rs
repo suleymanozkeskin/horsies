@@ -65,8 +65,10 @@ pub(crate) enum RefusedSchedule {
     OwnedByData,
     /// The schedule has no definition any more (a remove ran after the
     /// refusal): its name is read, its owner is not.
+    #[cfg(test)]
     Removed { name: String },
     /// The name was not read: the fallback value of the label.
+    #[cfg(test)]
     NotRead,
 }
 
@@ -156,10 +158,11 @@ impl WorkerTelemetry {
             Self::On(on) => {
                 let schedules = &on.registry.labels().schedules;
                 let label = match schedule {
-                    RefusedSchedule::OwnedByCode { name } | RefusedSchedule::Removed { name } => {
-                        schedules.value_of(name)
-                    }
+                    RefusedSchedule::OwnedByCode { name } => schedules.value_of(name),
+                    #[cfg(test)]
+                    RefusedSchedule::Removed { name } => schedules.value_of(name),
                     RefusedSchedule::OwnedByData => schedules.data_schedule(),
+                    #[cfg(test)]
                     RefusedSchedule::NotRead => schedules.fallback(),
                 };
                 let _recorded = on.metrics.fires_refused.add((label, cause), 1);
