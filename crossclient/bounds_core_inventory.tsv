@@ -351,6 +351,16 @@ core/src/core/config/worker_profile.rs	MAX_SHARED_THREAD_CHILDREN	u32	1024	no
 core/src/core/config/worker_profile.rs	MAX_TASK_LIMIT	u32	2_147_483_647	no
 core/src/core/config/worker_profile.rs	PROFILE_NAME_MAX_BYTES	usize	255	no
 core/src/core/config/worker_profile/input.rs	NO_OPEN_CONNECTIONS	u32	0	no
+core/src/core/declarations/cluster.rs	BATCHES_AT_ONCE_MAXIMUM	i32	10_000	no
+core/src/core/declarations/cluster.rs	MAX_CLUSTER_WINDOW_DAYS	i16	1_825	no
+core/src/core/declarations/cluster.rs	STORED_VALUE_MIN_BYTES	i64	1_024	no
+core/src/core/declarations/deadline.rs	DEADLINE_LENGTH_MAXIMUM	Duration	Duration::from_secs(100_000 * 31_557_600)	no
+core/src/core/declarations/queue.rs	MAX_PRIORITY	i16	100	yes
+core/src/core/declarations/queue.rs	MIN_PRIORITY	i16	1	no
+core/src/core/declarations/retention.rs	RETENTION_LEAVES_PER_PERIOD	i16	16	no
+core/src/core/declarations/retention.rs	RETENTION_PERIOD_MAXIMUM	i16	18_250	no
+core/src/core/declarations/run_limit.rs	RUN_LIMIT_MAXIMUM	i32	10_000	no
+core/src/core/declarations/workflow.rs	MAX_SIGNAL_BUFFER_LIMIT	i32	10_000	no
 core/src/core/defaults.rs	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
 core/src/core/defaults.rs	ATTEMPT_CLAIMS_CAP	i16	32_767	no

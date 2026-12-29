@@ -587,9 +587,6 @@ def seed_manifests() -> None:
             "request_record_days": 1,
             "retention_periods": [7, 90],
             "queue_retention": {"high": {"kind": "DAYS", "days": 14}, "low": {"kind": "FOREVER"}},
-            "partition_maintenance_interval_seconds": 900,
-            "retention_sweep_interval_seconds": 300,
-            "retention_delete_batch_size": 500,
         },
         "payload": {
             "warn_bytes": {"kind": "BYTES", "bytes": 1048576},

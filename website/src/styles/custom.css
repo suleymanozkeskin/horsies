@@ -435,26 +435,56 @@ h6,
 	background: var(--horsie-gold);
 }
 
-/* Hero video - subtle, non-invasive */
-.hero-video {
-	display: flex;
-	justify-content: center;
-	margin: 1rem auto 2rem;
-	max-width: 280px;
+/* Hero of the landing page: the wordmark over the tagline. The wordmark is the visible title; the heading stays for
+   screen readers and search. */
+.hero {
+	grid-template-columns: 1fr;
+	justify-items: center;
+	gap: 2rem;
+	padding-block: 1rem 2rem;
+	text-align: center;
 }
 
-.hero-video video {
+.hero > .hero-html {
+	order: 0;
+	width: min(100%, 44rem);
+}
+
+.hero > .hero-html img {
 	width: 100%;
 	height: auto;
-	border-radius: var(--radius-md);
-	opacity: 0.85;
-	filter: grayscale(20%);
-	transition: opacity 0.3s ease, filter 0.3s ease;
 }
 
-.hero-video video:hover {
-	opacity: 1;
-	filter: grayscale(0%);
+.hero .copy {
+	align-items: center;
+	text-align: center;
+}
+
+.hero h1 {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.hero .actions {
+	justify-content: center;
+}
+
+/* Dark text on the gold button in both themes. */
+.hero .sl-link-button.primary {
+	color: #16140f;
+}
+
+[data-has-hero] .sl-markdown-content :is(img, video) {
+	border-radius: var(--radius-md);
+}
+
+[data-has-hero] .sl-markdown-content video {
+	width: 100%;
+	height: auto;
 }
 
 /* ============================================
