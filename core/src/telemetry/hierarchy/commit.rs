@@ -16,9 +16,8 @@ use opentelemetry::KeyValue;
 use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
-use crate::broker::error::BrokerError;
 use crate::db::row_decode::RowDecodeError;
-use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
+use crate::db::{ParameterType, Row, SqlScript, StatementFailure, Transaction, WorkDeadline};
 use crate::telemetry::hierarchy::id_attribute;
 use crate::telemetry::logs::{FieldForm, IdField};
 
@@ -122,6 +121,17 @@ static ROLLBACK_SPANS: SqlScript = SqlScript::new(
     "ROLLBACK TO SAVEPOINT perennial_span_read",
 );
 
+/// Why the end facts of a commit gave no spans. The commit goes on: only the export loses them.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CommitSpanFailure {
+    /// A statement of the read failed.
+    #[error("database error: {0}")]
+    Statement(#[source] StatementFailure),
+    /// A row that the read gave does not decode.
+    #[error("{0}")]
+    RowDecode(#[from] RowDecodeError),
+}
+
 /// The rows that one transaction wrote for a watched workflow run. The rows
 /// are read before `COMMIT` and decoded only after it succeeds.
 pub(crate) struct CommitSpanRows {
@@ -139,13 +149,13 @@ async fn query_rows(
     types: &[ParameterType],
     values: &[&dyn crate::db::SizedValue],
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, BrokerError> {
+) -> Result<Vec<Row>, CommitSpanFailure> {
     tx.query_unnamed(name, sql, types, values, deadline)
         .await
         .map(|answer| answer.rows)
         .map_err(|cause| {
             let _ = name;
-            BrokerError::Statement(cause)
+            CommitSpanFailure::Statement(cause)
         })
 }
 
@@ -154,7 +164,7 @@ async fn read_rows(
     run_id: Uuid,
     class: i16,
     deadline: WorkDeadline,
-) -> Result<CommitSpanRows, BrokerError> {
+) -> Result<CommitSpanRows, CommitSpanFailure> {
     let mut rows = CommitSpanRows {
         run: None,
         run_signals: Vec::new(),
@@ -233,15 +243,15 @@ pub(crate) async fn read_commit_span_rows_in(
     run_id: Uuid,
     class: i16,
     deadline: WorkDeadline,
-) -> Result<CommitSpanRows, BrokerError> {
+) -> Result<CommitSpanRows, CommitSpanFailure> {
     tx.run_script(&SAVEPOINT_SPANS, deadline)
         .await
-        .map_err(BrokerError::Statement)?;
+        .map_err(CommitSpanFailure::Statement)?;
     match read_rows(tx, run_id, class, deadline).await {
         Ok(rows) => {
             tx.run_script(&RELEASE_SPANS, deadline)
                 .await
-                .map_err(BrokerError::Statement)?;
+                .map_err(CommitSpanFailure::Statement)?;
             Ok(rows)
         }
         Err(error) => {
@@ -368,7 +378,7 @@ fn wake_up_is_error(ended_how: i16) -> bool {
     !matches!(ended_how, 1 | 2 | 3 | 4 | 6)
 }
 
-fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, BrokerError> {
+fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, CommitSpanFailure> {
     let run_id: Uuid = get(run_row, "id")?;
     let root_id: Uuid = get(run_row, "root_workflow_run_id")?;
     let trace_carrier: Option<String> = get(run_row, "trace_carrier")?;
@@ -481,7 +491,7 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
     })
 }
 
-fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
+fn build_wake_up_span(row: &Row) -> Result<SpanRecord, CommitSpanFailure> {
     let trace_id: Uuid = get(row, "run_trace_id")?;
     let run_span_id: i64 = get(row, "run_span_id")?;
     let root_id: Uuid = get(row, "root_workflow_run_id")?;
@@ -530,7 +540,7 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
     })
 }
 
-fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, BrokerError> {
+fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, CommitSpanFailure> {
     let run_id: Uuid = get(row, "workflow_run_id")?;
     let trace_id: Uuid = get(row, "run_trace_id")?;
     let root_id: Uuid = get(row, "root_workflow_run_id")?;

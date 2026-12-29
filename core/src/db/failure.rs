@@ -21,7 +21,7 @@ use super::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::core::history::rerun::SqlStateOf;
+use crate::core::sql_state::SqlStateOf;
 use crate::process_runtime::ProcessRuntimeRefusal;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:

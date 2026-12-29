@@ -44,6 +44,7 @@ mod ddl;
 mod deadline;
 mod environment;
 mod failure;
+pub(crate) mod failure_cause;
 mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
