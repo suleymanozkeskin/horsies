@@ -45,7 +45,7 @@ export const MAX_SNAPSHOT_BYTES = 1_000_000;
 const WEBSITE_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The committed catalog text of the core. */
-export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core', 'src', 'telemetry', 'catalog_snapshot.txt');
+export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/src/telemetry/catalog_snapshot.txt');
 
 /** The page that the generator writes. */
 export const PAGE_PATH = join(WEBSITE_DIRECTORY, 'src', 'content', 'docs', 'observability', 'metric-reference.md');

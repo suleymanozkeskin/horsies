@@ -31,7 +31,7 @@ export const MAX_SNAPSHOT_BYTES = 1_000_000;
 const WEBSITE_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The committed DDL text of the core. */
-export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core', 'src', 'broker', 'outbox', 'app_outbox_install.sql');
+export const SNAPSHOT_PATH = join(WEBSITE_DIRECTORY, '..', 'core/src/broker/outbox/app_outbox_install.sql');
 
 /** The page that the generator writes. */
 export const PAGE_PATH = join(WEBSITE_DIRECTORY, 'src', 'content', 'docs', 'operations', 'app-outbox-ddl.md');
