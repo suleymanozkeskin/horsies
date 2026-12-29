@@ -6,7 +6,7 @@
 //! of a body is not its end: the body of a host program runs on the loop or on
 //! a thread of the host, and it can leave work there (a task, a timer, a call
 //! in a thread). The host enters each of them into the scope
-//! ([`RunHandle::register_host_work`](super::RunHandle::register_host_work)),
+//! ([`RunHandle::register_host_work`](super::run_work::RunHandle::register_host_work)),
 //! and the wake-up holds its seat until nothing of the scope is alive
 //! ([`WakeUpBodyScope::all_ended`]). So neither a later wake-up of the run nor
 //! another run starts on the seat beside code of this wake-up.
@@ -44,9 +44,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::reported_work::STUCK_REPORT_DELAY;
 use super::run_work::{Alive, InlineAttemptScope, LeftWorkTime, RoundsEnd, RunScope};
 use crate::core::task::TaskAttempt;
-use crate::worker::executor::protocol::STUCK_REPORT_DELAY;
 
 /// The time between the last cancel round of stopped work and the moment at which
 /// the host gives up: the engine writes the end of the wake-up in it. Engine
@@ -135,7 +135,7 @@ impl WakeUpBodyScope {
 
     /// Runs `body`, the durable body or the graph builder, as the code of the
     /// wake-up. Work that it registers belongs to the wake-up
-    /// ([`current_run`](super::current_run)).
+    /// ([`current_run`](super::run_work::current_run)).
     ///
     /// A drop of this future before the end of `body` stops that work. `body` is
     /// dropped after it, so a host that cancels its code at the drop counts one
@@ -248,7 +248,7 @@ mod tests {
     use super::*;
     use crate::core::task::TaskAttemptRefused;
     use crate::events::{AttemptNumber, MaxRetries};
-    use crate::worker::executor::child_host::{
+    use crate::host::running_body::run_work::{
         current_run, run_cancel_state, run_task_attempt, HostWork, HostWorkRefused, RunCancelState,
     };
 

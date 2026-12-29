@@ -111,6 +111,9 @@ use crate::worker::held_ends::{
 };
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
+pub use crate::workflow_engine::durable::inline_step::{
+    END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT,
+};
 
 mod storable_end;
 #[cfg(test)]
@@ -119,14 +122,6 @@ mod tests;
 mod unstorable_end_tests;
 
 use storable_end::storable_end;
-
-/// The first wait between two sends of one held end.
-pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);
-
-/// The longest wait between two sends of one held end. A database that
-/// answers again is seen by the next send within this wait, or at once by a
-/// confirmation of liveness after a loss, which wakes the wait.
-pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// The part of `T_self` for which an end that the database, or the value codec
 /// of the app, refuses is sent again as it is: one half. Engine tuning: a longer

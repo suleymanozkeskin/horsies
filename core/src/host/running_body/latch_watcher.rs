@@ -2,7 +2,7 @@
 
 use std::panic::RefUnwindSafe;
 
-use crate::worker::executor::protocol::EndWork;
+use super::end_path::EndWork;
 
 /// Receives the latch of a run: the moment at which its body returned before
 /// any stop, and the end path begins.

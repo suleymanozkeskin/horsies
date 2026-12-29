@@ -2713,10 +2713,10 @@ fn thread_body(seat: &ThreadSeat, body: ThreadBody<'_>) -> (SeatEnd, PostBodyChe
         facts.log(span.workflow),
         cancel.signal.clone(),
     ));
-    let latch = BlockingLatch::Gate(ThreadEndPath::new(
+    let latch = BlockingLatch::Gate(Arc::new(ThreadEndPath::new(
         Arc::clone(&cancel.gate),
         Arc::clone(&ticker),
-    ));
+    )));
     let result = run_blocking_body(
         &task,
         &input,
