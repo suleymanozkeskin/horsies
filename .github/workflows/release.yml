@@ -18,6 +18,11 @@ name: Release
 #     -f publish_npm_musl=<true or false>
 #   A registry that this release leaves out gets false. The workflow makes no
 #   git tag and no GitHub release.
+#
+# GitHub cancels a macOS job when it has no runner for it. This waits for the
+# run and reruns its failed jobs while that is the cause of every one of them;
+# any other failure stops it. The green jobs stay as they are.
+#   python3 -I .github/scripts/retry_release.py <run id>
 on:
   workflow_dispatch:
     inputs:
@@ -294,9 +299,9 @@ jobs:
 
   # The contract check (tools/contract-check) at the release commit: the
   # committed snapshot is the one of this build, and a patch release keeps the
-  # contract of the previous release tag. build-sdist and build-crates need it,
-  # and every wheel, crate and npm publish job needs one of them, so a failed
-  # check stops every registry.
+  # contract of the previous release tag. build-crates needs it, as it needs
+  # the tests, and every publish job needs build-crates, so a failed check stops
+  # every registry.
   contract-check:
     needs: metadata
     runs-on: ubuntu-latest
@@ -358,8 +363,10 @@ jobs:
   # passes its checks also shows that the source distribution holds what a
   # build needs: the Rust sources, the baseline SQL files, the web UI build
   # and the skill files.
+  # It does not wait for the tests and the contract check, so that the macOS
+  # wheel asks for its runner early. The publish jobs wait for both.
   build-sdist:
-    needs: [metadata, tests, contract-check]
+    needs: metadata
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
