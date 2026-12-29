@@ -31,10 +31,11 @@
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::client_core::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client::client_calls::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client::client_calls::ClientCalls;
 use crate::client::{
-    AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
-    ConnectWait, Connected, GiveUpAfter,
+    AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ConnectWait,
+    Connected, GiveUpAfter,
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::step_call::StepCall;
@@ -63,7 +64,7 @@ use crate::values::STORED_VALUE_MAXIMUM;
 #[derive(Clone, Copy)]
 pub(crate) enum WireHost<'a> {
     /// The app: the call runs on the pools of the client.
-    App(&'a ClientCore),
+    App(&'a ClientCalls),
     /// The body of an attempt: the call runs on the connection of the attempt,
     /// with the fence of the attempt as its origin, and builds from the facts
     /// of the client that serves the worker.
@@ -108,7 +109,7 @@ pub(crate) struct WireRequest<'a> {
 /// What one wire call in the caller's transaction carries into an operation.
 #[derive(Clone, Copy)]
 pub struct CallerWireRequest<'a> {
-    pub core: &'a ClientCore,
+    pub(crate) core: &'a ClientCalls,
     pub args: &'a Value,
     pub area: ValueArea<'a>,
     pub form: CallForm,
@@ -412,7 +413,7 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
 
     fn operation_on<'a>(
         &'a mut self,
-        core: &'a ClientCore,
+        core: &'a ClientCalls,
         connected: &'a Connected,
         defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
@@ -495,12 +496,12 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
 /// Errors: the refusal of those steps or of the build. A defect panics with
 /// a [`PerennialDefect`] payload.
 pub(crate) async fn build_caller_operation<O: WireCallerOperation>(
-    core: &ClientCore,
+    core: &ClientCalls,
     request: O::Request,
     form: CallForm,
 ) -> Result<O, Refusal> {
     let target = O::target_of(&request);
-    let needs_connection = match resolve_database(core.checked(), O::caller_database(&request)) {
+    let needs_connection = match resolve_database(core.settings(), O::caller_database(&request)) {
         Ok(resolved) => matches!(resolved.database, CallerDatabase::Engine),
         Err(_) => false,
     };

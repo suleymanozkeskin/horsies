@@ -104,7 +104,7 @@ impl ClientCore {
         let area = ValueArea::of_kept(&values, &kept);
         let source = RequestOfCall::<O>::read(target, &args, area)?;
         let terms = source.terms(form, give_up);
-        self.run_call(source, terms).await
+        self.calls().run_call(source, terms).await
     }
 
     /// Builds the operation `O` of a caller's transaction from its typed
@@ -122,7 +122,7 @@ impl ClientCore {
     ) -> Result<O, Refusal> {
         let target = O::target_of(&request);
         let request = read_back(O::CALL, target, O::REFUSALS, &request)?;
-        build_caller_operation::<O>(self, request, form).await
+        build_caller_operation::<O>(self.calls(), request, form).await
     }
 }
 
@@ -165,7 +165,7 @@ impl ClientCore {
         let result = match operation {
             AppOperation::Call(operation) => {
                 let request = WireRequest {
-                    host: WireHost::App(self),
+                    host: WireHost::App(self.calls()),
                     args,
                     area,
                     form,
@@ -212,7 +212,7 @@ impl ClientCore {
             }
         };
         let request = CallerWireRequest {
-            core: self,
+            core: self.calls(),
             args,
             area: ValueArea::new(&call.values),
             form,

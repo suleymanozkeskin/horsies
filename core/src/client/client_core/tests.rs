@@ -28,7 +28,7 @@ use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::WhyUnknown;
-use crate::refusal::{RefusalCode, SubjectTarget};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
@@ -462,15 +462,24 @@ impl InstallLockHolder {
 }
 
 fn is_connecting(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::Connecting(_))
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::Connecting(_)
+    )
 }
 
 fn is_connected(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::Connected(_))
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::Connected(_)
+    )
 }
 
 fn is_not_connected(client: &ClientCore) -> bool {
-    matches!(&*client.shared.stage.lock(), ClientStage::NotConnected)
+    matches!(
+        &*client.calls.shared.stage.lock(),
+        ClientStage::NotConnected
+    )
 }
 
 /// Polls `reached` every 20 ms until it holds, for at most 20 s.

@@ -19,8 +19,10 @@ use std::sync::Arc;
 use serde_json::Value;
 
 pub use self::replay_test_wire::ReplayTestRequest;
-use crate::check::CheckedClient;
-use crate::client::client_core::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::check::CheckedApp;
+use crate::client::checked_settings::CheckedSettings;
+use crate::client::client_calls::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client::client_calls::ClientCalls;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
 use crate::operations::operation::EarlierCall;
 use crate::operations::ops::check_live::CheckLive;
@@ -38,8 +40,8 @@ use crate::operations::{CallCopy, CoreOperation};
 use crate::own_frame::in_own_frame;
 use crate::refusal::{Failure, Refusal, SubjectTarget};
 
-/// An operation of the app that is made from the checked client: its code, its
-/// definitions and its settings.
+/// An operation of the app that is made from the checked settings of the client and
+/// the code of the app.
 pub trait AppCodeOperation: CoreOperation<Answer: WriteWire + ReadWire> {
     /// The wire name: the `op` member of the metadata.
     const NAME: &'static str;
@@ -48,10 +50,14 @@ pub trait AppCodeOperation: CoreOperation<Answer: WriteWire + ReadWire> {
     /// The members of `args`.
     type Request: ReadWire + WriteWire + Send;
 
-    /// The operation of `request` for the client of `checked`. Pure.
+    /// The operation of `request` for the client of `settings` and `app`. Pure.
     ///
     /// Errors: the refusal of a value of the request.
-    fn of_request(request: &Self::Request, checked: &CheckedClient) -> Result<Self, Failure>;
+    fn of_request(
+        request: &Self::Request,
+        settings: &CheckedSettings,
+        app: &CheckedApp,
+    ) -> Result<Self, Failure>;
 }
 
 impl AppCodeOperation for ReplayTest {
@@ -60,11 +66,15 @@ impl AppCodeOperation for ReplayTest {
     type Request = ReplayTestRequest;
 
     /// The replay runs the durable bodies of the code of the client.
-    fn of_request(request: &ReplayTestRequest, checked: &CheckedClient) -> Result<Self, Failure> {
+    fn of_request(
+        request: &ReplayTestRequest,
+        settings: &CheckedSettings,
+        app: &CheckedApp,
+    ) -> Result<Self, Failure> {
         let max_runs = request.max_runs()?;
         Ok(ReplayTest::new(
-            Arc::clone(checked.code()),
-            Arc::clone(checked.definitions()),
+            Arc::clone(&app.code),
+            Arc::clone(settings.definitions()),
             max_runs,
         ))
     }
@@ -77,8 +87,12 @@ impl AppCodeOperation for CheckLive {
 
     /// The check compares the definitions, the code and the settings of the
     /// client with its database.
-    fn of_request(_request: &NoArguments, checked: &CheckedClient) -> Result<Self, Failure> {
-        Ok(CheckLive::of_client(checked))
+    fn of_request(
+        _request: &NoArguments,
+        settings: &CheckedSettings,
+        app: &CheckedApp,
+    ) -> Result<Self, Failure> {
+        Ok(CheckLive::of_client(settings, app))
     }
 }
 
@@ -201,7 +215,7 @@ async fn run_read_request<O: AppCodeOperation>(
 ) -> Result<O::Answer, Refusal> {
     let source = AppCodeSource::<O> {
         request,
-        checked: core.checked(),
+        app: core.app(),
     };
     let terms = CallTerms {
         form,
@@ -209,14 +223,14 @@ async fn run_read_request<O: AppCodeOperation>(
         give_up,
         copy: CallCopy::First,
     };
-    core.run_call(source, terms).await
+    core.calls().run_call(source, terms).await
 }
 
 /// The source of a call of the operation `O`: each build makes the operation from
-/// the request and the checked client.
+/// the request, the settings of the client and the code of the app.
 struct AppCodeSource<'a, O: AppCodeOperation> {
     request: O::Request,
-    checked: &'a CheckedClient,
+    app: &'a CheckedApp,
 }
 
 impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
@@ -234,18 +248,19 @@ impl<O: AppCodeOperation> OperationSource for AppCodeSource<'_, O> {
     /// nothing that this source reads.
     fn operation_on<'a>(
         &'a mut self,
-        _core: &'a ClientCore,
+        core: &'a ClientCalls,
         _connected: &'a Connected,
         _defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
-        let operation = O::of_request(&self.request, self.checked).map_err(|failure| {
-            refusal_of_build(
-                O::CALL,
-                SubjectTarget::NoTarget,
-                BuildFailure::Failed(failure),
-                O::REFUSALS,
-            )
-        });
+        let operation =
+            O::of_request(&self.request, core.settings(), self.app).map_err(|failure| {
+                refusal_of_build(
+                    O::CALL,
+                    SubjectTarget::NoTarget,
+                    BuildFailure::Failed(failure),
+                    O::REFUSALS,
+                )
+            });
         Box::pin(std::future::ready(operation))
     }
 }

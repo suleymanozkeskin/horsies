@@ -183,7 +183,7 @@ impl ClientCore {
         if self.is_closed() {
             raise_defect(call, DefectCause::ClientUsedAfterClose);
         }
-        let mut manifest = match self.checked().config().worker() {
+        let mut manifest = match self.settings().config().worker() {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
@@ -192,10 +192,10 @@ impl ClientCore {
             handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
         warn_of_findings(self.config_findings());
-        let config = self.checked().config();
+        let config = self.settings().config();
         let start = WorkerStart {
             manifest,
-            definitions: (**self.checked().definitions()).clone(),
+            definitions: (**self.settings().definitions()).clone(),
             family: self.family(),
             codec: config.codec.clone(),
             self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),

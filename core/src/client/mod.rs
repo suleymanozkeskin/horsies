@@ -13,6 +13,8 @@
 pub(crate) mod app_code;
 pub mod attempt;
 pub(crate) mod call_form;
+pub(crate) mod checked_settings;
+pub(crate) mod client_calls;
 pub mod client_core;
 pub mod config;
 pub mod connect_stage;

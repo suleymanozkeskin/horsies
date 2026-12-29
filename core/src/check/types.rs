@@ -28,6 +28,7 @@ pub use crate::check::problem::{
     ProblemListRefused, ProblemLocation, SourceLocation, SourceLocationRefused,
     CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
 };
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
@@ -54,13 +55,21 @@ pub struct ClientInputs {
 /// Inputs that passed every static check. Only the code of [`crate::check`]
 /// builds one, so a client cannot be created from unchecked inputs.
 pub struct CheckedClient {
-    family: ClientFamily,
-    config: ClientConfig,
-    definitions: Arc<AppDefinitions>,
-    code: Arc<AppCode>,
-    declared: Arc<DeclaredDefinitions>,
-    config_sites: ConfigSites,
-    config_findings: Vec<CheckProblem>,
+    settings: CheckedSettings,
+    app: CheckedApp,
+}
+
+/// The code of an app that passed every static check, and what the check read of its
+/// declaration.
+pub struct CheckedApp {
+    /// The host code of the app.
+    pub(crate) code: Arc<AppCode>,
+    /// The declared definitions of the build, with their sites.
+    pub(crate) declared: Arc<DeclaredDefinitions>,
+    /// The sites of the configuration parts of the build.
+    pub(crate) config_sites: ConfigSites,
+    /// The findings of the check of the config.
+    pub(crate) config_findings: Vec<CheckProblem>,
 }
 
 impl CheckedClient {
@@ -75,14 +84,19 @@ impl CheckedClient {
         config_findings: Vec<CheckProblem>,
     ) -> CheckedClient {
         CheckedClient {
-            family,
-            config,
-            definitions: Arc::new(definitions),
-            code: Arc::new(code),
-            declared: Arc::new(declared),
-            config_sites,
-            config_findings,
+            settings: CheckedSettings::of_passed_check(family, config, definitions),
+            app: CheckedApp {
+                code: Arc::new(code),
+                declared: Arc::new(declared),
+                config_sites,
+                config_findings,
+            },
         }
+    }
+
+    /// The settings that the calls read, and the code of the app.
+    pub(crate) fn into_parts(self) -> (CheckedSettings, CheckedApp) {
+        (self.settings, self.app)
     }
 
     /// Checked inputs for a test that creates a client without the rules of
@@ -110,38 +124,26 @@ impl CheckedClient {
     /// [`CheckSeverity::Finding`]. The answer of `create` does not hold them;
     /// the command `check` lists them, and the start of a worker logs them.
     pub fn config_findings(&self) -> &[CheckProblem] {
-        &self.config_findings
-    }
-
-    /// The declared definitions of the build, with their sites. Visible to the
-    /// live check.
-    pub(crate) fn declared_definitions(&self) -> &DeclaredDefinitions {
-        &self.declared
-    }
-
-    /// The sites of the configuration parts of the build. Visible to the live
-    /// check.
-    pub(crate) fn config_sites(&self) -> &ConfigSites {
-        &self.config_sites
+        &self.app.config_findings
     }
 
     /// The client family.
     pub fn family(&self) -> ClientFamily {
-        self.family
+        self.settings.family()
     }
 
     /// The checked configuration.
     pub fn config(&self) -> &ClientConfig {
-        &self.config
+        self.settings.config()
     }
 
     /// The registration data of the app.
     pub fn definitions(&self) -> &Arc<AppDefinitions> {
-        &self.definitions
+        self.settings.definitions()
     }
 
     /// The host code of the app.
     pub fn code(&self) -> &Arc<AppCode> {
-        &self.code
+        &self.app.code
     }
 }

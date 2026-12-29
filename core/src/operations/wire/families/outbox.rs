@@ -50,7 +50,7 @@ impl WireOperation for InstallOutbox {
         request: InstallOutboxRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        let operation = InstallOutbox::of_client(context.checked(), request.database.as_str())
+        let operation = InstallOutbox::of_client(context.settings(), request.database.as_str())
             .map_err(BuildFailure::Failed);
         Box::pin(std::future::ready(operation))
     }

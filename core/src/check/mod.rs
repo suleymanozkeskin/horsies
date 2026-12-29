@@ -68,7 +68,7 @@ pub use report::{
 pub(crate) use report::{format_lost_worker_line, format_warning_line};
 pub use rules::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
 pub use types::{
-    CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
+    CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedApp, CheckedClient, ClientInputs,
     DefinitionSite, InvalidConfig, LiveCheckProblems, NoSourceCause, NoSourceLocation,
     OmittedProblems, ProblemList, ProblemListRefused, ProblemLocation, SourceLocation,
     SourceLocationRefused, CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES,

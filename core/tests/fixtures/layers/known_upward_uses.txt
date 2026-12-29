@@ -72,15 +72,8 @@ model worker_manifest::settings -> operations client::worker_settings::SharedPro
 model worker_manifest::settings -> operations client::worker_settings::WorkerSettings
 model worker_manifest::settings -> operations client::worker_settings::WorkflowPolicySettings
 model worker_manifest::settings -> worker worker::executor::supervisor::spawner::ChildCommand
-operations check::types -> core check
-operations check::types -> core check::blueprint::BuiltBlueprint
-operations check::types -> durable host::code::AppCode
 operations client::worker_settings -> worker worker::executor::supervisor::spawner::ChildCommand
 operations operations::wire::match_key -> durable operations::wire::context::scalars::read_plain_member
-operations operations::wire::run -> core client::client_core::ClientCore
-operations operations::wire::run -> core client::client_core::app_call::CallTerms
-operations operations::wire::run -> core client::client_core::app_call::OperationOfCall
-operations operations::wire::run -> core client::client_core::app_call::OperationSource
 operations refusal::convert::connect -> worker worker::liveness::SchemaStop
 store broker::class_coverage -> worker worker::executor::slots::route::ClaimPlan
 store broker::connected::schema_watch -> worker worker::liveness::SchemaRead

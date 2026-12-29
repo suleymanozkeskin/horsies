@@ -117,7 +117,7 @@ fn database_of(
     context: &BuildContext<'_>,
     wire: &CallerDatabaseWire,
 ) -> Result<ResolvedDatabase, BuildFailure> {
-    resolve_database(context.checked(), wire).map_err(BuildFailure::Failed)
+    resolve_database(context.settings(), wire).map_err(BuildFailure::Failed)
 }
 
 impl WireCallerOperation for SendTaskInCaller {
