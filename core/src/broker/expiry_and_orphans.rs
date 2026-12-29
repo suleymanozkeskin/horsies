@@ -1,7 +1,7 @@
 //! Background maintenance passes for task attempts: claim-lease expiry,
 //! pre-attempt deadline expiration, and run-limit pass re-exports.
 //!
-//! Every terminal task expiration delegates to `perennial_end_task_run` so
+//! Every terminal task expiration delegates to `perennial_end_task_run_batch` so
 //! feed events, idempotency key transitions, run-limit place moves/waiter
 //! removals, and change notices stay strictly atomic.
 
@@ -19,6 +19,9 @@ use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
 use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
 use crate::broker::run_limits::acquire_limit_key_locks;
+use crate::broker::terminalization::{
+    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, WorkflowRunState};
 pub use crate::core::config::bounded::PassBatchSize;
@@ -103,23 +106,6 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
      ORDER BY q.task_run_id \
      FOR UPDATE OF q",
     &[ParameterType::UuidArray],
-);
-
-static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
-    "expiry_end_expired_task_run",
-    "SELECT write_status \
-     FROM perennial.perennial_end_task_run( \
-         p_task_run_id => $1, \
-         p_retention_class_id => $2, \
-         p_ended_by => 5::smallint, \
-         p_outcome => 4::smallint, \
-         p_error_code => $3 \
-     )",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Text,
-    ],
 );
 
 static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
@@ -269,8 +255,8 @@ impl TaskDeadlinePlace {
 /// 3. Exclusive run-limit key advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`)
 ///    ascending for limited candidates.
 /// 4. Re-lock eligible entries `FOR UPDATE` in `task_run_id` order with a
-///    snapshot check against `perennial_queue_pauses`, then end each via
-///    `perennial_end_task_run(ended_by = 5, outcome = 4)`.
+///    snapshot check against `perennial_queue_pauses`, then end the batch via
+///    `perennial_end_task_run_batch(ended_by = 5, outcome = 4)`.
 pub async fn run_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -341,6 +327,8 @@ pub async fn run_deadline_pass(
         ..DeadlinePassReport::default()
     };
 
+    let mut items = Vec::with_capacity(locked.len());
+    let mut places = Vec::with_capacity(locked.len());
     for row in &locked {
         let task_run_id: Uuid = column(row, &LOCK_DEADLINE_CANDIDATES, "task_run_id")?;
         let retention_class_id: i16 = column(row, &LOCK_DEADLINE_CANDIDATES, "retention_class_id")?;
@@ -354,39 +342,53 @@ pub async fn run_deadline_pass(
         } else {
             TaskDeadlinePlace::BeforeAttempt
         };
-        let code_str = place.cause().as_str();
+        items.push(EndTaskRunItem::deadline_passed(
+            task_run_id,
+            retention_class_id,
+            None,
+            place.cause(),
+        ));
+        places.push(place);
+    }
 
-        let end_stmt = END_EXPIRED_TASK_RUN
-            .bind()
-            .value(&task_run_id)
-            .value(&retention_class_id)
-            .value(&code_str)
-            .finish();
-        let end_rows = query_in(&mut tx, log, &end_stmt, deadline).await?;
-        let end_row = one_row(end_rows, &END_EXPIRED_TASK_RUN)?;
-        let write_status: String = column(&end_row, &END_EXPIRED_TASK_RUN, "write_status")?;
-
-        match write_status.as_str() {
-            "APPLIED" => match place {
-                TaskDeadlinePlace::WaitingForLimitPlace => {
-                    report.expired_waiting_for_limit_place += 1;
+    if !items.is_empty() {
+        let outcome = end_task_runs_in_tx(
+            &mut tx,
+            log,
+            None,
+            &items,
+            EndBatchOptions::default(),
+            deadline,
+        )
+        .await?;
+        for ((task_run_id, item_outcome), place) in outcome.results.into_iter().zip(places) {
+            match item_outcome {
+                EndTaskRunItemOutcome::Applied { .. } => match place {
+                    TaskDeadlinePlace::WaitingForLimitPlace => {
+                        report.expired_waiting_for_limit_place += 1;
+                    }
+                    TaskDeadlinePlace::WhileQueuePaused => {
+                        report.expired_while_queue_paused += 1;
+                    }
+                    TaskDeadlinePlace::BeforeAttempt => {
+                        report.expired_before_attempt += 1;
+                    }
+                },
+                EndTaskRunItemOutcome::AlreadyApplied { .. }
+                | EndTaskRunItemOutcome::LostClaim { .. }
+                | EndTaskRunItemOutcome::SourceStateConflict { .. }
+                | EndTaskRunItemOutcome::TaskAbsent => {
+                    report.skipped += 1;
                 }
-                TaskDeadlinePlace::WhileQueuePaused => {
-                    report.expired_while_queue_paused += 1;
+                EndTaskRunItemOutcome::MissingLeaf { leaf_name } => {
+                    return Err(RowDecodeError::Shape {
+                        statement: "terminalization_call_end_task_run_batch",
+                        reason: format!(
+                            "task run {task_run_id} is not ended, its leaf {leaf_name} is missing"
+                        ),
+                    }
+                    .into());
                 }
-                TaskDeadlinePlace::BeforeAttempt => {
-                    report.expired_before_attempt += 1;
-                }
-            },
-            "ALREADY_APPLIED" | "LOST_CLAIM" | "SOURCE_STATE_CONFLICT" | "TASK_ABSENT" => {
-                report.skipped += 1;
-            }
-            other => {
-                return Err(RowDecodeError::Shape {
-                    statement: END_EXPIRED_TASK_RUN.name(),
-                    reason: format!("the end of task run {task_run_id} answered {other:?}"),
-                }
-                .into());
             }
         }
     }
@@ -1283,5 +1285,41 @@ mod tests {
             [EXPIRE_ATTEMPT_CLAIMS.name(), EXPIRE_WAKE_UP_CLAIMS.name()]
         );
         assert_eq!(state, 1, "the attempt waits again");
+    }
+
+    /// Expiring 20 tasks in one deadline pass sends one batch end statement
+    /// instead of 20 single-item end statements.
+    #[tokio::test]
+    async fn deadline_pass_ends_a_batch_of_expired_tasks_in_one_statement() {
+        let fx = TaskSendFixture::new().await;
+        for i in 0..20 {
+            send_expiring(&fx, &format!("batch-exp-{i}"), 10).await;
+        }
+        fx.advance_clock(Duration::from_secs(20)).await;
+
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let report = run_deadline_pass(
+            &fx.core,
+            StatementLog::Info,
+            PassBatchSize::from_constant(64),
+        )
+        .await
+        .expect("deadline pass succeeds");
+
+        assert_eq!(report.expired_before_attempt, 20);
+        assert_eq!(report.skipped, 0);
+        let end_statements = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "perennial.sql")
+            .filter(|event| {
+                event.field("statement") == Some("terminalization_call_end_task_run_batch")
+            })
+            .count();
+        assert_eq!(
+            end_statements, 1,
+            "all 20 expired tasks must end in one batch statement"
+        );
     }
 }

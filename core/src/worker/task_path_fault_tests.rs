@@ -1178,6 +1178,7 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         read: ReadAttempt {
             claimed: claimed.clone(),
             hold: held_claims.hold(claimed.task_run_id, claimed.claim_generation),
+            options_id: 0,
             options_encoded: Vec::new(),
             max_attempts: 3,
             deadline_scope: None,

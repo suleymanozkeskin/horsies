@@ -35,6 +35,7 @@
 //! out with the next drain of any process, and a listener's own poll reads
 //! the state in the meantime.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -772,10 +773,10 @@ impl NoticePump {
     fn settle_watch(
         &self,
         due: &[CallerTransactionId],
-        statuses: Result<Vec<(CallerTransactionId, TransactionStatus)>, StatusReadError>,
+        statuses: Result<HashMap<CallerTransactionId, TransactionStatus>, StatusReadError>,
         read_took: Duration,
     ) -> bool {
-        let statuses = match statuses {
+        let statuses: HashMap<CallerTransactionId, TransactionStatus> = match statuses {
             Ok(statuses) => statuses,
             Err(error) => {
                 tracing::warn!(
@@ -792,10 +793,9 @@ impl NoticePump {
         let mut committed = false;
         let mut list = lock(&self.watch);
         list.entries.retain_mut(|entry| {
-            let Some((_, status)) = statuses
-                .iter()
-                .find(|(transaction, _)| *transaction == entry.transaction)
-            else {
+            #[cfg(test)]
+            SETTLE_WATCH_LOOKUPS.with(|count| count.set(count.get() + 1));
+            let Some(status) = statuses.get(&entry.transaction) else {
                 return true;
             };
             match status {
@@ -851,12 +851,15 @@ pub(crate) enum StatusReadError {
 async fn read_statuses(
     pool: &CorePool,
     transactions: &[CallerTransactionId],
-) -> Result<Vec<(CallerTransactionId, TransactionStatus)>, StatusReadError> {
+) -> Result<HashMap<CallerTransactionId, TransactionStatus>, StatusReadError> {
     let statement = &CALLER_TRANSACTION_STATUS;
-    let ids: Vec<i64> = transactions
-        .iter()
-        .map(|transaction| transaction.as_i64())
-        .collect();
+    let mut asked: HashMap<i64, CallerTransactionId> = HashMap::with_capacity(transactions.len());
+    let mut ids = Vec::with_capacity(transactions.len());
+    for transaction in transactions {
+        let id = transaction.as_i64();
+        asked.insert(id, *transaction);
+        ids.push(id);
+    }
     let rows = pool
         .query(
             CheckoutClass::Batch,
@@ -868,25 +871,29 @@ async fn read_statuses(
         statement: statement.name(),
         reason,
     };
-    let mut statuses = Vec::with_capacity(rows.len());
+    let mut statuses = HashMap::with_capacity(rows.len());
     for row in &rows {
         let id: i64 = column(row, statement, "id")?;
-        let status: Option<String> = column(row, statement, "status")?;
-        let transaction = transactions
-            .iter()
-            .find(|transaction| transaction.as_i64() == id)
+        let status: Option<&str> = column(row, statement, "status")?;
+        let transaction = asked
+            .get(&id)
             .copied()
             .ok_or_else(|| shape(format!("the transaction {id} was not asked")))?;
-        let status = match status.as_deref() {
+        let status = match status {
             Some("committed") => TransactionStatus::Committed,
             Some("aborted") => TransactionStatus::Aborted,
             Some("in progress") => TransactionStatus::InProgress,
             None => TransactionStatus::Unknown,
             Some(other) => return Err(shape(format!("the status {other:?}")).into()),
         };
-        statuses.push((transaction, status));
+        statuses.insert(transaction, status);
     }
     Ok(statuses)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SETTLE_WATCH_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
