@@ -224,11 +224,11 @@ before it starts and after it ends, and still needs little CPU and little
 worker memory:
 
 - **Inline durable steps** use about 40 % less CPU per step than
-Temporal's local activities: 2.76 against 4.83 ms at 8 open runs, 2.85
-against 4.84 ms at 96.
+Temporal's local activities: 2.75 against 4.83 ms at 8 open runs, 2.82
+against 4.83 ms at 96.
 - **Dispatched durable steps** use the least CPU of all engines measured:
-10.3 and 7.95 ms per step, against 13.2 and 12.7 for Inngest, 17.3 and
-17.8 for Temporal, and 47.4 and 33.0 for Hatchet.
+10.3 and 7.93 ms per step, against 13.2 and 12.7 for Inngest, 17.3 and
+17.7 for Temporal, and 47.4 and 33.1 for Hatchet.
 - **The Python workers** need the least memory of the durable engines, each
 with its Python SDK: 222 to 286 MiB, against 332 to 335 for Inngest, 333 to
 408 for Temporal, 416 to 430 for DBOS, and 838 to 851 for Hatchet.
