@@ -1208,7 +1208,7 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
                     reason=L7VerdictReason.PRODUCT_DEFECT.value,
                 )
         else:
-            # Profile does not isolate liveness exit-79 from the runner-heartbeat watchdog (W - I <= RB).
+            # Profile does not isolate the liveness exit 5 from the runner-heartbeat watchdog (W - I <= RB).
             fast_ok = (
                 child_killed_in_bounds
                 and recovered_ok
@@ -4061,19 +4061,15 @@ class L21Observation:
 
 
 def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
-    """Decide L21 verdict (db.refuse > RB with only held ends). Pure.
+    """Decide L21 verdict (db.refuse > ``self_stop_after`` with only held ends). Pure.
 
     Strictly requires BOTH:
-    (a) worker exits 79 within ``[exit_lower_bound_s, exit_upper_bound_s]`` while holding only ends
+    (a) worker exits 5 within ``[exit_lower_bound_s, exit_upper_bound_s]`` while holding only ends
         (zero running child bodies proven via returning markers + ``perennial_task_run_duration_seconds_count``);
-    (b) peer recovery happens strictly AFTER worker exit 79, never before, with public
-        ``RecoveryEvidenceKind.OWNER_GONE`` and public ordering proof from
-        ``TaskError.data['liveness_lock_free_since']`` using the profile's ``owner_gone_span_s``:
-        ``liveness_lock_free_since + owner_gone_span_s > pg_worker_exit_epoch`` AND
-        ``terminal_epoch >= liveness_lock_free_since + owner_gone_span_s - tolerance``.
+    (b) recovery ends every attempt once as ``ATTEMPT_LOST_WITH_WORKER`` strictly AFTER that exit, never before.
 
     Terminal commits inside the ambiguous ``(pg_last_alive_epoch, pg_worker_exit_epoch]`` poll slice
-    or unproven OWNER_GONE ordering bounds return ``INCONCLUSIVE`` rather than false ``RED`` or false ``GREEN``.
+    return ``INCONCLUSIVE`` rather than false ``RED`` or false ``GREEN``.
     """
     if obs.setup_failed:
         return VerdictDecision(verdict=Verdict.SETUP_FAILED)

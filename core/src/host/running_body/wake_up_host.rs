@@ -46,13 +46,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::reported_work::DispatchNumber;
+use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::db::{CorePool, StatementFailure};
-use crate::worker::executor::protocol::{
-    DispatchNumber, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
-};
 use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
@@ -399,6 +398,10 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
 }
 
 impl WakeUpCommitter for PostgresWakeUpCommitter {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over the ways a wake-up ends; each arm builds the request of its own statement"
+    )]
     fn commit<'a>(
         &'a self,
         request: &'a WakeUpCommitRequest,
@@ -895,6 +898,11 @@ async fn commit_with_reconciliation(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::wildcard_enum_match_arm,
+    reason = "a test shows one whole turn; its last arm fails the test with the outcome that came"
+)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;

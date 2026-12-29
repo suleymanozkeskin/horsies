@@ -2835,7 +2835,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
                 wf_before_kill_s = round(t_kill_mono - wf_ack_mono, 3)
 
-                # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 79).
+                # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 5).
                 tier2_env.write_gate(run_id, f'{case_id}_go')
                 returning_markers: list[dict[str, Any]] = []
                 for idx in range(L25_HELD_TASK_COUNT):
