@@ -212,4 +212,4 @@ Each client ships one skill folder named `perennial`.
 - Migrating to 0.9.0 -- What to change to move a Python, TypeScript or Rust program from 0.8.2 to 0.9.0 - the new model of definitions, outcomes and workers, the renamed settings, metrics and codes, the commands that are gone, and what happens to the database. -> /perennial/migrations/migration-to-0-9-0/
 
 ## Changelog
-- Changelog -- Notable changes per release. 0.9.0 (not released) runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. -> /perennial/changelog/
+- Changelog -- Notable changes per release. 0.9.0 runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. -> /perennial/changelog/
