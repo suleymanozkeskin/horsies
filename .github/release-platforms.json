@@ -25,7 +25,7 @@
       "wheel": {
         "manylinux": "2_28",
         "platform_tag": "manylinux_2_28_x86_64",
-        "import_image": "ghcr.io/suleymanozkeskin/horsies/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
+        "import_image": "ghcr.io/suleymanozkeskin/perennial/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
         "web_ui_check": true
       },
       "npm": {
@@ -44,7 +44,7 @@
       "wheel": {
         "manylinux": "2_28",
         "platform_tag": "manylinux_2_28_aarch64",
-        "import_image": "ghcr.io/suleymanozkeskin/horsies/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
+        "import_image": "ghcr.io/suleymanozkeskin/perennial/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
         "web_ui_check": false
       },
       "npm": {
@@ -63,7 +63,7 @@
       "wheel": {
         "manylinux": "musllinux_1_2",
         "platform_tag": "musllinux_1_2_x86_64",
-        "import_image": "ghcr.io/suleymanozkeskin/horsies/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+        "import_image": "ghcr.io/suleymanozkeskin/perennial/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
         "web_ui_check": false
       },
       "npm": {
@@ -82,7 +82,7 @@
       "wheel": {
         "manylinux": "musllinux_1_2",
         "platform_tag": "musllinux_1_2_aarch64",
-        "import_image": "ghcr.io/suleymanozkeskin/horsies/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+        "import_image": "ghcr.io/suleymanozkeskin/perennial/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
         "web_ui_check": false
       },
       "npm": {

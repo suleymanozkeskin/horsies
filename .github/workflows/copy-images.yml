@@ -17,7 +17,7 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   push:
-    branches: [program/durable-execution]
+    branches: ["0.9.1"]
     paths: [.github/workflows/copy-images.yml]
 
 permissions: {}
