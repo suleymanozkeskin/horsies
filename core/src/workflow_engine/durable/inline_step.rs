@@ -123,11 +123,12 @@ use crate::db::{
     runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::host::running_body::reported_work::STUCK_REPORT_DELAY;
+use crate::host::running_body::run_work::{CancelCause, Fire, InlineAttemptScope};
+use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
+use crate::host::running_body::wake_up_host::WakeUpPhaseTracker;
+use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::refusal::{RunId, WorkflowRunId};
-use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
-use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope, WakeUpBodyScope};
-use crate::worker::executor::protocol::{WakeUpPhase, STUCK_REPORT_DELAY};
-use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{
     admit_retry, read_stored_options, stored_retry_of, RetryAdmission, StoredCancelGrace,
     StoredOptions,
@@ -160,6 +161,14 @@ mod cost_proof_tests;
 mod run_lock_tests;
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
+
+/// The first wait between two sends of one held end.
+pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);
+
+/// The longest wait between two sends of one held end. A database that
+/// answers again is seen by the next send within this wait, or at once by a
+/// confirmation of liveness after a loss, which wakes the wait.
+pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// Statement used only for the checkout of a connection by name: the first
 /// statement of each transaction of an inline step is a lock statement of the

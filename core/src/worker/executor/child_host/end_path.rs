@@ -32,42 +32,13 @@ use super::host_seat::tell_the_worker;
 use super::run::RunLog;
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
+pub(super) use crate::host::running_body::end_path::BlockingLatch;
+use crate::host::running_body::end_path::SeatLatch;
+pub use crate::host::running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 use crate::worker::executor::protocol::{
     AttemptOccupant, EndProgressFrame, EndWork, HostSeatReport, IsolatedEndPathFrame, RunRef,
     END_PROGRESS_INTERVAL,
 };
-
-/// The answer of the latch at the return of a body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndPathEntry {
-    /// The body returned first. The deadline no longer applies; a stop of
-    /// the parent still does.
-    Latched,
-    /// The deadline, an operator cancel or a lost claim came first, with
-    /// `cause`. Its frame is queued already. The end path does not run: no
-    /// encode, no progress.
-    AlreadyStopped { cause: CancelCause },
-}
-
-/// What one block of end-path work found when it added its work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndPathStep {
-    /// No stop: the end path goes on.
-    Continue,
-    /// An operator cancel or a lost claim ended the end path, with `cause`.
-    /// The caller writes no more and drops what it built.
-    Stopped { cause: CancelCause },
-}
-
-/// Why a latch or a work step was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum EndPathRefused {
-    /// The caller is not the body of a run in a Rust child (its async body,
-    /// or the thread of its blocking body), nor work that an async body
-    /// started with `spawn_in_run`.
-    #[error("the end path was entered outside the body of a task run in a child")]
-    NotInARun,
-}
 
 /// What a report of progress did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +204,7 @@ impl AsyncProgress {
 
 /// The ticker of a shared thread run: a task on the child runtime that sets
 /// the run's progress entries. Started by the latch of the run
-/// ([`ThreadEndPath::enter`]), never before; the seat thread stops it and
+/// ([`SeatLatch::enter`]), never before; the seat thread stops it and
 /// waits for its end before it sends any later frame of the run.
 pub(super) struct ProgressTicker {
     runtime: Handle,
@@ -359,7 +330,6 @@ pub(super) async fn report_until_stopped(
 
 /// The latch of a shared thread run: the gate of its seat decides, and the
 /// first latched call starts the ticker of the run's progress entries.
-#[derive(Clone)]
 pub(super) struct ThreadEndPath {
     gate: Arc<RunGate>,
     ticker: Arc<ProgressTicker>,
@@ -369,7 +339,9 @@ impl ThreadEndPath {
     pub(super) fn new(gate: Arc<RunGate>, ticker: Arc<ProgressTicker>) -> Self {
         Self { gate, ticker }
     }
+}
 
+impl SeatLatch for ThreadEndPath {
     fn enter(&self) -> EndPathEntry {
         match self.gate.enter_end_path() {
             EndPathEntry::Latched => {
@@ -377,26 +349,6 @@ impl ThreadEndPath {
                 EndPathEntry::Latched
             }
             stopped @ EndPathEntry::AlreadyStopped { .. } => stopped,
-        }
-    }
-}
-
-/// The latch of the end path of a blocking body, read on its thread.
-#[derive(Clone)]
-pub(super) enum BlockingLatch {
-    /// A shared thread run: its gate decides.
-    Gate(ThreadEndPath),
-    /// A run with no gate (an isolated blocking run, a test run): its cancel
-    /// signal decides.
-    Signal,
-}
-
-impl BlockingLatch {
-    /// The latch of the run whose cancel signal is `cancel`.
-    pub(super) fn enter(&self, cancel: &RunCancelSignal) -> EndPathEntry {
-        match self {
-            Self::Gate(end_path) => end_path.enter(),
-            Self::Signal => cancel.enter_end_path(),
         }
     }
 }
