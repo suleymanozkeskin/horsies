@@ -1302,21 +1302,17 @@ pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
         return work();
     }
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) =>
-        {
-            #[expect(
-                clippy::wildcard_enum_match_arm,
-                reason = "RuntimeFlavor is non-exhaustive; flavors not known to allow block_in_place run in place"
-            )]
-            match handle.runtime_flavor() {
-                tokio::runtime::RuntimeFlavor::MultiThread => {
-                    #[cfg(test)]
-                    entry_counts::record(handle.id());
-                    tokio::task::block_in_place(work)
-                }
-                _ => work(),
+        Ok(handle) => match handle.runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::MultiThread => {
+                #[cfg(test)]
+                entry_counts::record(handle.id());
+                tokio::task::block_in_place(work)
             }
-        }
+            tokio::runtime::RuntimeFlavor::CurrentThread => work(),
+            // `RuntimeFlavor` is non-exhaustive: a flavor that tokio adds is not
+            // known to allow `block_in_place`.
+            _ => work(),
+        },
         Err(_no_runtime) => work(),
     }
 }
