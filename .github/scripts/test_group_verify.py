@@ -1687,9 +1687,9 @@ def test_a_since_that_is_a_branch_of_origin_resolves(scoped_repository: tuple[Pa
             pytest.fail(error.cause)
 
 
-def test_an_empty_since_uses_the_program_branch(scoped_repository: tuple[Path, str, str]) -> None:
+def test_an_empty_since_uses_the_integration_branch(scoped_repository: tuple[Path, str, str]) -> None:
     repository, first, second = scoped_repository
-    _git(repository, 'update-ref', 'refs/remotes/origin/program/durable-execution', first)
+    _git(repository, 'update-ref', 'refs/remotes/origin/0.9.1', first)
     assert group_verify.resolve_base(repository, '', second) == Ok(first)
 
 
@@ -1705,15 +1705,15 @@ def test_a_since_that_does_not_resolve_fails_with_its_name(
             pytest.fail('an unknown ref resolved')
 
 
-def test_an_empty_since_without_the_program_branch_fails(
+def test_an_empty_since_without_the_integration_branch_fails(
     scoped_repository: tuple[Path, str, str],
 ) -> None:
     repository, _, second = scoped_repository
     match group_verify.resolve_base(repository, '', second):
         case Err(error=error):
-            assert error.subject == 'since origin/program/durable-execution'
+            assert error.subject == 'since origin/0.9.1'
         case Ok():
-            pytest.fail('a missing program branch resolved')
+            pytest.fail('a missing integration branch resolved')
 
 
 def test_scope_full_reads_no_git_data(tmp_path: Path) -> None:

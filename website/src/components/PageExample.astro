@@ -1,0 +1,28 @@
+---
+/**
+ * Shows a code block of a docs page, read from that page at the build. The docs check of each client compiles the block on
+ * its own page, so the block has one source. The build stops when the page or the block is missing.
+ *
+ * `page`: the id of the page. `lang`: the language of the fence. `title`: the title of the fence; absent: the first block
+ * of the language.
+ */
+import { getEntry } from 'astro:content';
+import { Code } from '@astrojs/starlight/components';
+
+interface Props {
+	page: string;
+	lang: string;
+	title?: string;
+}
+
+const { page, lang, title } = Astro.props;
+const entry = await getEntry('docs', page);
+const fences = [...(entry?.body ?? '').matchAll(/^```(\S+)([^\n]*)\n([\s\S]*?)^```$/gm)];
+const found = fences.find(([, language, info]) => language === lang && (title === undefined || info.includes(`title="${title}"`)));
+
+if (found === undefined) {
+	throw new Error(`the page ${page} has no ${lang} block${title === undefined ? '' : ` with the title ${title}`}`);
+}
+---
+
+<Code code={found[3].trimEnd()} lang={lang} title={title} />

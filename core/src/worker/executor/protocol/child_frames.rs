@@ -18,9 +18,9 @@ use super::metadata::{
 };
 use super::notice_frames::NoticeBatch;
 use super::values::{
-    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail,
-    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult,
-    ReportedValue, RssReading, StuckWork,
+    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail, HandlerName,
+    LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult, ReportedValue,
+    RssReading, StuckWork,
 };
 use super::PROTOCOL_VERSION;
 use crate::core::codec::{check_json_bytes_with, TextRule};
