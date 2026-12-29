@@ -147,6 +147,26 @@ pub(crate) async fn move_clock_past_the_period(h: &GraphTestHarness) {
     h.advance_clock(PAST_PERIOD_DAYS * DAY_SECONDS).await;
 }
 
+/// The seconds from `now` to one hour after the end of its day (UTC). Pure.
+pub(crate) fn seconds_past_the_day(now: DateTime<Utc>) -> i64 {
+    DAY_SECONDS - now.timestamp().rem_euclid(DAY_SECONDS) + 3_600
+}
+
+/// Moves the clock to one hour after the end of the current day: the range of the day has
+/// ended, and the close pass closes it. A move by a fixed time depends on the hour of the
+/// start: 25 hours from 23:03 end three minutes after the end of the next day too, and the
+/// close pass leaves a range open for the first five minutes after its end
+/// ([`CloseOptions::max_id_skew`]).
+pub(crate) async fn move_clock_past_the_day(h: &GraphTestHarness) {
+    let now: DateTime<Utc> =
+        h.db.client()
+            .query_one("SELECT perennial.perennial_now()", &[])
+            .await
+            .expect("read the database clock")
+            .get(0);
+    h.advance_clock(seconds_past_the_day(now)).await;
+}
+
 impl PinnedLeaf {
     /// `ended_trees` trees of [`MAIN`] that end, one run of [`HOLD`] that
     /// stays open, and one more tree of [`MAIN`] that ends only after the
