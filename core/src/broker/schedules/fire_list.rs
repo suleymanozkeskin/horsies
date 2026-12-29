@@ -30,6 +30,7 @@
 )]
 
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
@@ -427,6 +428,15 @@ impl PageWindow {
     }
 }
 
+/// The higher of two optional lower bounds (`None`: no bound). Pure.
+fn highest<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(bound), None) | (None, Some(bound)) => Some(bound),
+        (None, None) => None,
+    }
+}
+
 /// The lower of two optional upper bounds (`None`: no bound). Pure.
 fn lowest<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
     match (left, right) {
@@ -573,8 +583,90 @@ fn page_of(
 /// a class kept forever.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeafSpan {
-    Period { lower_date: NaiveDate },
+    Period {
+        lower_date: NaiveDate,
+        upper_id: Uuid,
+    },
     Forever,
+}
+
+/// Orders `Forever` leaves first (no upper id bound), then `Period` leaves by
+/// descending `upper_id` (and descending `lower_date` on ties) so once `size + 1`
+/// newer runs are found, every remaining period leaf with `upper_id <= cutoff`
+/// can be skipped. Pure.
+fn compare_leaf_span(left: LeafSpan, right: LeafSpan) -> std::cmp::Ordering {
+    match (left, right) {
+        (
+            LeafSpan::Period {
+                upper_id: left_upper,
+                lower_date: left_lower,
+            },
+            LeafSpan::Period {
+                upper_id: right_upper,
+                lower_date: right_lower,
+            },
+        ) => right_upper
+            .cmp(&left_upper)
+            .then_with(|| right_lower.cmp(&left_lower)),
+        (LeafSpan::Forever, LeafSpan::Forever) => std::cmp::Ordering::Equal,
+        (LeafSpan::Forever, LeafSpan::Period { .. }) => std::cmp::Ordering::Less,
+        (LeafSpan::Period { .. }, LeafSpan::Forever) => std::cmp::Ordering::Greater,
+    }
+}
+
+/// Tracks the `limit`-th highest run id seen in one family so period leaves
+/// whose exclusive `upper_id` is at or below that cutoff can be skipped.
+struct TopIdCutoff {
+    limit: usize,
+    ids: BinaryHeap<Reverse<Uuid>>,
+}
+
+impl TopIdCutoff {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            ids: BinaryHeap::with_capacity(limit),
+        }
+    }
+
+    fn record(&mut self, id: Uuid) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.ids.len() < self.limit {
+            self.ids.push(Reverse(id));
+        } else if let Some(&Reverse(min_id)) = self.ids.peek() {
+            if id > min_id {
+                let _ = self.ids.pop();
+                self.ids.push(Reverse(id));
+            }
+        }
+    }
+
+    fn cutoff_id(&self) -> Option<Uuid> {
+        (self.ids.len() >= self.limit)
+            .then(|| self.ids.peek().map(|Reverse(id)| *id))
+            .flatten()
+    }
+
+    fn period_leaf_is_below_cutoff(&self, span: LeafSpan) -> bool {
+        match span {
+            LeafSpan::Period { upper_id, .. } => {
+                self.cutoff_id().is_some_and(|cutoff| upper_id <= cutoff)
+            }
+            LeafSpan::Forever => false,
+        }
+    }
+}
+
+fn entry_run_id(entry: &ScheduleFireEntry) -> Option<Uuid> {
+    match &entry.kind {
+        ScheduleFireEntryKind::FiredTaskRun { task_run_id, .. } => Some(*task_run_id),
+        ScheduleFireEntryKind::FiredWorkflowRun {
+            workflow_run_id, ..
+        } => Some(*workflow_run_id),
+        ScheduleFireEntryKind::Refused { .. } => None,
+    }
 }
 
 /// One run leaf of a family.
@@ -591,14 +683,17 @@ impl RunLeaf {
     /// Errors: the class id makes no leaf name.
     fn name(&self, table: &str) -> Result<SqlIdentifier, ContractBreach> {
         match self.span {
-            LeafSpan::Period { lower_date } => period_leaf_name(table, self.class_id, lower_date),
+            LeafSpan::Period { lower_date, .. } => {
+                period_leaf_name(table, self.class_id, lower_date)
+            }
             LeafSpan::Forever => class_partition_name(table, self.class_id),
         }
     }
 }
 
-/// The run leaves of `family` that the page's id window meets: the open
-/// period leaves, then the leaf of each class kept forever.
+/// The run leaves of `family` that the page's id window meets: the leaf of
+/// each class kept forever, then the open period leaves ordered by descending
+/// `upper_id`.
 async fn run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -626,6 +721,7 @@ async fn run_leaves_in(
             class_id: get(row, &LOAD_FIRE_PERIOD_LEAVES, "retention_class_id")?,
             span: LeafSpan::Period {
                 lower_date: lower_at.date_naive(),
+                upper_id,
             },
         });
     }
@@ -639,11 +735,12 @@ async fn run_leaves_in(
             RetentionClassMeta::Period { .. } => {}
         }
     }
+    leaves.sort_by(|a, b| compare_leaf_span(a.span, b.span));
     Ok(leaves)
 }
 
-/// The fired runs of `family` inside the page's window, at most the row
-/// limit per leaf.
+/// The fired runs of `family` inside the page's window, stopping once `size + 1`
+/// newer runs make all remaining older period leaves unreachable.
 async fn fired_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -657,8 +754,14 @@ async fn fired_runs_in(
         return Ok(Vec::new());
     }
     let leaves = run_leaves_in(tx, log, family, &read.window, deadline).await?;
+    let limit = usize::try_from(read.row_limit)
+        .unwrap_or_else(|_| panic!("fire list row limit {} must fit usize", read.row_limit));
+    let mut cutoff = TopIdCutoff::new(limit);
     let mut entries = Vec::new();
     for leaf in leaves {
+        if cutoff.period_leaf_is_below_cutoff(leaf.span) {
+            break;
+        }
         let (statement, sql) = match family {
             RetentionFamily::Task => ("schedules_list_fires_task_leaf", task_leaf_sql(&leaf)?),
             RetentionFamily::Workflow => (
@@ -670,16 +773,21 @@ async fn fired_runs_in(
             statement,
             sql: &sql,
             class_id: leaf.class_id,
+            from_id: highest(read.window.from_id, cutoff.cutoff_id()),
             before,
         };
         let Some(rows) = read_leaf_rows_in(tx, log, read, &leaf_read, deadline).await? else {
             continue;
         };
         for row in &rows {
-            entries.push(match family {
+            let entry = match family {
                 RetentionFamily::Task => task_entry(row, statement)?,
                 RetentionFamily::Workflow => workflow_entry(row, statement)?,
-            });
+            };
+            if let Some(run_id) = entry_run_id(&entry) {
+                cutoff.record(run_id);
+            }
+            entries.push(entry);
         }
     }
     Ok(entries)
@@ -734,6 +842,8 @@ struct LeafRead<'a> {
     statement: &'static str,
     sql: &'a str,
     class_id: i16,
+    /// The effective lower id bound for this leaf (tightened by the cutoff id).
+    from_id: Option<Uuid>,
     /// The upper id bound of the leaf's family.
     before: Option<Uuid>,
 }
@@ -766,7 +876,7 @@ async fn read_leaf_rows_in(
         &[
             &read.schedule_name_id,
             &leaf.class_id,
-            &read.window.from_id,
+            &leaf.from_id,
             &leaf.before,
             &read.row_limit,
         ],
@@ -853,19 +963,23 @@ fn fired_task_run_state(
     end_outcome: Option<i16>,
     ended_at: Option<DateTime<Utc>>,
 ) -> Result<FiredRunState<TaskRunStateCode>, ContractBreach> {
-    let run = format!("task run {task_run}");
     match (end_outcome, ended_at) {
         (Some(outcome), Some(ended_at)) => {
-            let end_kind = RunEndKind::from_db_code(outcome)
-                .ok_or_else(|| ContractBreach::outside_its_set(&run, "end outcome", outcome))?;
+            let end_kind = RunEndKind::from_db_code(outcome).ok_or_else(|| {
+                ContractBreach::outside_its_set(
+                    format!("task run {task_run}"),
+                    "end outcome",
+                    outcome,
+                )
+            })?;
             return Ok(FiredRunState::Ended { end_kind, ended_at });
         }
         (None, None) => {}
         (outcome, at) => {
             return Err(ContractBreach::impossible(
-                run,
+                format!("task run {task_run}"),
                 format!("it has the end outcome {outcome:?} with the end time {at:?}"),
-            ))
+            ));
         }
     }
     let Some(code) = live_state else {
@@ -883,7 +997,13 @@ fn fired_task_run_state(
         Some(AttemptQueueState::Begun) => TaskRunStateCode::Running,
         Some(AttemptQueueState::Parked) => TaskRunStateCode::WaitsForWorkflowRun,
         Some(AttemptQueueState::StopRequested) => TaskRunStateCode::Cancelling,
-        None => return Err(ContractBreach::outside_its_set(run, "attempt state", code)),
+        None => {
+            return Err(ContractBreach::outside_its_set(
+                format!("task run {task_run}"),
+                "attempt state",
+                code,
+            ));
+        }
     };
     Ok(FiredRunState::Open { state_code })
 }
@@ -925,16 +1045,16 @@ fn fired_workflow_run_state(
     stored: i16,
     ended_at: Option<DateTime<Utc>>,
 ) -> Result<FiredRunState<WorkflowRunStateCode>, ContractBreach> {
-    let run = format!("workflow run {run}");
-    let state = WorkflowRunState::from_db_code(stored)
-        .ok_or_else(|| ContractBreach::outside_its_set(&run, "state", stored))?;
+    let state = WorkflowRunState::from_db_code(stored).ok_or_else(|| {
+        ContractBreach::outside_its_set(format!("workflow run {run}"), "state", stored)
+    })?;
     match (state.end_kind(), ended_at) {
         (Some(end_kind), Some(ended_at)) => Ok(FiredRunState::Ended { end_kind, ended_at }),
         (None, None) => Ok(FiredRunState::Open {
             state_code: state.state_code(),
         }),
         (end, at) => Err(ContractBreach::impossible(
-            run,
+            format!("workflow run {run}"),
             format!("it is in the state {stored} (end {end:?}) with the end time {at:?}"),
         )),
     }
