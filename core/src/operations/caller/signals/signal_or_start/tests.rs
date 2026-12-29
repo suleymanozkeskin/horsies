@@ -3,12 +3,14 @@
 //! own transaction, the failed statement, and the conversions.
 
 use super::*;
+use crate::broker::caller_transaction::held_signal::SignalCallerError;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::call_names::{decode_outbox_signal_or_start, OutboxRetention};
-use crate::broker::outbox::RunDefinition;
 use crate::broker::outbox::{
-    decode_held_signal_payload, ensure_app_outbox_schema, outbox_retention_of_class,
-    outbox_signal_or_start_row, AppOutbox, HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
+    decode_held_signal_payload, encode_held_values, encode_signal_or_start_payload,
+    ensure_app_outbox_schema, outbox_retention_of_class, outbox_signal_or_start_row, AppOutbox,
+    DeferredCallStorage, DeferredVerb, HeldPayloadTooLarge, HeldSignalCommand, HeldSignalKind,
+    PayloadBound, APP_OUTBOX_TABLE,
 };
 use crate::broker::owed_notices::COMMIT_WATCH_SPAN;
 use crate::broker::registries::WorkflowForm;
@@ -541,11 +543,13 @@ fn the_failures_of_a_held_write_convert_to_their_classes() {
         access: StatementAccess::CallerTransaction,
         lost_reply: LostReplyRepair::ReadOnly,
     };
-    let too_large = SignalOrStartHeldError::from(HeldPayloadTooLarge {
-        actual_bytes: 2,
-        limit_bytes: 1,
-    })
-    .into_failure(&site);
+    let too_large = signal_or_start_failure(
+        SignalOrStartHeldError::from(HeldPayloadTooLarge {
+            actual_bytes: 2,
+            limit_bytes: 1,
+        }),
+        &site,
+    );
     assert!(matches!(
         too_large,
         Failure::Refused {
@@ -553,10 +557,12 @@ fn the_failures_of_a_held_write_convert_to_their_classes() {
             ..
         }
     ));
-    let unreadable = SignalOrStartHeldError::Signal(SignalCallerError::RangeListUnreadable {
-        text: "x".to_owned(),
-    })
-    .into_failure(&site);
+    let unreadable = signal_or_start_failure(
+        SignalOrStartHeldError::Signal(SignalCallerError::RangeListUnreadable {
+            text: "x".to_owned(),
+        }),
+        &site,
+    );
     let Failure::Defect(defect) = unreadable else {
         panic!("a defect");
     };
