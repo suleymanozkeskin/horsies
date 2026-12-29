@@ -471,6 +471,7 @@ async fn claimed_of(h: &GraphTestHarness, held_claims: &HeldClaims) -> Vec<Claim
 fn read_of(claimed: ClaimedAttempt, held_claims: &HeldClaims) -> ReadAttempt {
     ReadAttempt {
         hold: held_claims.hold(claimed.task_run_id, claimed.claim_generation),
+        options_id: 0,
         options_encoded: Vec::new(),
         max_attempts: 3,
         deadline_scope: None,
