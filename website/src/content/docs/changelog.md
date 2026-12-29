@@ -27,6 +27,12 @@ and there is no migration contract between pre-1.0 versions.
   fit its type: the error has the SQLSTATE of the server (`22P02`), and the
   transaction is then aborted. The `sqlx` adapter does not change.
 
+### Removed
+- **`perennial-core-derive`: the derives `ErrorCatalog` and
+  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
+  and `error_slot`. Their output named a private module of `perennial-core`,
+  so no other crate could use them.
+
 ## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in

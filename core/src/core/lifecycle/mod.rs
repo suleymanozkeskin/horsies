@@ -17,8 +17,3 @@ pub use attempt::{
     MAX_SUSPECT_COUNT, MAX_TASK_ATTEMPTS,
 };
 pub(crate) use placement::SlotWait;
-
-/// Row returned from PostgreSQL did not satisfy the lifecycle wire contract.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("terminalization outcome decode failed: {0}")]
-pub struct OutcomeDecodeError(pub String);

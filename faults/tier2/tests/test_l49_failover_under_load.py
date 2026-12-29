@@ -1,6 +1,7 @@
 """Tier 2 Fault Row L49: synchronous failover under load through PgBouncer (4 workers x 16 seats).
 
-Covers four independent sub-case rows under ``task-end-survives-outage/failover-under-load``:
+Covers four independent sub-case rows under ``L4/failover-under-load`` (1, 2) and
+``L5/failover-under-load`` (3, 4):
 1. ``L49-bytes-fill`` (variant a): 4 MiB (fast) / 32 MiB (default) results; bytes fill first;
    the claim gate closes at 8 held ends per worker (free budget below one share); the memory of
    each worker parent within its holding, flush and post-drain bounds (``VmRSS`` on
@@ -12,23 +13,19 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    RSS when it builds the frame of an end, while that result is alive.
 2. ``L49-count-fill`` (variant b): 64 KiB results; the count fills first (16 held ends per
    worker); the same parent memory, batch cap, queue_full, span-end and durability claims.
-3. ``L49-above-budget`` (variant c): 40 MiB (fast) / 300 MiB (default) results (> M) with all 64
-   seats busy (1 oversized + 15 small per worker). Each oversized end's single send is proven
-   to end inside the outage (its span-ended event, or its ``unheld_ends`` count seen at least
-   ``min(I, F) + E`` before the repoint); else INCONCLUSIVE. Claims: ``unheld_ends`` equals the
-   oversized count, each oversized end is sent at most once on the wire, emits
-   ``AttemptRecordEndWriteSpanEnded``, and is recovered ``WORKER_CRASHED`` by recovery.
-4. ``L49-past-span``: a span cut of the main pool with the liveness lock held. Seats 9-16 finish
-   before the cut; the liveness session, the reaper and the producer return after
-   ``session_restore_s`` (6 s fast / 20 s default); only ``worker-pg`` (PgBouncer) stays cut past
-   ``held_span_s``. Each worker's 8 cut ends are released in two waves
-   (``derive_l49_past_span_layout``): 4 at the cut, so their spans end in the cut, and 4 at
-   ``wave_two_release_s`` (17 s fast / 71 s default), so their spans are open the return
-   allowance after the return (28 s fast / 119 s default). Each cut end is judged by its own
-   span: given up and recovered ``WORKER_CRASHED``, stored once, or either in the band between.
-   ``perennial_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
-   end not read by the beat read bound is INCONCLUSIVE. This is not the full failover past the
-   span: on fast the span equals ``RB``, so a full outage past the span ends in exit 79.
+3. ``L49-above-budget``: one worker of ``ISOLATED`` seats returns results near the largest stored
+   value, one more than ``HELD_ENDS_BYTE_BOUND`` has room for. Claims: an end past the bound is
+   refused (not held, not sent); the worker stops with exit code 5; no end is acknowledged in the
+   outage; ``dead_at`` is set; recovery ends each attempt once with ``ATTEMPT_LOST_WITH_WORKER``.
+4. ``L49-past-span``: an outage longer than ``self_stop_after`` under load. All 64 seats are busy;
+   seats 9-16 of each worker finish before the cut, and the bodies of the other 32 end in the
+   outage, so the workers hold their ends. The reaper and the producer move to the promoted
+   standby while the 4 workers stay cut. In 0.9.0 the end-write span equals ``self_stop_after``
+   (``core/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
+   self-stop. Claims: every worker stops with exit code 5 within the bounds of
+   ``derive_l49_past_span_self_stop_window``; no held end is acknowledged in the outage; all 4
+   workers are marked dead; recovery ends each cut attempt once with ``ATTEMPT_LOST_WITH_WORKER``;
+   the reaper stays up.
 
 Not exercised by these rows:
 - No claim while the gate is closed: in the outage no claim can succeed with or without the gate,

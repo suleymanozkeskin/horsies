@@ -44,6 +44,7 @@ use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
 };
+pub use crate::host::running_body::wake_up_report::WakeUpCancelCause;
 use crate::manifest::PoolIdleClose;
 use crate::worker::served_app::{
     DefinitionField, DefinitionFields, DefinitionName, FieldDigest, ServedApp, ServedDefinitions,
@@ -543,24 +544,6 @@ impl CancelRunCause {
             Self::WakeUpTimeLimit => "wake_up_time_limit",
             Self::WorkerDraining => "worker_draining",
             Self::Timeout => "timeout",
-        }
-    }
-}
-
-/// Why the worker stops a running wake-up (`cancel_wake_up`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeUpCancelCause {
-    /// The worker stops serving (its graceful stop or an operator's drain
-    /// request): the wake-up ends as soon as its body stopped, and its run is
-    /// due again for any worker. The worker kills the child of a body that goes
-    /// on at its drain deadline.
-    WorkerStop,
-}
-
-impl WakeUpCancelCause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::WorkerStop => "worker_stop",
         }
     }
 }

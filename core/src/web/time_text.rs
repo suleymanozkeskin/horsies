@@ -15,7 +15,7 @@ use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::broker::repeat::{write_run_id_text, RUN_ID_TEXT_LEN};
+use crate::core::id_texts::{write_run_id_text, RUN_ID_TEXT_LEN};
 use crate::text_forms::TextFormKind;
 
 /// Fixed-capacity ASCII buffer on the stack for zero-allocation serde formatting.

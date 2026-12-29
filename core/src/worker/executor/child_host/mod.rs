@@ -82,10 +82,8 @@ mod role;
 mod rss;
 mod run;
 mod run_lease;
-mod run_work;
 mod seats;
 mod shared_wake_ups;
-mod wake_up_body_scope;
 mod wake_up_seat;
 mod workflows;
 
@@ -133,6 +131,8 @@ mod stuck_hold_tests;
 mod tests;
 #[cfg(test)]
 mod unfit_body_tests;
+
+use crate::host::running_body::{run_work, wake_up_body_scope};
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{

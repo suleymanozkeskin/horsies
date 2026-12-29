@@ -53,9 +53,9 @@ use super::{
     WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome, WakeUpWorkBell,
 };
 use crate::catalog::SeatEndCode;
-use crate::worker::executor::protocol::{
-    ChildAfterFrame, LeftoverName, RssReading, StuckWork, WakeUpEndedFrame, WakeUpPhase,
-    WakeUpStuckFrame,
+use crate::host::running_body::reported_work::{LeftoverName, RssReading, StuckWork};
+use crate::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 use crate::workflow_engine::wake_up::{end_of_waiting_wake_up, EngineStopCause};
 

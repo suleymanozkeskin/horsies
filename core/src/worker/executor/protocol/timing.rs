@@ -4,6 +4,10 @@
 
 use std::time::Duration;
 
+pub use crate::host::running_body::end_path::END_WORK_PER_BYTE;
+pub use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
+pub use crate::host::running_body::reported_work::STUCK_REPORT_DELAY;
+
 /// A loop that has not turned, or a runtime thread held in one poll, for
 /// this long is blocked: the child reports it, and the parent kills the
 /// child (Python `LOOP_BLOCK_LIMIT_MICROS`). A Rust child does not time the
@@ -28,28 +32,9 @@ const _: () = assert!(
     "a stop below half the limit cannot make a loop that turns pass the limit",
 );
 
-/// After `second_cancel` or `leftover_cancel`, the wait before the stuck
-/// report: two more cancel rounds 0.1 s apart and one interval (Python
-/// `STUCK_REPORT_DELAY_S`, `EXTRA_CANCEL_ROUNDS`, `CANCEL_ROUND_INTERVAL_S`).
-pub const STUCK_REPORT_DELAY: Duration = Duration::from_millis(300);
-
 /// The longest time between two `end_progress` frames of a run whose end path
 /// works: a child sends one at most once per interval, and only with a larger
 /// work count than the frame before. The parent also gives a hold for the
 /// frames that a child writes behind a large result frame this long
 /// (`RECEPTION_GAP` in the slots).
 pub const END_PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
-
-/// The longest start of a seat of the host (`host_seat`). The child ends the
-/// attempt of a run whose seat needs longer with
-/// `ATTEMPT_LOST_SEAT_START_TIMED_OUT`; the attempt is not blamed. The parent
-/// waits this long and one margin for the word of the child. Engine tuning:
-/// far below the time that a worker gives a child to report ready
-/// (`CHILD_READY_TIMEOUT`), which loads the same program.
-pub const HOST_SEAT_START_BOUND: Duration = Duration::from_secs(30);
-
-/// The bound of the end-path work of a run, per byte of the largest body
-/// plus one. An end path makes at most 6 passes over the text of its result
-/// and each pass handles at most one byte and one value per byte, so the
-/// count is at most 12 per byte; the factor 16 leaves room above that.
-pub const END_WORK_PER_BYTE: u64 = 16;

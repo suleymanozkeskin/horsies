@@ -127,6 +127,14 @@ paths = ["core/src/broker/claims/**"]
 groups = ["core-claims", "core-state-events", "python-statement-costs"]
 
 [[rules]]
+paths = ["core/src/broker/caller_transaction/**"]
+groups = ["core-broker", "core-operations-caller", "answer-record-core", "python-statement-costs"]
+
+[[rules]]
+paths = ["core/src/broker/connected.rs", "core/src/broker/connected/**"]
+groups = ["core-broker", "core-client", "python-statement-costs"]
+
+[[rules]]
 paths = ["core/src/broker/outbox/**"]
 groups = ["core-broker-outbox", "python-statement-costs"]
 
@@ -271,6 +279,11 @@ groups = ["core-events", "answer-record-python", "answer-record-typescript", "an
 [[rules]]
 paths = ["core/src/db/**"]
 groups = ["core-db", "core-contracts"]
+
+# The scope of a running body and the start hooks of a child: the tests of the child host run this code.
+[[rules]]
+paths = ["core/src/host/running_body/**", "core/src/host/child_start.rs"]
+groups = ["core-host", "core-worker-executor", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/host/**"]

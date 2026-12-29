@@ -117,7 +117,7 @@ use crate::workflow_engine::durable::step_deadline::{
     NoTimeToBegin,
 };
 use crate::workflow_engine::durable::step_definitions::{
-    require_step_listed_in, CallCandidates, ListedTask, StepDefinition,
+    require_candidate, require_step_listed_in, CallCandidates, ListedTask, StepDefinition,
 };
 use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
@@ -4248,7 +4248,8 @@ impl DurableContext {
         }
         if open_before_this_call == StepAtCall::New {
             let target = DetailTarget::task(task_name);
-            if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
+            if let Err(refused) = require_candidate(&config.candidates, step_seq, task_name, target)
+            {
                 let refused = self.refusal_on_an_active_run(refused, stop).await;
                 return Err(self.end_of_call_not_begun(step_seq, refused).await);
             }
@@ -4567,7 +4568,8 @@ impl DurableContext {
         }
         if open_before_this_call == StepAtCall::New {
             let target = DetailTarget::task(task_name);
-            if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
+            if let Err(refused) = require_candidate(&config.candidates, step_seq, task_name, target)
+            {
                 let refused = self.refusal_on_an_active_run(refused, stop).await;
                 return Err(self.end_of_call_not_begun(step_seq, refused).await);
             }

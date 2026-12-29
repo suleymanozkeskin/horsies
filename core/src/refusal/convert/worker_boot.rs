@@ -1,5 +1,5 @@
 //! The conversion of the boot errors that a worker meets and an app never
-//! does: the schema install, the session check and the listener.
+//! does: the schema install, the session check, the listener and the registration.
 //!
 //! The v9 answer of `serve` holds `InvalidCall`, `DeployError` and
 //! `TransientError`. A cause that the deployment or its environment makes has
@@ -16,16 +16,22 @@
 
 use crate::broker::migrations::SchemaInstallError;
 use crate::broker::process_listener::{
-    CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
+    ChannelSubscriptionRefused, CheckInterruption, ListenError, ListenerPlanError,
+    SessionCheckFailure,
 };
+use crate::broker::registries::RegistrationError;
 use crate::catalog::{DeployCode, TransientCode};
+use crate::core::history::errors::HistoryError;
 use crate::db::{ListenerStartFailure, SubscribeError};
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{
     connect_error_failure, database_failure, defect, driver_error_failure, transient_refusal,
 };
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, SubjectTarget};
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, RefusalKind, SchemaVersions, StoredWhat,
+    SubjectTarget,
+};
 
 /// The defect of a worker setting that the check of the client passed and
 /// the worker start refused.
@@ -151,6 +157,123 @@ impl RefusalOf for SessionCheckFailure {
             }
             SessionCheckFailure::Subscribe(error) => error.failure(site),
             SessionCheckFailure::Interrupted(interruption) => interruption_failure(interruption),
+        }
+    }
+}
+
+pub(super) fn contract_defect(what: ContractDefect, component: CoreComponent) -> Failure {
+    defect(DefectCause::ContractBroken { what }, component)
+}
+
+impl RefusalOf for RegistrationError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        let refused = |code: DeployCode| deploy(code, &detail);
+        match self {
+            RegistrationError::Statement(failure) => database_failure(&failure, site),
+            RegistrationError::StoredCodeUnexpected { .. } => defect(
+                DefectCause::StoredValueCorrupt {
+                    what: StoredWhat::RegistryCode,
+                },
+                CoreComponent::Conversion,
+            ),
+            RegistrationError::InvariantBroken(_) => contract_defect(
+                ContractDefect::RegistryInvariantBroken,
+                CoreComponent::Conversion,
+            ),
+            RegistrationError::WorkerNotRegistered { .. }
+            | RegistrationError::WorkerNotLive { .. } => contract_defect(
+                ContractDefect::TakeoverRefusedAtRegistration,
+                CoreComponent::Conversion,
+            ),
+            // Each of these is refused first by a rule of the client check.
+            RegistrationError::ReservedSignalName { .. }
+            | RegistrationError::SignalOnGraphWorkflow { .. }
+            | RegistrationError::ClusterCapWithPrefetch
+            | RegistrationError::EndHookTargetRunLimitKeyedByInputField { .. }
+            | RegistrationError::RunLimitBindingScopeConflict { .. }
+            | RegistrationError::RefusedByCheckRule { .. }
+            | RegistrationError::InvalidDeclaration(_) => refused_after_the_check(),
+            RegistrationError::RunLimitDefinitionConflict { .. } => {
+                refused(DeployCode::RunLimitDefinitionConflict)
+            }
+            RegistrationError::TaskRunLimitConflict { .. } => {
+                refused(DeployCode::TaskRunLimitConflict)
+            }
+            // The check of the client refuses first each cycle that the definitions
+            // of this build have alone.
+            RegistrationError::RunLimitWaitCycle { .. } => {
+                refused(DeployCode::RunLimitWaitCycleWithAnotherBuild)
+            }
+            RegistrationError::WorkflowFormConflict { .. } => {
+                refused(DeployCode::WorkflowFormConflict)
+            }
+            RegistrationError::VersionDefinitionConflict { .. } => {
+                refused(DeployCode::VersionDefinitionConflict)
+            }
+            RegistrationError::ScheduleNameOwnedByData { .. } => {
+                refused(DeployCode::ScheduleNameOwnedByData)
+            }
+            RegistrationError::ScheduleNameOwnedByOtherSet { .. } => {
+                refused(DeployCode::ScheduleNameOwnedByOtherSet)
+            }
+            RegistrationError::EndHookTargetMaximumReached { .. } => {
+                refused(DeployCode::EndHookTargetMaximumReached)
+            }
+            RegistrationError::HostNameInvalid { .. } => refused(DeployCode::WorkerHostNameInvalid),
+            RegistrationError::RegistryIdRangeExhausted { .. } => {
+                refused(DeployCode::RegistryIdRangeExhausted)
+            }
+            RegistrationError::QueueNotRegistered { .. } => refused(DeployCode::QueueNotRegistered),
+            RegistrationError::RetentionClassNotRegistered { .. } => {
+                refused(DeployCode::RetentionClassNotRegistered)
+            }
+            RegistrationError::SchemaIncompatible {
+                found,
+                client,
+                minimum_compatible,
+            } => schema_newer_than_the_client(found, client, minimum_compatible, &detail),
+        }
+    }
+}
+
+/// The refusal of a database of the schema version `found`, which this build of the version `client` cannot serve: the
+/// oldest build that it serves has the version `minimum_compatible`.
+fn schema_newer_than_the_client(
+    found: i64,
+    client: i64,
+    minimum_compatible: i64,
+    detail: &str,
+) -> Failure {
+    let versions = SchemaVersions {
+        found,
+        build: client,
+        oldest_served: Some(minimum_compatible),
+    };
+    Failure::refused_with_target(
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        detail,
+        SubjectTarget::SchemaVersions(versions),
+    )
+}
+
+impl RefusalOf for ChannelSubscriptionRefused {
+    fn failure(self, site: &CallSite) -> Failure {
+        self.cause.failure(site)
+    }
+}
+
+impl RefusalOf for HistoryError {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            HistoryError::Statement(failure) => database_failure(&failure, site),
+            HistoryError::RowDecode(error) => error.failure(site),
+            HistoryError::ReadContract(_) | HistoryError::LeafLockNotHeld => defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::HistoryReadContract,
+                },
+                CoreComponent::Conversion,
+            ),
         }
     }
 }

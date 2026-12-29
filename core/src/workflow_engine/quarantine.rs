@@ -48,6 +48,8 @@ use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
+pub use crate::core::id_texts::QuarantineId;
+pub use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
 use crate::workflow_engine::wake_up::StepsRecorded;
@@ -88,24 +90,6 @@ const BELOW_THE_CRASH_LIMIT: &str = "BELOW_THE_CRASH_LIMIT";
 /// The first statement of a transaction that quarantines a run.
 pub(crate) fn first_statement() -> &'static TypedStatement {
     &QUARANTINE_WORKFLOW_RUN
-}
-
-/// The id of one quarantine of a workflow run: the seq of its typed
-/// "quarantined" event. The event seq never repeats, so a quarantine id never
-/// becomes current again; the compare-and-swap unblock names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct QuarantineId(i64);
-
-impl QuarantineId {
-    /// The quarantine whose typed event has this seq.
-    pub const fn from_event_seq(event_seq: i64) -> Self {
-        Self(event_seq)
-    }
-
-    /// The seq of the typed "quarantined" event of this quarantine.
-    pub const fn event_seq(self) -> i64 {
-        self.0
-    }
 }
 
 /// The three stopped states of a quarantine.
@@ -248,14 +232,6 @@ pub const fn quarantine_entry(from: WorkflowRunState, reason: QuarantineReason) 
             QuarantineEntry::ReasonStopsOnlyAnActiveRun(running)
         }
     }
-}
-
-/// The begun wake-up that quarantines a run: the write applies only while it
-/// still holds its claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WakeUpFence {
-    pub worker_id: i32,
-    pub claim_generation: i64,
 }
 
 /// One quarantine of a run. Its reason is the variant of its detail.

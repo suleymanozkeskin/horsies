@@ -25,6 +25,7 @@
 use crate::broker::core_rows::{column, one_row, query_in, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
+pub(crate) use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::durable::DurableBodyError;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, StepDefinitionMiss};
 
@@ -57,49 +58,27 @@ pub(super) static STEP_TASK: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
-/// The definitions that the code of one step or child call can start, as the
-/// call itself declares them (`among`). Not recorded, and no part of the
-/// identity of a step: a changed list is no journal mismatch.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum CallCandidates {
-    /// The call declares no list: only the version's `step_definitions` hold.
-    #[default]
-    NotDeclared,
-    /// The names of the definitions that the call can start.
-    Among(Vec<String>),
-}
-
-impl CallCandidates {
-    /// Whether the call can start the definition `name`. Pure.
-    pub(crate) fn hold(&self, name: &str) -> bool {
-        match self {
-            Self::NotDeclared => true,
-            Self::Among(names) => names.iter().any(|candidate| candidate == name),
-        }
+/// Checks the definition `target`, with the name `name`, of the new step
+/// `step_seq` against the list `candidates` of its call. Pure.
+///
+/// Errors: [`DurableBodyError::Quarantine`] with `STEP_NOT_IN_DEFINITIONS`
+/// when the call declares a list that does not name the definition.
+pub(crate) fn require_candidate(
+    candidates: &CallCandidates,
+    step_seq: i32,
+    name: &str,
+    target: DetailTarget,
+) -> Result<(), DurableBodyError> {
+    if candidates.hold(name) {
+        return Ok(());
     }
-
-    /// Checks the definition `target`, with the name `name`, of the new step
-    /// `step_seq` against the list. Pure.
-    ///
-    /// Errors: [`DurableBodyError::Quarantine`] with `STEP_NOT_IN_DEFINITIONS`
-    /// when the call declares a list that does not name the definition.
-    pub(crate) fn require(
-        &self,
-        step_seq: i32,
-        name: &str,
-        target: DetailTarget,
-    ) -> Result<(), DurableBodyError> {
-        if self.hold(name) {
-            return Ok(());
-        }
-        Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepNotInDefinitions {
-                step_seq,
-                target,
-                miss: StepDefinitionMiss::NotInCallCandidates,
-            },
-        ))
-    }
+    Err(DurableBodyError::Quarantine(
+        QuarantineDetail::StepNotInDefinitions {
+            step_seq,
+            target,
+            miss: StepDefinitionMiss::NotInCallCandidates,
+        },
+    ))
 }
 
 /// The registered definition of a step.

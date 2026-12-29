@@ -20,6 +20,7 @@ pub mod body_end;
 pub mod call_name;
 pub mod callback_bound;
 pub mod callback_mark;
+pub(crate) mod child_start;
 pub mod code;
 pub mod context_calls;
 pub mod context_handle;
@@ -104,26 +105,33 @@ pub use crate::worker::from_manifest::AppCodec;
 // and serves the worker with the app's code.
 pub use crate::telemetry::otlp::{OtlpBodySpans, OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
-    child_command, child_mode, child_runtime_shape, current_run, default_child_runtime_shape,
-    run_cancel_signal, run_cancel_state, run_child_host, run_fencing_token, run_stop_request,
-    run_task_attempt, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
-    BodyScopeSource, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError, ChildHookFailure,
-    ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts, ChildStartFuture,
-    ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram,
-    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RequestedStop, RunCancelSignal,
-    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest,
-    RunWorkflow, WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
+    child_command, child_mode, child_runtime_shape, default_child_runtime_shape, run_child_host,
+    BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans, ChildApp,
+    ChildArgs, ChildArgsError, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode,
+    EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused, EventHandlerSet,
+    EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreRead, HostCoreState,
+    HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, RunWorkflow, CHILD_MODE_ARGUMENT,
+    CHILD_START_HOOK_BOUND,
+};
+// The scope of a running body, and the start hooks of a child.
+pub use child_start::{
+    ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
+};
+pub use running_body::run_work::{
+    current_run, run_cancel_signal, run_cancel_state, run_fencing_token, run_stop_request,
+    run_task_attempt, spawn_in_run, CancelCause, HostStopState, HostWork, HostWorkRefused,
+    RequestedStop, RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused,
+    RunSpawnRefused, RunStopRequest, WorkStopCause, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
-pub use crate::worker::executor::child_host::{
-    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathEntry, EndPathLatch,
-    EndPathRefused, EndPathStep, LoopSpanDefect,
-};
+pub use crate::worker::executor::child_host::LoopSpanDefect;
 pub use crate::worker::executor::supervisor::ChildCommand;
 pub use crate::worker::served_app::{ServedApp, ServedDefinitions};
+pub use running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
+pub use running_body::run_work::{
+    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch,
+};
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
 pub use crate::core::task::{

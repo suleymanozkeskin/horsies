@@ -44,10 +44,12 @@ mod ddl;
 mod deadline;
 mod environment;
 mod failure;
+pub(crate) mod failure_cause;
 mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
 mod idle_transaction;
+mod install_lock;
 mod leaf_statements;
 pub(crate) mod listener;
 #[cfg(test)]
@@ -56,7 +58,10 @@ mod notice;
 mod payload;
 mod pool;
 mod pooling_check;
+pub(crate) mod retention_class_cache;
+pub(crate) mod row_decode;
 mod schema;
+pub(crate) mod send_defaults_cache;
 mod server_writes;
 mod session_lock;
 mod sized_value;
@@ -86,6 +91,9 @@ pub use environment::{
     PASSWORD_VARIABLE,
 };
 pub(crate) use idle_transaction::body_limits_sql;
+pub(crate) use install_lock::{
+    InstallLockHeld, InstallLockTry, InstallLockTryFailure, TRY_INSTALL_LOCK,
+};
 pub use schema::PERENNIAL_SCHEMA;
 pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
@@ -101,6 +109,7 @@ pub use failure::{
     TRANSIENT_SQLSTATE_CLASSES,
 };
 pub use feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMUM};
+pub(crate) use leaf_statements::LEAVES_IN_DROP_ORDER;
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerLink, ListenerStartFailure,
     PayloadEvent, PayloadFilter, PayloadSubscription, PendingWake, QueueCapacity,

@@ -67,7 +67,7 @@ WRITE_APP_NAME: Final = 'fault_l44_client_write'
 DEFAULT_TCP_USER_TIMEOUT_S: Final = DATABASE_TCP_USER_TIMEOUT.total_seconds()
 DEFAULT_TCP_USER_TIMEOUT_MS: Final = int(DEFAULT_TCP_USER_TIMEOUT_S * 1_000)
 DEFAULT_POOL_RECYCLE_S: Final = DATABASE_RECYCLE_AFTER.total_seconds()
-# Client socket defaults fixed by core/src/db/connect.rs DEFAULT_SOCKET_SETTINGS.
+# Client socket defaults fixed by core/src/core/config/socket.rs DEFAULT_SOCKET_SETTINGS.
 DEFAULT_KEEPALIVE_IDLE_SECONDS: Final = 30
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS: Final = 10
 DEFAULT_KEEPALIVE_PROBES: Final = 3

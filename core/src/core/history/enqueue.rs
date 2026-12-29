@@ -32,6 +32,7 @@ use crate::core::defaults::{
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
     QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
+pub use crate::core::keys::PreparedOnceKey;
 use crate::core::task::execution::{
     check_shared_timeout, stored_execution, ExecutionMode, InvalidExecution,
 };
@@ -291,15 +292,6 @@ impl<'a> PrepareSendConfig<'a> {
         self.sends_and_starts_enabled = enabled;
         self
     }
-}
-
-/// Codec-encoded idempotency key facts ready for database persistence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparedOnceKey {
-    pub key_digest: Uuid,
-    pub encoded_key_text: Vec<u8>,
-    /// Keep window in whole microseconds (`Some(m)` for finite `>= 0`; `None` for forever).
-    pub keep_micros: Option<i64>,
 }
 
 /// Validated, pre-digested, codec-encoded task send ready for the broker

@@ -79,14 +79,16 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
+use super::end_path::{
+    BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep, EndWork, END_WORK_BOUND,
+};
+use super::host_seat::HostSeatReport;
+use super::latch_watcher::LatchWatcher;
+use super::reported_work::{
+    BlockedWhere, LeftoverName, LoopHoldsTasks, StuckWork, MAX_LEFTOVER_TASK_NAMES,
+};
 use crate::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
-};
-use crate::host::running_body::LatchWatcher;
-use crate::worker::executor::protocol::{
-    BlockedWhere, EndWork, HostSeatReport, LeftoverName, LoopHoldsTasks, StuckWork, END_WORK_BOUND,
-    MAX_LEFTOVER_TASK_NAMES,
 };
 
 /// The most pieces of work one run holds alive at once.
@@ -94,11 +96,11 @@ pub const MAX_RUN_WORK: usize = 10_000;
 
 /// The rounds of aborts after the first one, for work that must stop
 /// (Python `EXTRA_CANCEL_ROUNDS`).
-pub(super) const EXTRA_CANCEL_ROUNDS: u32 = 2;
+pub(crate) const EXTRA_CANCEL_ROUNDS: u32 = 2;
 /// The time between two rounds, and from the last round to the stuck check
 /// (Python `CANCEL_ROUND_INTERVAL_S`). Three intervals make the
 /// protocol's `STUCK_REPORT_DELAY`.
-pub(super) const CANCEL_ROUND_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const CANCEL_ROUND_INTERVAL: Duration = Duration::from_millis(100);
 
 tokio::task_local! {
     static RUN_SCOPE: RunScope;
@@ -125,7 +127,7 @@ thread_local! {
 /// signal of the calling thread, and `latch` as the latch of its end path.
 /// The earlier value of the thread comes back when `body` ends, also when it
 /// panics. No borrow of the thread value is held while `body` runs.
-pub(super) fn in_blocking_run<R>(
+pub(crate) fn in_blocking_run<R>(
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
     latch: BlockingLatch,
@@ -196,7 +198,7 @@ fn blocking_run_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
 }
 
 /// One attempt of an inline step, on the seat of its wake-up
-/// ([`WakeUpBodyScope::attempt`](super::WakeUpBodyScope::attempt)). Its body and
+/// ([`WakeUpBodyScope::attempt`](super::wake_up_body_scope::WakeUpBodyScope::attempt)). Its body and
 /// the work that the body starts belong to the attempt, as they belong to the
 /// run of a task.
 ///
@@ -291,7 +293,7 @@ impl InlineAttemptScope {
     }
 
     /// The scope of the attempt, for the wake-up that waits for its work.
-    pub(super) fn run_scope(&self) -> RunScope {
+    pub(crate) fn run_scope(&self) -> RunScope {
         self.scope.clone()
     }
 }
@@ -593,7 +595,7 @@ const SIGNAL_RUN_CANCEL: u64 = 9;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SignalState {
+pub(crate) enum SignalState {
     NotFired,
     /// The body returned before any stop and the end path runs
     /// ([`RunCancelSignal::enter_end_path`]). The signal has not fired: the
@@ -735,7 +737,7 @@ impl RunCancelSignal {
     /// A signal that has not fired, for the run of task `task_id` of an
     /// isolated child: its latch tells `watcher` at once that the body
     /// returned.
-    pub(super) fn reporting_latch(watcher: impl LatchWatcher, task_id: uuid::Uuid) -> Self {
+    pub(crate) fn reporting_latch(watcher: impl LatchWatcher, task_id: uuid::Uuid) -> Self {
         Self::with_latch_report(LatchReport::Isolated {
             watcher: Box::new(watcher),
             task_id,
@@ -776,7 +778,7 @@ impl RunCancelSignal {
     }
 
     /// Whether the signal fired, and its cause. Pure read.
-    pub(super) fn state(&self) -> SignalState {
+    pub(crate) fn state(&self) -> SignalState {
         signal_state_of(self.shared.state.load(Ordering::Acquire))
     }
 
@@ -800,7 +802,7 @@ impl RunCancelSignal {
 
     /// The first cause of the signal, once it fires; at once when it fired
     /// already.
-    pub(super) async fn fired_cause(&self) -> CancelCause {
+    pub(crate) async fn fired_cause(&self) -> CancelCause {
         loop {
             let woken = self.shared.woken.notified();
             tokio::pin!(woken);
@@ -818,7 +820,7 @@ impl RunCancelSignal {
     /// [`CancelCause::WorkerDraining`]). A draining worker notifies the body
     /// without forcing cancellation so the body may finish cleanly before the
     /// drain deadline.
-    pub(super) async fn cancelling_cause(&self) -> CancelCause {
+    pub(crate) async fn cancelling_cause(&self) -> CancelCause {
         loop {
             let woken = self.shared.woken.notified();
             tokio::pin!(woken);
@@ -894,7 +896,7 @@ impl RunCancelSignal {
 
     /// As [`RunCancelSignal::fire`], for a stop that reached the run at `at`.
     /// A fire that wins keeps `at` as [`RunCancelSignal::requested_at`].
-    pub(super) fn fire_at(&self, cause: CancelCause, at: DateTime<Utc>) -> Fire {
+    pub(crate) fn fire_at(&self, cause: CancelCause, at: DateTime<Utc>) -> Fire {
         let micros = u64::try_from(at.timestamp_micros()).unwrap_or_else(|outside| {
             unreachable!("a stop does not reach a run before the Unix epoch: {outside}")
         });
@@ -953,7 +955,7 @@ impl RunCancelSignal {
     /// fired (or advisory worker drain) to the end path in one step. A signal
     /// that fired with a cancelling cause answers with its cause: the end path
     /// does not run. A second call answers [`EndPathEntry::Latched`] again.
-    pub(super) fn enter_end_path(&self) -> EndPathEntry {
+    pub(crate) fn enter_end_path(&self) -> EndPathEntry {
         let changed = self
             .shared
             .state
@@ -978,7 +980,7 @@ impl RunCancelSignal {
 
     /// Complete when the run is in its end path or its signal fired; at
     /// once when either holds already.
-    pub(super) async fn end_path_entered_or_fired(&self) {
+    pub(crate) async fn end_path_entered_or_fired(&self) {
         loop {
             let woken = self.shared.end_path_entered.notified();
             tokio::pin!(woken);
@@ -998,7 +1000,7 @@ impl RunCancelSignal {
     /// stays there. The advice of a draining worker
     /// ([`CancelCause::WorkerDraining`]) stops no end path: what the body
     /// returned is kept.
-    pub(super) fn end_path_step(&self, work: u64) -> EndPathStep {
+    pub(crate) fn end_path_step(&self, work: u64) -> EndPathStep {
         let _before =
             self.shared
                 .end_work
@@ -1016,7 +1018,7 @@ impl RunCancelSignal {
     }
 
     /// The end-path work of the run so far. Pure read.
-    pub(super) fn end_work(&self) -> EndWork {
+    pub(crate) fn end_work(&self) -> EndWork {
         let count = self.shared.end_work.load(Ordering::Acquire);
         // The count is kept at or under the bound by `end_path_step`.
         EndWork::new(count).unwrap_or_else(|| {
@@ -1034,7 +1036,7 @@ impl fmt::Debug for RunCancelSignal {
 }
 
 /// Milliseconds from `epoch` to now, saturated.
-pub(super) fn millis_since(epoch: std::time::Instant) -> u64 {
+pub(crate) fn millis_since(epoch: std::time::Instant) -> u64 {
     u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -1050,7 +1052,7 @@ struct TimedPoll {
 
 /// What a read of a run's polls found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PollsNow {
+pub(crate) enum PollsNow {
     /// No future of the run is in a poll.
     NoPollInProgress,
     /// The poll in progress that started first.
@@ -1064,14 +1066,14 @@ pub(super) enum PollsNow {
 /// the run (its body and each piece of work), because the pieces poll on
 /// different runtime threads at once. A future leaves the set when it ends.
 #[derive(Clone)]
-pub(super) struct RunPolls {
+pub(crate) struct RunPolls {
     epoch: std::time::Instant,
     starts: Arc<Mutex<BTreeMap<u64, TimedPoll>>>,
 }
 
 impl RunPolls {
     /// The polls of a new run, timed from `epoch` (the poll watch's).
-    pub(super) fn new(epoch: std::time::Instant) -> Self {
+    pub(crate) fn new(epoch: std::time::Instant) -> Self {
         Self {
             epoch,
             starts: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1086,7 +1088,7 @@ impl RunPolls {
 
     /// The poll start of the future `id` of the run, named `name` in a
     /// report.
-    pub(super) fn start_of(&self, id: u64, name: &str) -> Arc<AtomicU64> {
+    pub(crate) fn start_of(&self, id: u64, name: &str) -> Arc<AtomicU64> {
         let started = Arc::new(AtomicU64::new(0));
         let _replaced = self.lock().insert(
             id,
@@ -1104,7 +1106,7 @@ impl RunPolls {
 
     /// The poll in progress that started first, read at `now` (milliseconds
     /// after the epoch, plus 1, as the starts are stored).
-    pub(super) fn longest_poll(&self, now: u64) -> PollsNow {
+    pub(crate) fn longest_poll(&self, now: u64) -> PollsNow {
         let starts = self.lock();
         let mut longest = PollsNow::NoPollInProgress;
         for timed in starts.values() {
@@ -1131,14 +1133,14 @@ impl RunPolls {
 }
 
 /// One future of a run, each poll timed in its poll start.
-pub(super) struct Watched<F> {
+pub(crate) struct Watched<F> {
     inner: Pin<Box<F>>,
     poll_started: Arc<AtomicU64>,
     epoch: std::time::Instant,
 }
 
 impl<F> Watched<F> {
-    pub(super) fn new(inner: F, poll_started: Arc<AtomicU64>, epoch: std::time::Instant) -> Self {
+    pub(crate) fn new(inner: F, poll_started: Arc<AtomicU64>, epoch: std::time::Instant) -> Self {
         Self {
             inner: Box::pin(inner),
             poll_started,
@@ -1252,7 +1254,7 @@ impl Drop for EndPathMark {
 /// runtime. Each test runtime has its own id, so tests that run in parallel
 /// in one process do not share a count.
 #[cfg(test)]
-pub(super) mod entry_counts {
+pub(crate) mod entry_counts {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex, PoisonError};
     use tokio::runtime::Id;
@@ -1260,13 +1262,13 @@ pub(super) mod entry_counts {
     static ENTRIES: LazyLock<Mutex<HashMap<Id, u64>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
 
-    pub(super) fn record(runtime: Id) {
+    pub(crate) fn record(runtime: Id) {
         let mut entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
         *entries.entry(runtime).or_insert(0) += 1;
     }
 
     /// How many end paths handed over the worker on `runtime`.
-    pub(in crate::worker::executor::child_host) fn on(runtime: Id) -> u64 {
+    pub(crate) fn on(runtime: Id) -> u64 {
         let entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
         entries.get(&runtime).copied().unwrap_or(0)
     }
@@ -1300,21 +1302,17 @@ pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
         return work();
     }
     match tokio::runtime::Handle::try_current() {
-        Ok(handle) =>
-        {
-            #[allow(
-                clippy::wildcard_enum_match_arm,
-                reason = "RuntimeFlavor is non-exhaustive; flavors not known to allow block_in_place run in place"
-            )]
-            match handle.runtime_flavor() {
-                tokio::runtime::RuntimeFlavor::MultiThread => {
-                    #[cfg(test)]
-                    entry_counts::record(handle.id());
-                    tokio::task::block_in_place(work)
-                }
-                _ => work(),
+        Ok(handle) => match handle.runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::MultiThread => {
+                #[cfg(test)]
+                entry_counts::record(handle.id());
+                tokio::task::block_in_place(work)
             }
-        }
+            tokio::runtime::RuntimeFlavor::CurrentThread => work(),
+            // `RuntimeFlavor` is non-exhaustive: a flavor that tokio adds is not
+            // known to allow `block_in_place`.
+            _ => work(),
+        },
         Err(_no_runtime) => work(),
     }
 }
@@ -1419,7 +1417,7 @@ impl Drop for WorkEnded {
 
 /// What of a run is alive.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Alive {
+pub(crate) enum Alive {
     Nothing,
     Work {
         count: NonZeroU64,
@@ -1445,40 +1443,40 @@ fn alive_in(work: &ScopeWork) -> Alive {
 }
 
 /// The report of the work a run left after its body returned.
-pub(super) fn left_report(count: NonZeroU64, names: Vec<LeftoverName>) -> LoopHoldsTasks {
+pub(crate) fn left_report(count: NonZeroU64, names: Vec<LeftoverName>) -> LoopHoldsTasks {
     LoopHoldsTasks::new(count, names).expect("the names are the first min(count, 10) alive")
 }
 
 /// The report of work that did not stop after its cancel rounds.
-pub(super) fn stuck_report(count: NonZeroU64, names: Vec<LeftoverName>) -> StuckWork {
+pub(crate) fn stuck_report(count: NonZeroU64, names: Vec<LeftoverName>) -> StuckWork {
     StuckWork::new(count.get(), 0, names).expect("the names are the first min(count, 10) alive")
 }
 
 /// Whether a wait saw every piece of work end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WorkWait {
+pub(crate) enum WorkWait {
     Done,
     StillAlive,
 }
 
 /// How the cancel rounds ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RoundsEnd {
+pub(crate) enum RoundsEnd {
     Ended,
     Stuck,
 }
 
 /// When the work that code of a wake-up left is asked to stop.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct LeftWorkTime {
+pub(crate) struct LeftWorkTime {
     /// The cancel grace of that work.
-    pub(super) grace: Duration,
+    pub(crate) grace: Duration,
     /// The grace of the work of code that ended by itself ends at this time at the
     /// latest: the rounds after it are over at the time limit of the wake-up.
-    pub(super) grace_ends_by: Instant,
+    pub(crate) grace_ends_by: Instant,
     /// The later rounds of stopped work come at this time at the latest: they are
     /// over before the host of the wake-up gives up.
-    pub(super) later_rounds_by: Instant,
+    pub(crate) later_rounds_by: Instant,
 }
 
 /// Whose code runs in a scope.
@@ -1494,7 +1492,7 @@ enum Occupant {
 /// The work of one run or of one wake-up, its cancel signal, and whose code it
 /// is.
 #[derive(Clone)]
-pub(super) struct RunScope {
+pub(crate) struct RunScope {
     shared: Arc<ScopeShared>,
     timing: PollTiming,
     cancel: RunCancelSignal,
@@ -1504,7 +1502,7 @@ pub(super) struct RunScope {
 impl RunScope {
     /// A run of the attempt `attempt` with a new cancel signal, whose polls
     /// are not timed (an isolated child).
-    pub(super) fn new(attempt: TaskAttempt) -> Self {
+    pub(crate) fn new(attempt: TaskAttempt) -> Self {
         Self::with_timing(
             PollTiming::Untimed,
             Occupant::Attempt(attempt),
@@ -1514,7 +1512,7 @@ impl RunScope {
 
     /// The code of a wake-up of the workflow run `workflow_run_id`. The polls
     /// of that code are timed where its engine runs, not here.
-    pub(super) fn of_wake_up(workflow_run_id: uuid::Uuid) -> Self {
+    pub(crate) fn of_wake_up(workflow_run_id: uuid::Uuid) -> Self {
         Self::with_timing(
             PollTiming::Untimed,
             Occupant::WakeUp { workflow_run_id },
@@ -1524,7 +1522,7 @@ impl RunScope {
 
     /// A run of the attempt `attempt` in an isolated child, with a new cancel
     /// signal whose latch is told to `watcher`.
-    pub(super) fn isolated(
+    pub(crate) fn isolated(
         attempt: TaskAttempt,
         watcher: impl LatchWatcher,
         task_id: uuid::Uuid,
@@ -1540,7 +1538,7 @@ impl RunScope {
     /// whose body and work are timed in `polls` (a shared async child). The
     /// seat makes the signal before the start write, so a `cancel_run` that
     /// comes before the body starts reaches it.
-    pub(super) fn timed(polls: RunPolls, attempt: TaskAttempt, cancel: RunCancelSignal) -> Self {
+    pub(crate) fn timed(polls: RunPolls, attempt: TaskAttempt, cancel: RunCancelSignal) -> Self {
         Self::with_timing(PollTiming::Timed(polls), Occupant::Attempt(attempt), cancel)
     }
 
@@ -1567,7 +1565,7 @@ impl RunScope {
     /// A drop of this future before that end stops the work
     /// ([`Self::stop_work`]). `code` is dropped after it, so a host that cancels
     /// its code at the drop counts one cancel, not two.
-    pub(super) async fn run_code<F: Future>(&self, code: F) -> F::Output {
+    pub(crate) async fn run_code<F: Future>(&self, code: F) -> F::Output {
         let running = self.within(code);
         tokio::pin!(running);
         let stops_work = StopsWorkAtDrop(self);
@@ -1589,7 +1587,7 @@ impl RunScope {
 
     /// The code of the scope was stopped: the scope takes no new work, and the
     /// first cancel round asks the work alive to stop.
-    pub(super) fn stop_work(&self) {
+    pub(crate) fn stop_work(&self) {
         self.close();
         self.abort_alive();
     }
@@ -1605,7 +1603,7 @@ impl RunScope {
     ///   ([`Self::stop_work`]), and the other ones come after the grace.
     ///
     /// `time` holds the grace, and the latest times of both.
-    pub(super) async fn end_left_work(
+    pub(crate) async fn end_left_work(
         &self,
         time: LeftWorkTime,
         stop: &CancellationToken,
@@ -1668,12 +1666,12 @@ impl RunScope {
 
     /// `part`, as a part of the code of this scope. The end of the part changes
     /// nothing in the scope.
-    pub(super) fn within<F: Future>(&self, part: F) -> impl Future<Output = F::Output> {
+    pub(crate) fn within<F: Future>(&self, part: F) -> impl Future<Output = F::Output> {
         RUN_SCOPE.scope(self.clone(), part)
     }
 
     /// Runs `part` on the calling thread as a part of the code of this scope.
-    pub(super) fn within_now<R>(&self, part: impl FnOnce() -> R) -> R {
+    pub(crate) fn within_now<R>(&self, part: impl FnOnce() -> R) -> R {
         RUN_SCOPE.sync_scope(self.clone(), part)
     }
 
@@ -1692,7 +1690,7 @@ impl RunScope {
     /// # Panics
     ///
     /// For the code of a wake-up: it is no attempt, and no seat runs it as one.
-    pub(super) fn task_attempt(&self) -> TaskAttempt {
+    pub(crate) fn task_attempt(&self) -> TaskAttempt {
         match &self.occupant {
             Occupant::Attempt(attempt) => attempt.clone(),
             Occupant::WakeUp { workflow_run_id } => panic!(
@@ -1703,19 +1701,19 @@ impl RunScope {
     }
 
     /// The cancel signal of the run, for the thread of a blocking body.
-    pub(super) fn cancel_signal(&self) -> RunCancelSignal {
+    pub(crate) fn cancel_signal(&self) -> RunCancelSignal {
         self.cancel.clone()
     }
 
     /// Whether the run's cancel signal fired, and its cause. Pure read.
-    pub(super) fn cancel_state(&self) -> SignalState {
+    pub(crate) fn cancel_state(&self) -> SignalState {
         self.cancel.state()
     }
 
     /// Fire the run's cancel signal with `cause`: its body and its work see
     /// it. A later fire keeps the first cause. A deadline does not fire the
     /// signal of a run in its end path.
-    pub(super) fn fire_cancel(&self, cause: CancelCause) -> Fire {
+    pub(crate) fn fire_cancel(&self, cause: CancelCause) -> Fire {
         self.cancel.fire(cause)
     }
 
@@ -1811,7 +1809,7 @@ impl RunScope {
     }
 
     /// Spawn the body of a run inside it. A new run takes its body.
-    pub(super) fn spawn_body<F>(&self, task_name: &str, body: F) -> JoinHandle<F::Output>
+    pub(crate) fn spawn_body<F>(&self, task_name: &str, body: F) -> JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -1823,12 +1821,12 @@ impl RunScope {
     }
 
     /// Refuse every later spawn of the run.
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         self.shared.lock().state = ScopeState::Closed;
     }
 
     /// The work of the run that is alive, and the names of the first ones.
-    pub(super) fn alive(&self) -> Alive {
+    pub(crate) fn alive(&self) -> Alive {
         alive_in(&self.shared.lock())
     }
 
@@ -1838,7 +1836,7 @@ impl RunScope {
     /// run stays open, and the work is returned. A host registers from any
     /// thread, so an end of a run reads and closes through this step, not
     /// through [`Self::alive`] and then [`Self::close`].
-    pub(super) fn close_when_idle(&self) -> Alive {
+    pub(crate) fn close_when_idle(&self) -> Alive {
         let mut work = self.shared.lock();
         let alive = alive_in(&work);
         match alive {
@@ -1852,7 +1850,7 @@ impl RunScope {
     /// the run with [`Self::close_when_idle`]. `Done`: the run is closed with
     /// nothing alive. `StillAlive`: work was alive at the bound, or a piece
     /// registered after the last end and before the close; the run is open.
-    pub(super) async fn wait_idle_then_close(&self, bound: Duration) -> WorkWait {
+    pub(crate) async fn wait_idle_then_close(&self, bound: Duration) -> WorkWait {
         match self.wait_done(bound).await {
             WorkWait::StillAlive => WorkWait::StillAlive,
             WorkWait::Done => match self.close_when_idle() {
@@ -1889,7 +1887,7 @@ impl RunScope {
     }
 
     /// Wait until no work of the run is alive, at most `bound`.
-    pub(super) async fn wait_done(&self, bound: Duration) -> WorkWait {
+    pub(crate) async fn wait_done(&self, bound: Duration) -> WorkWait {
         self.wait_done_by(Instant::now() + bound).await
     }
 
@@ -1912,7 +1910,7 @@ impl RunScope {
 
     /// Wait until no work of the run is alive, with no bound: the parent
     /// kills a child whose runs are all stuck.
-    pub(super) async fn wait_all_ended(&self) {
+    pub(crate) async fn wait_all_ended(&self) {
         loop {
             let ended = self.shared.ended.notified();
             tokio::pin!(ended);
@@ -1928,7 +1926,7 @@ impl RunScope {
     /// rounds [`CANCEL_ROUND_INTERVAL`] apart; work alive one interval
     /// after the last round is stuck. Each round asks host-held work to
     /// stop, with the cause of [`Self::stop_cause`].
-    pub(super) async fn end_in_rounds(&self) -> RoundsEnd {
+    pub(crate) async fn end_in_rounds(&self) -> RoundsEnd {
         self.abort_alive();
         for _ in 0..EXTRA_CANCEL_ROUNDS {
             if self.wait_done(CANCEL_ROUND_INTERVAL).await == WorkWait::Done {
@@ -2240,7 +2238,7 @@ impl HostWork {
 
     /// The rounds that asked the piece to stop. Pure read.
     #[cfg(test)]
-    pub(super) fn stop_rounds(&self) -> u32 {
+    pub(crate) fn stop_rounds(&self) -> u32 {
         self.stop.rounds()
     }
 
@@ -3320,7 +3318,7 @@ mod inline_attempt_tests {
 /// A run with no worker and no database, for the unit tests of what a body
 /// reads.
 #[cfg(test)]
-pub(super) mod test_run {
+pub(crate) mod test_run {
     use super::*;
     use crate::core::task::fencing::{AttemptPlace, TestRunPlace};
     use crate::core::task::AttemptLineage;
@@ -3329,7 +3327,7 @@ pub(super) mod test_run {
     /// The cancel state that a test run starts with. A test run is in a run, so
     /// it has no `NotInARun` state.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub(super) enum TestRunCancel {
+    pub(crate) enum TestRunCancel {
         /// The run runs, and no cancel was requested.
         NotRequested,
         /// A cancel was requested, with `cause`.
@@ -3339,7 +3337,7 @@ pub(super) mod test_run {
     /// The facts that a test run installs: the attempt facts and the cancel
     /// state that a body reads in place of a worker's run.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(in crate::worker::executor::child_host) struct TestRunFacts {
+    pub(crate) struct TestRunFacts {
         task_id: uuid::Uuid,
         operation_chain_root: uuid::Uuid,
         lineage: AttemptLineage,
@@ -3352,7 +3350,7 @@ pub(super) mod test_run {
         /// The facts of attempt `attempt` of task `task_id`, whose retry budget
         /// is `max_retries`, with no cancel requested. The run is a plain send
         /// and the first of its operation chain: its operation key is `task_id`.
-        pub(in crate::worker::executor::child_host) fn new(
+        pub(crate) fn new(
             task_id: uuid::Uuid,
             attempt: AttemptNumber,
             max_retries: MaxRetries,
@@ -3370,7 +3368,7 @@ pub(super) mod test_run {
         /// These facts for a run whose operation chain starts at the task run
         /// `operation_chain_root` and whose lineage (rerun epoch, origin and
         /// root origin) is `lineage`.
-        pub(super) fn in_lineage(
+        pub(crate) fn in_lineage(
             self,
             operation_chain_root: uuid::Uuid,
             lineage: AttemptLineage,
@@ -3383,7 +3381,7 @@ pub(super) mod test_run {
         }
 
         /// These facts with the cancel state `cancel`.
-        pub(super) fn with_cancel(self, cancel: TestRunCancel) -> Self {
+        pub(crate) fn with_cancel(self, cancel: TestRunCancel) -> Self {
             Self { cancel, ..self }
         }
 
@@ -3421,7 +3419,7 @@ pub(super) mod test_run {
     ///
     /// For a unit test of a task body. It sends nothing to a database and
     /// starts no child.
-    pub(in crate::worker::executor::child_host) async fn with_test_run_scope<F: Future>(
+    pub(crate) async fn with_test_run_scope<F: Future>(
         facts: TestRunFacts,
         future: F,
     ) -> F::Output {

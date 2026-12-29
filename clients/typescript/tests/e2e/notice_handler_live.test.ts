@@ -1,4 +1,4 @@
-// Live-worker test for TypeScript notice handler isolation (`telemetry-never-affects-tasks/handler-crash`):
+// Live-worker test for TypeScript notice handler isolation (`O3/handler-crash`):
 // a handler registered via `app.ops.onNotice` that throws on its first event still receives its next event,
 // and neither its neighbour handler nor the task runs are affected.
 

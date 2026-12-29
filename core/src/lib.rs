@@ -31,7 +31,6 @@ pub mod client;
 pub(crate) mod core;
 pub mod db;
 pub mod definitions;
-pub(crate) mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub(crate) mod failure_cause;
@@ -83,20 +82,19 @@ pub(crate) use crate::core::{
     CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode,
     CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector,
     DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
-    DeclaredErrorCodes, EngineErrorCategory, EngineErrorCode, EnqueueFailureCause,
-    EnqueueRetention, ErrorCodeLabel, ExecutionMode, HourlySchedule, IntervalSchedule,
-    InvocationKind, JoinType, Month, MonthlySchedule, NodeKey, OperationalCode, OutcomeCode,
-    PayloadPolicy, PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig,
-    RecoveryConfigError, ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig,
-    RetentionConfigError, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
-    SendOnce, SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters,
-    SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts,
-    TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult,
-    TaskRunOrigin, TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,
-    TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata, WorkflowNodeStatus,
-    DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
-    TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
-    WORKFLOW_TERMINAL_STATES,
+    DeclaredErrorCodes, EngineErrorCategory, EngineErrorCode, EnqueueRetention, ErrorCodeLabel,
+    ExecutionMode, HourlySchedule, IntervalSchedule, InvocationKind, JoinType, Month,
+    MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy, PostgresConfig,
+    PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError, ResultSlot,
+    RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError, RetryPolicy,
+    RetryPolicyError, RunState, ScheduleConfig, SchedulePattern, SendOnce, SendOnceError,
+    SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SupersededAttemptFacts,
+    TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind,
+    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule,
+    TaskSendErrorCode, TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata,
+    WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
+    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL,
+    WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
 pub(crate) use crate::core::{AppConfig, PerennialError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -156,12 +154,9 @@ pub(crate) use crate::broker::terminalization::{
     EndTaskRunItemOutcome, EndTaskRunKind, EndTaskRunRetry, TerminalizationError,
 };
 pub(crate) use crate::broker::{
-    BrokerCheckCause, BrokerError, BrokerOperationSource, BrokerRefusalCause, CheckInterruption,
-    DatabaseErrorCode, DatabaseOperationError, DatabaseOperationFailedCode, DatabaseResult,
-    EnqueueRefusal, EnqueueRefusalCause, ExpiredTaskRow, HeartbeatRow, ListenError,
-    ListenerPlanError, PoolProfile, PoolSettingsError, RawResultRecord, RowDecodeError,
-    SessionCheckFailure, StaleTaskRow, StoredEnvelopeRefused, StoredEnvelopeText, TaskAttemptRow,
-    TaskInfoRow,
+    BrokerError, CheckInterruption, DatabaseErrorCode, ExpiredTaskRow, HeartbeatRow, ListenError,
+    ListenerPlanError, PoolProfile, PoolSettingsError, RowDecodeError, SessionCheckFailure,
+    StaleTaskRow, StoredEnvelopeRefused, StoredEnvelopeText, TaskAttemptRow, TaskInfoRow,
 };
 // The wait limit of a result wait; a client checks it before the read.
 pub(crate) use crate::broker::wait_limit::WaitLimit;

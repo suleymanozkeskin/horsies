@@ -79,10 +79,15 @@ use super::feed_tap::FeedTap;
 use super::idle_transaction::{
     session_idle_bound_sql, IdleBoundAtBegin, ServerIdleLimit, READ_SERVER_IDLE_LIMIT_SQL,
 };
-use super::leaf_statements::{Kept, LeafStatements, LEAF_STATEMENTS_OF_A_CONNECTION};
+use super::install_lock::InstallLockHeld;
+use super::leaf_statements::{
+    Kept, LeafStatements, LEAF_STATEMENTS_OF_A_CONNECTION, LEAVES_IN_DROP_ORDER,
+};
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
+use super::retention_class_cache::RetentionClassCache;
+use super::send_defaults_cache::SendDefaultsCache;
 use super::statement::{
     begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form,
     query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_unnamed,
@@ -93,10 +98,7 @@ use super::statement::{
 use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
-use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
-use crate::broker::retention_class_cache::RetentionClassCache;
-use crate::broker::send_defaults_cache::SendDefaultsCache;
-use crate::core::history::partitions::drop_order::LEAVES_IN_DROP_ORDER;
+pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -107,13 +109,6 @@ use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
 pub const POSTGRES_MAX_BACKENDS: u32 = 262_143;
-
-/// Connections a worker's profile pool keeps free for the reaper and the
-/// per-task writes.
-pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = match NonZeroU32::new(2) {
-    Some(count) => count,
-    None => panic!("the worker reserve is not zero"),
-};
 
 /// Python's idle-ping rule: ping a connection that waited in the pool for
 /// longer than this since its check-in.
@@ -2347,12 +2342,11 @@ impl PooledConnection {
     /// Errors: the three outcomes of a statement.
     pub(crate) async fn run_schema_change_in_transaction(
         &mut self,
-        change: &SchemaChange<'_>,
+        change: &SqlScript,
         _lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
-        let script = change.script();
-        let sql = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{}", script.sql());
-        self.run_unbounded(script.name(), &sql).await
+        let sql = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{}", change.sql());
+        self.run_unbounded(change.name(), &sql).await
     }
 
     /// Runs `sql` with no deadline. A drop of the run before its reply sends
