@@ -45,7 +45,7 @@ APPROVER: Final = 'obs01metricsapprover'
 ORDER_ID: Final = 'o1'
 BATCH: Final = Batch(batch_id='obs01m-batch', orders=(Order(order_id=ORDER_ID, items=('a',), damaged_item=None),))
 REPORT: Final = BatchReport(batch_id=BATCH.batch_id, shipped=(ORDER_ID,), failed=())
-CATALOG: Final = Path(__file__).resolve().parents[5] / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+CATALOG: Final = Path(__file__).resolve().parents[5] / 'core/src/telemetry/catalog_snapshot.txt'
 CATALOG_LABEL_RE: Final = re.compile(r'  label ([a-z_]+) \([^)]*\): (.*)')
 ID_RE: Final = re.compile(r'(?:tr|wr|wk)_[A-Za-z0-9_-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 LABEL_RE: Final = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')

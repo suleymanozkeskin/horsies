@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final
 
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
-CATALOG_SNAPSHOT: Final[Path] = REPOSITORY_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+CATALOG_SNAPSHOT: Final[Path] = REPOSITORY_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
 DEPLOY_ROOT: Final[Path] = REPOSITORY_ROOT / 'deploy'
 SCRAPE_LABELS: Final[frozenset[str]] = frozenset({'job', 'instance'})
 _HISTOGRAM_SUFFIXES: Final[tuple[str, ...]] = ('_bucket', '_sum', '_count')

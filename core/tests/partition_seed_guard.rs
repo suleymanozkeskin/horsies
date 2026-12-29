@@ -56,6 +56,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use crate::core_crates::{core_crates, CoreCrate};
+
 /// The deepest directory level under `src/` or `tests/` that the file walk
 /// enters.
 const MAX_DIRECTORY_DEPTH: usize = 16;
@@ -1265,11 +1267,6 @@ fn tally_file(
 
 // ---------------------------------------------------------------- the files
 
-/// The crate folder.
-fn crate_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
 fn read_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
@@ -1361,31 +1358,46 @@ fn is_excluded(name: &str) -> bool {
         || name.starts_with(SQL_TESTS_DIR)
 }
 
-/// The rule over the active crate: the active module tree of `src/` reachable
-/// from `src/lib.rs`, plus `tests/`. Deferred modules not wired into
+/// The name of `path` in the rule: its path from the folder `root` of its crate.
+fn name_in_the_crate(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .expect("a scanned file is in the crate")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// The rule over each crate of the core: the active module tree of `src/` reachable
+/// from `src/lib.rs`, plus `tests/` when the crate has it. Deferred modules not wired into
 /// `src/lib.rs` are skipped until re-enabled.
-fn tally_crate() -> Tally {
-    let root = crate_root();
-    let mut sources = module_tree(&root);
-    let mut test_files = Vec::new();
-    rust_files(&root.join("tests"), 0, &mut test_files);
-    for path in test_files {
-        let file = read_source(&read_text(&path), true);
-        sources.insert(path, file);
+fn tally_core() -> Tally {
+    let mut sources: BTreeMap<PathBuf, (String, SourceFile)> = BTreeMap::new();
+    for CoreCrate { root } in core_crates() {
+        let mut files = module_tree(&root);
+        let tests = root.join("tests");
+        let mut test_files = Vec::new();
+        if tests.is_dir() {
+            rust_files(&tests, 0, &mut test_files);
+        }
+        for path in test_files {
+            let file = read_source(&read_text(&path), true);
+            files.insert(path, file);
+        }
+        sources.extend(files.into_iter().map(|(path, file)| {
+            let name = name_in_the_crate(&root, &path);
+            (path, (name, file))
+        }));
     }
     let mut items: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, text) in sources.values().flat_map(|file| file.string_items.iter()) {
+    for (name, text) in sources
+        .values()
+        .flat_map(|(_, file)| file.string_items.iter())
+    {
         items.entry(name.clone()).or_default().insert(text.clone());
     }
     let mut tally = Tally::default();
-    for (path, file) in &sources {
-        let name = path
-            .strip_prefix(&root)
-            .expect("a scanned file is in the crate")
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !is_excluded(&name) {
-            tally_file(&name, file, &items, &mut tally);
+    for (name, file) in sources.values() {
+        if !is_excluded(name) {
+            tally_file(name, file, &items, &mut tally);
         }
     }
     tally
@@ -1393,7 +1405,7 @@ fn tally_crate() -> Tally {
 
 #[test]
 fn every_partition_seed_of_test_code_is_the_clock_or_goes_through_a_guard() {
-    let tally = tally_crate();
+    let tally = tally_core();
 
     let report: Vec<String> = tally
         .findings

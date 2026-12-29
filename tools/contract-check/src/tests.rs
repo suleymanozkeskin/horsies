@@ -735,10 +735,27 @@ fn the_function_scan_keys_each_overload_by_its_argument_types() {
     );
 }
 
+/// The source folder of each crate of the core.
+fn core_source_folders() -> Vec<std::path::PathBuf> {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = std::fs::read_to_string(repository.join("core/tests/fixtures/crates.toml"))
+        .expect("the list of the crates of the core");
+    let list: toml::Table = list.parse().expect("the list of the crates is TOML");
+    list["crate"]
+        .as_array()
+        .expect("a list of crates")
+        .iter()
+        .map(|entry| {
+            let folder = entry["folder"].as_str().expect("the folder of a crate");
+            repository.join(folder).join("src")
+        })
+        .collect()
+}
+
 /// The files of the core without its tests.
 fn core_sources() -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/src")];
+    let mut folders = core_source_folders();
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(&folder).expect("a folder of the core") {
             let path = entry.expect("an entry of the folder").path();
