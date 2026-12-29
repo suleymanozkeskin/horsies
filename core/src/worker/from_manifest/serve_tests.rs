@@ -133,11 +133,13 @@ impl RunningWorker {
         let self_stopped = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {
             definitions,
-            loop_fault: fault,
             ..start_of(manifest, &self_stopped)
         };
         let stop = CancellationToken::new();
-        let worker = tokio::spawn(run_worker(start, stop.clone()));
+        let worker_stop = stop.clone();
+        let worker = tokio::spawn(async move {
+            run_worker_with(start, &StartRetrySchedule::WORKER_START, fault, worker_stop).await
+        });
         Self {
             worker,
             stop,
