@@ -23,6 +23,7 @@ from perennial import (
     Execution,
     Err,
     PerennialDefect,
+    IdleClose,
     InvalidConfig,
     IsolatedProcesses,
     LogFormat,
@@ -114,6 +115,7 @@ def test_compile_database_config_exact_fields() -> None:
         pool_size=12,
         acquire_timeout=timedelta(milliseconds=2500),
         recycle_after=timedelta(minutes=5),
+        close_idle_after=IdleClose.after(timedelta(seconds=90)),
         tcp_user_timeout=timedelta(seconds=15),
     )
     out = compile_mod.compile_database_config(db)
@@ -122,8 +124,13 @@ def test_compile_database_config_exact_fields() -> None:
     assert out['pool_size'] == 12
     assert out['acquire_timeout_us'] == 2_500_000
     assert out['recycle_after_us'] == 300_000_000
+    assert out['close_idle_after'] == {'kind': 'AFTER', 'wait_us': 90_000_000}
     assert out['tcp_user_timeout_us'] == 15_000_000
     assert out['log_statements'] is False
+    never = compile_mod.compile_database_config(Database(url=_VALID_URL, close_idle_after=IdleClose.NEVER))
+    assert never['close_idle_after'] == {'kind': 'NEVER'}
+    default = compile_mod.compile_database_config(Database(url=_VALID_URL))
+    assert default['close_idle_after'] == {'kind': 'AFTER', 'wait_us': 600_000_000}
     assert compile_mod.compile_database_config(Database(url=_VALID_URL, log_statements=True))['log_statements'] is True
 
 

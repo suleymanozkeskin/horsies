@@ -29,6 +29,8 @@ import type {
   BuiltInCode,
   RetryableBuiltInCode,
   Cap as CapType,
+  IdleClose as IdleCloseType,
+  IdleCloseApi,
   OutputLimit as OutputLimitType,
   CapApi,
   OutputLimitApi,
@@ -111,6 +113,10 @@ export interface OutputLimitInternal extends OutputLimitType {
 export interface CapInternal extends CapType {
   readonly _limit: number | null;
   readonly _stripes?: number | undefined;
+}
+
+export interface IdleCloseInternal extends IdleCloseType {
+  readonly _close: { readonly kind: "NEVER" } | { readonly kind: "AFTER"; readonly wait: Duration };
 }
 
 export interface QueueInternal extends QueueType {
@@ -341,6 +347,17 @@ export const Cap: CapApi = Object.freeze({
     const cap: CapInternal = { [brand]: "Cap", _limit: limit };
 
     return Object.freeze(cap);
+  },
+});
+
+const NEVER_CLOSE_IDLE: IdleCloseInternal = Object.freeze({ [brand]: "IdleClose" as const, _close: { kind: "NEVER" as const } });
+
+export const IdleClose: IdleCloseApi = Object.freeze({
+  NEVER: NEVER_CLOSE_IDLE,
+  after(wait: Duration): IdleCloseType {
+    const after: IdleCloseInternal = { [brand]: "IdleClose", _close: { kind: "AFTER", wait } };
+
+    return Object.freeze(after);
   },
 });
 
@@ -1629,6 +1646,8 @@ export function Definitions(bundle: {
 export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I, O, E>;
 
 export type Cap = CapType;
+
+export type IdleClose = IdleCloseType;
 
 export type OutputLimit = OutputLimitType;
 

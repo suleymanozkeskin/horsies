@@ -13,6 +13,8 @@
 //!   connection when it is dropped, and the manager's recycle reads it.
 //! - A pool can keep connections open ([`KeptOpen`]): a task opens them when
 //!   the pool is built and opens new ones when the count falls below it.
+//! - A pool closes a connection that waited longer than its bound ([`IdleClose`]), down to the
+//!   connections that it keeps open (`upkeep`).
 //! - Every pool refuses PgBouncer statement pooling at its first checkout
 //!   (`pooling_check`), the session pool included.
 //! - A connection that a failure discarded runs nothing more, and leaves its
@@ -54,7 +56,7 @@ use std::time::Duration;
 
 use deadpool::managed::{
     BuildError, Manager, Metrics, Object, Pool, PoolConfig, PoolError, QueueMode, RecycleError,
-    RecycleResult, TimeoutType, Timeouts, WeakPool,
+    RecycleResult, TimeoutType, Timeouts,
 };
 use deadpool::Runtime;
 use deadpool_postgres::ClientWrapper;
@@ -97,6 +99,11 @@ use crate::broker::send_defaults_cache::SendDefaultsCache;
 use crate::core::history::partitions::drop_order::LEAVES_IN_DROP_ORDER;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
+
+mod upkeep;
+
+pub use upkeep::IdleClose;
+use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
 pub const POSTGRES_MAX_BACKENDS: u32 = 262_143;
@@ -428,6 +435,7 @@ pub struct PoolPlan {
     pub checkout_wait: Duration,
     pub idle_ping: IdlePing,
     pub max_age: ConnectionAge,
+    pub idle_close: IdleClose,
     pub protocol: StatementProtocol,
 }
 
@@ -552,8 +560,8 @@ pub enum CheckoutClass {
 /// so the pool holds only these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectionState {
-    /// Created and not yet returned.
-    New,
+    /// Opened at this time and not yet returned by a checkout.
+    OpenedAt(Instant),
     /// Returned to the pool in a known state at this time.
     ReturnedAt(Instant),
 }
@@ -606,17 +614,18 @@ enum HandOut {
 /// Pure.
 fn hand_out(idle_ping: IdlePing, state: ConnectionState, now: Instant) -> HandOut {
     match (idle_ping, state) {
-        (IdlePing::Off, ConnectionState::New | ConnectionState::ReturnedAt(_))
-        | (IdlePing::AfterIdle(_), ConnectionState::New) => HandOut::AsIs,
+        (IdlePing::Off, ConnectionState::OpenedAt(_) | ConnectionState::ReturnedAt(_))
+        | (IdlePing::AfterIdle(_), ConnectionState::OpenedAt(_)) => HandOut::AsIs,
         (IdlePing::AfterIdle(limit), ConnectionState::ReturnedAt(returned_at))
             if now.saturating_duration_since(returned_at) <= limit =>
         {
             HandOut::AsIs
         }
         (IdlePing::AfterIdle(_), ConnectionState::ReturnedAt(_))
-        | (IdlePing::EveryCheckout, ConnectionState::New | ConnectionState::ReturnedAt(_)) => {
-            HandOut::AfterPing
-        }
+        | (
+            IdlePing::EveryCheckout,
+            ConnectionState::OpenedAt(_) | ConnectionState::ReturnedAt(_),
+        ) => HandOut::AfterPing,
     }
 }
 
@@ -676,7 +685,7 @@ impl Manager for CoreManager {
             client,
             driver: abort,
             notices,
-            state: ConnectionState::New,
+            state: ConnectionState::OpenedAt(Instant::now()),
             leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
             followers: HeldFollowers::default(),
             idle_bound_at_begin,
@@ -781,100 +790,6 @@ async fn read_server_idle_limit(
     Ok(ServerIdleLimit::of_millis(row.try_get("millis")?))
 }
 
-/// Keeps `kept` connections open in `pool` (psycopg's pool maintenance of
-/// `min_size`): opens the missing ones at once, then checks the open count
-/// each [`KEPT_OPEN_CHECK_INTERVAL`]. Ends when the pool is closed or
-/// dropped. A connection that fails to open is logged and tried again at the
-/// next check.
-async fn keep_open(
-    pool: WeakPool<CoreManager>,
-    kept: NonZeroU32,
-    timeouts: Timeouts,
-    role: PoolRole,
-) {
-    loop {
-        let Some(strong) = pool.upgrade() else {
-            return;
-        };
-        if strong.is_closed() {
-            return;
-        }
-        match open_missing(&strong, kept, &timeouts).await {
-            Ok(()) => {}
-            Err(PoolError::Closed) => return,
-            Err(error) => {
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    role = %role,
-                    error = %error,
-                    "a connection the pool keeps open did not open: {error}; it is tried again",
-                );
-            }
-        }
-        drop(strong);
-        tokio::time::sleep(KEPT_OPEN_CHECK_INTERVAL).await;
-    }
-}
-
-/// Opens connections until `pool` holds `kept` of them. A new connection
-/// opens only when no pooled one is free, so the held free ones are taken
-/// first; every connection taken here goes back to the pool at the end. At
-/// most `kept` checkouts.
-///
-/// Errors: the first [`PoolError`] of a checkout; the connections taken so
-/// far go back to the pool.
-async fn open_missing(
-    pool: &Pool<CoreManager>,
-    kept: NonZeroU32,
-    timeouts: &Timeouts,
-) -> Result<(), PoolError<ConnectError>> {
-    let kept = usize_of_u32(kept.get());
-    let mut held: Vec<Object<CoreManager>> = Vec::with_capacity(kept);
-    while pool.status().size < kept && held.len() < kept {
-        held.push(pool.timeout_get(timeouts).await?);
-    }
-    drop(held);
-    Ok(())
-}
-
-/// Start the task that keeps the connections of `plan` open in `pool`
-/// (`keep_open`), when the plan keeps any. It runs on the process runtime,
-/// as the connections it keeps. When that runtime cannot be used, no
-/// connection can open either: each checkout names the refusal, and this
-/// logs it.
-///
-/// # Panics
-///
-/// For a pool on the runtime of its checkouts that keeps connections open:
-/// a defect of its builder ([`CorePool::on_checkout_runtime`]).
-fn start_keeper(pool: &Pool<CoreManager>, plan: &PoolPlan, home: ConnectionHome) {
-    let kept = match (plan.sizing.kept_open(), home) {
-        (KeptOpen::NoConnections, _) => return,
-        (KeptOpen::Connections(kept), ConnectionHome::ProcessRuntime) => kept,
-        (KeptOpen::Connections(kept), ConnectionHome::CheckoutRuntime) => panic!(
-            "the {} pool would keep {kept} connections open on the runtime of its checkouts, \
-             which does not run when the pool is built",
-            plan.role,
-        ),
-    };
-    match spawn_on_process_runtime(keep_open(
-        pool.weak(),
-        kept,
-        checkout_timeouts(plan.checkout_wait),
-        plan.role,
-    )) {
-        Ok(_keeper) => {}
-        Err(refusal) => {
-            tracing::warn!(
-                target: LOG_TARGET,
-                role = ?plan.role,
-                %refusal,
-                "the pool keeps no connection open: the process runtime cannot be used",
-            );
-        }
-    }
-}
-
 /// Open a connection of `plan` and start its driver, both on the runtime of
 /// the process ([`ConnectionHome::ProcessRuntime`]): the socket belongs to the
 /// runtime that opened it, and the connection lives while its driver runs,
@@ -975,6 +890,8 @@ pub struct PoolStatus {
 /// One core pool.
 pub struct CorePool {
     pool: Pool<CoreManager>,
+    /// The task that opens the kept connections and closes the idle ones; it ends with this value.
+    _upkeep: Upkeep,
     plan: PoolPlan,
     deadlines: PoolDeadlines,
     connect: Arc<ConnectPlan>,
@@ -1077,7 +994,7 @@ impl CorePool {
     /// ([`crate::process_runtime`]). Does no I/O: connections open at
     /// checkout. A plan that keeps connections open
     /// ([`KeptOpen::Connections`]) also starts the task that opens them
-    /// (`keep_open`), on the process runtime.
+    /// (`upkeep`), on the process runtime.
     pub fn new(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
         CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
@@ -1108,6 +1025,7 @@ impl CorePool {
                 reserve: Reserve::NoReserve,
                 kept_open: KeptOpen::NoConnections,
             },
+            idle_close: IdleClose::Never,
             ..self.plan
         };
         let home = ConnectionHome::CheckoutRuntime;
@@ -1162,9 +1080,10 @@ impl CorePool {
                 batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
-        start_keeper(&pool, &plan, home);
+        let upkeep = Upkeep::start(&pool, &plan, home);
         CorePool {
             pool,
+            _upkeep: upkeep,
             deadlines,
             plan,
             connect,
@@ -3570,7 +3489,11 @@ mod tests {
         let returned_at = Instant::now();
         let at_once = returned_at;
         assert_eq!(
-            hand_out(IdlePing::EveryCheckout, ConnectionState::New, at_once),
+            hand_out(
+                IdlePing::EveryCheckout,
+                ConnectionState::OpenedAt(at_once),
+                at_once
+            ),
             HandOut::AfterPing
         );
         assert_eq!(
@@ -3605,7 +3528,7 @@ mod tests {
             HandOut::AfterPing
         );
         assert_eq!(
-            hand_out(ping, ConnectionState::New, returned_at),
+            hand_out(ping, ConnectionState::OpenedAt(returned_at), returned_at),
             HandOut::AsIs
         );
     }
@@ -3623,7 +3546,7 @@ mod tests {
             HandOut::AsIs
         );
         assert_eq!(
-            hand_out(IdlePing::Off, ConnectionState::New, later),
+            hand_out(IdlePing::Off, ConnectionState::OpenedAt(later), later),
             HandOut::AsIs
         );
     }

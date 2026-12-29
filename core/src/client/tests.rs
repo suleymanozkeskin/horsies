@@ -41,6 +41,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// The defaults that the three v9 files state, one literal for each.
 ///
 /// `Database`: `pool_size` 15; `acquire_timeout` 30 s; `recycle_after` 30 min;
+/// `close_idle_after` 10 min;
 /// `tcp_user_timeout` 30 s. `Cluster`: `stored_value_limit_bytes` 8,388,608;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30
 /// days; `batches_at_once` 4; `lock_entries_for_other_apps` 1,000.
@@ -58,6 +59,7 @@ fn the_defaults_table_equals_the_defaults_that_the_specification_states() {
             pool_size: 15,
             acquire_timeout: 30 * SECOND,
             recycle_after: 30 * MINUTE,
+            close_idle_after: 10 * MINUTE,
             tcp_user_timeout: 30 * SECOND,
         }
     );
@@ -579,6 +581,7 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     let settings = DatabaseSettings {
         acquire_timeout: Duration::from_micros(500),
         recycle_after: Duration::from_micros(1_500),
+        close_idle_after: crate::db::IdleClose::After(Duration::from_micros(2_500)),
         tcp_user_timeout: Duration::from_micros(250),
         ..default_database_settings()
     };
@@ -591,6 +594,10 @@ fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_
     assert_eq!(
         config.pool_recycle,
         crate::manifest::PoolRecycle::after_micros(1_500)
+    );
+    assert_eq!(
+        config.pool_idle_close,
+        crate::manifest::PoolIdleClose::after_micros(2_500)
     );
     assert_eq!(
         config.tcp_user_timeout,

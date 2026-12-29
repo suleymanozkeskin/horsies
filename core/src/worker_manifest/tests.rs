@@ -69,6 +69,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "worker_pool_pre_ping": false,
             "pool_timeout_micros": 30_000_000,
             "pool_recycle": {"kind": "AFTER_MICROSECONDS", "microseconds": 1_800_000_000},
+            "pool_idle_close": {"kind": "AFTER_MICROSECONDS", "microseconds": 600_000_000},
             "echo": false,
             "tcp_keepalives": {
                 "kind": "ON",

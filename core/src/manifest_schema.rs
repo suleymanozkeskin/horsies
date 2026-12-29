@@ -40,7 +40,7 @@ use crate::core::config::worker_profile::{ParentCpu, ProfileRequest};
 use crate::core::task::ExecutionMode;
 use crate::events::EventTypeName;
 use crate::manifest::{
-    DatabaseManifest, PoolRecycle, ProducerManifest, SendManifest, SessionDatabase,
+    DatabaseManifest, PoolIdleClose, PoolRecycle, ProducerManifest, SendManifest, SessionDatabase,
     PRODUCER_MANIFEST_VERSION,
 };
 use crate::scheduler_manifest::{
@@ -369,6 +369,7 @@ pub const PRODUCER_MANIFEST: ManifestModule = ManifestModule {
     types: &[
         <SessionDatabase as ManifestItem>::ITEM,
         <PoolRecycle as ManifestItem>::ITEM,
+        <PoolIdleClose as ManifestItem>::ITEM,
         <TcpKeepalivesConfig as ManifestItem>::ITEM,
         <TcpUserTimeoutConfig as ManifestItem>::ITEM,
         <DatabaseManifest as ManifestItem>::ITEM,
@@ -389,6 +390,7 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
     types: &[
         <SessionDatabase as ManifestItem>::ITEM,
         <PoolRecycle as ManifestItem>::ITEM,
+        <PoolIdleClose as ManifestItem>::ITEM,
         <TcpKeepalivesConfig as ManifestItem>::ITEM,
         <TcpUserTimeoutConfig as ManifestItem>::ITEM,
         <WorkerDatabaseManifest as ManifestItem>::ITEM,
