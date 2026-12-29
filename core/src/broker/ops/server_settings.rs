@@ -15,9 +15,7 @@ use std::time::Duration;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::check::{
-    CheckProblem, CheckProblemCode, CheckSeverity, NoSourceCause, ProblemLocation, WakeUpTimeLimit,
-};
+use crate::check::WakeUpTimeLimit;
 use crate::db::{CorePool, TypedStatement};
 
 /// The isolation level and the bound of an idle transaction are `reset_val`, the value of a
@@ -180,49 +178,4 @@ impl IdleTimeoutFinding {
             (false, WakeUpTimeLimit::OfWorker(_) | WakeUpTimeLimit::NoWorker) => None,
         }
     }
-
-    /// The check problem of this finding: the live check gives it, and the start of
-    /// a worker logs it. Pure.
-    pub(crate) fn problem(self) -> CheckProblem {
-        let (code, detail) = match self {
-            Self::Off => (
-                CheckProblemCode::IdleTransactionTimeoutOff,
-                "idle_in_transaction_session_timeout is 0: a frozen client holds its locks"
-                    .to_owned(),
-            ),
-            Self::NotBelowWakeUpTimeLimit {
-                idle_timeout,
-                wake_up_time_limit,
-            } => (
-                CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
-                format!(
-                    "idle_in_transaction_session_timeout is {idle_timeout:?}; the wake-up time \
-                     limit is {wake_up_time_limit:?}"
-                ),
-            ),
-        };
-        CheckProblem::new(
-            code,
-            CheckSeverity::Problem,
-            "server",
-            &detail,
-            ProblemLocation::no_source(NoSourceCause::ServerSetting),
-        )
-    }
-}
-
-/// The problem of `idle_in_transaction_session_timeout` on the server of `pool`,
-/// for the start of a worker. Reads only.
-///
-/// Errors: [`BrokerError`] for a failed read or a row outside the statement.
-pub(crate) async fn idle_timeout_problem(
-    pool: &CorePool,
-    log: StatementLog,
-    wake_up_time_limit: WakeUpTimeLimit,
-) -> Result<Option<CheckProblem>, BrokerError> {
-    let settings = read_server_settings(pool, log).await?;
-    Ok(
-        IdleTimeoutFinding::of(settings.idle_timeout, wake_up_time_limit)
-            .map(IdleTimeoutFinding::problem),
-    )
 }

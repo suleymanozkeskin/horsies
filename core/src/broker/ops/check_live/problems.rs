@@ -22,6 +22,7 @@ use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::broker::ops::server_settings::IdleTimeoutFinding;
 use crate::broker::ops::value_compression::PglzCause;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
+use crate::check::idle_timeout::idle_timeout_problem;
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
     ProblemLocation,
@@ -504,15 +505,14 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             },
             server_setting(),
         ),
-        LiveFinding::IdleTransactionTimeoutOff => IdleTimeoutFinding::Off.problem(),
+        LiveFinding::IdleTransactionTimeoutOff => idle_timeout_problem(IdleTimeoutFinding::Off),
         LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
             idle_timeout,
             wake_up_time_limit,
-        } => IdleTimeoutFinding::NotBelowWakeUpTimeLimit {
+        } => idle_timeout_problem(IdleTimeoutFinding::NotBelowWakeUpTimeLimit {
             idle_timeout: *idle_timeout,
             wake_up_time_limit: *wake_up_time_limit,
-        }
-        .problem(),
+        }),
         LiveFinding::WorkersDisagreeOnTaskMode {
             task,
             registered_mode_code,

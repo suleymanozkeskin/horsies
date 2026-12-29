@@ -23,6 +23,7 @@ use crate::core::task::DeadlineScope;
 use crate::operations::wire::scalars::every_client_reads;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use crate::workflow_engine::start::ChildRunDeadline;
+pub(crate) use crate::workflow_engine::started_entries::first_wake_up_due;
 
 /// The deadline of a step's task run, resolved at the step's due time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,17 +179,6 @@ pub(crate) fn child_timing(
         Ok(resolved) => (may_run_from, resolved),
         Err(_past_the_time_range) => (started_at, at_start),
     }
-}
-
-/// When the first wake-up entry of a workflow run is due that holds its run
-/// limit place, or needs none: from `may_run_from` on, or at the run deadline
-/// when that comes first. The wake-up at the deadline ends the run; a later
-/// one would end it late by the reuse delay of the place. Pure.
-pub(crate) fn first_wake_up_due(
-    may_run_from: DateTime<Utc>,
-    run_deadline: Option<DateTime<Utc>>,
-) -> DateTime<Utc> {
-    run_deadline.map_or(may_run_from, |deadline| may_run_from.min(deadline))
 }
 
 #[cfg(test)]
