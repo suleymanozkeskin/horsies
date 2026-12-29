@@ -313,14 +313,14 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/operations/caller/values.rs",
+        file: "core/src/broker/caller_transaction/values.rs",
         item: "read",
         kind: SiteKind::FromValue,
         count: 1,
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/caller/values.rs",
+        file: "core/src/broker/caller_transaction/values.rs",
         item: "read_opt",
         kind: SiteKind::FromValue,
         count: 1,

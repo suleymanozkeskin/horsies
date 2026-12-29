@@ -15,9 +15,8 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::{CallerInstallation, Connected};
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
-use crate::client::connected::CallerInstallation;
-use crate::client::Connected;
 use crate::core::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused, SqlStateOf,

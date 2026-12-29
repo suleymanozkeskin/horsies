@@ -311,9 +311,11 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     let mut statements = Vec::new();
     statements.extend(crate::broker::enqueue_task::caller_tx_statements_for_column_check());
     statements.extend(crate::broker::outbox::caller_statements_for_column_check());
-    statements.extend(crate::operations::caller::clock::caller_statements_for_column_check());
     statements
-        .extend(crate::operations::caller::signals::held::caller_statements_for_column_check());
+        .extend(crate::broker::caller_transaction::clock::caller_statements_for_column_check());
+    statements.extend(
+        crate::broker::caller_transaction::held_signal::caller_statements_for_column_check(),
+    );
     statements
         .extend(crate::operations::caller::rollback_only::caller_statements_for_column_check());
     statements.extend(
