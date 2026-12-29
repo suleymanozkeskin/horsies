@@ -1329,10 +1329,10 @@ pub(crate) async fn replay_test(
     shared: &ClientShared,
     max_runs: u32,
 ) -> Result<ReplayAnswer, ReplayTestReason> {
-    use perennial_core::client::ReplayTestRequest;
     use perennial_core::operations::ops::replay_test::{
         REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayReachedStep, ReplayTest,
     };
+    use perennial_core::operations::wire::families::feed_ops::ReplayTestRequest;
     let max_runs_wire =
         wire::int::<{ REPLAY_RUNS_MINIMUM as i64 }, { REPLAY_RUNS_MAXIMUM as i64 }>(
             CallName::ReplayTest,

@@ -33,8 +33,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use perennial_core::client::AppCall;
-use perennial_core::operations::wire::{WireCall, WireCallKind};
+use perennial_core::operations::wire::{AppCall, WireCall, WireCallKind};
 use perennial_core::refusal::{CoreComponent, PerennialDefect};
 use pyo3::prelude::*;
 use tracing::instrument::WithSubscriber;

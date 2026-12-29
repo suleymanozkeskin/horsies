@@ -13,28 +13,11 @@
 )]
 
 use crate::client::app_code;
-use crate::operations::call_list::{client_operation_of, ClientOperation};
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{widest_meta_bytes, WIRE_META_MAXIMUM};
-
-/// An operation that the app calls from its own pools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppOperation {
-    /// It needs the settings of the client only.
-    Call(ClientOperation),
-    /// It needs the code of the app.
-    AppCode(app_code::Name),
-}
-
-/// The operation of the wire name `text` that the app calls.
-pub(crate) fn app_operation_of(text: &str) -> Option<AppOperation> {
-    client_operation_of(text)
-        .map(AppOperation::Call)
-        .or_else(|| app_code::Name::of_text(text).map(AppOperation::AppCode))
-}
 
 /// The schema of each family, in the order of the list. The generated operation
 /// lists of the clients have this order.

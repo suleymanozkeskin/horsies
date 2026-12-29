@@ -21,7 +21,9 @@ pub(crate) mod runs;
 // The requests of the feed and ops calls.
 pub use super::outbox::InstallOutboxRequest;
 pub use kit::NoArguments;
-pub use ops::{DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, VersionWire};
+pub use ops::{
+    DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
+};
 pub use runs::ListRunsRequest;
 
 #[cfg(test)]

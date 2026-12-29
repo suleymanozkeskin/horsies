@@ -1,7 +1,7 @@
-//! The list of the operations that an app and an attempt call: every operation of
-//! the wire but the ones that need the code of the app
-//! (`client::app_code`). The full list is
-//! [`OPERATION_SCHEMAS`](crate::operations::list::OPERATION_SCHEMAS).
+//! The list of the operations that an app and an attempt call. It holds the schema of
+//! each one but the two that need the code of the app: of those it holds the name
+//! ([`AppCodeName`]). The full list of schemas is
+//! `operations::list::OPERATION_SCHEMAS`.
 //!
 //! A family file states its operations once (`wire_family!`). The name that a wire
 //! call carries finds its family here.
@@ -20,9 +20,9 @@ use serde_json::Value;
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, outbox, reads, repeat, sends,
 };
-use crate::operations::wire::operation::WireAnswer;
+use crate::operations::wire::operation::{WireAnswer, WireCallKind};
 use crate::operations::wire::run::WireRequest;
-use crate::operations::wire::schema::OperationSchema;
+use crate::operations::wire::schema::{OperationSchema, WireEntry};
 use crate::refusal::Refusal;
 
 /// An operation of the client, by its family.
@@ -80,6 +80,63 @@ impl ClientOperation {
 /// The caller transaction operation of the wire name `text`.
 pub(crate) fn caller_operation_of(text: &str) -> Option<caller::Name> {
     caller::Name::of_text(text)
+}
+
+/// An operation that needs the code of the app. This layer reads its name; the client
+/// of the app runs it (`client::app_code`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppCodeName {
+    ReplayTest,
+    CheckLive,
+}
+
+impl AppCodeName {
+    const ALL: [Self; 2] = [Self::ReplayTest, Self::CheckLive];
+
+    /// The wire name: the `op` member of the metadata.
+    pub(crate) const fn text(self) -> &'static str {
+        match self {
+            Self::ReplayTest => "replay_test",
+            Self::CheckLive => "check_live",
+        }
+    }
+
+    /// Whether the operation changes database state.
+    pub(crate) const fn kind(self) -> WireCallKind {
+        match self {
+            Self::ReplayTest | Self::CheckLive => WireCallKind::Read,
+        }
+    }
+
+    fn of_text(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|name| name.text() == text)
+    }
+}
+
+/// An operation that the app calls from its own pools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppOperation {
+    /// It needs the settings of the client only.
+    Call(ClientOperation),
+    /// It needs the code of the app.
+    AppCode(AppCodeName),
+}
+
+/// The operation of the wire name `text` that the app calls, and whether it changes
+/// database state.
+pub(crate) fn app_operation_of(text: &str) -> Option<(AppOperation, WireCallKind)> {
+    if let Some(name) = AppCodeName::of_text(text) {
+        return Some((AppOperation::AppCode(name), name.kind()));
+    }
+    let operation = client_operation_of(text)?;
+    let schema = CALL_SCHEMAS
+        .into_iter()
+        .flatten()
+        .find(|schema| schema.entry == WireEntry::Client && schema.name == text);
+    match schema {
+        Some(schema) => Some((AppOperation::Call(operation), schema.kind)),
+        None => unreachable!("every operation that the client list names has a schema"),
+    }
 }
 
 /// The schemas of each family of this list.

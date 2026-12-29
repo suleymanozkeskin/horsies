@@ -1,4 +1,4 @@
-//! The replay test on the wire: its request and its report.
+//! The report of the replay test on the wire.
 
 #![deny(
     clippy::too_many_lines,
@@ -11,56 +11,21 @@
 
 use uuid::Uuid;
 
-use crate::catalog::InvalidCallCode;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::operations::commands::support::invalid_call;
 use crate::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
-    ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
+    ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM,
 };
 use crate::operations::wire::families::feed_ops::kit::{
     bounded_text, closed_choice, count, cut_text, StoredVersion, UnsignedCount,
 };
 use crate::operations::wire::families::feed_ops::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
 use crate::operations::wire::families::sends::answers::u32_of;
-use crate::operations::wire::scalars::{Int, Items, Text};
-use crate::refusal::{CallField, Failure};
-use crate::{wire_answer_rw, wire_request, wire_union_rw};
-
-/// The fewest runs of a replay test on the wire.
-const REPLAY_RUNS_WIRE_MINIMUM: i64 = REPLAY_RUNS_MINIMUM as i64;
-
-/// The most runs of a replay test on the wire.
-const REPLAY_RUNS_WIRE_MAXIMUM: i64 = REPLAY_RUNS_MAXIMUM as i64;
+use crate::operations::wire::scalars::{Items, Text};
+use crate::{wire_answer_rw, wire_union_rw};
 
 /// The most groups of a replay report: one for each replayed run.
 const REPLAY_GROUPS_MAXIMUM: usize = REPLAY_RUNS_MAXIMUM as usize;
-
-/// The members of a `replay_test` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReplayTestRequest {
-    pub max_runs: Int<REPLAY_RUNS_WIRE_MINIMUM, REPLAY_RUNS_WIRE_MAXIMUM>,
-}
-
-wire_request!(ReplayTestRequest {
-    max_runs: Int<REPLAY_RUNS_WIRE_MINIMUM, REPLAY_RUNS_WIRE_MAXIMUM> => CallField::MaxRuns,
-});
-
-impl ReplayTestRequest {
-    /// The run count of the call.
-    ///
-    /// Errors: `COUNT_OUT_OF_RANGE` on `max_runs` for a count that is not a
-    /// `u32` (the read bounds it, so this does not occur).
-    pub fn max_runs(self) -> Result<u32, Failure> {
-        u32::try_from(self.max_runs.0).map_err(|error| {
-            invalid_call(
-                InvalidCallCode::CountOutOfRange,
-                CallField::MaxRuns,
-                &error.to_string(),
-            )
-        })
-    }
-}
 
 closed_choice!(
     /// Why a live run could not be replayed.

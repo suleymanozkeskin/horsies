@@ -34,7 +34,7 @@ pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, SqlStateCode, SqlStateOf, StatementValue,
 };
-pub use app_code::{AppCodeOperation, ReplayTestRequest};
+pub use app_code::AppCodeOperation;
 pub use attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
     RelayFuture, RelayLink, RelayOutcome,
@@ -96,7 +96,6 @@ pub use give_up::{
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
-pub use wire_calls::AppCall;
 
 /// What a close of a client found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

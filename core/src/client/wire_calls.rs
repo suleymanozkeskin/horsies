@@ -14,70 +14,19 @@
 
 use crate::client::app_code::{self, AppCodeCall};
 use crate::client::{CallForm, CallGiveUp, CallerTransaction, ClientCore};
-use crate::operations::call_list::caller_operation_of;
+use crate::operations::call_list::{caller_operation_of, AppOperation};
 use crate::operations::caller::failure::lift_refusal;
-use crate::operations::list::{app_operation_of, AppOperation, OPERATION_SCHEMAS};
 use crate::operations::wire::families::caller;
-use crate::operations::wire::operation::{WireCallKind, WireCallerOperation, WireOperation};
+use crate::operations::wire::operation::{WireCallerOperation, WireOperation};
 use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 use crate::operations::wire::run::{
     build_caller_operation, parse_meta, raise_shape, read_back, reply_of,
-    reply_of_refused_by_client, CallerCallMeta, CallerWireRequest, Meta, RequestOfCall, WireHost,
-    WireRequest,
+    reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, RequestOfCall,
+    WireHost, WireRequest,
 };
-use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::refusal::{PerennialDefect, Refusal};
-
-/// One call of the app whose metadata the core has read, one time: a client
-/// asks for its kind and then runs it ([`ClientCore::run_app_call`]).
-pub struct AppCall {
-    meta: Meta,
-    operation: AppOperation,
-    kind: WireCallKind,
-    values: Vec<u8>,
-}
-
-impl AppCall {
-    /// Reads the metadata of `call`.
-    ///
-    /// A metadata that is not a call of the app (a text that is not JSON, a
-    /// member that the shape does not have, an operation that the wire does
-    /// not know) raises the defect `CallShapeRefused`.
-    pub fn read(call: WireCall) -> Self {
-        let WireCall { meta, values } = call;
-        let meta = parse_meta(&meta, WIRE_META_MAXIMUM);
-        let (op, _args, _give_up) = meta.op_args_and_give_up();
-        let Some(operation) = app_operation_of(op) else {
-            raise_shape(
-                None,
-                &ShapeRefused {
-                    path: "meta.op".to_owned(),
-                    cause: ShapeCause::VariantUnknown,
-                },
-            )
-        };
-        let schema = OPERATION_SCHEMAS
-            .iter()
-            .find(|schema| schema.entry == WireEntry::Client && schema.name == op);
-        let kind = match schema {
-            Some(schema) => schema.kind,
-            None => unreachable!("every operation that the client list names has a schema"),
-        };
-        Self {
-            meta,
-            operation,
-            kind,
-            values,
-        }
-    }
-
-    /// Whether the call changes database state, from its operation.
-    pub fn kind(&self) -> WireCallKind {
-        self.kind
-    }
-}
 
 impl ClientCore {
     /// Runs the operation `O` of a typed request as a call of the app: the
@@ -153,8 +102,8 @@ impl ClientCore {
         let AppCall {
             meta,
             operation,
-            kind: _,
             values,
+            ..
         } = call;
         let (_, args, of_the_call) = meta.op_args_and_give_up();
         let give_up = match of_the_call {

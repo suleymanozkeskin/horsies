@@ -37,14 +37,15 @@ use crate::client::{
     AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ConnectWait,
     Connected, GiveUpAfter,
 };
+use crate::operations::call_list::{app_operation_of, AppOperation};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallerOperation,
-    WireOperation,
+    BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
+    WireCallerOperation, WireOperation,
 };
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea, ValueRefused,
@@ -52,7 +53,7 @@ use crate::operations::wire::read::{
 use crate::operations::wire::refusal_read::call_name_at;
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::operations::wire::{WireCall, WireReply};
+use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::operations::{CallCopy, CallName};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause,
@@ -537,6 +538,49 @@ pub fn wire_call_of<O: WireOperation>(request: &O::Request) -> WireCall {
     WireCall {
         meta,
         values: out.into_values(),
+    }
+}
+
+/// One call of the app whose metadata the core has read, one time: a client
+/// asks for its kind and then runs it
+/// ([`ClientCore::run_app_call`](crate::client::ClientCore::run_app_call)).
+pub struct AppCall {
+    pub(crate) meta: Meta,
+    pub(crate) operation: AppOperation,
+    pub(crate) values: Vec<u8>,
+    kind: WireCallKind,
+}
+
+impl AppCall {
+    /// Reads the metadata of `call`.
+    ///
+    /// A metadata that is not a call of the app (a text that is not JSON, a
+    /// member that the shape does not have, an operation that the wire does
+    /// not know) raises the defect `CallShapeRefused`.
+    pub fn read(call: WireCall) -> Self {
+        let WireCall { meta, values } = call;
+        let meta = parse_meta(&meta, WIRE_META_MAXIMUM);
+        let (op, _args, _give_up) = meta.op_args_and_give_up();
+        let Some((operation, kind)) = app_operation_of(op) else {
+            raise_shape(
+                None,
+                &ShapeRefused {
+                    path: "meta.op".to_owned(),
+                    cause: ShapeCause::VariantUnknown,
+                },
+            )
+        };
+        Self {
+            meta,
+            operation,
+            values,
+            kind,
+        }
+    }
+
+    /// Whether the call changes database state, from its operation.
+    pub fn kind(&self) -> WireCallKind {
+        self.kind
     }
 }
 

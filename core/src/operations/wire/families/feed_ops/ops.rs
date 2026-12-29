@@ -1,5 +1,6 @@
 //! The operator calls on the wire: the drain of a worker and its command
-//! answer, and the registered versions of a workflow.
+//! answer, the registered versions of a workflow, and the request of the replay
+//! test.
 
 #![deny(
     clippy::too_many_lines,
@@ -24,11 +25,11 @@ use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
 use crate::core::history::identity::uuid7::{mint_task_id_at, Uuid7Error};
-use crate::operations::commands::support::read_site;
+use crate::operations::commands::support::{invalid_call, read_site};
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
 };
-use crate::operations::ops::ReadDatabaseTime;
+use crate::operations::ops::{ReadDatabaseTime, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text};
@@ -211,3 +212,35 @@ wire_answer_rw!(RegisteredWorkflow {
         Items(workflow.versions.clone())
     },
 } reads RegisteredWorkflow { name: name.0, form: form.0, versions: versions.0 });
+
+/// The fewest runs of a replay test on the wire.
+const REPLAY_RUNS_WIRE_MINIMUM: i64 = REPLAY_RUNS_MINIMUM as i64;
+
+/// The most runs of a replay test on the wire.
+const REPLAY_RUNS_WIRE_MAXIMUM: i64 = REPLAY_RUNS_MAXIMUM as i64;
+
+/// The members of a `replay_test` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayTestRequest {
+    pub max_runs: Int<REPLAY_RUNS_WIRE_MINIMUM, REPLAY_RUNS_WIRE_MAXIMUM>,
+}
+
+wire_request!(ReplayTestRequest {
+    max_runs: Int<REPLAY_RUNS_WIRE_MINIMUM, REPLAY_RUNS_WIRE_MAXIMUM> => CallField::MaxRuns,
+});
+
+impl ReplayTestRequest {
+    /// The run count of the call.
+    ///
+    /// Errors: `COUNT_OUT_OF_RANGE` on `max_runs` for a count that is not a
+    /// `u32` (the read bounds it, so this does not occur).
+    pub fn max_runs(self) -> Result<u32, Failure> {
+        u32::try_from(self.max_runs.0).map_err(|error| {
+            invalid_call(
+                InvalidCallCode::CountOutOfRange,
+                CallField::MaxRuns,
+                &error.to_string(),
+            )
+        })
+    }
+}

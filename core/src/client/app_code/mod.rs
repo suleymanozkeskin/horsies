@@ -18,16 +18,16 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-pub use self::replay_test_wire::ReplayTestRequest;
 use crate::check::CheckedApp;
 use crate::client::checked_settings::CheckedSettings;
 use crate::client::client_calls::app_call::{CallTerms, OperationOfCall, OperationSource};
 use crate::client::client_calls::ClientCalls;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
+use crate::operations::call_list::AppCodeName;
 use crate::operations::operation::EarlierCall;
 use crate::operations::ops::check_live::CheckLive;
 use crate::operations::ops::replay_test::ReplayTest;
-use crate::operations::wire::families::feed_ops::NoArguments;
+use crate::operations::wire::families::feed_ops::{NoArguments, ReplayTestRequest};
 use crate::operations::wire::operation::{
     BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
 };
@@ -61,8 +61,8 @@ pub trait AppCodeOperation: CoreOperation<Answer: WriteWire + ReadWire> {
 }
 
 impl AppCodeOperation for ReplayTest {
-    const NAME: &'static str = "replay_test";
-    const KIND: WireCallKind = WireCallKind::Read;
+    const NAME: &'static str = AppCodeName::ReplayTest.text();
+    const KIND: WireCallKind = AppCodeName::ReplayTest.kind();
     type Request = ReplayTestRequest;
 
     /// The replay runs the durable bodies of the code of the client.
@@ -81,8 +81,8 @@ impl AppCodeOperation for ReplayTest {
 }
 
 impl AppCodeOperation for CheckLive {
-    const NAME: &'static str = "check_live";
-    const KIND: WireCallKind = WireCallKind::Read;
+    const NAME: &'static str = AppCodeName::CheckLive.text();
+    const KIND: WireCallKind = AppCodeName::CheckLive.kind();
     type Request = NoArguments;
 
     /// The check compares the definitions, the code and the settings of the
@@ -93,24 +93,6 @@ impl AppCodeOperation for CheckLive {
         app: &CheckedApp,
     ) -> Result<Self, Failure> {
         Ok(CheckLive::of_client(settings, app))
-    }
-}
-
-/// The operations of the app code, by wire name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Name {
-    ReplayTest,
-    CheckLive,
-}
-
-impl Name {
-    /// The operation of the wire name `text`, when it is one of these.
-    pub(crate) fn of_text(text: &str) -> Option<Self> {
-        match text {
-            <ReplayTest as AppCodeOperation>::NAME => Some(Self::ReplayTest),
-            <CheckLive as AppCodeOperation>::NAME => Some(Self::CheckLive),
-            _ => None,
-        }
     }
 }
 
@@ -180,13 +162,13 @@ pub(crate) struct AppCodeCall<'a> {
 /// Errors: the refusal of the call. A shape failure raises the defect
 /// `CallShapeRefused`.
 pub(crate) async fn run(
-    name: Name,
+    name: AppCodeName,
     core: &ClientCore,
     call: AppCodeCall<'_>,
 ) -> Result<WireAnswer, Refusal> {
     match name {
-        Name::ReplayTest => in_own_frame(|| run_one::<ReplayTest>(core, call)).await,
-        Name::CheckLive => in_own_frame(|| run_one::<CheckLive>(core, call)).await,
+        AppCodeName::ReplayTest => in_own_frame(|| run_one::<ReplayTest>(core, call)).await,
+        AppCodeName::CheckLive => in_own_frame(|| run_one::<CheckLive>(core, call)).await,
     }
 }
 

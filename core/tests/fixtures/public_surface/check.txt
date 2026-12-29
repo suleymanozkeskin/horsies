@@ -31,7 +31,6 @@ use CheckSeverity
 use CheckStream
 use CheckSubject
 use CheckText
-use CheckedApp
 use CheckedClient
 use ClientCheckCode
 use ClientCheckCodeRefused

@@ -45,6 +45,7 @@ pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
 };
 pub use read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+pub use run::AppCall;
 pub use schema::{OperationSchema, WireEntry};
 pub use shape::{ValueSlot, WireField, WireShape, WireType};
 pub use write::{WireOut, WriteWire};
