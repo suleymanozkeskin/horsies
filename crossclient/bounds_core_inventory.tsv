@@ -298,6 +298,7 @@ core/src/core/config/child_sizing.rs	SHARED_ASYNC_SEATS_PER_EXECUTOR_THREAD	u32	
 core/src/core/config/child_sizing.rs	SHARED_ASYNC_SEATS_PER_POOL_CONNECTION	u32	10	no
 core/src/core/config/child_sizing.rs	SHARED_THREAD_POOL_CONNECTIONS_CAP	u32	26	no
 core/src/core/config/child_sizing.rs	SHARED_THREAD_SEATS_PER_POOL_CONNECTION	u32	10	no
+core/src/core/config/child_sizing.rs	WORKER_RESERVED_CONNECTIONS	NonZeroU32	match NonZeroU32::new(2) {	no
 core/src/core/config/queue.rs	DEFAULT_QUEUE_PRIORITY	u32	50	yes
 core/src/core/config/recovery.rs	BEAT_INTERVAL_MAX_MICROS	u64	120_000_000	no
 core/src/core/config/recovery.rs	BEAT_INTERVAL_MIN_MICROS	u64	1_000_000	no
@@ -334,6 +335,10 @@ core/src/core/config/schedule.rs	MAX_CATCH_UP_RUNS_MIN	u32	1	no
 core/src/core/config/schedule.rs	SECONDS_PER_DAY	u64	86_400	no
 core/src/core/config/schedule.rs	SECONDS_PER_HOUR	u64	3_600	no
 core/src/core/config/schedule.rs	SECONDS_PER_MINUTE	u64	60	no
+core/src/core/config/socket.rs	DEFAULT_KEEPALIVES_IDLE	Duration	Duration::from_secs(30)	no
+core/src/core/config/socket.rs	DEFAULT_KEEPALIVES_INTERVAL	Duration	Duration::from_secs(10)	no
+core/src/core/config/socket.rs	DEFAULT_KEEPALIVES_PROBES	u32	3	no
+core/src/core/config/socket.rs	DEFAULT_TCP_USER_TIMEOUT	Duration	Duration::from_millis(30_000)	no
 core/src/core/config/socket.rs	MAX_KEEPALIVE_PROBES	u32	127	no
 core/src/core/config/socket.rs	MAX_KEEPALIVE_SECONDS	u32	32_767	no
 core/src/core/config/socket.rs	MAX_TCP_USER_TIMEOUT_MICROS	u64	2_147_483_647_000	no
@@ -586,10 +591,6 @@ core/src/core/workflow/definition.rs	MIN_WAKE_UP_PRIORITY	i16	1	no
 core/src/core/workflow/definition.rs	MIN_WORKFLOW_VERSION	i16	1	no
 core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOCKED_SQLSTATE	&str	"22H04"	no
 core/src/db/claim_of_call.rs	CLAIM_OF_CALL_LOST_SQLSTATE	&str	"22H03"	no
-core/src/db/connect.rs	DEFAULT_KEEPALIVES_IDLE	Duration	Duration::from_secs(30)	no
-core/src/db/connect.rs	DEFAULT_KEEPALIVES_INTERVAL	Duration	Duration::from_secs(10)	no
-core/src/db/connect.rs	DEFAULT_KEEPALIVES_PROBES	u32	3	no
-core/src/db/connect.rs	DEFAULT_TCP_USER_TIMEOUT	Duration	Duration::from_millis(30_000)	no
 core/src/db/ddl.rs	MAX_IDENTIFIER_BYTES	usize	63	no
 core/src/db/deadline.rs	CHILD_STATEMENT_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/deadline.rs	CHILD_WRITE_CHECKOUT_WAIT	Duration	Duration::from_secs(30)	no
@@ -628,6 +629,8 @@ core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
 core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
+core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
@@ -740,8 +743,8 @@ core/src/telemetry/fleet.rs	FLEET_COUNT_LIMIT	i64	100_000	no
 core/src/telemetry/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
+core/src/telemetry/hierarchy.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	yes
-core/src/telemetry/otlp.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/telemetry/trace_carrier.rs	MAX_TRACE_CARRIER_KEYS	usize	8	no
