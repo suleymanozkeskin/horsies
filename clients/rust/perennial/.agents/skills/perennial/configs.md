@@ -76,7 +76,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 ## Worker and execution modes
 
-A `Worker` has up to three groups of child processes. A task needs the group of its execution mode.
+A `Worker` has up to three groups of child processes. A task needs the group of its execution mode, or isolated children, which also serve the shared modes. A worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
 | Group | Runs | Settings |
 |---|---|---|
@@ -104,7 +104,7 @@ pub fn full_worker() -> Worker {
 }
 ```
 
-- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`). A task needs the group of its execution mode, or isolated children, which also serve the shared modes: a worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps on that group, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - The function of `ChildProcessStart` returns `Ok(())`, or `Err(ChildStartFailure { message })` when the child is not ready. A failure, a panic or a timeout keeps the child from taking work (`CHILD_START_HOOK_FAILED`).
@@ -202,7 +202,7 @@ pub fn schedule_definitions() -> Definitions {
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`,
   `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone that you give (`chrono_tz::Tz`).
-- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
   A workflow target starts the version of its type.
   Set the options on the schedule: `Schedule::new(..).priority(n).start_within(duration)` (task targets only) and `.retention(..)`.
@@ -247,7 +247,7 @@ A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallRe
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318"))` | Logs, the metrics and probe endpoint (on `localhost` unless `.host(..)` names another host), OTLP traces. The default is text logs, no endpoint and no traces. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318/v1/traces"))` | Logs, the metrics and probe endpoint (on `localhost` unless `.host(..)` names another host), OTLP traces. The endpoint is the full URL, with its path. The default is text logs, no endpoint and no traces. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. A codec that cannot do its work (a key service that is away) returns `Err(CodecFailure { message })`: the call is refused with `VALUE_CODEC_REFUSED`, and the detail holds the message. Write no part of the value into it. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops().install_outbox("billing").await` (idempotent): without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
@@ -274,7 +274,7 @@ pub fn app_with_settings(database_url: &str, billing_url: &str) -> Result<Client
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
         .metrics(MetricsEndpoint::new(9464))
-        .otlp_trace_endpoint("http://collector:4318");
+        .otlp_trace_endpoint("http://collector:4318/v1/traces");
     let config = Config::new(Database::new(database_url))
         .worker(full_worker())
         .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))

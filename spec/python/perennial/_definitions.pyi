@@ -27,7 +27,8 @@ class Execution(Enum):
     SHARED = "SHARED"
     """A seat in a shared child process: an async seat for an `async def` body, a thread seat for a `def` body."""
     ISOLATED = "ISOLATED"
-    """Alone in its own child process (an `async def` or a `def` body)."""
+    """In a child process that runs one attempt at a time (an `async def` or a `def` body). The process stays for the
+    next attempt, and so does its global state."""
 
 class ExecutionKind(Enum):
     """The kind of seat that runs a body, as a worker reports it."""

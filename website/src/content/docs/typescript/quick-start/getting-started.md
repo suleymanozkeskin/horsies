@@ -53,7 +53,7 @@ export const definitions = Definitions({ tasks: [greetBody] });
 
 - `defineTask` takes five required fields: `name`, `input`, `output`, `execution` and `timeout`. The name `greet` is the name that the database stores.
 - `input` and `output` are schemas. The `h.*` schemas hold the type of the input and the type of the result. Perennial holds every value to them. See [Wire Types](/perennial/typescript/tasks/wire-types/).
-- `"SHARED_ASYNC"` runs the task on an async seat in a shared child process. `"SHARED_THREAD"` runs it on a thread seat. `"ISOLATED"` runs it alone in its own child process. See [Running a Worker](/perennial/typescript/quick-start/running-a-worker/).
+- `"SHARED_ASYNC"` runs the task on an async seat in a shared child process. `"SHARED_THREAD"` runs it on a thread seat. `"ISOLATED"` runs it in a child process that runs one task at a time. See [Running a Worker](/perennial/typescript/quick-start/running-a-worker/).
 - `timeout` is from 1 second to 49.7 days.
 - `implement(task, body)` gives the task its body. The body takes the attempt and the input. The attempt holds facts of this attempt: `attempt.number`, `attempt.fencingToken` and `attempt.operationKey`.
 - The body returns `ok(value)`. A task with declared errors returns `err(error)` as well. `TaskResult<string>` declares no error.

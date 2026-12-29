@@ -1,7 +1,7 @@
 # Monitoring and operations
 
 Every read and every command gives its outcome as a value. A read gives `FOUND` with `value` or `NOT_READ` with `reason` (or a call-specific kind such as `PUBLISHED`).
-A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. Three commands have their own outcome in place of the first two: `requestEnd` gives `END_REQUEST_RECORDED` or `EARLIER_END_REQUEST_KEPT`, `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
 No call throws for an expected failure. A defect of the program throws `PerennialDefect`.
 
 All names import from the top level: `import { ... } from "perennial-engine"`.
@@ -171,7 +171,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (`lowestPosition` says where to resume). `FEED_READER_NOT_REGISTERED`: register first.
-- `app.ops.onNotice(handler)` is a best-effort local callback for the events of this worker process. Use the feed for durable delivery.
+- `app.ops.onNotice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `app.serve()`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
   It is a defect with no `worker`, after `serve()` started, or past the 32nd handler.
 
 ## Queues, limits, schedules
@@ -255,7 +255,7 @@ It needs an app from `Perennial.create`: the app of a test runtime has no web UI
 
 `telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Perennial.create(..., { telemetry })`.
 Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `metrics: { port: 9464, host: "0.0.0.0" }`. The endpoint has no authentication. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
-`app.ops.onNotice(handler)` and the feed carry run events for your own metrics.
+`app.ops.onNotice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 
 ## Run it on the test runtime
 

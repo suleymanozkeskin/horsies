@@ -132,7 +132,7 @@ cargo run -- check    # checks the definitions without a database
 cargo run -- check --live   # then checks the database and the deployment
 ```
 
-`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). A worker that stopped itself after it lost its liveness gives 5 (`SelfStoppedByLiveness`). `check` exits 0 for no finding, 1 for findings only and 2 for a problem. `check --live` exits 3 when a transient fault stopped the live check. A wrong command line exits 64.
+`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). A worker that stopped itself after it lost its liveness gives 5 (`SelfStoppedByLiveness`). `check` exits 0 for no finding, 7 for findings only and 8 for a problem. `check --live` exits 4 when a transient fault stopped the live check, and 3 when the deployment refused it. A wrong command line exits 64.
 
 ## Cargo Features
 

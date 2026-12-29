@@ -37,7 +37,7 @@ A task body that raises is caught. The run ends with the code `UNHANDLED_EXCEPTI
 
 ## What does perennial check before the worker starts?
 
-`AsyncPerennial.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `perennial check <app>` prints the same problems and exits with 2 when it finds a problem. `perennial check <app> --live` also reads the database.
+`AsyncPerennial.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `perennial check <app>` prints the same problems and exits with 8 when it finds a problem. `perennial check <app> --live` also reads the database.
 
 See [CLI Reference](/perennial/cli/) for the exit codes.
 
@@ -45,7 +45,7 @@ See [CLI Reference](/perennial/cli/) for the exit codes.
 
 It depends on the execution mode of the task.
 
-- `Execution.ISOLATED`: the run has a child process of its own. A crash, a memory kill or a timeout kill ends that child only.
+- `Execution.ISOLATED`: the run is in a child process that runs one task at a time. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
 When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).

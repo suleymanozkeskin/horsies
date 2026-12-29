@@ -98,9 +98,9 @@ A task that is only sent: a send gives `NotSent` with `TASK_NOT_REGISTERED` when
 |---|---|---|
 | `Execution::Shared` | `Task` | An async seat of a shared child process. Many runs share one async runtime. |
 | `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
-| `Execution::Isolated` | `Task` or `BlockingTask` | A child process of its own for each attempt. |
+| `Execution::Isolated` | `Task` or `BlockingTask` | In a child process that runs one attempt at a time. The process stays for the next attempt, and so does its global state. `recycle_after_count(1)` on the isolated group gives each attempt a new process. |
 
-The `Worker` must have a process group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+A task needs the group of its execution mode, or isolated children, which also serve the shared modes. A worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker and execution modes`.
 
 ```rust
@@ -208,7 +208,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[perennial::task]` denies `unused_must_use` on the task body `run`, and `#[perennial::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
-- `attempt.operation_key()` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
+- `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
 - `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
 
 ## Queues, priority, retention, run limits
@@ -246,7 +246,7 @@ impl Task for SyncAccount {
 - `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
-  `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
+  `WhenFull::Refuse`: a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A send with a delay, and a send of `tx.now()`, is written also at a full limit: its run takes its place when it arrives, and at a full limit it then ends cancelled with `REFUSED_BY_RUN_LIMIT`.
   `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
@@ -257,7 +257,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 
 | Member | Meaning |
 |---|---|
-| `attempt.operation_key()` | Same in every attempt of the run. The equality key for outside systems. |
+| `attempt.operation_key()` | The same in every attempt of the run and in every rerun of it. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
 | `attempt.number()`, `attempt.run_id()`, `attempt.worker()` | The 1-based attempt number, the run id, the worker id. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
@@ -268,7 +268,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
 | `attempt.wait_stop_request().await` | Waits for a stop request and gives its `StopRequested` (`async fn` only). |
-| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only): the attempt ends after it, and a cancel stops it. Do not use `tokio::spawn` for work that must not outlive the attempt. |
+| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only). After the return of the body the work has the `cancel_grace` of the task (5 s by default), and then it is dropped at its next `await`: await its handle in the body when the work must finish. A cancel and a timeout stop it with the body. It gives `Err(SpawnRefused)` when the attempt has ended or has 10,000 pieces of work. Do not use `tokio::spawn` for work of the attempt. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`.
 A drain (`WorkerDraining`) releases the attempt with no failure and no retry.
@@ -388,6 +388,7 @@ pub async fn send_charge_batch(app: &Client, accounts: Vec<String>) -> String {
 
 `app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`.
 The outcome is `BatchSent` with one `Sent` per item, in input order (`send_batch_keyed`: `KeyedBatchSent`, one `Sent` or `AlreadySent` per item; `item.run()` gives the run of either), or one `NotSent` for the whole batch: a batch commits every item or none.
+A batch can lose its reply too: `MaybeBatchSent`, repaired only with `app.repeat(maybe)`; with keys `MaybeKeyedBatchSent`, repaired by the same call again or by `app.repeat(maybe)`.
 These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` (`cause`), `BatchItemKeyConflict` (`existing`: the run that the key names) and `BatchItemRunLimitFull` (`limit`).
 
 ## Wait and read
@@ -468,13 +469,20 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 ## Cancel, rerun, commands
 
 ```rust
-use perennial::{CancelScope, CommandOutcome, RerunOutcome};
+use std::time::Duration;
+
+use perennial::{CancelScope, CommandOutcome, RerunOutcome, WaitAnswer, WaitError};
 
 pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Receipt, ChargeError>) -> String {
     match app.cancel(run, CancelScope::StopIfRunning, "customer cancelled").await {
         CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
         CommandOutcome::NotApplied(reason) => return format!("not cancelled: {}", reason.code()),
         CommandOutcome::MaybeApplied(maybe) => return format!("cancel not confirmed: {}", maybe.reason),
+    }
+    match app.wait(run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::StillOpen(open)) => return format!("not rerun, the run is still open: {}", open.state),
+        Err(WaitError::NotRead(reason)) => return format!("not rerun, the end was not read: {}", reason.code()),
+        Ok(WaitAnswer::Completed(_)) | Err(WaitError::Failed(_) | WaitError::NotCompleted(_)) => {}
     }
     match app.rerun(run, "operator retry").await {
         RerunOutcome::Rerun(rerun) => rerun.run.id().to_string(),
@@ -485,6 +493,7 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 ```
 
 - `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
+- `Applied` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NotRerun` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`.
 - `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`.
   `rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.

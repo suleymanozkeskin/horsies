@@ -76,7 +76,7 @@ function buildApp(): Ok<Perennial> | Err<InvalidConfig> {
 
 ## Worker and execution modes
 
-A worker profile has up to three groups of child processes. A task needs the group of its execution mode.
+A worker profile has up to three groups of child processes. A task needs the group of its execution mode, or isolated children, which also serve the shared modes. A worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
 | Group | Runs | Settings |
 |---|---|---|
@@ -97,7 +97,7 @@ const FULL_WORKER: Worker = {
 };
 ```
 
-- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
   A worker with `databaseStepConnections: 0` refuses a workflow that calls `runDatabaseStep` (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`). With no setting the worker runs the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
@@ -129,13 +129,14 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: ScheduleSet({ 
 
 - A pattern is `interval(every)`, `hourly({ minute, second })`, `daily({ hour, minute })`, `weekly({ days: ["MONDAY"], hour, minute })`,
   `monthly({ day, hour, minute })` or `cron("5-field expression")`. It fires in the IANA zone that you give.
-- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
+- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `startWithin`. A workflow target starts the version that the schedule names.
 - Give the app `scheduler: {}` (or `{ checkInterval }`) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one, and `create` does not refuse it. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
 - The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `perennial check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`. The same `create` again answers `SCHEDULE_ALREADY_CREATED` (`name`, and `nextFireAt` unless the schedule is paused); another definition, or a code schedule with the name, answers `SCHEDULE_NAME_TAKEN`.
-  A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
+  A wrong code schedule is a problem of `check` and `Perennial.create`: `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT` or `SCHEDULE_LIMIT_KEY_INVALID`.
+  `app.schedules.create` gives `SCHEDULE_NOT_CREATED` with an `INVALID_CALL`: `TEXT_FORM_MALFORMED` for the pattern, `TIME_ZONE_MISSING` for a time zone that is absent or unknown, `INPUT_REFUSED` for an input that does not fit.
   A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, { fireTime, reason })`, `state(name)` and `fires(name, { pageSize })` work on both.
   A fire that made no run is a `FIRE_REFUSED` with a `code` of the closed type `FireRefusalCode`.

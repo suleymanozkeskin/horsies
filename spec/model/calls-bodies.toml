@@ -56,7 +56,7 @@ surfaces = ["attempt"]
 name = "operation_key"
 family = "value"
 blocking = true
-returns = "text: the same in every attempt of the task run"
+returns = "text: the same in every attempt of the task run and in every rerun of it"
 
 [[call]]
 id = "attempt.fencing_token"

@@ -3876,7 +3876,8 @@ export type RetentionApi = {
  * async seat and a thread seat.
  * - `"SHARED_ASYNC"`: an async seat of a shared child process.
  * - `"SHARED_THREAD"`: a thread seat (a worker thread) of a shared child process. A thread cannot be cancelled.
- * - `"ISOLATED"`: alone in a child process. */
+ * - `"ISOLATED"`: a child process that runs one attempt at a time. The process stays for the next attempt, and so does its
+ *   global state. */
 export type ExecutionKind = "SHARED_ASYNC" | "SHARED_THREAD" | "ISOLATED";
 /** The execution kinds that the TypeScript client runs. */
 export type SUPPORTED_EXECUTION_KINDSApi = readonly ExecutionKind[];
@@ -4755,8 +4756,8 @@ export interface WriteCalls<Self extends WriteCaller> {
     payload: NoInfer<P>,
     ...options: SignalArguments<M, Opt>
   ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
-  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. The lost
-   * reply follows the dedup key. */
+  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal when the key
+   * names no run. The lost reply follows the dedup key. */
   signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -4796,7 +4797,8 @@ export interface NoWaitApp extends WriteCalls<"NO_WAIT">, RunCommands<"NO_WAIT">
 /** One attempt of a task run, as its body sees it. */
 export interface Attempt {
   readonly output: OutputWriter;
-  /** The same text in every attempt of this task run. Give it alone as the idempotency key of an outside system. */
+  /** The same text in every attempt of this task run and in every rerun of it. Give it alone as the idempotency key of
+   * an outside system. */
   readonly operationKey: string;
   /** A number that grows with every attempt (and over a rerun chain). Give it only to a store that compares tokens. */
   readonly fencingToken: number;
@@ -5318,7 +5320,8 @@ export interface SharedAsyncProcesses {
 }
 /** Shared child processes of a worker that run bodies on thread seats (worker threads). Same rules as `SharedAsyncProcesses`. */
 export type SharedThreadProcesses = SharedAsyncProcesses;
-/** Isolated child processes of a worker that run one attempt or wake-up each (`count`: 1 to 1,024). */
+/** Isolated child processes of a worker that run one attempt or wake-up at a time, and stay for the next one (`count`:
+ * 1 to 1,024). */
 export interface IsolatedProcesses {
   readonly count: number;
   readonly recycleAfterCount?: number | undefined;
@@ -6196,8 +6199,9 @@ export interface Ops {
   installOutbox(database: string): Promise<OutboxInstallOutcome>;
   /** Replays the open runs of each durable function on this build, with no side effect. `maxRuns`: 1 to 1,000,000. */
   replayTest(options: { readonly maxRuns: number }): Promise<ReplayTestOutcome>;
-  /** Registers a best-effort local callback for each event that this worker process writes (not durable: use `feed`).
-   * At most 32 handlers. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
+  /** Registers a best-effort handler for each event that this worker writes (not durable: use `feed`). The handler
+   * runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers. A call with no
+   * `Worker`, after `serve()` starts, or past the 32nd handler is a defect. */
   onNotice(handler: (event: FeedEvent) => void): void;
   /** `allowCommands` false: view only. `traceLink` links the trace id in a task detail (`TraceLink.parse(text)`). The page
    * adds the style sheet at `styleSheetUrl` after its own. */

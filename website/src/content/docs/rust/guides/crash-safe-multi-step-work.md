@@ -137,7 +137,7 @@ pub async fn start_checkout(app: &Client, order: Order) -> String {
 ```
 
 An outside system with its own idempotency key must use a stable key of the effect. `attempt.operation_key()` is the
-same in every attempt of a task run: pass it to the outside system as its key. A task attempt may run again after a
+same in every attempt of the run and in every rerun of it: pass it to the outside system as its key. A task attempt may run again after a
 lost process, a lost claim or a retry policy; the key makes the repeated call safe there.
 
 ## Test the Failure Paths

@@ -102,10 +102,10 @@ List the implementation of every task in `Definitions` (see `configs.md`). A sen
 | `execution` | Where it runs |
 |---|---|
 | `"SHARED_ASYNC"` | An async seat of a shared child process. Many runs share one event loop. |
-| `"ISOLATED"` | Alone in its own child process. |
+| `"ISOLATED"` | In a child process that runs one attempt at a time. The process stays for the next attempt, and so does its global state. `recycleAfterCount` 1 on the isolated group gives each attempt a new process. |
 | `"SHARED_THREAD"` | A worker-thread seat of a shared child process. A thread cannot be cancelled: it takes no `cancelGrace` or `onStopRequest`. |
 
-The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+A task needs the group of its execution mode, or isolated children, which also serve the shared modes. A worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker and execution modes`.
 
 ```ts
@@ -165,7 +165,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
-- `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
+- `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 
 ## Queues, priority, retention, run limits
@@ -192,7 +192,8 @@ const syncAccount = defineTask({
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions({ defaultRetention })` sets the default.
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
-  `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey({ field })` limits per key: the value of that top-level field of the input, a text or an integer. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `"REFUSE"`: a send at a full limit gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. A send with a delay, and a send of `tx.now`, is written also at a full limit: its run takes its place when it arrives, and at a full limit it then ends cancelled with `REFUSED_BY_RUN_LIMIT`.
+  `perKey({ field })` limits per key: the value of that top-level field of the input, a text or an integer. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `placeReuseDelay` keeps a place closed for a time. `PlaceReuseDelay.fromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
@@ -202,13 +203,13 @@ The first argument of a body is the attempt.
 
 | Member | Meaning |
 |---|---|
-| `attempt.operationKey` | Same in every attempt of the run. The equality key for outside systems. |
+| `attempt.operationKey` | The same in every attempt of the run and in every rerun of it. The idempotency key for outside systems. |
 | `attempt.fencingToken` | Strictly grows per attempt. |
 | `attempt.number`, `attempt.runId`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
 | `attempt.origin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |
-| `attempt.output` | Live output chunks (`await attempt.output.write(bytes)`, a `Uint8Array`). |
+| `attempt.output` | Live output chunks (`await attempt.output.write(bytes)`, a `Uint8Array` of 1 to 65,536 bytes; another size is a defect). |
 | `attempt.publish(declaration, value)` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.stopRequest()` | `STOP_REQUESTED` or `NO_STOP_REQUEST`. |
 | `attempt.stopSignal` | An `AbortSignal` that aborts at the first stop request. |
@@ -412,6 +413,13 @@ import { ignore } from "perennial-engine";
 async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>): Promise<string> {
   ignore(await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "customer cancelled" }));
 
+  // A rerun needs an ended run: `APPLIED` says only that the stop was requested.
+  const ended = await app.wait(run, { maxWait: Duration.seconds(30) });
+
+  if (ended.kind === "STILL_OPEN") {
+    return `not rerun: the run is still ${ended.state}`;
+  }
+
   const rerun = await app.rerun(run, { reason: "operator retry" });
 
   switch (rerun.kind) {
@@ -428,7 +436,8 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 ```
 
 - `scope: "STOP_IF_RUNNING"` stops a running attempt (it gets a stop request). `"ONLY_IF_NOT_RUNNING"` cancels only a waiting run.
-  A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+  A cancel gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+- `APPLIED` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NOT_RERUN` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
   `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.

@@ -121,8 +121,9 @@ impl NoWaitApp {
     ) -> K::Outcome<R, NoWaitSignalReason> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
-    /// `repeat` repairs a call whose signal has no dedup key; with one, the same call again does.
+    /// Signals the key's open run, or starts a run with the key and the signal when the key names no run, in one
+    /// transaction. After a lost reply, `repeat` repairs a call whose signal has no dedup key; with one, the same call
+    /// again does.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
@@ -221,8 +222,8 @@ impl Attempt {
     pub fn output(&self) -> &OutputWriter {
         &self.output
     }
-    /// The same text in every attempt of this task run: the idempotency key of an outside system that compares keys
-    /// for equality.
+    /// The same text in every attempt of this task run and in every rerun of it: the idempotency key of an outside
+    /// system that compares keys for equality.
     pub fn operation_key(&self) -> &str {
         unimplemented!("API design crate")
     }
@@ -1294,8 +1295,9 @@ impl WorkflowContext {
     ) -> Result<Signaled<R>, RecordedSignalReason> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
+    /// Signals the key's open run, or starts a run with the key and the signal when the key names no run, in one
+    /// transaction. Recorded. The dedup key is optional here: the record of this run holds the call, so a replay sends
+    /// no second signal.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,

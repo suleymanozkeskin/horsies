@@ -91,7 +91,7 @@ pub fn definitions() -> Definitions {
 
 ## The Worker
 
-A worker has up to three groups of child processes. A task needs the group of its execution mode:
+A worker has up to three groups of child processes. A task needs the group of its execution mode, or isolated children, which also serve the shared modes:
 
 | Group | Runs | Settings |
 |---|---|---|
@@ -141,7 +141,7 @@ of a task that is not listed compiles and passes `create` and `check`. The core 
 `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. Each process builds its own client, and every worker child runs `main` again to
 build it.
 
-`app.ops().on_notice(handler)` registers a local handler for the events of this worker process. Register it before
+`app.ops().on_notice(handler)` registers a handler for the events that this worker writes. The handler runs in a child process of the worker, not in the program that called `serve`. Register it before
 `serve`; a call with no worker, after `serve` started, or as the 33rd handler is a defect. The durable event stream
 is `app.feed()`. See [Event Handlers](/perennial/rust/monitoring/event-handlers/) and [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
 
@@ -195,7 +195,7 @@ pub fn schedule_definitions() -> Definitions {
 ```
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`, `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone (`chrono_tz::Tz`) that you give.
-- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `start_by` or `deadline`, `priority`, `queue` and `retention` on it are refused. Set `.priority(n)`, `.start_within(duration)` and `.retention(..)` on the `Schedule`.
 - Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).

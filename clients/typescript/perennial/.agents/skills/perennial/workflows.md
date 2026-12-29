@@ -218,7 +218,7 @@ Rules of a durable function:
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration`, a `Date` or an `Instant`. |
-| `await ctx.stopSteps(pendings)` | Ask open steps and children to stop. |
+| `await ctx.stopSteps(pendings)` | Stops 1 to 1,000 open steps or children, and waits until each one has ended. An empty or a longer list quarantines the run: stop a longer list in parts. |
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no Perennial. |
 | `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
@@ -300,7 +300,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - List its body in `Definitions({ tasks: [...] })`. A durable body runs it with `await ctx.runDatabaseStep(recordSale, item)`. The tables are in the Perennial database.
 - `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
 - A failed statement throws `DatabaseStatementFailed`. Its `cause.kind` is `REFUSED_BY_DATABASE` (with `sqlstate`), `CONNECTION_LOST` (the next wake-up runs the body again) or `REFUSED_BY_ENGINE` (with `code`).
-- A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry` when the body can meet one.
+- A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`. A send or a start of `tx.now` exists if and only if the step commits.
 
 ### Signals
@@ -309,7 +309,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
   List it in `signals: [...]` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval, { by: "ann" }, { dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
   `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`. A payload that does not fit its schema gives an `INVALID_CALL` with `PAYLOAD_REFUSED`.
-- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts it with the signal.
+- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SIGNALED_OPEN_RUN` or `STARTED_WITH_SIGNAL`. It does neither, and gives `NOT_SIGNALED_OR_STARTED`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`).
   After a lost reply (`MAYBE_SIGNALED_OR_STARTED`) call `app.repeat(maybe)`. With the optional `dedupKey`, make the same call again instead.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
   The answer is `REPLIED` (`value`), `REPLY_NOT_COMING` (`cause`: the run ended and will not reply), `STILL_OPEN` or `NOT_READ` (`reason`). A receiving run that is not in the database gives `NOT_READ` with `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`.
@@ -394,7 +394,7 @@ const wrappedOrderBody = implement(wrappedOrder, {
 
 A row of a run list names the form of a child run and its id. `definition.ref(id)` makes the typed ref of that definition (a signal or a command takes it).
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
-A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
+`check` refuses three things that never end. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `CHILD_NESTING_CANNOT_END`: child graphs that wait for nothing start each other in a chain that comes back to the same graph and input, or that is deeper than 32. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
 The check names the target of a step or child call by the variable, or the member of an object, that holds the definition: it reads the source line of the `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` or `defineGraph` call. The definition can have any name.
 A step, child or node call that picks its target at run time lists the candidates at the call, by name: `ctx.runStep(picked, x, { among: [taskA, taskB] })`, `g.task("n", picked, x, { among: [taskA, taskB] })`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `otherTargets`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`).
 `otherTargets: [...]` is for calls that the check does not follow: an import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, an unreadable body, and a `ctx` or a builder that goes to a helper. List every target there, also when the calls in the helper have an `among`. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. The wait edges are the named targets, `among` and `otherTargets`.
@@ -432,6 +432,7 @@ async function startAndApprove(app: Perennial): Promise<number> {
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.
   `runningSteps` is `"STOP_RUNNING_STEPS"` or `"LET_RUNNING_STEPS_FINISH"`. A pause lets running steps finish.
+  They give `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. In place of the first two, `requestEnd` gives `END_REQUEST_RECORDED` or `EARLIER_END_REQUEST_KEPT`, and `moveToVersion` gives `VERSION_MOVE_RECORDED`.
   Allowed commands depend on the state: read `allowedCommands` of the state of the run (`app.state(run)`). A run that is ending takes only a cancel.
 - A run whose body throws an exception, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
 

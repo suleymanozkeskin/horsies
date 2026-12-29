@@ -218,7 +218,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
 - A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
-- `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
+- `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 
 ## Queues, priority, retention, run limits
 
@@ -254,7 +254,7 @@ impl Task for SyncAccount {
 
 - `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
-- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its start bound. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run. `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
+- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its start bound. `WhenFull::Refuse`: a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A send with a delay, and a send of `tx.now()`, is written also at a full limit: its run takes its place when it arrives, and at a full limit it then ends cancelled with `REFUSED_BY_RUN_LIMIT`. `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run. `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`.
 
 ## The attempt
@@ -263,7 +263,7 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 
 | Member | Meaning |
 |---|---|
-| `attempt.operation_key()` | The same in every attempt of the run. The equality key for outside systems. |
+| `attempt.operation_key()` | The same in every attempt of the run and in every rerun of it. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
 | `attempt.number()`, `attempt.run_id()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |

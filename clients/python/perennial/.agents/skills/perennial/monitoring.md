@@ -128,7 +128,7 @@ async def drain_feed(app: AsyncPerennial, position: FeedPosition | None) -> Feed
 
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
-- `app.ops.on_notice(handler)` is a best-effort local callback for the events of this worker process. The handler is a `def` function: nothing awaits an `async def` handler. Use the feed for durable delivery.
+- `app.ops.on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler is a `def` function: nothing awaits an `async def` handler. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
 
 ## Queues, limits, schedules
 
@@ -199,7 +199,7 @@ def serve_web(app: AsyncPerennial) -> None:
 
 `Telemetry(logs=LogFormat.JSON, metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
 Logs are text by default: the core records go to Python `logging`, to the loggers `perennial.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint(port=9464, host='0.0.0.0')`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
-`app.ops.on_notice(handler)` and the feed carry run events for your own metrics.
+`app.ops.on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 
 ## Run it on the test runtime
 

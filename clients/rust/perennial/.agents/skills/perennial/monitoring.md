@@ -159,10 +159,10 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 }
 ```
 
-- `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
+- `acknowledge_and_read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
-- A feed write (`register`, `unregister`, `read`) has a `Maybe` outcome that the same call again repairs.
-- `app.ops().on_notice(handler)` is a best-effort local callback for the events of this worker process. Use the feed for durable delivery.
+- A feed write (`register`, `unregister`, `acknowledge_and_read`) has a `Maybe` outcome that the same call again repairs.
+- `app.ops().on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
 
 ## Queues, limits, schedules
 
@@ -244,9 +244,9 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 
 ## Telemetry
 
-`Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
+`Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318/v1/traces")` goes in `Config::telemetry(..)`.
 Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
-`app.ops().on_notice(handler)` and the feed carry run events for your own metrics.
+`app.ops().on_notice(handler)` and the feed carry run events for your own metrics. A handler sends its numbers out of its own process (see `Event feed`).
 
 ## Run it on the test runtime
 

@@ -112,7 +112,8 @@ impl Retention {
 pub enum Execution {
     /// A seat of a shared child process: an async seat for an async body, a thread seat for a blocking body.
     Shared,
-    /// A child process of its own for each attempt or wake-up.
+    /// A child process that runs one attempt or wake-up at a time. The process stays for the next one, and so does its
+    /// global state.
     Isolated,
 }
 

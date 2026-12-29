@@ -54,7 +54,7 @@ DEFINITIONS = Definitions(tasks=(greet,))
 ```
 
 - `@perennial.task` takes three required arguments: the name of the task, `execution` and `timeout`. The name `greet` is the name that the database stores.
-- `Execution.SHARED` runs the task on a seat in a shared child process. An `async def` body gets an async seat. A `def` body gets a thread seat. `Execution.ISOLATED` runs the task alone in its own child process. See [Choosing an Execution Mode](/perennial/workers/execution-modes/).
+- `Execution.SHARED` runs the task on a seat in a shared child process. An `async def` body gets an async seat. A `def` body gets a thread seat. `Execution.ISOLATED` runs the task in a child process that runs one task at a time. See [Choosing an Execution Mode](/perennial/workers/execution-modes/).
 - `timeout` is from 1 second to 49.7 days.
 - The body takes the attempt and one input value. The input is a dataclass. The type of the input and the type of the result are the contract of the task. Perennial holds every value to them.
 - `attempt` holds facts of this attempt: `attempt.number`, `attempt.fencing_token` and `attempt.operation_key`.

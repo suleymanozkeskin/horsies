@@ -38,7 +38,7 @@ The refusals, the exit codes and the schema rules are the same in each client. A
 
 A refusal changes nothing in the database. The command prints `worker refused (<code>)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`).
 
-A running worker of an older build stops when the stored schema serves only newer builds: its `serve` ends with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, and the `worker` command exits 3 (`DEPLOYMENT_PROBLEM`), as for a start refusal. `perennial check app:app --live` reports a database that the build cannot use as a deploy error with exit code 2. An empty database gives `DATABASE_SCHEMA_OBJECT_MISSING`.
+A running worker of an older build stops when the stored schema serves only newer builds: its `serve` ends with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, and the `worker` command exits 3 (`DEPLOYMENT_PROBLEM`), as for a start refusal. `perennial check app:app --live` reports a database that the build cannot use as a deploy error with exit code 3. An empty database gives `DATABASE_SCHEMA_OBJECT_MISSING`.
 
 ## Drain the Workers of the Old Build
 
@@ -91,7 +91,7 @@ The work that a stopping worker cannot finish within `shutdown_wait_limit` ends 
 
 ## A Restored Copy of the Database
 
-`perennial installation reset <app> --current <uuid>` resets the installation id of a database that you restored from a copy. It prints `installation reset: <previous> -> <current>` and exits with 0. It exits with 2 when the stored id differs from `--current` or when no installation is recorded, and with 3 when the outcome is unknown.
+`perennial installation reset <app> --current <uuid>` resets the installation id of a database that you restored from a copy. It prints `installation reset: <previous> -> <current>` and exits with 0. It exits with 3 when the stored id differs from `--current` or when no installation is recorded, and with 4 when the outcome is unknown.
 
 ## Next Steps
 

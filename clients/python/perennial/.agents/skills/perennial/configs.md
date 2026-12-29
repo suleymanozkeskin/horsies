@@ -77,7 +77,6 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
 `database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
-The test runtime runs database steps with the default, a worker does not.
 
 ```python
 from perennial import ChildPreload, ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses
@@ -137,7 +136,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (
 - A pattern is `interval(every)`, `hourly(minute=)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
   `monthly(day=, hour=, minute=)` or `cron('5-field expression')`. It fires in the IANA zone that you give.
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
-- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
+- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `start_within=`. A workflow target starts the version that the schedule names.
 - Give the app `scheduler=Scheduler()` (or `check_interval=`) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one, and `create` does not refuse it. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
@@ -224,7 +223,7 @@ async def run_check_example(url: str) -> None:
   `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `WAIT_TARGET_NOT_NAMED` and `STOP_REQUEST_NOT_READ` are findings: `check` exits 7 and `create` does not refuse.
 - `await app.ops.check_live()` (or `perennial check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckReport`.
-  An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `perennial check --live` exits 2.
+  An `idle_in_transaction_session_timeout` of 0 is a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`), and PostgreSQL has 0 by default. Set it above 0 and below the wake-up time limit, or `perennial check --live` exits 8.
 - `await app.ops.replay_test(max_runs=1_000)` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 
 ## Test runtime

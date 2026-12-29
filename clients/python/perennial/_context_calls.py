@@ -405,7 +405,8 @@ class AsyncAttempt:
 
     @property
     def operation_key(self) -> str:
-        """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
+        """The same in every attempt of this task run and in every rerun of it; pass it alone to an outside system as
+                its equality key."""
         key = self._core.operation_key
         if key is None:
             raise PerennialDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
@@ -816,8 +817,9 @@ class AsyncWorkflowContext:
 
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal.
         """
 
     @overload
@@ -836,8 +838,9 @@ class AsyncWorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal.
         """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):
@@ -1417,7 +1420,8 @@ class Attempt:
 
     @property
     def operation_key(self) -> str:
-        """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
+        """The same in every attempt of this task run and in every rerun of it; pass it alone to an outside system as
+                its equality key."""
         key = self._core.operation_key
         if key is None:
             raise PerennialDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
@@ -1822,8 +1826,9 @@ class WorkflowContext:
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal.
         """
 
     @overload
@@ -1842,8 +1847,9 @@ class WorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal.
         """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):

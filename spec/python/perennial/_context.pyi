@@ -51,7 +51,8 @@ class AsyncAttempt:
     def output(self) -> AsyncOutputWriter: ...
     @property
     def operation_key(self) -> str:
-        """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
+        """The same in every attempt of this task run and in every rerun of it; pass it alone to an outside system as
+        its equality key."""
     @property
     def fencing_token(self) -> int:
         """Strictly grows per attempt; pass it only to a store that refuses a write with a lower token."""
@@ -316,8 +317,9 @@ class AsyncWorkflowContext:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,

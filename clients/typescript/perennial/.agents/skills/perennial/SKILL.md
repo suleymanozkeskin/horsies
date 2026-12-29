@@ -166,7 +166,7 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 
 ## Rules for code that you write
 
-- Give each task one job and a typed input. Pass an outside system the `attempt.operationKey` as its idempotency key: it is the same in every attempt.
+- Give each task one job and a typed input. Pass an outside system the `attempt.operationKey` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
 - Write a declared error for every failure that the caller must branch on. Return it with `err(...)`. Do not throw it.
 - Write the return type of every body (`Promise<TaskResult<O, E>>`, `Promise<WorkflowResult<O, E>>`): a declared error that the task does not list fails the type check.
 - Use `sendKeyed(..., { key: Once(...) })` when a caller can repeat a request. The key makes the second call return the first run.
@@ -185,6 +185,6 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - A stored value is read strictly. Add a field with `h.optional`. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `database: { poolerSessionUrl }` a direct session URL.
 - Keep the clock of each sender within 5 minutes of the database clock. A send outside that range is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
-- Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NOT_SENT` with a `DEPLOY_ERROR`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TRANSIENT_ERROR` with `ID_RANGE_NOT_OPEN`: repeat it later. The `FUTURE_ID_RANGES` check of `app.ops.health()` passes when the app is ready.
+- Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NOT_SENT` with a `DEPLOY_ERROR`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TRANSIENT_ERROR` with `ID_RANGE_NOT_OPEN`: repeat it later. The app is ready for sends when `app.ops.health()` has the worker as `WORKER_FACTS` and its check `FUTURE_ID_RANGES` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
 - The docs site is https://suleymanozkeskin.github.io/perennial/ . The TypeScript section is https://suleymanozkeskin.github.io/perennial/typescript/ .
 - `npx perennial get-docs [--output DIR]` fetches the docs pages of this release. `npx perennial skills install --target DIR` copies these skill files into `DIR/perennial/`.

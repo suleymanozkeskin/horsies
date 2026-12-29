@@ -183,8 +183,9 @@ class CallsAfterCommit:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -299,8 +300,9 @@ class OutboxCallsAfterCommit:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -455,8 +457,9 @@ class Ops:
     def replay_test(self, *, max_runs: int) -> ReplayTestOutcome:
         """Replays the open durable-function runs on this build with no side effects (`max_runs` 1 to 1,000,000)."""
     def on_notice(self, handler: Callable[[FeedEvent], None]) -> None:
-        """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
-        most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
+        """Registers a best-effort handler for the events that this worker writes (use `feed` for durable delivery). The
+        handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
+        call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
     def web_ui(
         self, *, allow_commands: bool, trace_link: TraceLink | None = None, style_sheet_url: str | None = None,
     ) -> AsgiApp:
@@ -548,8 +551,8 @@ class NoWaitApp:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: None = None,
     ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
@@ -779,8 +782,8 @@ class Perennial(NoWaitApp):
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: None = None,
     ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`."""
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
@@ -1102,7 +1105,8 @@ class Attempt:
     def output(self) -> OutputWriter: ...
     @property
     def operation_key(self) -> str:
-        """The same in every attempt of this task run; pass it alone to an outside system as its equality key."""
+        """The same in every attempt of this task run and in every rerun of it; pass it alone to an outside system as
+        its equality key."""
     @property
     def fencing_token(self) -> int:
         """Strictly grows per attempt; pass it only to a store that refuses a write with a lower token."""
@@ -1249,8 +1253,9 @@ class WorkflowContext:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
-        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. Recorded. `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second
+        signal."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,

@@ -81,7 +81,7 @@ List every task in `Definitions` (see `configs.md`). A definition that refers to
 |---|---|---|
 | `Execution.SHARED` | `async def` | An async seat of a shared child process. Many runs share one event loop. |
 | `Execution.SHARED` | `def` | A thread seat of a shared child process. Many runs share one process. |
-| `Execution.ISOLATED` | `async def` or `def` | Alone in its own child process. |
+| `Execution.ISOLATED` | `async def` or `def` | In a child process that runs one attempt at a time. The process stays for the next attempt, and so does its global state. `recycle_after_count=1` on the isolated group gives each attempt a new process. |
 
 The worker profile must have a group of the mode of each task that it serves, or isolated children. Isolated children also serve the shared modes. Workflow wake-ups count too (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker`.
@@ -118,8 +118,8 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
-- A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
-  The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
+- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
+  The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has the two `ATTEMPT_LOST_...` codes and not the crash code. Otherwise the run ends failed.
 After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
 
 ## Retry
@@ -144,7 +144,7 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
-- `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
+- `attempt.operation_key` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 
 ## Queues, priority, retention, run limits
@@ -171,7 +171,7 @@ async def sync_account(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[
 - `Queue(name, priority=1..100)`: 1 is the highest. `Cap.at_most(n)` bounds the work claimed or running at once on the queue. `Cap.UNLIMITED` is the default.
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions(default_retention=...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `when_full=WhenFull.WAIT` queues the run in arrival order (bounded by its deadline).
-  `WhenFull.REFUSE` gives `NotSent(RunLimitFull)` and writes nothing. `per_key` limits per key of the input. `per_creating_run` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `WhenFull.REFUSE`: a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A send with a delay, and a send of `tx.now`, is written also at a full limit: its run takes its place when it arrives, and at a full limit it then ends cancelled with `REFUSED_BY_RUN_LIMIT`. `per_key` limits per key of the input. `per_creating_run` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `place_reuse_delay=` keeps a place closed for a time. `PlaceReuseDelay.from_take(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.from_end(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.set_max_open(...)`. See `monitoring.md`.
 
@@ -181,7 +181,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 
 | Member | Meaning |
 |---|---|
-| `attempt.operation_key` | Same in every attempt of the run. The equality key for outside systems. |
+| `attempt.operation_key` | The same in every attempt of the run and in every rerun of it. The equality key for outside systems. |
 | `attempt.fencing_token` | Strictly grows per attempt. |
 | `attempt.number`, `attempt.run_id`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
@@ -193,7 +193,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `await attempt.wait_stop_request()` | Waits for a stop request and gives its `StopRequested` (`async def` only). |
 
 A body that sees a stop request returns the `StopRequested` that it got. A cancel ends the run `Cancelled`.
-A drain (`WORKER_DRAINING`) releases the attempt with no failure and no retry.
+At a drain (`WORKER_DRAINING`), a body that returns it releases its attempt with no failure and no retry, and a worker claims the run again. A body that goes on can finish and return its own result within `shutdown_wait_limit`.
 
 ```python
 from perennial import NoStopRequest, PublishedValue
@@ -281,6 +281,7 @@ async def send_charge_once(app: AsyncPerennial, order_id: str) -> str:
 
 `app.send_batch(task, [SendItem(...), ...])` writes 1 to 1,000 runs in one transaction. `send_batch_keyed` takes `KeyedSendItem`.
 The outcome is `BatchSent(answers)` with one `Sent` per item, in input order (`send_batch_keyed`: `KeyedBatchSent(answers)`, one `Sent` or `AlreadySent` per item), or one `NotSent` for the whole batch: a batch commits every item or none.
+A batch can lose its reply too: `MaybeBatchSent`, repaired only with `app.repeat(maybe)`; with keys `MaybeKeyedBatchSent`, repaired by the same call again or by `app.repeat(maybe)`.
 These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused(cause=)`, `BatchItemKeyConflict(existing=)` (the run that the key names) and `BatchItemRunLimitFull(limit=)`.
 
 ## Wait and read
@@ -362,6 +363,8 @@ from perennial import CancelScope, Rerun
 
 async def cancel_then_rerun(app: AsyncPerennial, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> None:
     perennial.ignore(await app.cancel(run, scope=CancelScope.STOP_IF_RUNNING, reason='customer cancelled'))
+    if isinstance(await app.wait(run, max_wait=timedelta(seconds=30)), StillOpen):
+        return  # the run has not ended yet, so a rerun is refused
     match await app.rerun(run, reason='operator retry'):
         case Rerun(new_run):
             print(new_run.id.to_text())
@@ -370,6 +373,7 @@ async def cancel_then_rerun(app: AsyncPerennial, run: TaskRunRef[ChargeInput, Re
 ```
 
 - `CancelScope.STOP_IF_RUNNING` stops a running attempt (it gets a stop request). `CancelScope.ONLY_IF_NOT_RUNNING` cancels only a waiting run.
+- `Applied` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NotRerun` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - `app.rerun(run, reason=...)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin` `RerunOf`.
   `rerun_keyed` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.

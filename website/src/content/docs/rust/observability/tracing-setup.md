@@ -27,7 +27,7 @@ pub fn build_app(database_url: &str) -> Result<Client, perennial::InvalidConfig>
 - `.metrics(endpoint)` turns on the endpoint of the Prometheus metrics and of the health probes. `MetricsEndpoint::new(port)` listens on `localhost`. `.host("0.0.0.0")` listens on every IPv4 address, for a scraper or a Kubernetes `httpGet` probe that comes from outside. The endpoint has no authentication. See [Where a Worker Binds](/perennial/observability/deployment/#where-a-worker-binds). The metrics and their meaning are on [Metrics](/perennial/observability/metrics/) and [Metric Reference](/perennial/observability/metric-reference/).
 - `.otlp_trace_endpoint(url)` sends spans over OTLP to that collector. Give the full URL with its path, `/v1/traces`. A task attempt runs inside a span; the `trace_id` of a run is captured from the context of the send. A parent span around a send carries its trace into the attempt.
 - `app.serve().await` runs the worker and installs its telemetry. `app.close().await` closes the client when the process ends.
-- `app.ops().on_notice(handler)` delivers the local best-effort events of a worker process to your code; `app.feed()` is the durable event stream. See [Event Handlers](/perennial/rust/monitoring/event-handlers/).
+- `app.ops().on_notice(handler)` gives the events that a worker writes to your handler, best effort, in a child process of the worker; `app.feed()` is the durable event stream. See [Event Handlers](/perennial/rust/monitoring/event-handlers/).
 
 The shared [Logs](/perennial/observability/logs/), [Tracing](/perennial/observability/tracing/) and
 [OpenTelemetry Collector](/perennial/observability/opentelemetry-collector/) pages describe the span shape, the log

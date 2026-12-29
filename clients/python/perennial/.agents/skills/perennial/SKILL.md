@@ -160,7 +160,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 
 ## Rules for code that you write
 
-- Give each task one job and a typed input. Pass an outside system the `attempt.operation_key` as its idempotency key: it is the same in every attempt.
+- Give each task one job and a typed input. Pass an outside system the `attempt.operation_key` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
 - Write a declared error for every failure that the caller must branch on. Do not raise it.
 - Use `send_keyed(..., key=Once(...))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
@@ -177,7 +177,7 @@ Pass the decorated function to a call (`app.send(greet, ...)`), and list the sam
 - Use a dedicated PostgreSQL instance for the Perennial database. Ownership, ends and workflow transitions are transactional state changes in it.
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside Perennial idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
-- Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem and `perennial check --live` exits 2.
+- Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem and `perennial check --live` exits 8.
 - Start a worker with the same `Definitions` before any sender. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NotSent(DeployError)` with `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives `NotSent(TransientError)` with `ID_RANGE_NOT_OPEN`: repeat it later.
 - One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - A transaction pooler is not usable for listeners. Give `Database(pooler_session_url=...)` a direct session URL.

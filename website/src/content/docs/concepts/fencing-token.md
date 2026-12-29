@@ -11,7 +11,7 @@ tags: [fencing token, operation key, attempt, stale attempt, retry, rerun, condi
 Each attempt of a task run has two facts that task code passes to other systems:
 
 - `attempt.fencing_token` is an integer that grows with each attempt. A store refuses a write whose token is lower than the token that it holds.
-- `attempt.operation_key` is a string that is the same in every attempt. A store that sees the same key again drops the repeated write.
+- `attempt.operation_key` is a string that is the same in every attempt of the run and in every rerun of it. A store that sees the same key again drops the repeated write.
 
 ## Why and When
 

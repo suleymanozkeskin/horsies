@@ -235,7 +235,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 
 ## Rust facts
 
-- Crate `perennial`, minimum Rust 1.95. The attribute macros are in the crate `perennial-derive`, which `perennial` re-exports. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
+- Package `perennial-engine`, in code `perennial`, minimum Rust 1.95. The attribute macros are in `perennial-derive`, which it re-exports. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
 - A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
   `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`; it denies `unused_must_use` on the body `run`.
   `#[perennial::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
@@ -265,7 +265,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 
 ## Rules for code that you write
 
-- Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt.
+- Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt of the run and in every rerun of it.
 - Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
 - Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.

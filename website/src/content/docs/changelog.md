@@ -34,14 +34,15 @@ before you upgrade a 0.8 deployment.
   its state from the record. Both are runs with the same states, the same
   reads, the same commands and the same limits. A graph can run a durable
   function as a node, and a durable function can run a graph as a child.
-  Nesting goes both ways, to depth 32. `check` refuses a run that waits for
-  a run of the same definition in a cycle.
+  Nesting goes both ways, to depth 32. `check` refuses child graphs that nest
+  without end, and definitions with run limits that wait for each other in a
+  cycle.
 - **Three execution modes for tasks and workflows.** `Execution.SHARED` with
   an `async` body is an async seat of a shared child process.
   `Execution.SHARED` with a blocking body is a thread seat.
-  `Execution.ISOLATED` is a child process of its own. TypeScript names the
-  seat: `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`. A TypeScript
-  workflow cannot run on a thread seat
+  `Execution.ISOLATED` is a child process that runs one task at a time.
+  TypeScript names the seat: `"SHARED_ASYNC"`, `"SHARED_THREAD"` or
+  `"ISOLATED"`. A TypeScript workflow cannot run on a thread seat
   (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing

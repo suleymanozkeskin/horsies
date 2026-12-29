@@ -615,8 +615,8 @@ class NoWaitApp:
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
         """
 
     @overload
@@ -645,8 +645,8 @@ class NoWaitApp:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
 
         With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`.
         """
@@ -1142,8 +1142,8 @@ class Perennial(NoWaitApp):
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
         """
 
     @overload
@@ -1172,8 +1172,8 @@ class Perennial(NoWaitApp):
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
-        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run, in one
+        step. With no dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
 
         With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`.
         """
@@ -1870,8 +1870,9 @@ class CallsAfterCommit:
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it.
         """
 
     @overload
@@ -1890,8 +1891,9 @@ class CallsAfterCommit:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it.
         """
         return self._calls.run(
             CallName.SIGNAL_OR_START,
@@ -2100,8 +2102,9 @@ class OutboxCallsAfterCommit:
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it.
         """
 
     @overload
@@ -2120,8 +2123,9 @@ class OutboxCallsAfterCommit:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal when `key` names no run,
+        after the commit. `dedup_key` is optional here: the commit decides whether the call exists, and
+        `app.held_answer` reads it.
         """
         return self._calls.run(
             CallName.SIGNAL_OR_START,
@@ -2591,8 +2595,9 @@ class Ops:
         return decode_replay_test_reply(answered, ans_meta, ans_values)
 
     def on_notice(self, handler: Callable[[FeedEvent], None]) -> None:
-        """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
-                most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
+        """Registers a best-effort handler for the events that this worker writes (use `feed` for durable delivery). The
+                handler runs in a child process of the worker, not in the program that called `serve()`. At most 32 handlers; a
+                call with no `Worker`, after `serve()`, or past the 32nd handler is a `PerennialDefect`."""
         from perennial._app import _MAX_NOTICE_HANDLERS
         from perennial.core.events_conv import decode_feed_event_raw, notice_handler_refusal
 
