@@ -429,4 +429,4 @@ A person writes the claims in `spec/model/guarantees.toml`. `faults/evidence_pag
 
 A claimed proof must be `GREEN`. An `AMBER` row passes only when its entry has `amber_allowed`, and the page shows it as `AMBER`. A fault row must have passed in the profile `default-bounds`. When one claimed proof did not pass, the program writes nothing and names each one.
 
-In a tree without git, give `faults/run` the commit with `--commit`.
+In a tree without git, give `faults/run` the commit with `--commit`. Each report records the git blob id of every file of `core`, `faults` and `clients`. `collect` compares them with the commit and refuses a run of another source, with the names of the files. It allows files that git ignores, such as build outputs. It does not check from which source an installed wheel or addon was built. A fault job of `group-verify` records no files, because CI checks out the commit.

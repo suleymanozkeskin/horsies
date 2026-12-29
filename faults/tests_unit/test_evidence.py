@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, FaultClaim, load_claims
+from faults.evidence.claims import Claim, Claims, ClaimsUnreadable, ClientProof, FaultClaim, load_claims
 from faults.evidence.cli import CLAIMS, MANIFEST, main
+from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
 from faults.evidence.judge import NoResult, NotInManifest, NotPassed, Problem, WrongClient, problem_text, problems
 from faults.evidence.page import BlocksDiffer, write_page
 from faults.evidence.results import (
     CommitsDiffer,
     CommitUnknown,
     NoReport,
+    NotOfItsCommit,
     ReportUnreadable,
     Results,
     RunFacts,
@@ -25,6 +29,7 @@ from faults.evidence.results import (
     results_text,
 )
 from faults.runner.manifest import load_manifest
+from faults.runner.source import read_source
 from faults.runner.model import CellKind, ClientKind, Err, Manifest, ManifestEntry, Ok, RunnerKind, Verdict
 
 COMMIT: Final = 'a1' * 20
@@ -53,7 +58,7 @@ def _manifest(*, amber_allowed: bool = False) -> Manifest:
 
 
 def _claims(proof: str = TEST, row: str = 'L1-refuse', not_covered: str = '') -> Claims:
-    claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', not_covered, {ClientKind.PYTHON: (proof,)})
+    claim = Claim('kept', 'Tasks', ('L2',), 'It is kept.', 'None.', {ClientKind.PYTHON: ClientProof((proof,), not_covered)})
     return Claims(claims=(claim,), faults=(FaultClaim('Outage', 'The database stops', 'Stored once', (row,)),))
 
 
@@ -62,9 +67,10 @@ def _results(test: Verdict = Verdict.GREEN, **row: Verdict) -> Results:
     return Results(COMMIT, (RUN,), {TEST: {'fast': test}, 'L1-refuse': by_profile})
 
 
-def _report(path: Path, commit: str, verdict: str = 'GREEN', profile: str = 'fast') -> Path:
+def _report(path: Path, commit: str, verdict: str = 'GREEN', profile: str = 'fast', source: Mapping[str, str] | None = None) -> Path:
     entries = [{'id': TEST, 'verdict': verdict}]
-    path.write_text(json.dumps({'run_id': path.stem, 'git_sha': commit, 'profile': profile, 'started_at': '2026-12-29T01', 'entries': entries}))
+    facts = {'run_id': path.stem, 'git_sha': commit, 'profile': profile, 'started_at': '2026-12-29T01', 'source': source or {}}
+    path.write_text(json.dumps({**facts, 'entries': entries}))
     return path
 
 
@@ -109,11 +115,32 @@ def test_each_problem_names_the_claim_and_the_proof(problem: Problem) -> None:
     assert problem_text(problem).startswith('c: p ')
 
 
-def test_reports_of_one_commit_join_and_the_worse_result_stays(tmp_path: Path) -> None:
-    green, red = _report(tmp_path / 'green.json', COMMIT[:12]), _report(tmp_path / 'red.json', COMMIT, 'RED')
-    joined = collect([green, red])
+@pytest.fixture
+def repository(tmp_path: Path) -> tuple[Path, str]:
+    """A repository with one commit, and the id of the commit."""
+    root = tmp_path / 'repository'
+    (root / 'core').mkdir(parents=True)
+    (root / 'core' / 'a.rs').write_text('fn a() {}')
+    (root / 'core' / 'link.rs').symlink_to('a.rs')
+    (root / '.gitignore').write_text('*.so\n')
+    _git(root, 'init', '-q')
+    _git(root, 'add', '.')
+    _git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'first')
+    return root, _git(root, 'rev-parse', 'HEAD').strip()
+
+
+def _git(root: Path, *arguments: str) -> str:
+    return subprocess.run(['git', *arguments], cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+def test_reports_of_one_commit_join_and_the_worse_result_stays(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    source = read_source(root)
+    green = _report(tmp_path / 'green.json', commit[:12], source=source)
+    red = _report(tmp_path / 'red.json', commit, 'RED', source=source)
+    joined = collect([green, red], root)
     assert isinstance(joined, Ok)
-    assert joined.value.commit == COMMIT
+    assert joined.value.commit == commit
     assert joined.value.verdicts == {TEST: {'fast': Verdict.RED}}
     assert len(joined.value.runs) == 2
     stored = tmp_path / 'results.json'
@@ -121,22 +148,48 @@ def test_reports_of_one_commit_join_and_the_worse_result_stays(tmp_path: Path) -
     assert load_results(stored) == joined
 
 
+def test_the_recorded_source_is_the_tree_of_the_commit_beside_ignored_build_outputs(repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    (root / 'core' / '_core.so').write_text('built')
+    (root / 'core' / 'target').mkdir()
+    (root / 'core' / 'target' / 'b.rs').write_text('built')
+    assert set(read_source(root)) == {'core/a.rs', 'core/link.rs', 'core/_core.so'}
+    assert compare_source(root, commit, read_source(root)) == Ok(None)
+
+
+def test_a_run_of_another_source_is_refused_with_its_files(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    (root / 'core' / 'a.rs').write_text('fn b() {}')
+    (root / 'core' / 'link.rs').unlink()
+    (root / 'core' / 'new.rs').write_text('')
+    report = _report(tmp_path / 'report.json', commit, source=read_source(root))
+    differs = SourceDiffers(changed=('core/a.rs',), missing=('core/link.rs',), added=('core/new.rs',))
+    assert collect([report], root) == Err(NotOfItsCommit(str(report), commit, differs))
+
+
+def test_a_commit_that_the_repository_does_not_have_is_refused(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    report = _report(tmp_path / 'report.json', COMMIT)
+    refused = collect([report], repository[0])
+    assert isinstance(refused, Err) and isinstance(refused.error, NotOfItsCommit) and isinstance(refused.error.cause, GitFailed)
+
+
 def test_collect_reads_the_report_of_the_fault_jobs(tmp_path: Path) -> None:
     path = tmp_path / 'report.json'
     rows = [{'row': 'L4', 'verdict': 'GREEN'}]
     path.write_text(json.dumps({'git_sha': COMMIT, 'ci_run_url': RUN.source, 'profile': RUN.profile, 'started_at': '2026-12-29T01', 'rows': rows}))
-    assert collect([path]) == Ok(Results(COMMIT, (RUN,), {'L4': {'default-bounds': Verdict.GREEN}}))
+    assert collect([path], tmp_path) == Ok(Results(COMMIT, (RUN,), {'L4': {'default-bounds': Verdict.GREEN}}))
 
 
-def test_collect_refuses_what_is_not_one_commit(tmp_path: Path) -> None:
-    first, other = _report(tmp_path / 'first.json', COMMIT), _report(tmp_path / 'other.json', 'b2' * 6)
+def test_collect_refuses_what_is_not_one_commit(tmp_path: Path, repository: tuple[Path, str]) -> None:
+    root, commit = repository
+    first, other = _report(tmp_path / 'first.json', commit, source=read_source(root)), _report(tmp_path / 'other.json', 'b2' * 6)
     unknown, bad = _report(tmp_path / 'unknown.json', 'unknown'), tmp_path / 'bad.json'
     bad.write_text('{"rows": 1}')
-    assert collect([]) == Err(NoReport())
-    assert collect([first, other]) == Err(CommitsDiffer(str(first), COMMIT, str(other), 'b2' * 6))
-    assert collect([first, unknown]) == Err(CommitUnknown(str(unknown), 'unknown'))
+    assert collect([], root) == Err(NoReport())
+    assert collect([first, other], root) == Err(CommitsDiffer(str(first), commit, str(other), 'b2' * 6))
+    assert collect([first, unknown], root) == Err(CommitUnknown(str(unknown), 'unknown'))
     for path in (bad, tmp_path / 'missing.json'):
-        refused = collect([path])
+        refused = collect([path], root)
         assert isinstance(refused, Err) and isinstance(refused.error, ReportUnreadable)
 
 
@@ -153,7 +206,7 @@ def test_the_page_keeps_the_text_by_hand_and_a_second_write_changes_nothing() ->
     page = written.value
     assert 'old' not in page and page.count('by hand') == 5
     assert COMMIT in page and '[7](https://ci/runs/7)' in page and f'- `{TEST}`: passed' in page
-    assert 'Partly proven. Tests: Python 1 ([index](#proof-kept)). No proof: TypeScript, Rust. | A power cut. |' in page
+    assert 'Python: partly proven, 1 test. TypeScript: no proof. Rust: no proof. [Index](#proof-kept) | Python: A power cut. |' in page
     assert write_page(page, _claims(not_covered='A power cut.'), _manifest(), _results()) == written
 
 
@@ -166,7 +219,7 @@ def test_the_page_and_the_claims_have_the_same_blocks() -> None:
     'text',
     [
         'fault = []',
-        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\nnot_covered = ""\nproofs.python = []\n',
+        'fault = []\n[[claim]]\nid = "a"\narea = "b"\npromises = []\nguarantee = "c"\nprecondition = "d"\npython.tests = []\npython.not_covered = ""\n',
         'fault = []\n[[claim]]\nid = "a"\nstatus = "Proven"\n',
         'claim = []\n[[fault]]\nsection = "a"\nfault = "b"\nresult = "c"\nrows = []\n',
     ],

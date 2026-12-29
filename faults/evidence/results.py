@@ -9,8 +9,9 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, assert_never
 
+from faults.evidence.commit_source import GitFailed, SourceDiffers, compare_source
 from faults.runner.model import Err, Ok, Outcome, Verdict
 
 SHORTEST_COMMIT: Final = 10
@@ -66,7 +67,28 @@ class NoReport:
     """No report was given."""
 
 
-type CollectError = ReportUnreadable | CommitUnknown | CommitsDiffer | NoReport
+@dataclass(frozen=True, slots=True)
+class NotOfItsCommit:
+    """The source that a run recorded is not the tree of the commit that it names, or git cannot tell."""
+
+    path: str
+    commit: str
+    cause: GitFailed | SourceDiffers
+
+
+type CollectError = ReportUnreadable | CommitUnknown | CommitsDiffer | NoReport | NotOfItsCommit
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedOut:
+    """CI checked out the commit for the run."""
+
+
+@dataclass(frozen=True, slots=True)
+class Recorded:
+    """The run recorded the blob id of each source file."""
+
+    files: Mapping[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +96,7 @@ class _Report:
     path: str
     commit: str
     run: RunFacts
+    source: CheckedOut | Recorded
     verdicts: tuple[tuple[str, Verdict], ...]
 
 
@@ -100,26 +123,40 @@ def _parse_report(path: Path, document: Mapping[str, Any]) -> _Report:
     """Read either form of a report. Raises ``KeyError``, ``TypeError`` or ``ValueError`` for another form."""
     if 'entries' in document:
         found = tuple((str(item['id']), Verdict(item['verdict'])) for item in document['entries'])
-        source = f'faults/run {document["run_id"]}'
+        name = f'faults/run {document["run_id"]}'
+        source: CheckedOut | Recorded = Recorded({str(file): str(blob) for file, blob in document['source'].items()})
     else:
         found = tuple((str(item['row']), Verdict(item['verdict'])) for item in document['rows'])
-        source = str(document['ci_run_url'])
-    run = RunFacts(source=source, profile=str(document['profile']), date=str(document['started_at'])[:10])
-    return _Report(path=str(path), commit=str(document['git_sha']), run=run, verdicts=found)
+        name, source = str(document['ci_run_url']), CheckedOut()
+    run = RunFacts(source=name, profile=str(document['profile']), date=str(document['started_at'])[:10])
+    return _Report(path=str(path), commit=str(document['git_sha']), run=run, source=source, verdicts=found)
 
 
 def _read_report(path: Path) -> Outcome[_Report, ReportUnreadable | CommitUnknown]:
     try:
         report = _parse_report(path, json.loads(path.read_text(encoding='utf-8')))
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         return Err(ReportUnreadable(path=str(path), cause=f'{type(error).__name__}: {error}'))
     if not _is_commit(report.commit):
         return Err(CommitUnknown(path=report.path, found=report.commit))
     return Ok(report)
 
 
-def collect(paths: Sequence[Path]) -> Outcome[Results, CollectError]:
-    """Join the reports of one commit. Two results of one proof in one profile give the worse one. Writes nothing."""
+def _of_its_commit(report: _Report, repo_root: Path) -> Outcome[None, NotOfItsCommit]:
+    match report.source:
+        case CheckedOut():
+            return Ok(None)
+        case Recorded(files=files):
+            compared = compare_source(repo_root, report.commit, files)
+            if isinstance(compared, Err):
+                return Err(NotOfItsCommit(path=report.path, commit=report.commit, cause=compared.error))
+            return Ok(None)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def collect(paths: Sequence[Path], repo_root: Path) -> Outcome[Results, CollectError]:
+    """Join the reports of one commit of the repository. Two results of one proof in one profile give the worse one. Writes nothing."""
     reports: list[_Report] = []
     for path in paths:
         read = _read_report(path)
@@ -132,6 +169,9 @@ def collect(paths: Sequence[Path]) -> Outcome[Results, CollectError]:
     for report in reports:
         if not longest.commit.startswith(report.commit):
             return Err(CommitsDiffer(longest.path, longest.commit, report.path, report.commit))
+        checked = _of_its_commit(report, repo_root)
+        if isinstance(checked, Err):
+            return Err(checked.error)
     verdicts: dict[str, dict[str, Verdict]] = {}
     for report in reports:
         for proof, verdict in report.verdicts:

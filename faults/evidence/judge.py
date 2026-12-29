@@ -101,8 +101,8 @@ def problems(claims: Claims, manifest: Manifest, results: Results) -> tuple[Prob
     entries = _entries_by_id(manifest)
     found: list[Problem] = []
     for claim in claims.claims:
-        for client, proofs in claim.proofs.items():
-            for proof in proofs:
+        for client, of_client in claim.proofs.items():
+            for proof in of_client.tests:
                 of_proof = entries.get(proof)
                 if of_proof is None:
                     found.append(NotInManifest(claim=claim.id, proof=proof))

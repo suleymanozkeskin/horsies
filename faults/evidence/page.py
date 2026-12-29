@@ -35,11 +35,20 @@ def _names(ids: tuple[str, ...]) -> str:
 
 
 def _status(claim: Claim) -> str:
-    proven = [f'{CLIENT_NAMES[client]} {len(claim.proofs[client])}' for client in PROOF_CLIENTS if claim.proofs.get(client)]
-    without = [CLIENT_NAMES[client] for client in PROOF_CLIENTS if not claim.proofs.get(client)]
-    word = 'Proven' if claim.not_covered == '' else 'Partly proven'
-    no_proof = f' No proof: {", ".join(without)}.' if without else ''
-    return f'{word}. Tests: {", ".join(proven)} ([index](#proof-{claim.id})).{no_proof}'
+    parts: list[str] = []
+    for client in PROOF_CLIENTS:
+        proof = claim.proofs.get(client)
+        if proof is None:
+            parts.append(f'{CLIENT_NAMES[client]}: no proof.')
+            continue
+        word = 'proven' if proof.not_covered == '' else 'partly proven'
+        parts.append(f'{CLIENT_NAMES[client]}: {word}, {len(proof.tests)} {"test" if len(proof.tests) == 1 else "tests"}.')
+    return f'{" ".join(parts)} [Index](#proof-{claim.id})'
+
+
+def _not_covered(claim: Claim) -> str:
+    texts = [f'{CLIENT_NAMES[client]}: {proof.not_covered}' for client, proof in claim.proofs.items() if proof.not_covered]
+    return '<br>'.join(texts) or 'None'
 
 
 def _claims_table(claims: tuple[Claim, ...]) -> str:
@@ -51,7 +60,7 @@ def _claims_table(claims: tuple[Claim, ...]) -> str:
         promises = _names(claim.promises) or '-'
         lines.append(
             f'| <a id="guarantee-{claim.id}"></a>`{claim.id}` | {promises} | {claim.guarantee} | {claim.precondition} | '
-            f'{_status(claim)} | {claim.not_covered or "None"} |',
+            f'{_status(claim)} | {_not_covered(claim)} |',
         )
     return '\n'.join(lines)
 
@@ -61,8 +70,8 @@ def _proof_index(claims: Claims) -> str:
     for claim in claims.claims:
         parts.append(f'### Proof: {claim.id}\n\n<a id="proof-{claim.id}"></a>\n')
         for client in PROOF_CLIENTS:
-            if proofs := claim.proofs.get(client):
-                parts.append('\n'.join([f'{CLIENT_NAMES[client]}:', '', *(f'- `{proof}`: passed' for proof in proofs), '']))
+            if proof := claim.proofs.get(client):
+                parts.append('\n'.join([f'{CLIENT_NAMES[client]}:', '', *(f'- `{test}`: passed' for test in proof.tests), '']))
     return '\n'.join(parts).rstrip('\n')
 
 

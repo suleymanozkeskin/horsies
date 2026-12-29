@@ -9,17 +9,31 @@ import argparse
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, assert_never
 
 from faults.evidence.claims import load_claims
 from faults.evidence.judge import problem_text, problems
 from faults.evidence.page import write_page
-from faults.evidence.results import collect, load_results, results_text
+from faults.evidence.commit_source import SourceDiffers
+from faults.evidence.results import (
+    CollectError,
+    CommitsDiffer,
+    CommitUnknown,
+    NoReport,
+    NotOfItsCommit,
+    ReportUnreadable,
+    collect,
+    load_results,
+    results_text,
+)
 from faults.runner.manifest import load_manifest
 from faults.runner.model import Err
 
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
+
+SHOWN_FILES: Final = 10
+"""Engine tuning: how many files of each kind a refusal names. It always gives the full count."""
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 CLAIMS: Final = REPO_ROOT / 'spec' / 'model' / 'guarantees.toml'
@@ -33,10 +47,22 @@ def _refuse(text: str) -> int:
     return EXIT_REFUSED
 
 
+def _collect_error_text(error: CollectError) -> str:
+    match error:
+        case NotOfItsCommit(path=path, commit=commit, cause=SourceDiffers() as differs):
+            kinds = (('changed', differs.changed), ('missing', differs.missing), ('added', differs.added))
+            files = '\n'.join(f'{len(names)} {kind}: {", ".join(names[:SHOWN_FILES])}' for kind, names in kinds if names)
+            return f'{path} did not run the tree of {commit}\n{files}'
+        case NotOfItsCommit() | ReportUnreadable() | CommitUnknown() | CommitsDiffer() | NoReport():
+            return str(error)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _collect(reports: Sequence[Path], results_path: Path) -> int:
-    collected = collect(reports)
+    collected = collect(reports, REPO_ROOT)
     if isinstance(collected, Err):
-        return _refuse(str(collected.error))
+        return _refuse(_collect_error_text(collected.error))
     results_path.write_text(results_text(collected.value), encoding='utf-8')
     print(f'{len(collected.value.verdicts)} proofs of the commit {collected.value.commit}: {results_path}')
     return EXIT_OK

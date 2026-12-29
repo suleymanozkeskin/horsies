@@ -13,8 +13,18 @@ from faults.runner.model import ClientKind, Err, Ok, Outcome
 PROOF_CLIENTS: Final = (ClientKind.PYTHON, ClientKind.TYPESCRIPT, ClientKind.RUST)
 """The clients that have a status of their own, in page order. A core test is a proof under the client that relies on it."""
 
-_CLAIM_KEYS: Final = frozenset({'id', 'area', 'promises', 'guarantee', 'precondition', 'not_covered', 'proofs'})
+_CLAIM_KEYS: Final = frozenset({'id', 'area', 'promises', 'guarantee', 'precondition', *(client.value for client in PROOF_CLIENTS)})
+_PROOF_KEYS: Final = frozenset({'tests', 'not_covered'})
 _FAULT_KEYS: Final = frozenset({'section', 'fault', 'result', 'rows'})
+
+
+@dataclass(frozen=True, slots=True)
+class ClientProof:
+    """What the tests of one client prove of a claim."""
+
+    tests: tuple[str, ...]
+    not_covered: str
+    """The part of the claim, or the behaviour near it, that these tests do not check. Empty when they cover the whole claim."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,8 +36,8 @@ class Claim:
     promises: tuple[str, ...]
     guarantee: str
     precondition: str
-    not_covered: str
-    proofs: Mapping[ClientKind, tuple[str, ...]]
+    proofs: Mapping[ClientKind, ClientProof]
+    """A client that is not here has no proof."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,12 +81,18 @@ def _known_keys(item: Mapping[str, Any], known: frozenset[str]) -> None:
         raise ValueError(f'unknown keys {sorted(unknown)}')
 
 
+def _client_proof(item: Mapping[str, Any]) -> ClientProof:
+    _known_keys(item, _PROOF_KEYS)
+    tests = _texts(item, 'tests')
+    if not tests:
+        raise ValueError('a client with no test: leave the client out')
+    return ClientProof(tests=tests, not_covered=_text(item, 'not_covered'))
+
+
 def _claim(item: Mapping[str, Any]) -> Claim:
     _known_keys(item, _CLAIM_KEYS)
-    proofs = {ClientKind(client): _texts(item['proofs'], client) for client in item['proofs']}
-    if unknown := set(proofs) - set(PROOF_CLIENTS):
-        raise ValueError(f'{item["id"]}: no status for {sorted(client.value for client in unknown)}')
-    if not any(proofs.values()):
+    proofs = {client: _client_proof(item[client.value]) for client in PROOF_CLIENTS if client.value in item}
+    if not proofs:
         raise ValueError(f'{item["id"]}: no proof')
     return Claim(
         id=_text(item, 'id'),
@@ -84,7 +100,6 @@ def _claim(item: Mapping[str, Any]) -> Claim:
         promises=_texts(item, 'promises'),
         guarantee=_text(item, 'guarantee'),
         precondition=_text(item, 'precondition'),
-        not_covered=_text(item, 'not_covered'),
         proofs=proofs,
     )
 
@@ -98,7 +113,7 @@ def _fault(item: Mapping[str, Any]) -> FaultClaim:
 
 
 def load_claims(path: Path) -> Outcome[Claims, ClaimsUnreadable]:
-    """Read the claims file. An empty ``not_covered`` says that the proofs cover the whole claim."""
+    """Read the claims file."""
     try:
         document = tomllib.loads(path.read_text(encoding='utf-8'))
         claims = tuple(_claim(item) for item in document['claim'])

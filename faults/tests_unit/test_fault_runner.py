@@ -761,11 +761,13 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
             profile='fast',
             started_at='2026-01-01T00:00:00+00:00',
             finished_at='2026-01-01T00:01:00+00:00',
+            source={'core/a.rs': 'e69de29b'},
         ),
         results=results,
     )
     payload = json.loads(json_path.read_text(encoding='utf-8'))
     assert payload['run_id'] == 'run123'
+    assert payload['source'] == {'core/a.rs': 'e69de29b'}
     assert payload['git_sha'] == 'abc123def456'
     assert payload['guarantees'][0]['verdict'] == 'RED'
     assert payload['cells'][0]['kind'] == 'SUITE-GAP'
