@@ -2149,6 +2149,8 @@ PATH_RULES: tuple[PathRule, ...] = (
     PathRule('CHANGELOG.md', ('docs-website',)),
     PathRule('CONTRIBUTING.md', ('docs-website',)),
     PathRule('README.md', ('docs-website',)),
+    # The pictures of the README.
+    PathRule('docs/', ('docs-website',)),
     PathRule('LICENSE', ('docs-website',)),
     PathRule('.gitignore', ('docs-website',)),
 )

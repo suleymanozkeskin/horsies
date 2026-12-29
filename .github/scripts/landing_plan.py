@@ -64,7 +64,7 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
 }
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
-    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'faults/',
+    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/', 'faults/',
 )
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.

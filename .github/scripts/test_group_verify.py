@@ -1454,7 +1454,7 @@ def test_a_website_path_outside_the_docs_selects_the_site_build_only() -> None:
 
 
 def test_a_root_text_file_selects_the_site_build() -> None:
-    for path in ('CHANGELOG.md', 'README.md', 'CONTRIBUTING.md', 'LICENSE', '.gitignore'):
+    for path in ('CHANGELOG.md', 'README.md', 'CONTRIBUTING.md', 'LICENSE', '.gitignore', 'docs/assets/readme/hero.png'):
         assert _jobs_of(path).jobs == ('docs-website',), path
 
 
