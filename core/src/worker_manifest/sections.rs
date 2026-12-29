@@ -109,10 +109,6 @@ bounded_count!(
     ) as "RETENTION_DAYS"
 );
 bounded_count!(
-    /// Seconds between two partition coverage passes.
-    MaintenanceIntervalSeconds(BoundedU32<60, 3_600>) as "MAINTENANCE_INTERVAL_SECONDS"
-);
-bounded_count!(
     /// Seconds between two retention sweeps.
     SweepIntervalSeconds(BoundedU32<30, 86_400>) as "SWEEP_INTERVAL_SECONDS"
 );
@@ -217,7 +213,6 @@ pub struct RetentionManifest {
     pub retention_periods: Vec<RetentionPeriodDays>,
     /// The retention of each mapped queue, by queue name.
     pub queue_retention: BTreeMap<String, QueueRetention>,
-    pub partition_maintenance_interval_seconds: MaintenanceIntervalSeconds,
     pub retention_sweep_interval_seconds: SweepIntervalSeconds,
     pub retention_delete_batch_size: DeleteBatchSize,
 }
@@ -316,9 +311,6 @@ impl RetentionManifest {
                     (queue.clone(), period)
                 })
                 .collect::<HashMap<String, Option<chrono::Duration>>>(),
-            partition_maintenance_interval_seconds: u64::from(
-                self.partition_maintenance_interval_seconds.0.get(),
-            ),
             retention_sweep_interval_seconds: u64::from(
                 self.retention_sweep_interval_seconds.0.get(),
             ),

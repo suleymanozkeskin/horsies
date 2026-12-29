@@ -487,14 +487,6 @@ fn retention_period_cases() -> Vec<BoundCase> {
         ),
         retention_case(
             Box::new(|config: &mut AppConfig| {
-                config.retention.partition_maintenance_interval_seconds = 0;
-            }),
-            RetentionField::PartitionMaintenanceIntervalSeconds,
-            "retention.partition_maintenance_interval_seconds",
-            bound_of!(wire::MaintenanceIntervalSeconds),
-        ),
-        retention_case(
-            Box::new(|config: &mut AppConfig| {
                 config.retention.retention_sweep_interval_seconds = 0;
             }),
             RetentionField::RetentionSweepIntervalSeconds,

@@ -29,10 +29,10 @@ use std::time::Duration;
 
 use super::sections::{
     BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
-    LivenessMarginMicros, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
-    RecoveryManifest, RetentionManifest, SelfStopAfterMicros, ShutdownWaitLimitMicros,
-    SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice,
-    WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
+    LivenessMarginMicros, PayloadBytes, PayloadLimit, PayloadManifest, RecoveryManifest,
+    RetentionManifest, SelfStopAfterMicros, ShutdownWaitLimitMicros, SnapshotIntervalMicros,
+    SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice, WakeUpLingerMicros,
+    WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
 };
 use super::{
     ChildCommandManifest, ChildLaunchManifest, ChildPoolConnections, ChildPoolMinSize,
@@ -1058,10 +1058,6 @@ fn retention_of(
         request_record_days: requests?,
         retention_periods: Vec::new(),
         queue_retention: BTreeMap::new(),
-        partition_maintenance_interval_seconds: MaintenanceIntervalSeconds(default_bounded(
-            defaults.partition_maintenance_interval_seconds,
-            "partition maintenance interval",
-        )),
         retention_sweep_interval_seconds: SweepIntervalSeconds(default_bounded(
             defaults.retention_sweep_interval_seconds,
             "retention sweep interval",

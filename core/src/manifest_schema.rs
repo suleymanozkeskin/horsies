@@ -970,7 +970,6 @@ mod tests {
                 "SNAPSHOT_INTERVAL_MICROS",
                 "RETENTION_DAYS",
                 "CLUSTER_WINDOW_DAYS",
-                "MAINTENANCE_INTERVAL_SECONDS",
                 "SWEEP_INTERVAL_SECONDS",
                 "DELETE_BATCH_SIZE",
                 "PAYLOAD_BYTES",

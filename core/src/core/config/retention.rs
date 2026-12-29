@@ -118,7 +118,6 @@ pub struct RetentionConfig {
     /// Per-queue retention: a period in whole days, 1 to 18,250, or `None` to
     /// keep records forever. An unmapped queue uses the default.
     pub queue_retention: HashMap<String, Option<Duration>>,
-    pub partition_maintenance_interval_seconds: u64,
     pub retention_sweep_interval_seconds: u64,
     pub retention_delete_batch_size: u32,
 }
@@ -133,10 +132,6 @@ fn default_incident_record_days() -> u16 {
 
 fn default_request_record_days() -> u16 {
     DEFAULT_REQUEST_RECORD_DAYS
-}
-
-fn default_partition_maintenance_interval_seconds() -> u64 {
-    900
 }
 
 fn default_retention_sweep_interval_seconds() -> u64 {
@@ -155,8 +150,6 @@ impl Default for RetentionConfig {
             request_record_days: default_request_record_days(),
             retention_periods: Vec::new(),
             queue_retention: HashMap::new(),
-            partition_maintenance_interval_seconds: default_partition_maintenance_interval_seconds(
-            ),
             retention_sweep_interval_seconds: default_retention_sweep_interval_seconds(),
             retention_delete_batch_size: default_retention_delete_batch_size(),
         }
@@ -180,8 +173,6 @@ struct RetentionConfigWire {
     retention_periods: Vec<Duration>,
     #[serde(default)]
     queue_retention: HashMap<String, Option<Duration>>,
-    #[serde(default = "default_partition_maintenance_interval_seconds")]
-    partition_maintenance_interval_seconds: u64,
     #[serde(default = "default_retention_sweep_interval_seconds")]
     retention_sweep_interval_seconds: u64,
     #[serde(default = "default_retention_delete_batch_size")]
@@ -208,7 +199,6 @@ impl<'de> Deserialize<'de> for RetentionConfig {
             request_record_days: wire.request_record_days,
             retention_periods: wire.retention_periods,
             queue_retention: wire.queue_retention,
-            partition_maintenance_interval_seconds: wire.partition_maintenance_interval_seconds,
             retention_sweep_interval_seconds: wire.retention_sweep_interval_seconds,
             retention_delete_batch_size: wire.retention_delete_batch_size,
         })
@@ -270,13 +260,6 @@ impl RetentionConfig {
             u64::from(self.request_record_days),
             u64::from(CLUSTER_WINDOW_MIN_DAYS),
             u64::from(CLUSTER_WINDOW_MAX_DAYS),
-        );
-        validate_range(
-            &mut errors,
-            "partition_maintenance_interval_seconds",
-            self.partition_maintenance_interval_seconds,
-            60,
-            3_600,
         );
         validate_range(
             &mut errors,
@@ -485,7 +468,6 @@ mod tests {
         assert_eq!(config.worker_snapshot_days, 7);
         assert_eq!(config.incident_record_days, 30);
         assert_eq!(config.request_record_days, 1);
-        assert_eq!(config.partition_maintenance_interval_seconds, 900);
         assert_eq!(config.retention_sweep_interval_seconds, 300);
         assert_eq!(config.retention_delete_batch_size, 500);
 
@@ -493,12 +475,11 @@ mod tests {
             worker_snapshot_days: 0,
             incident_record_days: 1_826,
             request_record_days: 0,
-            partition_maintenance_interval_seconds: 59,
             retention_sweep_interval_seconds: 86_401,
             retention_delete_batch_size: 49,
             ..Default::default()
         };
-        assert_eq!(invalid.validate().len(), 6);
+        assert_eq!(invalid.validate().len(), 5);
     }
 
     #[test]
@@ -507,7 +488,6 @@ mod tests {
             ("worker_snapshot_days", 1, 1_825),
             ("incident_record_days", 1, 1_825),
             ("request_record_days", 1, 1_825),
-            ("partition_maintenance_interval_seconds", 60, 3_600),
             ("retention_sweep_interval_seconds", 30, 86_400),
             ("retention_delete_batch_size", 50, 10_000),
         ];
@@ -537,9 +517,6 @@ mod tests {
             "worker_snapshot_days" => config.worker_snapshot_days = value as u16,
             "incident_record_days" => config.incident_record_days = value as u16,
             "request_record_days" => config.request_record_days = value as u16,
-            "partition_maintenance_interval_seconds" => {
-                config.partition_maintenance_interval_seconds = value;
-            }
             "retention_sweep_interval_seconds" => config.retention_sweep_interval_seconds = value,
             "retention_delete_batch_size" => config.retention_delete_batch_size = value as u32,
             unknown => panic!("unhandled retention boundary field {unknown}"),

@@ -132,7 +132,6 @@ pub enum RetentionField {
     QueueRetention {
         queue: String,
     },
-    PartitionMaintenanceIntervalSeconds,
     RetentionSweepIntervalSeconds,
     RetentionDeleteBatchSize,
 }
@@ -239,9 +238,6 @@ impl RetentionField {
                 FieldSegment::Member("queue_retention"),
                 FieldSegment::Key(queue.as_str()),
             ],
-            Self::PartitionMaintenanceIntervalSeconds => {
-                member("partition_maintenance_interval_seconds")
-            }
             Self::RetentionSweepIntervalSeconds => member("retention_sweep_interval_seconds"),
             Self::RetentionDeleteBatchSize => member("retention_delete_batch_size"),
         }
@@ -673,10 +669,6 @@ fn retention_manifest(
         request_record_days,
         retention_periods,
         queue_retention,
-        partition_maintenance_interval_seconds: wire::MaintenanceIntervalSeconds(bounded_wide(
-            config.partition_maintenance_interval_seconds,
-            field(RetentionField::PartitionMaintenanceIntervalSeconds),
-        )?),
         retention_sweep_interval_seconds: wire::SweepIntervalSeconds(bounded_wide(
             config.retention_sweep_interval_seconds,
             field(RetentionField::RetentionSweepIntervalSeconds),

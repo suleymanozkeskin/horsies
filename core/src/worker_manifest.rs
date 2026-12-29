@@ -164,8 +164,8 @@ pub use config_sections::{
 };
 pub use sections::{
     BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
-    LivenessMarginMicros, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
-    QueueRetention, RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMicros,
+    LivenessMarginMicros, PayloadBytes, PayloadLimit, PayloadManifest, QueueRetention,
+    RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMicros,
     ShutdownWaitLimitMicros, SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit,
     WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
     MAX_PAYLOAD_BYTES,
