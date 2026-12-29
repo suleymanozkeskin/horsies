@@ -270,7 +270,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/history/identity/key_text.rs",
+        file: "core/src/core/keys/key_text.rs",
         item: "canonical_key_text",
         kind: SiteKind::TypedLetParse,
         count: 1,

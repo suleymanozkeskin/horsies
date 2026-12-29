@@ -187,17 +187,8 @@ core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
 core/src/broker/queue_pauses.rs	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/repeat.rs	CHECKSUM_DOMAIN	&[u8]	b"perennial.text_form.v1\0"	no
-core/src/broker/repeat.rs	CHECKSUM_LEN	usize	4	no
-core/src/broker/repeat.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
-core/src/broker/repeat.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
-core/src/broker/repeat.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
-core/src/broker/repeat.rs	FEED_POSITION_TAG_EVENT	u8	1	no
 core/src/broker/repeat.rs	FILLED_PRIORITY_BIT	u8	0b01	no
 core/src/broker/repeat.rs	FILLED_RETENTION_BIT	u8	0b10	no
-core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
-core/src/broker/repeat.rs	PREFIX_LEN	usize	3	no
-core/src/broker/repeat.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
 core/src/broker/run_limits.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/run_limits.rs	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
@@ -214,9 +205,6 @@ core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/workflow_waits.rs	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/workflow_waits.rs	MIN_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
-core/src/broker/workflow_waits/change.rs	CHANGE_TOKEN_BYTES	usize	25	no
-core/src/broker/workflow_waits/change.rs	KIND_PUBLISHED	u8	2	no
-core/src/broker/workflow_waits/change.rs	KIND_STATE	u8	1	no
 core/src/check/generated_defaults.rs	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/src/check/inputs.rs	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
 core/src/check/inputs.rs	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
@@ -492,22 +480,12 @@ core/src/core/history/identity/fingerprint.rs	DOMAIN_TASK_REQUEST_DIGEST	&[u8]	b
 core/src/core/history/identity/fingerprint.rs	DOMAIN_TASK_RERUN_REQUEST_DIGEST	&[u8]	b"perennial:0.9:task_rerun_request"	no
 core/src/core/history/identity/fingerprint.rs	DOMAIN_WORKFLOW_REQUEST_DIGEST	&[u8]	b"perennial:0.9:workflow_request"	no
 core/src/core/history/identity/fingerprint.rs	DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST	&[u8]	b"perennial:0.9:workflow_rerun_request"	no
-core/src/core/history/identity/key_horizon.rs	KEY_HORIZON_MAX_DAYS	u16	30	no
-core/src/core/history/identity/key_horizon.rs	KEY_HORIZON_MAX_MICROS	u64	KEY_HORIZON_MAX_DAYS as u64 * MICROS_PER_DAY	no
-core/src/core/history/identity/key_horizon.rs	KEY_HORIZON_MIN_MICROS	u64	1	no
-core/src/core/history/identity/key_horizon.rs	MICROS_PER_DAY	u64	24 * MICROS_PER_HOUR	no
-core/src/core/history/identity/key_horizon.rs	MICROS_PER_HOUR	u64	60 * MICROS_PER_MINUTE	no
-core/src/core/history/identity/key_horizon.rs	MICROS_PER_MINUTE	u64	60 * MICROS_PER_SECOND	no
-core/src/core/history/identity/key_horizon.rs	MICROS_PER_SECOND	u64	1_000_000	no
-core/src/core/history/identity/key_horizon.rs	NANOS_PER_MICRO	u32	1_000	no
-core/src/core/history/identity/key_horizon.rs	ZERO	Self	Self::For(0)	no
 core/src/core/history/identity/keys.rs	DOMAIN_CREATING_RUN_LIMIT_KEY	&[u8]	b"perennial:0.9:limit:creating_run"	no
 core/src/core/history/identity/keys.rs	DOMAIN_INPUT_FIELD_LIMIT_KEY	&[u8]	b"perennial:0.9:limit:input_field"	no
 core/src/core/history/identity/keys.rs	DOMAIN_NO_CREATING_RUN_LIMIT_KEY	&[u8]	b"perennial:0.9:limit:no_creating_run"	no
 core/src/core/history/identity/keys.rs	DOMAIN_TASK_IDEMPOTENCY_KEY	&[u8]	b"perennial:0.9:idem:task"	no
 core/src/core/history/identity/keys.rs	DOMAIN_WHOLE_LIMIT_KEY	&[u8]	b"perennial:0.9:limit:whole"	no
 core/src/core/history/identity/keys.rs	DOMAIN_WORKFLOW_IDEMPOTENCY_KEY	&[u8]	b"perennial:0.9:idem:workflow"	no
-core/src/core/history/identity/keys.rs	IDEMPOTENCY_KEY_MAX_BYTES	usize	255	no
 core/src/core/history/identity/keys.rs	IDEMPOTENCY_SCOPE_VERSION	i16	1	no
 core/src/core/history/identity/keys.rs	IDEMPOTENCY_WINDOW_MAX_DAYS	i64	30	no
 core/src/core/history/identity/uuid7.rs	DOMAIN_SCHEDULE_FIRE_ID	&[u8]	b"perennial:0.9:schedule_fire_id"	no
@@ -518,7 +496,6 @@ core/src/core/history/identity/uuid7.rs	RAND_B_MASK	u64	(1_u64 << 62) - 1	no
 core/src/core/history/partitions/retirement.rs	DEFAULT_MAX_FEED_LEAVES_PER_PASS	usize	64	no
 core/src/core/history/periods.rs	EPOCH_DATE	NaiveDate	match NaiveDate::from_ymd_opt(1970, 1, 1) {	no
 core/src/core/history/periods.rs	MILLIS_PER_DAY	u64	86_400_000	no
-core/src/core/history/periods.rs	MIN_RETENTION_DAYS	u16	1	no
 core/src/core/history/purge/leaf_upkeep.rs	LEAF_AUTOVACUUM_SCALE_FACTOR	&str	"0.02"	no
 core/src/core/history/purge/leaf_upkeep.rs	LEAF_AUTOVACUUM_THRESHOLD	u32	1_000	no
 core/src/core/history/purge/options.rs	PURGE_BATCH_STATEMENT_COUNT	u32	24	no
@@ -532,8 +509,6 @@ core/src/core/history/purge/test_fixture.rs	PAST_PERIOD_DAYS	i64	15	no
 core/src/core/history/purge/test_fixture.rs	POLL	Duration	Duration::from_millis(10)	no
 core/src/core/history/reads/pages.rs	TASK_LIST_CURSOR_LIST_TAG	u8	1	no
 core/src/core/history/reads/pages.rs	TASK_LIST_CURSOR_VERSION	u8	1	no
-core/src/core/history/rerun/caller.rs	SQL_STATE_CLASS_LENGTH	usize	2	no
-core/src/core/history/rerun/caller.rs	SQL_STATE_LENGTH	usize	5	no
 core/src/core/history/rerun/input_envelope.rs	INPUT_ENVELOPE_INLINE_MAX_BYTES	usize	65_536	no
 core/src/core/history/rerun/input_envelope.rs	INPUT_ENVELOPE_VERSION	i16	1	no
 core/src/core/history/rerun/input_envelope.rs	MAX_SHOWN	usize	32	no
@@ -542,9 +517,34 @@ core/src/core/history/rerun/operations.rs	OPERATOR_COMMAND_TASK_RERUN	i16	10	no
 core/src/core/history/rerun/operations.rs	RERUN_OPERATOR_DETAIL_VERSION	u8	1	no
 core/src/core/history/rerun/workflow.rs	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
 core/src/core/history/rerun/workflow.rs	RERUN_DETAIL_BYTES	usize	34	no
+core/src/core/id_texts/change_token.rs	CHANGE_TOKEN_BYTES	usize	25	no
+core/src/core/id_texts/change_token.rs	KIND_PUBLISHED	u8	2	no
+core/src/core/id_texts/change_token.rs	KIND_STATE	u8	1	no
+core/src/core/id_texts/envelope.rs	CHECKSUM_DOMAIN	&[u8]	b"perennial.text_form.v1\0"	no
+core/src/core/id_texts/envelope.rs	CHECKSUM_LEN	usize	4	no
+core/src/core/id_texts/envelope.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
+core/src/core/id_texts/envelope.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
+core/src/core/id_texts/envelope.rs	PREFIX_LEN	usize	3	no
+core/src/core/id_texts/envelope.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
+core/src/core/id_texts/feed_position.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
+core/src/core/id_texts/feed_position.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
+core/src/core/id_texts/feed_position.rs	FEED_POSITION_TAG_EVENT	u8	1	no
+core/src/core/keys/key_horizon.rs	KEY_HORIZON_MAX_DAYS	u16	30	no
+core/src/core/keys/key_horizon.rs	KEY_HORIZON_MAX_MICROS	u64	KEY_HORIZON_MAX_DAYS as u64 * MICROS_PER_DAY	no
+core/src/core/keys/key_horizon.rs	KEY_HORIZON_MIN_MICROS	u64	1	no
+core/src/core/keys/key_horizon.rs	MICROS_PER_DAY	u64	24 * MICROS_PER_HOUR	no
+core/src/core/keys/key_horizon.rs	MICROS_PER_HOUR	u64	60 * MICROS_PER_MINUTE	no
+core/src/core/keys/key_horizon.rs	MICROS_PER_MINUTE	u64	60 * MICROS_PER_SECOND	no
+core/src/core/keys/key_horizon.rs	MICROS_PER_SECOND	u64	1_000_000	no
+core/src/core/keys/key_horizon.rs	NANOS_PER_MICRO	u32	1_000	no
+core/src/core/keys/key_horizon.rs	ZERO	Self	Self::For(0)	no
+core/src/core/keys/once_key.rs	IDEMPOTENCY_KEY_MAX_BYTES	usize	255	no
 core/src/core/length.rs	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	MAX_SUSPECT_COUNT	u8	2	no
 core/src/core/lifecycle/attempt.rs	MAX_TASK_ATTEMPTS	i16	32_767	no
+core/src/core/periods.rs	MIN_RETENTION_DAYS	u16	1	no
+core/src/core/sql_state.rs	SQL_STATE_CLASS_LENGTH	usize	2	no
+core/src/core/sql_state.rs	SQL_STATE_LENGTH	usize	5	no
 core/src/core/task/error.rs	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
 core/src/core/task/error.rs	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
 core/src/core/task/exception_text.rs	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024	no

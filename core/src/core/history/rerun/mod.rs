@@ -1,5 +1,4 @@
 pub mod caller;
-pub mod codes;
 pub mod definition;
 pub mod input_envelope;
 pub mod operations;
@@ -8,6 +7,7 @@ pub mod rerun_in;
 pub mod steps;
 pub mod workflow;
 
+pub use crate::core::rerun_error_code::RerunErrorCode;
 pub use caller::{
     named_bind, named_bind_sql, positional_sql, BoundedRows, CallerColumn, CallerCommit,
     CallerResult, CallerRow, CallerRowRefused, CallerStatement, CallerStatementRefused,
@@ -15,7 +15,6 @@ pub use caller::{
     SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue, CALLER_ARRAY_ELEMENTS_MAXIMUM,
     CALLER_ROWS_MAXIMUM,
 };
-pub use codes::RerunErrorCode;
 pub use definition::RerunDefinition;
 #[cfg(test)]
 pub(crate) use operations::read_rerun_source_on_pool;
