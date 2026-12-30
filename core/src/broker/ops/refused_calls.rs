@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_command_answer, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
@@ -161,7 +161,7 @@ pub async fn read_refused_calls(
         .value(&window)
         .value(&limit)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline)
+    let rows = read_on(&mut conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     let mut counter = RefusedCallCounter::new();

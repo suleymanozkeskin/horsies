@@ -51,7 +51,7 @@ use crate::broker::claims::{is_undefined_table, load_classes_on, retention_leaf_
 use crate::broker::claims::{retention_meta_of, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, read_on, read_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -260,7 +260,7 @@ async fn probe_live(
     known_retention_class_id: Option<i16>,
 ) -> Result<Option<CheckedEndRead>, BrokerError> {
     let statement = &PROBE_ATTEMPT_QUEUE_BY_ID;
-    let rows = query_on(
+    let rows = read_on(
         conn,
         request.log,
         &statement.bind().value(&request.task_run_id).finish(),
@@ -384,7 +384,7 @@ async fn load_family_on(
     let statement = &LOAD_FAMILY_RETENTION_CLASSES;
     let family_code = family.as_i16();
     let all_classes: Option<i16> = None;
-    let rows = query_on(
+    let rows = read_on(
         conn,
         request.log,
         &statement
@@ -418,7 +418,7 @@ async fn probe_class(
     let ends_leaf = retention_leaf_name("perennial_task_run_ends", task_run_id, class_id, meta)?;
     let runs_leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_probe_sql(&ends_leaf, &runs_leaf);
-    let rows = match query_unnamed_on(
+    let rows = match read_unnamed_on(
         conn,
         request.log,
         END_PROBE_STATEMENT,

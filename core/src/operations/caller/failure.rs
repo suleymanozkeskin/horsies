@@ -202,10 +202,11 @@ pub(crate) fn lift_perennial_database_fault(failure: Failure) -> Failure {
 /// [`lift_perennial_database_fault`] gives it for a failure. Pure.
 pub(crate) fn lift_refusal(refusal: Refusal) -> Refusal {
     match perennial_database_fault(&refusal.kind) {
-        Some(cause) => Refusal {
-            kind: RefusalKind::CallerTransactionFailed { cause },
-            ..refusal
-        },
+        Some(cause) => Refusal::new(
+            RefusalKind::CallerTransactionFailed { cause },
+            refusal.subject,
+            refusal.detail,
+        ),
         None => refusal,
     }
 }

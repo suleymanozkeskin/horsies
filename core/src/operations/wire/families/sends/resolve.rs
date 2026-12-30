@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, first_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
@@ -144,7 +144,7 @@ pub(crate) async fn retention_class_id(
             .value(&kind_code)
             .finish(),
     };
-    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+    let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
@@ -235,7 +235,7 @@ pub(crate) async fn workflow_default_retention_class_id(
         .value(&name_text)
         .value(&version)
         .finish();
-    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+    let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
@@ -364,7 +364,7 @@ pub(crate) async fn task_send_defaults(
         .map_err(|error| error.failure(&site))?;
     let task_text = task_name.to_owned();
     let bound = TASK_DEFAULTS.bind().value(&task_text).finish();
-    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+    let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
     let row = first_row(rows).ok_or_else(|| task_not_registered(task_name))?;
@@ -388,7 +388,7 @@ pub(crate) async fn task_send_defaults(
         }
         let queue_text = (*queue).to_owned();
         let bound = QUEUE_PRIORITY.bind().value(&queue_text).finish();
-        let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+        let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
             .await
             .map_err(|error| error.failure(&site))?;
         let row = first_row(rows).ok_or_else(|| {
@@ -541,7 +541,7 @@ pub(crate) async fn holding_class_of_workflow_calls(
         .await
         .map_err(|error| error.failure(&site))?;
     let bound = FIRST_WORKFLOW_CLASS.bind().value(&family_code).finish();
-    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+    let rows = read_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
@@ -551,33 +551,6 @@ pub(crate) async fn holding_class_of_workflow_calls(
         ));
     };
     column(&row, &FIRST_WORKFLOW_CLASS, "retention_class_id").map_err(|error| error.failure(&site))
-}
-
-/// The ids of the retention classes of `family` that `retentions` name, in
-/// the order of `retentions`: one read for each distinct retention (at most
-/// one for each item of a batch).
-///
-/// Errors: as [`retention_class_id`].
-pub(crate) async fn retention_class_ids(
-    on: &Connected,
-    call: CallName,
-    family: RetentionFamily,
-    retentions: &[RetentionWire],
-) -> Result<Vec<i16>, Failure> {
-    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
-    let mut ids = Vec::with_capacity(retentions.len());
-    for retention in retentions {
-        let id = match read.get(retention) {
-            Some(id) => *id,
-            None => {
-                let id = retention_class_id(on, call, family, *retention).await?;
-                let _earlier: Option<i16> = read.insert(*retention, id);
-                id
-            }
-        };
-        ids.push(id);
-    }
-    Ok(ids)
 }
 
 /// Where the workflow run `run` lives: its retention class.

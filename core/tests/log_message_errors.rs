@@ -651,9 +651,13 @@ const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 6] = [
 ];
 
 /// The events that name a workflow run and are about no wake-up of it: a wait
-/// of a client, a background pass over runs, a caller command, a replay test, and the
+/// of a client, a background pass over runs, a caller command, a start, a replay test, and the
 /// spans of a run and of a step.
-const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
+const NAMES_NO_WAKE_UP: [(&str, &str); 9] = [
+    (
+        "workflow_engine/start_statement/one_statement.rs",
+        "the statement that rings the doorbell of a start failed",
+    ),
     (
         "operations/ops/replay_test.rs",
         "the replay test changed nothing and found: the run",

@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_reserved, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_reserved, column, first_row, query_in, query_unnamed_in, read_on, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -273,7 +273,7 @@ async fn scan_passed_timers(
         .value(&at)
         .value(&run)
         .finish();
-    let rows = query_on(conn, log, &scan, deadline).await?;
+    let rows = read_on(conn, log, &scan, deadline).await?;
     let mut scanned = ScannedTimers {
         candidates: Vec::with_capacity(rows.len()),
         behind: start,

@@ -25,7 +25,7 @@ use super::values::{
     NamedCommandArgs, TAG,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
+use crate::broker::core_rows::{checkout_batch, column, first_row, read_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     RetentionFamily, RetentionKind, MAX_PRIORITY, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
@@ -474,7 +474,7 @@ async fn retention_class_id<O: CoreOperation>(
     let rows = async {
         let mut connection = checkout_batch(pool, &RETENTION_CLASS_OF, deadline).await?;
         Ok::<_, BrokerError>(
-            query_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
+            read_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
         )
     }
     .await
@@ -536,7 +536,7 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     let rows = async {
         let mut connection = checkout_batch(pool, &TASK_TARGET_RETENTION, deadline).await?;
         Ok::<_, BrokerError>(
-            query_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
+            read_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
         )
     }
     .await
@@ -579,7 +579,7 @@ async fn workflow_target_retention_class_id<O: CoreOperation>(
     let rows = async {
         let mut connection = checkout_batch(pool, &WORKFLOW_TARGET_RETENTION, deadline).await?;
         Ok::<_, BrokerError>(
-            query_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
+            read_on(&mut connection, connected.statement_log(), &bound, deadline).await?,
         )
     }
     .await

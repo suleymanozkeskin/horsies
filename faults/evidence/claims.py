@@ -10,8 +10,8 @@ from typing import Any, Final
 
 from faults.runner.model import ClientKind, Err, Ok, Outcome
 
-PROOF_CLIENTS: Final = (ClientKind.PYTHON, ClientKind.TYPESCRIPT, ClientKind.RUST)
-"""The clients that have a status of their own, in page order. A core test is a proof under the client that relies on it."""
+PROOF_CLIENTS: Final = (ClientKind.CORE, ClientKind.PYTHON, ClientKind.TYPESCRIPT, ClientKind.RUST)
+"""The sources of a proof, in page order. A test of the core runs the engine that all clients share, so it counts for each client."""
 
 _CLAIM_KEYS: Final = frozenset({'id', 'area', 'promises', 'guarantee', 'precondition', *(client.value for client in PROOF_CLIENTS)})
 _PROOF_KEYS: Final = frozenset({'tests', 'not_covered'})

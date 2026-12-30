@@ -29,6 +29,7 @@ use crate::db::{
     starts_with_words, AbortedBy, CommandCount, FirstRows, NotSentCause, ParameterType,
     StatementFailure,
 };
+use crate::own_frame::EntryFuture;
 use crate::workflow_engine::durable::database_step::{DatabaseStepTx, StepStopCause};
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -446,7 +447,15 @@ fn failure_of(failure: &StatementFailure) -> StepStatementFailure {
 ///
 /// Does not commit, roll back or release the savepoint. A statement that
 /// failed on the server leaves the transaction aborted until the step ends.
-pub async fn run_step_statement(
+pub fn run_step_statement<'a>(
+    tx: &'a mut DatabaseStepTx<'_, '_>,
+    statement: &'a StepStatement,
+) -> EntryFuture<'a, StepStatementOutcome> {
+    Box::pin(outcome_of_step_statement(tx, statement))
+}
+
+/// The body of [`run_step_statement`].
+pub(crate) async fn outcome_of_step_statement(
     tx: &mut DatabaseStepTx<'_, '_>,
     statement: &StepStatement,
 ) -> StepStatementOutcome {

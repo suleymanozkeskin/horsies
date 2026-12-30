@@ -85,7 +85,7 @@ macro_rules! context_record {
                 _from: &$crate::operations::wire::read::Reader<'_>,
             ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
                 Ok(Self {
-                    $( $field: $crate::operations::wire::context::scalars::read_plain_member::<$wire>(
+                    $( $field: $crate::operations::wire::read::read_plain_member::<$wire>(
                         _from,
                         stringify!($field),
                     )?, )*
@@ -190,7 +190,7 @@ macro_rules! context_union {
                     $( $text => {
                         from.only_members(&[$tag, $( stringify!($field), )*])?;
                         Ok(Self::$variant {
-                            $( $field: $crate::operations::wire::context::scalars::read_plain_member::<$wire>(
+                            $( $field: $crate::operations::wire::read::read_plain_member::<$wire>(
                                 from,
                                 stringify!($field),
                             )?, )*

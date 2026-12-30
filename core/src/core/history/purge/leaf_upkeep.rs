@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use tokio_postgres::error::SqlState;
 
-use crate::broker::core_rows::{column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{column, first_row, read_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::catalog::checkout_maintenance;
@@ -119,7 +119,7 @@ pub(super) async fn first_unattached_leaf(
     let names: Vec<String> = leaves.names().into_iter().map(str::to_owned).collect();
     let schema = PERENNIAL_SCHEMA;
     let bound = statement.bind().value(&names).value(&schema).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     match first_row(rows) {
         Some(row) => Ok(Some(column::<String>(&row, statement, "leaf")?)),
         None => Ok(None),
@@ -142,7 +142,7 @@ async fn read_index_states_on(
         .value(&names)
         .value(&schema)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let mut states = BTreeMap::new();
     for row in &rows {
         let name: String = column(row, &READ_INDEX_VALIDITY, "name")?;
@@ -348,7 +348,7 @@ pub(super) async fn tune_leaf_autovacuum(
         .value(&names)
         .value(&schema)
         .finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
 
     for row in &rows {
         let leaf: String = column(row, &READ_LEAF_STORAGE, "leaf")?;

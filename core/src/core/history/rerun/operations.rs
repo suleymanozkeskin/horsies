@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_in, query_on, roll_back, StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, read_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, ReplayedRunEnd, RerunLineage, SendItemOutcome, SendLimitDisposition,
@@ -272,7 +272,7 @@ async fn registered_class_of_task(
     let mut conn = checkout_batch(pool, &READ_CLASS_OF_TASK, deadline).await?;
     let task_name = task_name.to_owned();
     let read = READ_CLASS_OF_TASK.bind().value(&task_name).finish();
-    let rows = query_on(&mut conn, log, &read, deadline)
+    let rows = read_on(&mut conn, log, &read, deadline)
         .await
         .map_err(BrokerError::from)?;
     class_of_registered_task(rows, &task_name)

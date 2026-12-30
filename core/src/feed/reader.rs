@@ -33,7 +33,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
 use crate::broker::core_rows::{
-    column, execute_in, first_row, one_row, query_in, query_on, StatementLog,
+    column, execute_in, first_row, one_row, query_in, read_on, StatementLog,
 };
 use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener};
@@ -530,7 +530,7 @@ pub(crate) async fn current_position(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let rows = query_on(
+    let rows = read_on(
         &mut connection,
         log,
         &READ_CURRENT_POSITION.bind().finish(),
@@ -854,7 +854,7 @@ async fn read_window_rows(
         .value(&window.page_rows)
         .value(&window.events_wanted)
         .finish();
-    let rows = query_on(&mut connection, context.log, &bound, deadline)
+    let rows = read_on(&mut connection, context.log, &bound, deadline)
         .await
         .map_err(FeedReadError::Statement)?;
     let first = rows

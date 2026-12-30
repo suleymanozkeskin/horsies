@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, one_row, query_in, query_on, RowDecodeError, StatementLog,
+    column, first_row, one_row, query_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
@@ -180,7 +180,7 @@ pub async fn current_utc_date(
     deadline: WorkDeadline,
 ) -> Result<NaiveDate, HistoryError> {
     let mut conn = checkout_maintenance(pool, CURRENT_UTC_DATE.name(), deadline).await?;
-    let rows = query_on(&mut conn, log, &CURRENT_UTC_DATE.bind().finish(), deadline).await?;
+    let rows = read_on(&mut conn, log, &CURRENT_UTC_DATE.bind().finish(), deadline).await?;
     let row = one_row(rows, &CURRENT_UTC_DATE)?;
     let today: String = column(&row, &CURRENT_UTC_DATE, "today")?;
     NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(|cause| {
@@ -195,7 +195,7 @@ pub async fn list_retention_classes(
     deadline: WorkDeadline,
 ) -> Result<Vec<RetentionClassRow>, HistoryError> {
     let mut conn = checkout_maintenance(pool, LIST_RETENTION_CLASSES.name(), deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_RETENTION_CLASSES.bind().finish(),
@@ -322,7 +322,7 @@ pub async fn lookup_range_for_id(
         .value(&retention_class_id)
         .value(&id)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     first_row(rows)
         .map(|row| decode_partition_range_row(&row, &LOOKUP_RANGE_FOR_ID))
         .transpose()
@@ -356,7 +356,7 @@ pub(crate) async fn lookup_range_by_lower(
         .value(&retention_class_id)
         .value(&lower_id)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     first_row(rows)
         .map(|row| decode_partition_range_row(&row, &LOOKUP_RANGE_BY_LOWER))
         .transpose()
@@ -399,7 +399,7 @@ pub(crate) async fn inspect_leaf_attachment_on(
         .value(&name)
         .value(&schema)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     decode_leaf_attach_state(rows)
 }
 
@@ -439,7 +439,7 @@ pub(crate) async fn pending_detach_leaves_of_parent_on(
         .value(&name)
         .value(&schema)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     rows.iter()
         .map(|row| {
             Ok(column::<String>(
@@ -512,7 +512,7 @@ pub(crate) async fn feed_counter_exists(
     deadline: WorkDeadline,
 ) -> Result<bool, HistoryError> {
     let mut conn = checkout_maintenance(pool, FEED_COUNTER_EXISTS.name(), deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &FEED_COUNTER_EXISTS.bind().finish(),

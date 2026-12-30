@@ -7,8 +7,9 @@ name: Release
 #   gh workflow run release.yml --ref <candidate branch> \
 #     -f publish_pypi=false -f publish_crates=false \
 #     -f publish_npm=false -f publish_npm_musl=false
-#   Then the jobs publish, publish-perennial-core-derive, publish-perennial-core,
-#   publish-perennial-derive, publish-perennial and publish-npm must be "skipped".
+#   Then the jobs publish, publish-crates and publish-npm must be "skipped".
+#   The crate part alone, on a computer with the Rust toolchain:
+#   python3 -I .github/scripts/release_crates.py dry-run
 #
 # Release, on main after the release commit is merged:
 #   gh workflow run release.yml --ref main \
@@ -35,9 +36,9 @@ on:
         default: false
         type: boolean
       # Off unless the dispatch turns it on. With it off, the crate jobs
-      # still package and verify the four crates, and publish nothing.
+      # still package and verify every published crate, and publish nothing.
       publish_crates:
-        description: Publish perennial-core-derive, perennial-core, perennial-derive and perennial-engine to crates.io
+        description: Publish every crate of the workspace without `publish = false` to crates.io
         required: true
         default: false
         type: boolean
@@ -48,6 +49,9 @@ on:
       #   environment as a trusted publisher.
       # token: the secret CARGO_REGISTRY_TOKEN of the crates-io environment.
       #   A crate that is not on crates.io yet can only be published this way.
+      #   crates.io takes 5 new crates of an account at once, and then one each
+      #   10 minutes. A job that it refuses for that (status 429) has published
+      #   nothing: wait 10 minutes and use "Re-run failed jobs".
       crates_auth:
         description: crates.io authentication of the crate publish jobs (trusted = trusted publishing, token = the CARGO_REGISTRY_TOKEN secret of the crates-io environment)
         required: true
@@ -102,9 +106,9 @@ env:
 
 jobs:
   # The wheel, every published crate and every npm package carry one
-  # version: pyproject.toml, perennial-core-derive, perennial-core,
-  # perennial-derive and perennial-engine, each version requirement of one of these
-  # crates on another, the npm packages perennial-engine and eslint-plugin-perennial,
+  # version: pyproject.toml, every published crate, each version requirement
+  # of one of these crates on another (.github/scripts/release_crates.py checks
+  # the crates), the npm packages perennial-engine and eslint-plugin-perennial,
   # and each committed optional dependency of perennial-engine. The npm platform
   # packages have no committed manifest: tests/packages/stage.ts writes each
   # one with the version of perennial-engine, and the pack step of
@@ -124,6 +128,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       rust_toolchain: ${{ steps.toolchain.outputs.channel }}
       wheel_matrix: ${{ steps.platforms.outputs.wheel_matrix }}
+      # A JSON list of the published crates, each after the crates that it needs.
+      crates: ${{ steps.crates.outputs.crates }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,13 +148,8 @@ jobs:
           # (file, key path) of every value that must equal the one version.
           TOML_SOURCES = (
               ("clients/python/pyproject.toml", ("project", "version")),
-              ("core/derive/Cargo.toml", ("package", "version")),
-              ("core/Cargo.toml", ("package", "version")),
-              ("core/Cargo.toml", ("dependencies", "perennial-core-derive", "version")),
-              ("clients/rust/macros/Cargo.toml", ("package", "version")),
+              # The step "Read the published crates" compares the other crates with this one.
               ("clients/rust/perennial/Cargo.toml", ("package", "version")),
-              ("clients/rust/perennial/Cargo.toml", ("dependencies", "perennial-core", "version")),
-              ("clients/rust/perennial/Cargo.toml", ("dependencies", "perennial-derive", "version")),
           )
           JSON_SOURCES = (
               ("clients/typescript/perennial/package.json", ("version",)),
@@ -198,8 +199,25 @@ jobs:
           version = next(iter(values.values()))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"version={version}\n")
-          print(f"perennial {version}: the wheel, perennial-core-derive, perennial-core, perennial-derive, perennial-engine, the npm packages perennial-engine and eslint-plugin-perennial")
+          print(f"perennial {version}: the wheel, the crate perennial-engine, the npm packages perennial-engine and eslint-plugin-perennial")
           PY
+
+      # The set and the order come from the manifests. The step refuses crates
+      # with different versions, and a published crate that needs one with
+      # `publish = false`.
+      - name: Read the published crates
+        id: crates
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/release_crates.py outputs | tee -a "$GITHUB_OUTPUT"
+
+      # A release that cannot publish one of its crates stops here, before it
+      # has published another one.
+      - name: Check the crate names on crates.io
+        if: ${{ inputs.publish_crates }}
+        env:
+          CRATES_AUTH: ${{ inputs.crates_auth }}
+        run: python3 -I .github/scripts/release_crates.py names --auth "$CRATES_AUTH"
 
       # One wheel row per platform of the list whose release is publish; a
       # held row builds no wheel. The step refuses a list whose rows do not
@@ -349,8 +367,7 @@ jobs:
   #
   # Each publish job needs the builds of every registry: publish (PyPI)
   # needs build-wheels, build-crates and typescript-packages;
-  # publish-perennial-core-derive needs the same three, and each later crate
-  # publish job needs the one before it; publish-npm needs all three too.
+  # publish-crates needs the same three; publish-npm needs all three too.
   # So one failed or skipped build or check stops every registry.
   typescript-packages:
     needs: metadata
@@ -668,22 +685,30 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # Packages the four crates in dependency order (perennial-core-derive,
-      # perennial-core, perennial-derive, perennial-engine) and builds each package. A
-      # build resolves the crates of this release from the packages made in
-      # this step, so a new version needs nothing on crates.io yet. Cargo
-      # leaves the path-only dev-dependency of perennial-derive on perennial-engine out of
-      # the packaged manifest. A version that is already on crates.io is a
-      # warning here and an error in the publish jobs.
+      # Packages every published crate in dependency order and builds each
+      # package. A build resolves the crates of this release from the packages
+      # made in this step, so a new version, or a new crate, needs nothing on
+      # crates.io yet. A version that is already on crates.io is a warning here
+      # and an error in the publish jobs.
       - name: Package and verify the crates
-        run: cargo publish --dry-run -p perennial-core-derive -p perennial-core -p perennial-derive -p perennial-engine
+        run: python3 -I .github/scripts/release_crates.py dry-run
 
       # The dry run above does not leave the .crate files in target/package/
       # (Cargo 1.95). The checks below and the artifact read them there, and
       # each publish job compares its own `cargo package --no-verify` with
-      # them, so they are made here the same way.
+      # them, so they are made here the same way. The list is the one that the
+      # publish jobs get, so a list in a wrong order stops here.
       - name: Write the crate files to target/package
-        run: cargo package --no-verify -p perennial-core-derive -p perennial-core -p perennial-derive -p perennial-engine
+        env:
+          CRATES: ${{ needs.metadata.outputs.crates }}
+        run: |
+          set -euo pipefail
+          mapfile -t crates < <(jq --raw-output '.[]' <<< "$CRATES")
+          python3 -I .github/scripts/release_crates.py check "${crates[@]}"
+          cargo package --no-verify "${crates[@]/#/--package=}"
+          for crate in "${crates[@]}"; do
+            ls -l "target/package/$crate-$VERSION.crate"
+          done
 
       # perennial-core compiles in the SQL files of the schema (core/baseline/,
       # include_str!) and, with the `web` feature, the web UI build
@@ -723,69 +748,30 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: perennial-crates-${{ needs.metadata.outputs.version }}
-          path: |
-            target/package/perennial-core-derive-${{ needs.metadata.outputs.version }}.crate
-            target/package/perennial-core-${{ needs.metadata.outputs.version }}.crate
-            target/package/perennial-derive-${{ needs.metadata.outputs.version }}.crate
-            target/package/perennial-engine-${{ needs.metadata.outputs.version }}.crate
+          path: target/package/*-${{ needs.metadata.outputs.version }}.crate
           if-no-files-found: error
 
-  # One call of publish-crate.yml per crate, in dependency order, so that
-  # "Re-run failed jobs" after a failed publish does not publish a crate again.
-  # The first call needs the builds of every registry, each later one the call
-  # before it. An environment secret reaches a called workflow only when the
-  # caller passes it, so each call passes CARGO_REGISTRY_TOKEN by name.
-  publish-perennial-core-derive:
+  # One call of publish-crate.yml for each crate, one at a time, in the order
+  # of the list. A crate that fails stops the ones after it, and "Re-run failed
+  # jobs" goes on with those: it does not publish a crate again. A crate that
+  # would start too early publishes nothing: cargo refuses to package it while
+  # a crate that it needs is not on crates.io. An environment secret reaches a
+  # called workflow only when the caller passes it, so the call passes
+  # CARGO_REGISTRY_TOKEN by name.
+  publish-crates:
     if: ${{ inputs.publish_crates }}
     needs: [metadata, build-crates, build-wheels, typescript-packages]
     permissions:
       contents: read
       id-token: write
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        crate: ${{ fromJSON(needs.metadata.outputs.crates) }}
     uses: ./.github/workflows/publish-crate.yml
     with:
-      crate: perennial-core-derive
-      version: ${{ needs.metadata.outputs.version }}
-      crates_auth: ${{ inputs.crates_auth }}
-    secrets:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  publish-perennial-core:
-    if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-perennial-core-derive]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/publish-crate.yml
-    with:
-      crate: perennial-core
-      version: ${{ needs.metadata.outputs.version }}
-      crates_auth: ${{ inputs.crates_auth }}
-    secrets:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  publish-perennial-derive:
-    if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-perennial-core]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/publish-crate.yml
-    with:
-      crate: perennial-derive
-      version: ${{ needs.metadata.outputs.version }}
-      crates_auth: ${{ inputs.crates_auth }}
-    secrets:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  publish-perennial:
-    if: ${{ inputs.publish_crates }}
-    needs: [metadata, publish-perennial-derive]
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/publish-crate.yml
-    with:
-      crate: perennial-engine
+      crate: ${{ matrix.crate }}
       version: ${{ needs.metadata.outputs.version }}
       crates_auth: ${{ inputs.crates_auth }}
     secrets:

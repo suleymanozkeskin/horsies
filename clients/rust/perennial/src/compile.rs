@@ -445,8 +445,7 @@ fn step_options_text(task: &DeclaredTask) -> Option<String> {
             output_limit: stored_output_limit(output_limit)?,
         }),
         DeclaredTaskPlacement::DatabaseStep => {
-            TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
-                task_name: task.name.clone(),
+            TaskOptionsSpec::of_declared_database_step(&DeclaredDatabaseStepOptions {
                 timeout_micros,
                 retry,
                 retry_codes,

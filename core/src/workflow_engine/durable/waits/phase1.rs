@@ -47,7 +47,7 @@ use uuid::Uuid;
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    first_row, query_leaf_in, query_leaf_on, query_unnamed_in, RowDecodeError, StatementLog,
+    first_row, query_leaf_in, query_unnamed_in, read_leaf_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -201,7 +201,7 @@ pub(super) async fn load_open_wait_on(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Option<OpenWait>>, BrokerError> {
     let sql = open_wait_sql(leaves);
-    let rows = match query_leaf_on(
+    let rows = match read_leaf_on(
         conn,
         log,
         LOAD_OPEN_WAIT,

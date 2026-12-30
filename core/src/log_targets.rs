@@ -13,16 +13,3 @@
 /// retry wake, and a full scan batch. Python logs them on `perennial.broker`
 /// (`PostgresBroker.mark_stale_tasks_as_failed`).
 pub const STALE_RUNNING_PASS: &str = "perennial.broker";
-
-/// The failed attempt writes under the claimed-row rules `REFUSE` and
-/// `RELEASE`. The Python client logs them on `perennial.lifecycle`.
-pub const FAILED_ATTEMPT: &str = "perennial.lifecycle";
-
-/// Phase 1 of a workflow task's success. The Python client logs it on
-/// `perennial.lifecycle`.
-pub const WORKFLOW_SUCCESS: &str = "perennial.lifecycle";
-
-/// The outcome of each terminal write of a terminalization command, the
-/// success batch included. The Python client logs every one on
-/// `perennial.lifecycle`.
-pub const TERMINALIZATION_OUTCOME: &str = "perennial.lifecycle";

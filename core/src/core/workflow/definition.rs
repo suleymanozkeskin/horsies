@@ -64,10 +64,6 @@ impl WorkflowEndWindow {
         }
         Ok(Self(duration))
     }
-
-    pub const fn duration(self) -> Duration {
-        self.0
-    }
 }
 
 /// Validated positive duration for a workflow cancel grace window (`> 0`).
@@ -82,10 +78,6 @@ impl WorkflowCancelGrace {
             });
         }
         Ok(Self(duration))
-    }
-
-    pub const fn duration(self) -> Duration {
-        self.0
     }
 }
 
@@ -102,10 +94,6 @@ impl WorkflowHookDeadline {
         }
         Ok(Self(duration))
     }
-
-    pub const fn duration(self) -> Duration {
-        self.0
-    }
 }
 
 /// Validated positive duration for a workflow timer (`> 0`).
@@ -118,10 +106,6 @@ impl WorkflowTimerDuration {
             return Err(WorkflowDefinitionError::NonPositiveDuration { field: "timer" });
         }
         Ok(Self(duration))
-    }
-
-    pub const fn duration(self) -> Duration {
-        self.0
     }
 }
 

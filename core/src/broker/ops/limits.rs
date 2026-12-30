@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::list_runs::summary::{decode_summary, RunSummary};
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitScope;
 use crate::broker::repeat::{
@@ -397,7 +397,7 @@ async fn key_digest_of(
         LimitKeyFilter::InputValue(value) => {
             let name = limit_name.to_owned();
             let read = READ_LIMIT_KEYING.bind().value(&name).finish();
-            let rows = query_on(conn, log, &read, deadline)
+            let rows = read_on(conn, log, &read, deadline)
                 .await
                 .map_err(BrokerError::from)?;
             let Some(row) = rows.first() else {
@@ -506,7 +506,7 @@ async fn read_page(
         .value(&after_ord)
         .value(&limit)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let first = rows.first().ok_or(RowDecodeError::Shape {
         statement: statement.name(),
         reason: "no feed counter row: the feed was never seeded".to_owned(),

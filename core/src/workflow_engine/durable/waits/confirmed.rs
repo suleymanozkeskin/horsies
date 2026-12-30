@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, query_in, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, query_in, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
@@ -199,7 +199,7 @@ pub(in crate::workflow_engine::durable) async fn look_before_phase1_on(
     }
     let run_id = run.workflow_run_id;
     let statement = READ_CHANGE_ITEMS.bind().value(&run_id).finish();
-    let items = change_items_of(&query_on(conn, log, &statement, deadline).await?)?;
+    let items = change_items_of(&read_on(conn, log, &statement, deadline).await?)?;
     let answered = match (cause.time_passed, stored.kind) {
         (true, StoredWaitKind::All) => {
             load_answer_sizes_on(conn, log, run_id, open.step_seq, deadline).await?

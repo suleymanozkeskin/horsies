@@ -28,7 +28,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::broker::core_rows::{query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
@@ -648,7 +648,7 @@ async fn notify_unnamed(
             cause: NotSentCause::Checkout(cause),
         })?;
     let deadline = WorkDeadline::caller_work(timeout.max(Duration::from_secs(1)));
-    let _notified = query_unnamed_on(
+    let _notified = read_unnamed_on(
         &mut connection,
         StatementLog::Off,
         SESSION_CHECK_NOTIFY,

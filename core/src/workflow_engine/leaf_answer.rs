@@ -26,7 +26,7 @@
 
 use tokio_postgres::error::SqlState;
 
-use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, one_row, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::names::WORKFLOW_FACT_TABLES;
@@ -192,7 +192,7 @@ async fn leaves_now_on(
         .value(&run.workflow_run_id)
         .value(&tables)
         .finish();
-    let rows = query_on(connection, log, &read, deadline).await?;
+    let rows = read_on(connection, log, &read, deadline).await?;
     let one_is_gone: bool = column(
         &one_row(rows, &READ_LEAVES_NOW)?,
         &READ_LEAVES_NOW,

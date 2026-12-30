@@ -63,7 +63,7 @@ use tokio_postgres::types::FromSql;
 
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, query_leaf_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, read_leaf_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WakeUpQueueState;
 use crate::core::lifecycle::AttemptQueueState;
@@ -272,7 +272,7 @@ pub(super) async fn read_linger(
     let child = DurableStepKind::ChildWorkflow.to_db_code();
     let wake_up_claimed = WakeUpQueueState::Claimed.to_db_code();
     let wake_up_waiting = WakeUpQueueState::Waiting.to_db_code();
-    let rows = match query_leaf_on(
+    let rows = match read_leaf_on(
         &mut conn,
         log,
         READ_LINGER,

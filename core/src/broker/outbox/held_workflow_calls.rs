@@ -895,42 +895,6 @@ pub(super) fn range_not_open(
 // The outbox write on a separate app database
 // ---------------------------------------------------------------------------
 
-/// Inserts one outbox row of a held call kind on the app database and names
-/// the call for `call_answer_outbox`.
-pub(super) async fn write_outbox_row(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    held: &HeldWrite<'_>,
-    run_entries: Vec<DeferredRunEntry>,
-    deadline: WorkDeadline,
-) -> Result<DeferredCallRecord, OutboxError> {
-    if !is_client_uuid7(held.command_id) {
-        return Err(OutboxError::InvalidCommandId {
-            command_id: held.command_id,
-        });
-    }
-    super::insert_into_app_outbox(
-        app_tx,
-        log,
-        outbox,
-        held.command_id,
-        held.verb.kind(),
-        held.payload,
-        deadline,
-    )
-    .await?;
-    Ok(DeferredCallRecord {
-        app_database: outbox.database().clone(),
-        storage: DeferredCallStorage::SeparateAppOutbox,
-        verb: held.verb,
-        command_id: held.command_id,
-        caller_transaction: None,
-        run_entries,
-        definition: held.definition.clone(),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // The held write on the caller's transaction
 // ---------------------------------------------------------------------------

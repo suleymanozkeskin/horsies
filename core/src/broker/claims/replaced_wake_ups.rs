@@ -39,7 +39,7 @@ use super::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, query_leaf_on, query_unnamed_on, RowDecodeError, StatementLog,
+    checkout_batch, read_leaf_on, read_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
@@ -307,7 +307,7 @@ async fn probe_leaf(
         wake_ups_leaf = leaf.wake_ups,
     );
     let ids: Vec<Uuid> = runs.to_vec();
-    let result = query_leaf_on(
+    let result = read_leaf_on(
         conn,
         log,
         PROBE_STATEMENT,
@@ -370,7 +370,7 @@ async fn note_wake_ups_without_code(
            AND perennial.perennial_next_wake_up_runs_no_code(r.id, r.state)",
         runs_leaf = leaf.runs,
     );
-    let result = query_unnamed_on(
+    let result = read_unnamed_on(
         conn,
         log,
         WAKE_UPS_WITHOUT_CODE_STATEMENT,

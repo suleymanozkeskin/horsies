@@ -15,7 +15,7 @@ use crate::broker::class_coverage::{
     class_coverage, ExecutionClassBudgets, ExecutionClassCoverage, LiveWorker,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, one_row, query_on, ReadUnit, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, read_on, ReadUnit, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::task::ExecutionMode;
@@ -254,7 +254,7 @@ pub(crate) async fn read_class_coverage(
         .value(&LIVE_SNAPSHOT_READ_LIMIT)
         .value(&PENDING_STREAM_READ_LIMIT)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &CLASS_COVERAGE_STMT)?;
 
     let checked_at: DateTime<Utc> = column(&row, &CLASS_COVERAGE_STMT, "checked_at")?;

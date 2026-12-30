@@ -25,6 +25,7 @@ use crate::client::{CallForm, ClientCore};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use crate::own_frame::EntryFuture;
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
@@ -101,7 +102,7 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             cause: stop_cause_of(stop),
             stopped_at: Utc::now(),
         }),
-        WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
+        WorkerRunEnd::SchemaStopped { stop } => Err(serve_refusal(schema_stop_failure(&stop))),
         WorkerRunEnd::ChildrenFailed { failure, .. } => {
             Err(serve_refusal(failure.failure(&SERVE_SITE)))
         }
@@ -175,7 +176,12 @@ impl ClientCore {
     /// `TransientError`. A start refusal with no v9 code, a value that the
     /// check of the client passed, and a service loop that died are
     /// defects ([`crate::refusal::convert::worker_start`]).
-    pub async fn serve(&self, stop: CancellationToken) -> Result<ServeStopped, Refusal> {
+    pub fn serve(&self, stop: CancellationToken) -> EntryFuture<'_, Result<ServeStopped, Refusal>> {
+        Box::pin(self.serve_until_stopped(stop))
+    }
+
+    /// The body of [`Self::serve`].
+    async fn serve_until_stopped(&self, stop: CancellationToken) -> Result<ServeStopped, Refusal> {
         let call = DefectSubject::Call(CallName::Serve);
         if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), CallForm::Async) {
             raise_defect(call, cause);

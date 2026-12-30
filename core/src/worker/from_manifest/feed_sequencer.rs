@@ -48,7 +48,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
-use crate::broker::core_rows::{column, count_column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, count_column, read_on, RowDecodeError, StatementLog};
 use crate::broker::owed_notices::PumpPool;
 use crate::broker::pools::OpenPools;
 use crate::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
@@ -148,7 +148,7 @@ pub(super) async fn count_heads(
             })
         })?;
     let groups = i64::from(groups);
-    let rows = query_on(
+    let rows = read_on(
         &mut connection,
         log,
         &COUNT_HEADS

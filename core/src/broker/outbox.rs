@@ -49,7 +49,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, required_column, roll_back,
+    checkout_batch, column, execute_in, one_row, query_in, read_on, required_column, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::UnknownRunEndCode;
@@ -176,9 +176,6 @@ pub const APP_OUTBOX_TABLE: &str = "perennial_app_outbox";
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
     (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
 
-/// `perennial_sweep_marks.record_kind` for applied `perennial_caller_commands`.
-pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
-
 pub(crate) const COMMAND_PAYLOAD_VERSION: u8 = 2;
 const ANSWER_DETAIL_VERSION: u8 = 1;
 const DEFERRED_CALL_VERSION: u8 = 5;
@@ -238,31 +235,6 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
      FROM (SELECT 1) AS _probe \
      LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[],
-);
-
-static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
-    "outbox_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM perennial.perennial_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
-);
-
-static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
-    "outbox_resolve_period_ranges",
-    concat!(
-        "SELECT u.item_index, p.range_id \
-     FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
-          AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN ",
-        range_of_id!("u.retention_class_id", "u.task_run_id"),
-        ""
-    ),
-    &[
-        ParameterType::Int4Array,
-        ParameterType::Int2Array,
-        ParameterType::UuidArray,
-    ],
 );
 
 /// Single-statement held caller command insert on the Perennial database:
@@ -1589,18 +1561,6 @@ pub enum CallerSendOutcome {
     },
 }
 
-impl CallerSendOutcome {
-    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
-        match self {
-            Self::Written { .. } => None,
-            Self::Deferred {
-                caller_transaction_xid,
-                ..
-            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
-        }
-    }
-}
-
 /// Outcome of [`send_batch_in_caller_tx`] before the caller commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerBatchOutcome {
@@ -1616,18 +1576,6 @@ pub enum CallerBatchOutcome {
         call: DeferredCallRecord,
         caller_transaction_xid: i64,
     },
-}
-
-impl CallerBatchOutcome {
-    pub(crate) fn caller_transaction_id(&self) -> Option<CallerTransactionId> {
-        match self {
-            Self::Written { .. } => None,
-            Self::Deferred {
-                caller_transaction_xid,
-                ..
-            } => Some(CallerTransactionId::from_i64(*caller_transaction_xid)),
-        }
-    }
 }
 
 /// Held/outbox binary payload for a task rerun command (`kind = 4`).
@@ -1990,7 +1938,7 @@ pub(crate) async fn read_outbox_schema(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &statement, deadline).await?;
     let bound = statement.bind().value(&table).value(&owner_table).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &statement)?;
     Ok(OutboxSchemaFacts {
         columns: column(&row, &statement, "columns")?,
@@ -2009,7 +1957,7 @@ async fn app_outbox_table_exists(
     let check_table = &outbox.statements().check_table;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, check_table, deadline).await?;
-    match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
+    match read_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
         Ok(_) => Ok(true),
         Err(failure) if failure.names_a_missing_object() => Ok(false),
         Err(failure) => Err(BrokerError::from(failure).into()),
@@ -3113,41 +3061,6 @@ fn format_range_ids_csv(range_ids: &[i32]) -> Option<String> {
 // Separate app-database outbox paths
 // ---------------------------------------------------------------------------
 
-/// Inserts one call into the table of `outbox` in the caller's open
-/// transaction `app_tx`, under the shared call lock, with the NOTIFY of a
-/// relay that listens (delivered at the caller's commit). Commits nothing.
-///
-/// Errors: [`OutboxError::Broker`] for a failed statement.
-async fn insert_into_app_outbox(
-    app_tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outbox: &AppOutbox,
-    command_id: Uuid,
-    kind: CallerCommandKind,
-    payload: &[u8],
-    deadline: WorkDeadline,
-) -> Result<(), OutboxError> {
-    let insert = &outbox.statements().insert;
-    let lock_ns = LOCK_NS_APP_OUTBOX_CALL;
-    let kind_code = kind.to_db_code();
-    let database = outbox.database().as_str();
-    let bound = insert
-        .bind()
-        .value(&lock_ns)
-        .value(&command_id)
-        .value(&kind_code)
-        .value(&payload);
-    let bound = match outbox.notice() {
-        OutboxNotice::NoNotice => bound,
-        OutboxNotice::NotifyAtCommit => bound.value(&APP_OUTBOX_NOTICE_CHANNEL).value(&database),
-    };
-    let rows = query_in(app_tx, log, &bound.finish(), deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let _row = one_row(rows, insert).map_err(BrokerError::from)?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // call_answer: same-DB and separate app-DB resolution
 // ---------------------------------------------------------------------------
@@ -3227,7 +3140,7 @@ async fn call_answer_perennial_inline(
 
     let deadline = perennial_pool.caller_work_deadline();
     let mut conn = checkout_batch(perennial_pool, &PROBE_PERENNIAL_INLINE_CALL, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &PROBE_PERENNIAL_INLINE_CALL
@@ -3346,7 +3259,7 @@ async fn probe_held_call(
     let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_PERENNIAL_HELD_CALL
@@ -3582,7 +3495,7 @@ async fn caller_transaction_status(
         .bind()
         .value(&transaction_id)
         .finish();
-    let rows = match query_on(conn, log, &bound, deadline).await {
+    let rows = match read_on(conn, log, &bound, deadline).await {
         Ok(rows) => rows,
         // `pg_xact_status` has this code for an id in the future only.
         Err(StatementFailure::StatementRefused { cause, .. })
@@ -3652,7 +3565,7 @@ async fn first_range_with_no_leaf(
     }
     let leaves: Vec<&str> = kept.keys().map(String::as_str).collect();
     let bound = FIRST_MISSING_RUN_LEAF.bind().value(&leaves).finish();
-    let rows = query_on(conn, log, &bound, deadline).await?;
+    let rows = read_on(conn, log, &bound, deadline).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -3878,7 +3791,7 @@ pub(crate) async fn call_answer_outbox(
         perennial_deadline,
     )
     .await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut perennial_conn,
         log,
         &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX
@@ -3977,7 +3890,7 @@ async fn wait_for_replication_on(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), OutboxError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),

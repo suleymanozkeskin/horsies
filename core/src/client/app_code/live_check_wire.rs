@@ -22,14 +22,14 @@ use crate::check::{
 };
 use crate::operations::ops::check_live::{LiveCheck, LiveCheckReach};
 use crate::operations::wire::families::feed_ops::kit::{
-    bounded_text, closed_choice, count, cut_text, UnsignedCount, UNSIGNED_COUNT_MAXIMUM,
+    bounded_text, count, cut_text, UnsignedCount, UNSIGNED_COUNT_MAXIMUM,
 };
 use crate::operations::wire::families::sends::answers::{raise_unreadable, u32_of};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, Items, Text};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer_rw, wire_union_rw};
+use crate::{closed_choice, wire_answer_rw, wire_union_rw};
 
 closed_choice!(
     /// Whether a problem blocks a check.

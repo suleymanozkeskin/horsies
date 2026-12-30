@@ -16,8 +16,8 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::broker::ops::server_settings::IdleTimeoutFinding;
 pub(super) use crate::broker::ops::server_settings::{read_server_settings, ServerSettings};
+use crate::broker::ops::server_settings::{IdleTimeoutFinding, StatementLimit};
 use crate::broker::ops::value_compression::{read_value_compression, ValueCompression};
 use crate::db::CorePool;
 
@@ -57,6 +57,14 @@ pub(super) fn compression_finding(compression: ValueCompression) -> Option<LiveF
     }
 }
 
+/// The finding of a server that ends no statement whose caller waits no more. Pure.
+fn statement_limit_finding(limit: StatementLimit) -> Option<LiveFinding> {
+    match limit {
+        StatementLimit::Off => Some(LiveFinding::StatementTimeoutOff),
+        StatementLimit::SetForEachSession | StatementLimit::OfTheServer(_) => None,
+    }
+}
+
 impl From<IdleTimeoutFinding> for LiveFinding {
     fn from(finding: IdleTimeoutFinding) -> Self {
         match finding {
@@ -73,7 +81,8 @@ impl From<IdleTimeoutFinding> for LiveFinding {
 }
 
 /// The findings that `settings` give, in the order: synchronous replication,
-/// default isolation level, idle timeout off, idle timeout not below the wake-up time limit. Pure.
+/// default isolation level, idle timeout off, idle timeout not below the wake-up time limit,
+/// statement timeout off. Pure.
 pub(super) fn findings_of_settings(
     settings: &ServerSettings,
     wake_up_time_limit: WakeUpTimeLimit,
@@ -86,6 +95,7 @@ pub(super) fn findings_of_settings(
     findings.extend(
         IdleTimeoutFinding::of(settings.idle_timeout, wake_up_time_limit).map(LiveFinding::from),
     );
+    findings.extend(statement_limit_finding(settings.statement_limit));
     findings
 }
 
