@@ -22,19 +22,10 @@ use super::{
     checkout_timeouts, ConnectionHome, ConnectionState, CoreConnection, CoreManager, KeptOpen,
     Places, PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
 };
+use crate::core::config::idle_close::IdleClose;
 use crate::core::width::usize_of_u32;
 use crate::db::failure::ConnectError;
 use crate::process_runtime::spawn_on_process_runtime;
-
-/// When a pool closes a connection that no checkout took.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdleClose {
-    /// An idle connection stays open.
-    Never,
-    /// A connection that waited this long since its return (or since it opened, when no
-    /// checkout had it) is closed, down to [`KeptOpen`].
-    After(Duration),
-}
 
 /// The shortest time between two close passes. Engine tuning: a shorter one closes a connection
 /// nearer to its bound and wakes the process more often. A connection stays open at most this

@@ -72,6 +72,47 @@ impl RetentionClassCache {
         self.classes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether `class_id` is a known class of `family` whose rows are ready to
+    /// accept writes, returning `Some(true)` for a period class (has id ranges),
+    /// `Some(false)` for a forever class already found open, or `None` when the
+    /// class is unknown, belongs to another family, or is a forever class not
+    /// yet found open. Takes one lock and allocates nothing.
+    pub(crate) fn class_has_ranges(&self, family: RetentionFamily, class_id: i16) -> Option<bool> {
+        let classes = self.lock();
+        Self::has_ranges_locked(&classes, family, class_id)
+    }
+
+    /// Batch version of [`Self::class_has_ranges`] under a single lock with no
+    /// intermediate sets or maps.
+    pub(crate) fn classes_have_ranges(
+        &self,
+        family: RetentionFamily,
+        class_ids: impl ExactSizeIterator<Item = i16>,
+    ) -> Option<Vec<bool>> {
+        let classes = self.lock();
+        let mut flags = Vec::with_capacity(class_ids.len());
+        for class_id in class_ids {
+            flags.push(Self::has_ranges_locked(&classes, family, class_id)?);
+        }
+        Some(flags)
+    }
+
+    fn has_ranges_locked(
+        classes: &Classes,
+        family: RetentionFamily,
+        class_id: i16,
+    ) -> Option<bool> {
+        let class = classes.by_id.get(&class_id)?;
+        if class.family != family {
+            return None;
+        }
+        if class.meta.kind_code() == 2 {
+            classes.open_forever.contains(&class_id).then_some(false)
+        } else {
+            Some(true)
+        }
+    }
+
     /// The classes of `ids` that the cache holds, and the ids that it does
     /// not hold.
     pub(crate) fn find(&self, ids: &[i16]) -> (HashMap<i16, CachedClass>, Vec<i16>) {
@@ -202,5 +243,50 @@ mod tests {
         );
         let listed = cache.family(RetentionFamily::Task).expect("listed");
         assert_eq!(listed.len(), 1);
+    }
+
+    #[test]
+    fn class_has_ranges_checks_family_kind_and_open_forever_in_one_lookup() {
+        let cache = RetentionClassCache::default();
+        let forever = CachedClass {
+            family: RetentionFamily::Task,
+            meta: RetentionClassMeta::Forever,
+        };
+        cache.remember(&[
+            (1, class(RetentionFamily::Task, 1)),
+            (2, forever),
+            (3, class(RetentionFamily::Workflow, 1)),
+        ]);
+
+        assert_eq!(cache.class_has_ranges(RetentionFamily::Task, 1), Some(true));
+        assert_eq!(
+            cache.class_has_ranges(RetentionFamily::Workflow, 1),
+            None,
+            "wrong family must return None"
+        );
+        assert_eq!(
+            cache.class_has_ranges(RetentionFamily::Task, 2),
+            None,
+            "forever class not yet known open must return None"
+        );
+        cache.remember_open(&BTreeSet::from([2]));
+        assert_eq!(
+            cache.class_has_ranges(RetentionFamily::Task, 2),
+            Some(false),
+            "open forever class has no id ranges"
+        );
+        assert_eq!(
+            cache.class_has_ranges(RetentionFamily::Workflow, 3),
+            Some(true)
+        );
+        assert_eq!(cache.class_has_ranges(RetentionFamily::Task, 99), None);
+        assert_eq!(
+            cache.classes_have_ranges(RetentionFamily::Task, [1, 2, 1].into_iter()),
+            Some(vec![true, false, true])
+        );
+        assert_eq!(
+            cache.classes_have_ranges(RetentionFamily::Task, [1, 99].into_iter()),
+            None
+        );
     }
 }

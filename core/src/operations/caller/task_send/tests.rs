@@ -69,7 +69,7 @@ fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
 }
 
 async fn connected(fixture: &TaskSendFixture) -> Connected {
-    Connected::for_test_url(fixture.pool.url(), 4).await
+    Connected::for_test_url(fixture.pool.url()).await
 }
 
 async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
@@ -555,7 +555,6 @@ async fn an_unreachable_database_before_the_callers_statements_is_caller_transac
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     );
     let send =
         SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");

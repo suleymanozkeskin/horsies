@@ -15,7 +15,7 @@ use std::pin::Pin;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock, SendsAndStarts};
 use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
@@ -98,9 +98,9 @@ impl BuildFacts {
 /// Who makes the call that a build prepares.
 #[derive(Clone, Copy)]
 pub enum BuildCaller<'a> {
-    /// The app, through the client of these checked inputs. No run makes the
+    /// The app, through the client of these settings. No run makes the
     /// call.
-    App(&'a CheckedClient),
+    App(&'a CheckedSettings),
     /// The body of an attempt: `origin` is the claim that it runs under.
     Attempt { origin: CallOrigin },
 }
@@ -147,15 +147,15 @@ impl<'a> BuildContext<'a> {
         }
     }
 
-    /// The checked inputs of the client that makes the call.
+    /// The checked settings of the client that makes the call.
     ///
     /// Only the builds that no attempt reaches read them: the operations of
     /// [`ReachedFrom::AppOnly`] and the [`WireCallerOperation`]s. The host of a
     /// call checks who may run it before the build, so a read of them in the
     /// call of an attempt is a defect.
-    pub(crate) fn checked(&self) -> &'a CheckedClient {
+    pub(crate) fn settings(&self) -> &'a CheckedSettings {
         match self.caller {
-            BuildCaller::App(checked) => checked,
+            BuildCaller::App(settings) => settings,
             BuildCaller::Attempt { .. } => PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::ContractBroken {

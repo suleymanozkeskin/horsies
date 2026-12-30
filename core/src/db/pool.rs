@@ -99,6 +99,7 @@ use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+pub use crate::core::config::idle_close::IdleClose;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -107,7 +108,6 @@ mod upkeep;
 
 pub use growth::{Growth, StayingLine};
 use growth::{Place, Places, PlacesClosed};
-pub use upkeep::IdleClose;
 use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.

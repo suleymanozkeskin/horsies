@@ -26,6 +26,7 @@ from typing import Final, Literal, Protocol, cast
 import psutil
 
 import perennial
+from tests.e2e.scenarios.topology import scenario_database
 
 PYTHON_ROOT: Final = pathlib.Path(__file__).resolve().parents[3]
 """`clients/python`: the working folder and the import root of every worker process."""
@@ -289,7 +290,7 @@ async def wait_for_workers(app: perennial.AsyncPerennial, count: int) -> None:
 
 def producer(definitions: perennial.Definitions, database_url: str) -> perennial.AsyncPerennial:
     """The caller app of a scenario: the same definitions, no worker."""
-    created = perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=database_url))
+    created = perennial.AsyncPerennial.create(definitions, database=scenario_database(database_url))
     assert isinstance(created, perennial.Ok), created
     return created.value
 

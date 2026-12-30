@@ -72,7 +72,6 @@ def core_builtin_end_members(repository: Path) -> tuple[str, ...] | None:
     the three built-in task code families, the durable step limit codes and TASK_CANCELLED."""
     catalog = repository / "core/src/catalog/closed_codes.rs"
     task = repository / "core/src/core/task/error.rs"
-    durable = repository / "core/src/workflow_engine/durable/mod.rs"
     built_in = enum_in_file(catalog, "BuiltInCode")
     if built_in is None:
         return None
@@ -82,13 +81,12 @@ def core_builtin_end_members(repository: Path) -> tuple[str, ...] | None:
         if members is None:
             return None
         out.extend(members)
-    if durable.is_file():
-        text = durable.read_text()
-        for constant in ("ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD", "ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH"):
-            found = re.search(r"pub const " + constant + r': &str = "([A-Z0-9_]+)";', text)
-            if found is None:
-                return None
-            out.append(found.group(1))
+    text = catalog.read_text()
+    for constant in ("ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD", "ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH"):
+        found = re.search(r"pub const " + constant + r': &str = "([A-Z0-9_]+)";', text)
+        if found is None:
+            return None
+        out.append(found.group(1))
     cancelled = re.search(r'pub const TASK_CANCELLED_CODE: &str = "([A-Z0-9_]+)";', catalog.read_text())
     if cancelled is None:
         return None

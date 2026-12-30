@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -63,10 +63,22 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     ),
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
+    # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
+    'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
+}
+# The tests of the CI scripts that guard a file. A file of this table is a known path, also when none of the checks reads it.
+PLANNER_TESTS: Final[tuple[str, ...]] = ('.github/scripts/test_landing_plan.py', '.github/scripts/test_run_scopes.py')
+SCRIPT_TESTS_OF_PATH: Final[dict[str, tuple[str, ...]]] = {
+    '.github/workflows/fault-suite.yml': (
+        '.github/scripts/test_group_verify.py', '.github/scripts/test_images.py', '.github/scripts/test_copy_images.py',
+        '.github/scripts/test_steps_fail_through_a_pipe.py',
+    ),
+    '.github/scripts/landing_plan.py': PLANNER_TESTS,
+    '.github/scripts/test_landing_plan.py': PLANNER_TESTS,
 }
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
-    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/', 'faults/',
+    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'docs/',
 )
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
@@ -120,7 +132,7 @@ def checks_of(paths: Sequence[str]) -> dict[str, str]:
     needed: dict[str, str] = {}
     for path in paths:
         readers = [check for check, patterns in CHECKS.items() if any(covers(pattern, path) for pattern in patterns)]
-        if not readers and not any(covers(pattern, path) for pattern in READ_BY_NO_CHECK):
+        if not readers and path not in SCRIPT_TESTS_OF_PATH and not any(covers(pattern, path) for pattern in READ_BY_NO_CHECK):
             return dict.fromkeys(CHECKS, f'{path}, which no check knows')
         for check in readers:
             needed.setdefault(check, path)
@@ -209,6 +221,12 @@ def rust_client_programs() -> frozenset[str]:
     return frozenset(program['name'] for program in manifest['test'])
 
 
+def with_the_guards_of(paths: Sequence[str], tests: NamedTests) -> NamedTests:
+    """`tests` with the tests of the CI scripts that guard the changed `paths`, each once."""
+    guards = (test for path in paths for test in SCRIPT_TESTS_OF_PATH.get(path, ()))
+    return replace(tests, ci_scripts=tuple(dict.fromkeys((*tests.ci_scripts, *guards))))
+
+
 def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict[str, str]:
     """The lines for $GITHUB_OUTPUT. The names hold no space, so a space stands between two of them."""
     programs = rust_client_programs()
@@ -218,6 +236,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'run_webui': str('webui' in checks).lower(),
+        'run_fault_harness': str('fault_harness' in checks).lower(),
         'core_tests': ' '.join(core.filters),
         'core_test_crates': unit_test_arguments(core.crates) if core.crates else '',
         'rust_client_filters': ' '.join(tests.rust_client_filters),
@@ -259,6 +278,7 @@ def main() -> int:
         print(f'::error::{core_crates.entry}: {core_crates.cause}', file=sys.stderr)
         return EXIT_REFUSED
     checks = checks_of(paths)
+    tests = with_the_guards_of(paths, tests)
     filters = check_filters(core_filters_of(checks, tests), tests.rust_client_filters, core_crates, REPOSITORY)
     if isinstance(filters, NameRefused):
         print(f'::error::{filters.name}: {filters.cause}', file=sys.stderr)

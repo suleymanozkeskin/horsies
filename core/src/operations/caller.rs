@@ -43,7 +43,9 @@ use crate::broker::owed_notices::WatchStart;
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::operations::caller::failure::lift_perennial_database_fault;
-use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};
+use crate::operations::dispatch::{
+    lost_caller_reply_kind, settle, AllowedRefusals, Applied, ReadySettleMeta,
+};
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
@@ -132,9 +134,11 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
     let answered = settle(
         applied,
         O::CALL,
-        subject,
-        lost_caller_reply_kind(),
-        O::REFUSALS,
+        ReadySettleMeta {
+            subject,
+            lost_kind: lost_caller_reply_kind(),
+        },
+        AllowedRefusals::of_slice(O::REFUSALS),
         faults,
         None,
     )

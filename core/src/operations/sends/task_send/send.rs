@@ -24,8 +24,8 @@ use crate::broker::enqueue_task::{
     SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    batch_of_one_send, outcome_of_one_send, CheckedTextForm, OptionsOfLostSend,
-    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, RepeatOutcome, TextFormError,
+    CheckedTextForm, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    RepeatOutcome, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -39,8 +39,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
-    first_copy_statement, repeated, tried_of_repeat_in_call, AfterFirstStatement, MadeWith,
-    OptionsOfSend,
+    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call, AfterFirstStatement,
+    MadeWith, OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -285,6 +285,10 @@ impl CoreOperation for SendTask {
         LostReplyRepair::Repeat(self.lost.clone())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     /// Sends the task run as [`SendTask::apply_or_build_again`] does, in a call
     /// that cannot build the send again: a value that was made with remembered
     /// options and asks for a new build is a defect there.
@@ -298,11 +302,32 @@ impl CoreOperation for SendTask {
         })
     }
 
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, SendTaskAnswer> {
+        Box::pin(async move {
+            match self.apply_or_build_again_ref(on, mode).await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
     /// Sends the task run on the main pool, or, for a repeat, finds the first
     /// copy by the pre-assigned run id. It never checks the sends and starts
     /// rule: the client does.
     fn apply_or_build_again<'a>(
         self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<SendTaskAnswer>> {
+        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+    }
+
+    fn apply_or_build_again_ref<'a>(
+        &'a self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, Tried<SendTaskAnswer>> {
@@ -413,10 +438,8 @@ impl SendTask {
         origin: CallOrigin,
     ) -> Result<RepeatOutcome<SendTaskAnswer>, Failure> {
         let site = self.site();
-        let batch = batch_of_one_send(&self.prepared);
         let lineage = send_lineage_of(origin);
-        let outcome = repeated(on, &site, &batch, lineage, &self.options).await?;
-        outcome_of_one_send(outcome).map_err(|error| error.failure(&site))
+        repeated_one(on, &site, &self.prepared, lineage, &self.options).await
     }
 }
 
@@ -585,6 +608,10 @@ impl CoreOperation for SendTaskBatch {
         LostReplyRepair::Repeat(self.lost.clone())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     /// Sends the task runs as [`SendTaskBatch::apply_or_build_again`] does, in a
     /// call that cannot build the batch again: as for one send ([`SendTask`]).
     fn apply<'a>(
@@ -601,10 +628,31 @@ impl CoreOperation for SendTaskBatch {
         })
     }
 
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, SendTaskBatchAnswer> {
+        Box::pin(async move {
+            match self.apply_or_build_again_ref(on, mode).await? {
+                Tried::Answered(answer) => Ok(answer),
+                Tried::BuildAgain => new_build_asked_where_none_follows(),
+            }
+        })
+    }
+
     /// Sends every item on the main pool: every item is stored or none is. A
     /// repeat finds the first copy by the run ids.
     fn apply_or_build_again<'a>(
         self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, Tried<SendTaskBatchAnswer>> {
+        Box::pin(async move { self.apply_or_build_again_ref(on, mode).await })
+    }
+
+    fn apply_or_build_again_ref<'a>(
+        &'a self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, Tried<SendTaskBatchAnswer>> {
