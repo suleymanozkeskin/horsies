@@ -2118,9 +2118,12 @@ async fn the_largest_storable_value_and_its_number_of_bytes_are_two_settings_of_
     in_bytes.cluster_settings.stored_value_limit =
         StoredValueLimitDeclaration::AtMostBytes(STORED_VALUE_MAXIMUM as i64);
     let fields_that_differ = |found: Vec<LiveFinding>| {
-        found.into_iter().find_map(|finding| match finding {
-            LiveFinding::WorkersDisagreeOnClusterSettings { fields, .. } => Some(fields),
-            _ => None,
+        found.into_iter().find_map(|finding| {
+            if let LiveFinding::WorkersDisagreeOnClusterSettings { fields, .. } = finding {
+                Some(fields)
+            } else {
+                None
+            }
         })
     };
     let same = run(&harness, &largest, &config, None, &[]).await;
