@@ -73,7 +73,10 @@ async fn a_lost_statement_closes_the_connections_of_the_pool_and_a_check_lets_it
     let third = backend_of(&mut fresh, &pool)
         .await
         .expect("a new connection");
-    assert!(![first, second].contains(&third), "{third} is an old session");
+    assert!(
+        ![first, second].contains(&third),
+        "{third} is an old session"
+    );
     drop(fresh);
     pool.close();
     database.drop().await;

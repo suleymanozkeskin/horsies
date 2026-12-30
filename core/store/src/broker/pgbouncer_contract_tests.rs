@@ -55,13 +55,13 @@ use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{proxied_url, server_address, TestDatabase};
-use perennial_core_db::db::{CheckoutFailure, NotSentCause, StatementFailure, Transience};
 use perennial_core_db::db::{
     connect_query_of_a_pooler_entry, parse_connection_url, CheckoutClass, ConnectPlan,
     ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool, CoreSettings, IdlePing,
     IsolationLevel, LoopWork, ParameterType, PoolPlan, PoolRole, PoolSizing, PooledConnection,
     Reserve, StatementProtocol, TypedStatement, WorkDeadline,
 };
+use perennial_core_db::db::{CheckoutFailure, NotSentCause, StatementFailure, Transience};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::config::PostgresConfig;

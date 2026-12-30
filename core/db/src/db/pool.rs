@@ -1132,7 +1132,13 @@ impl CorePool {
     pub fn on_checkout_runtime(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
         let names = Arc::new(SessionNames::new());
-        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime, deadlines, names)
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::CheckoutRuntime,
+            deadlines,
+            names,
+        )
     }
 
     /// [`CorePool::on_checkout_runtime`] for a pool on the URL of this one. Both share what
@@ -1145,7 +1151,13 @@ impl CorePool {
     ) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
         let names = Arc::clone(&self.names);
-        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime, deadlines, names)
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::CheckoutRuntime,
+            deadlines,
+            names,
+        )
     }
 
     /// A pool of one connection beside this one: the same server, settings and

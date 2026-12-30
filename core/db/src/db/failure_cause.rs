@@ -122,9 +122,7 @@ impl CheckoutFailure {
             CheckoutFailure::ConnectFailed { cause, .. } => cause.failure_cause(),
             CheckoutFailure::PoolClosed { .. }
             | CheckoutFailure::StatementPooledUrl { .. }
-            | CheckoutFailure::UrlKeepsNoSession { .. } => {
-                FailureCause::PreconditionFailed
-            }
+            | CheckoutFailure::UrlKeepsNoSession { .. } => FailureCause::PreconditionFailed,
             CheckoutFailure::PoolingCheckFailed { cause, .. } => cause.failure_cause(),
             CheckoutFailure::SessionCheckUnfinished { cause, .. } => cause.failure_cause(),
         }
@@ -176,9 +174,7 @@ impl NotSentCause {
             NotSentCause::Checkout(failure) => failure.failure_cause(),
             NotSentCause::ConnectionClosed
             | NotSentCause::ConnectionDiscarded
-            | NotSentCause::StatementNameLost(_) => {
-                FailureCause::Connection
-            }
+            | NotSentCause::StatementNameLost(_) => FailureCause::Connection,
             NotSentCause::PrepareFailed(error) => FailureCause::of_driver_error(error),
             NotSentCause::TransactionAborted { .. } => FailureCause::PreconditionFailed,
         }

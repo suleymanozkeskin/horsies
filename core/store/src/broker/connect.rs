@@ -68,8 +68,7 @@ use crate::broker::process_listener::{
 };
 use perennial_core_db::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, ListenerStartFailure, LoopWork,
-    NotSentCause, PoolRole, StatementFailure, SubscribeError, Transience, TypedStatement,
-    UrlError,
+    NotSentCause, PoolRole, StatementFailure, SubscribeError, Transience, TypedStatement, UrlError,
 };
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::{PostgresConfig, SessionDatabase};
@@ -504,12 +503,8 @@ pub async fn connect_until_stopped(
                  sessions cannot be checked; the app reads with statements that have no name, \
                  and the server plans each one again",
             );
-            CoreHandle::open(
-                &config.without_statement_names(),
-                plan.profile,
-                plan.loops,
-            )
-            .map_err(settings_error)?
+            CoreHandle::open(&config.without_statement_names(), plan.profile, plan.loops)
+                .map_err(settings_error)?
         }
         Some(Err(error)) => {
             let _closed: CloseOutcome = core.close().await;
@@ -663,7 +658,7 @@ async fn check_app_session_on(
                 }
                 // The next step of the connect meets the same fault and names it.
                 SessionDatabase::Separate { .. } => Ok(SessionFound::AsConfigured),
-            }
+            };
         }
     }
     let probe = probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT);
