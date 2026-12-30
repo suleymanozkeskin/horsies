@@ -147,7 +147,7 @@ fn the_stored_code_enums_match_the_pin_of_the_chains_minimum() {
 
 #[test]
 fn a_grown_enum_is_a_mismatch_and_a_new_enum_has_no_pin() {
-    let pinned = PINNED_SIZES[0].1;
+    let (_minimum, pinned) = *PINNED_SIZES.last().expect("the pin has entries");
     let pinned_built_in_codes = pinned[0].1;
     let mut grown = stored_code_sizes();
     grown[0].1 += 1;
