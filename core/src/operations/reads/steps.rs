@@ -19,6 +19,7 @@
 
 use crate::broker::connected::Connected;
 use crate::broker::public_state::PublicWorkflowStep;
+use crate::broker::wire_forms::reads_codes::step_kind_text;
 use crate::broker::workflow_reads::{
     read_workflow_step, read_workflow_steps_in_range, StepDefinitionRead, StepFailureCode,
     StepRange, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord,
@@ -37,7 +38,6 @@ use crate::operations::reads::target::{
     check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition, ExpectedForm,
     ExpectedWorkflow,
 };
-use crate::operations::wire::families::reads::codes::step_kind_text;
 use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::refusal::{

@@ -101,5 +101,6 @@ pub enum WireReply {
     Refused { meta: Vec<u8> },
 }
 
+pub(crate) mod forms;
 #[cfg(test)]
 mod tests;

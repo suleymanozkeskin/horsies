@@ -17,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::wire_forms::commands_schedules::WorkflowVersionWire;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -51,7 +52,6 @@ use crate::operations::commands::{
     ResumeSchedule, ScheduleCreateAnswer, ScheduleCreated, ScheduleDefinition, ScheduleFired,
     ScheduleStateRead,
 };
-use crate::operations::wire::families::sends::answers::u32_of;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
@@ -60,20 +60,18 @@ use crate::operations::CoreOperation;
 use crate::refusal::{
     CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId, SubjectTarget,
 };
+use crate::wire::forms::sends_answers::u32_of;
 use crate::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::wire::scalars::{Int, SmallInt, Text, UserJson};
 use crate::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
+use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
 
 /// The priority of the runs of a task schedule: 1 to 100.
 type Priority = SmallInt<MIN_PRIORITY, MAX_PRIORITY>;
-
-/// The version that every fire of a workflow schedule starts.
-type WorkflowVersionWire = SmallInt<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>;
 
 /// The days of a retention class: 1 to 18,250.
 type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
@@ -373,16 +371,6 @@ wire_request!(FireArgs {
     reason: OperatorReason => CallField::Reason,
 });
 
-wire_choice!(ScheduleFiringState {
-    ScheduleFiringState::Firing => "FIRING",
-    ScheduleFiringState::Paused => "PAUSED",
-});
-
-wire_choice!(ScheduleOwner {
-    ScheduleOwner::Code => "CODE",
-    ScheduleOwner::Data => "DATA",
-});
-
 wire_union_rw!(ScheduleCreateAnswer, "kind", {
     ScheduleCreateAnswer::Created(created) => "created" {
         first_fire_at: DateTime<Utc> = created.first_fire_at,
@@ -391,26 +379,6 @@ wire_union_rw!(ScheduleCreateAnswer, "kind", {
     ScheduleCreateAnswer::AlreadyCreated { next_fire_at } => "already_created" {
         next_fire_at: Option<DateTime<Utc>> = *next_fire_at,
     } => ScheduleCreateAnswer::AlreadyCreated { next_fire_at },
-});
-
-wire_union_rw!(FiredRunTarget, "kind", {
-    FiredRunTarget::Task { task_name } => "task" {
-        name: RegisteredName = RegisteredName::new(task_name.clone()).expect("a stored schedule target name fits its bound"),
-    } => FiredRunTarget::Task { task_name: name.as_str().to_owned() },
-    FiredRunTarget::DurableFunction { workflow_name, workflow_version } => "durable_function" {
-        name: RegisteredName = RegisteredName::new(workflow_name.clone()).expect("a stored schedule target name fits its bound"),
-        version: WorkflowVersionWire = SmallInt(*workflow_version),
-    } => FiredRunTarget::DurableFunction {
-        workflow_name: name.as_str().to_owned(),
-        workflow_version: version.0,
-    },
-    FiredRunTarget::Graph { workflow_name, workflow_version } => "graph" {
-        name: RegisteredName = RegisteredName::new(workflow_name.clone()).expect("a stored schedule target name fits its bound"),
-        version: WorkflowVersionWire = SmallInt(*workflow_version),
-    } => FiredRunTarget::Graph {
-        workflow_name: name.as_str().to_owned(),
-        workflow_version: version.0,
-    },
 });
 
 wire_answer_rw!(ScheduleFired {

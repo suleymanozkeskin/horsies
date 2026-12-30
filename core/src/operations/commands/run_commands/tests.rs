@@ -23,6 +23,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
+use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{
     DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
@@ -38,7 +39,7 @@ use crate::operations::commands::test_kit::{
     app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
     sweep_operator_commands, LostReplyHooks,
 };
-use crate::operations::commands::types::{EndWindow, VersionNumber};
+use crate::operations::commands::types::EndWindow;
 use crate::operations::{CallName, CallOrigin};
 use crate::refusal::{CurrentQuarantine, PerennialDefect, RefusalCode, RefusalKind, RunStateCode};
 use crate::test_support::sql;

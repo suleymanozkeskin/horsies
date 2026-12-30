@@ -15,60 +15,31 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::wire_forms::shared::{run_of, subject_of, INT2_MAXIMUM};
+use crate::wire::forms::shared::INT8_MAXIMUM;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 
-use crate::broker::ops::list_runs::{RunForm, RunState, RunSubject};
+use crate::broker::ops::list_runs::{RunForm, RunState};
 use crate::broker::public_state::PublicQuarantine;
 use crate::catalog::{
     PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
 };
-use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
-    TEXT_FORM_MAX_PAGE_CURSOR,
-};
-use crate::core::id_texts::QuarantineId;
-use crate::core::id_texts::{FeedPositionText, TextFormError};
+use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM};
+
+use crate::broker::wire_forms::sends_answers::int2_of;
 use crate::operations::commands::types::{
     AppliedByRepeat, CommandApplied, CommandCommitted, CommandEffect,
 };
 use crate::operations::ops::public_runs::PublicRunSummary;
-use crate::operations::wire::families::sends::answers::{int2_of, raise_unreadable};
+
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, RunId, TaskRunId,
-    WorkflowRunId,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, RunId,
 };
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::read::ShapeCause;
 use crate::wire::scalars::{Decimal, Int, Text};
 use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{
-    wire_answer, wire_answer_rw, wire_catalog_choice, wire_choice, wire_union, wire_union_rw,
-};
 
-/// The largest value of a stored `smallint` column (a registry id of a
-/// retention class, a workflow version).
-pub const INT2_MAXIMUM: i64 = i16::MAX as i64;
-
-/// The largest value of a stored `integer` column (a registry id of a name, a
-/// count of skipped fire times).
-pub const INT4_MAXIMUM: i64 = i32::MAX as i64;
-
-/// The largest value of a stored `bigint` column (a place, an arrival
-/// number, an event seq) and of a count that a row count gives.
-pub const INT8_MAXIMUM: i64 = i64::MAX;
-
-wire_catalog_choice!(RunEndKind, RUN_END_TEXTS);
-wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS);
-wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS);
-wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS);
-wire_catalog_choice!(PauseReason, PAUSE_REASON_TEXTS);
-
-wire_choice!(RunForm {
-    RunForm::Task => "TASK",
-    RunForm::DurableFunction => "DURABLE_FUNCTION",
-    RunForm::Graph => "GRAPH",
-});
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union, wire_union_rw};
 
 wire_choice!(CommandEffect {
     CommandEffect::Applied => "APPLIED",
@@ -97,97 +68,6 @@ wire_answer_rw!(CommandCommitted {
     applied_at,
     repeat: effect,
 });
-
-/// Raises the defect of an answer whose text form cannot be written: every
-/// text form that the core reads back from its own rows fits its bound.
-pub fn unwritable_text(error: &TextFormError) -> ! {
-    tracing::error!(%error, "an answer holds a text form that cannot be written: {error}");
-    PerennialDefect {
-        subject: DefectSubject::Component(CoreComponent::Dispatch),
-        cause: DefectCause::ContractBroken {
-            what: ContractDefect::WireAnswerNotWritable,
-        },
-    }
-    .raise()
-}
-
-/// The text of a page cursor, at most [`TEXT_FORM_MAX_PAGE_CURSOR`] bytes.
-/// A cursor that does not write raises the defect of an unwritable answer.
-pub fn cursor_text(text: Result<String, TextFormError>) -> Text<TEXT_FORM_MAX_PAGE_CURSOR> {
-    match text {
-        Ok(text) => Text(text),
-        Err(error) => unwritable_text(&error),
-    }
-}
-
-impl WireShape for FeedPositionText {
-    const SHAPE: WireType = WireType::Text {
-        max_bytes: TEXT_FORM_MAX_FEED_POSITION,
-    };
-}
-
-impl ReadWire for FeedPositionText {
-    /// The text form of a feed position. Errors: the code of the text form
-    /// refusal (malformed, another kind, a newer format, too large).
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = Text::<TEXT_FORM_MAX_FEED_POSITION>::read(from)?;
-        FeedPositionText::parse(&text.0)
-            .map_err(|error| from.refuse(error.invalid_call_code(), error.to_string()))
-    }
-}
-
-impl WriteWire for FeedPositionText {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        match self.to_text() {
-            Ok(text) => Value::String(text),
-            Err(error) => unwritable_text(&error),
-        }
-    }
-}
-
-/// A quarantine id: the decimal text of the seq of its "quarantined" event,
-/// as the refusal record writes it.
-impl WireShape for QuarantineId {
-    const SHAPE: WireType = WireType::DecimalText {
-        min: 1,
-        max: INT8_MAXIMUM,
-    };
-}
-
-impl ReadWire for QuarantineId {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        Decimal::<1, INT8_MAXIMUM>::read(from).map(|seq| QuarantineId::from_event_seq(seq.0))
-    }
-}
-
-impl WriteWire for QuarantineId {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::String(self.event_seq().to_string())
-    }
-}
-
-wire_union_rw!(RunState, "kind", {
-    RunState::Task(code) => "task" { state: TaskRunStateCode = *code } => RunState::Task(state),
-    RunState::Workflow(code) => "workflow" {
-        state: WorkflowRunStateCode = *code,
-    } => RunState::Workflow(state),
-});
-
-/// The run of a listed subject.
-pub(crate) fn run_of(subject: RunSubject) -> RunId {
-    match subject {
-        RunSubject::TaskRun(id) => RunId::Task(TaskRunId::new(id)),
-        RunSubject::WorkflowRun(id) => RunId::Workflow(WorkflowRunId::new(id)),
-    }
-}
-
-/// The subject of a run id.
-pub(crate) fn subject_of(run: RunId) -> RunSubject {
-    match run {
-        RunId::Task(id) => RunSubject::TaskRun(id.uuid()),
-        RunId::Workflow(id) => RunSubject::WorkflowRun(id.uuid()),
-    }
-}
 
 wire_answer_rw!(PublicRunSummary {
     run: RunId = |summary| run_of(summary.subject),
@@ -230,14 +110,6 @@ pub fn count_text(count: u64) -> Decimal<0, INT8_MAXIMUM> {
             }
             .raise()
         }
-    }
-}
-
-/// The count that a decimal text of a count holds.
-pub(crate) fn count_of_text(count: Decimal<0, INT8_MAXIMUM>) -> u64 {
-    match u64::try_from(count.0) {
-        Ok(count) => count,
-        Err(_) => raise_unreadable(),
     }
 }
 

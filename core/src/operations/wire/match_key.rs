@@ -14,11 +14,12 @@
     clippy::unused_result_ok
 )]
 
+use crate::wire::forms::match_key::{NOT_TAKEN, REQUIRED};
 use serde_json::{json, Value};
 
 use crate::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
 use crate::core::keys::MatchKeyRule;
-use crate::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
 use crate::wire::scalars::Text;
 use crate::wire::shape::{WireField, WireShape, WireType};
 use crate::wire::write::{WireOut, WriteWire};
@@ -26,23 +27,6 @@ use crate::workflow_engine::signals::SignalMatchKey;
 
 /// The text of a match key.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
-
-const NOT_TAKEN: &str = "NOT_TAKEN";
-const REQUIRED: &str = "REQUIRED";
-
-impl WireShape for MatchKeyRule {
-    const SHAPE: WireType = WireType::Choice(&[NOT_TAKEN, REQUIRED]);
-}
-
-impl ReadWire for MatchKeyRule {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match from.text()? {
-            NOT_TAKEN => Ok(Self::NotTaken),
-            REQUIRED => Ok(Self::Required),
-            _ => Err(from.shape(ShapeCause::VariantUnknown)),
-        }
-    }
-}
 
 /// The match key of one send or one wait, in the form of its declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
