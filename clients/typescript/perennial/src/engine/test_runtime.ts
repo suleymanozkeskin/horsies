@@ -18,7 +18,7 @@ import { createPerennialApp, createHostCallbacks, problemsBeforeCore, encodeTask
 import { problemsOfRefusedCheck } from "./native_problems.ts";
 import { requireKnownOptions, RUN_UNTIL_IDLE_KEYS, TEST_RUNTIME_KEYS, unknownOption } from "./option_keys.ts";
 import { createAttempt } from "./attempt.ts";
-import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapBodyCallback } from "./bridge.ts";
 import type {
   NativeCoreTestRuntime,
   NativeDbStepInvocation,
@@ -243,7 +243,7 @@ function buildTestRuntimeInstance(
       // SAFETY: runtime discriminant and codec validation match the narrowed result type.
       const dbStandIn = standIn as (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>;
 
-      const wrapped = wrapNativeCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
+      const wrapped = wrapBodyCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
         const ledger = new OutcomeLedger();
 
         try {
@@ -281,7 +281,7 @@ function buildTestRuntimeInstance(
     // SAFETY: runtime discriminant and codec validation match the narrowed result type.
     const taskStandIn = standIn as (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>;
 
-    const wrapped = wrapNativeCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
+    const wrapped = wrapBodyCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
       const ledger = new OutcomeLedger();
       const { attempt, bodyEnded } = createAttempt(inv.attempt, { ledger, definitions });
 
