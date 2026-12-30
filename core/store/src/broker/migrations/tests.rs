@@ -1354,15 +1354,16 @@ const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
 /// The search path setting of a bound function.
 const BOUND_SEARCH_PATH: &str = "search_path=perennial, pg_temp";
 
-/// The row rule functions of `0002_row_rules.sql`, one for each table of
+/// The functions `<table>_row_rules` of `0002_row_rules.sql`, one for each table of
 /// `0001_schema.sql` that has a CHECK.
 const ROW_RULE_FUNCTIONS: usize = 58;
 
-/// Whether `name` is a row rule function: a statement calls it once per
-/// written row, and its body names no object of the schema, so it binds no
-/// search path.
+/// Whether `name` is a row rule function. A statement calls `<table>_row_rules`
+/// once per written row, and `<table>_refuse_row` runs for a row that breaks a
+/// rule. The one object of the schema that their bodies name is
+/// `<table>_refuse_row`, with its schema, so they bind no search path.
 fn is_row_rule_function(name: &str) -> bool {
-    name.ends_with("_row_rules")
+    name.ends_with("_row_rules") || name.ends_with("_refuse_row")
 }
 
 /// One call of each row rule function of the schema `perennial` with NULL in

@@ -312,7 +312,6 @@ FILES_WITH_A_REASON = {
     'faults/tests_unit/test_evidence.py': _SAMPLES,
     'faults/tests_unit/test_fault_runner.py': _SAMPLES,
     'scripts/move_core_module.py': _SAMPLES,
-    'tools/row-rules/generate.py': 'The head of 0002_row_rules.sql. A change of that text changes the checksum of the baseline.',
 }
 
 
