@@ -178,6 +178,7 @@ impl UnknownOutcomeCause {
             UnknownOutcomeCause::ConnectionLost(_)
             | UnknownOutcomeCause::DriverFailed(_)
             | UnknownOutcomeCause::NoReplyWithinBound { .. }
+            | UnknownOutcomeCause::CommitNotAnswered { .. }
             | UnknownOutcomeCause::ReplicationWaitCancelled => FailureCause::Connection,
             UnknownOutcomeCause::SessionTerminated(error) => FailureCause::of_server_error(error),
         }

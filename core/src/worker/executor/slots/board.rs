@@ -281,16 +281,6 @@ pub enum DrainingChild {
 }
 
 impl DrainingChild {
-    /// The seats of the draining child, for the claim budget.
-    pub fn seats(&self) -> DrainingSeats {
-        match self {
-            Self::NoChild => DrainingSeats::NoDrainingChild,
-            Self::Closing { runs, .. } | Self::Draining { runs, .. } => {
-                DrainingSeats::Draining { runs: *runs }
-            }
-        }
-    }
-
     fn of(entry: &DrainingEntry) -> Self {
         match entry.drain {
             ChildDrain::NoDrainClock => Self::Closing {

@@ -47,7 +47,7 @@ use self::batch_statement::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, query_in, query_leaf_in, query_on, RowDecodeError, StatementLog,
+    column, query_in, query_leaf_in, query_on, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -565,17 +565,6 @@ impl EndTaskRunItemOutcome {
     /// Whether the caller's write succeeded or was already durably applied.
     pub const fn is_applied_or_already(&self) -> bool {
         matches!(self, Self::Applied { .. } | Self::AlreadyApplied { .. })
-    }
-
-    /// Timestamp of the ended/superseded attempt when reported by PostgreSQL.
-    pub const fn ended_at(&self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::Applied { ended_at, .. } | Self::AlreadyApplied { ended_at, .. } => {
-                Some(*ended_at)
-            }
-            Self::LostClaim { ended_at } | Self::SourceStateConflict { ended_at } => *ended_at,
-            Self::TaskAbsent | Self::LeafNotMade { .. } | Self::LeafGone { .. } => None,
-        }
     }
 }
 
@@ -1290,7 +1279,7 @@ async fn end_prepared_on<'item>(
 ) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
     if needs_the_registered_limit(options, &prepared) {
         let read = READ_REGISTERED_LIMIT.bind().finish();
-        let rows = query_on(connection, log, &read, deadline).await?;
+        let rows = read_on(connection, log, &read, deadline).await?;
         prepared = prepared_under_registered_limit(&rows, codec, |i| &items[i], options, prepared)?;
     }
     prepared.sort_by_key(|item| item.task_run_id);
@@ -1759,6 +1748,25 @@ pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
     direct_end_outcome(item.task_run_id, &rows)
 }
 
+/// Decodes a row returned directly by `SELECT * FROM perennial_end_task_run(...)`.
+pub(crate) fn attempt_end_of_row(
+    row: &tokio_postgres::Row,
+) -> Result<AttemptEndOutcome, AttemptEndDecodeError> {
+    let write_status: String = row
+        .try_get("write_status")
+        .map_err(|e| AttemptEndDecodeError(format!("column write_status: {e}")))?;
+    let ended_at: Option<DateTime<Utc>> = row
+        .try_get("ended_at")
+        .map_err(|e| AttemptEndDecodeError(format!("column ended_at: {e}")))?;
+    let next_attempt: Option<i16> = row
+        .try_get("next_attempt")
+        .map_err(|e| AttemptEndDecodeError(format!("column next_attempt: {e}")))?;
+    let retry_due_at: Option<DateTime<Utc>> = row
+        .try_get("retry_due_at")
+        .map_err(|e| AttemptEndDecodeError(format!("column retry_due_at: {e}")))?;
+    AttemptEndOutcome::from_raw(&write_status, ended_at, next_attempt, retry_due_at)
+}
+
 /// The outcome of the end of the direct step task run `task_run_id` from the
 /// rows that the end function answered. Pure.
 ///
@@ -1773,11 +1781,10 @@ fn direct_end_outcome(
             "perennial_end_task_run_batch answered no row",
         )
     })?;
-    let decoded =
-        AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
-            task_run_id,
-            source,
-        })?;
+    let decoded = attempt_end_of_row(row).map_err(|source| TerminalizationError::Decode {
+        task_run_id,
+        source,
+    })?;
 
     Ok(match decoded {
         AttemptEndOutcome::Applied {

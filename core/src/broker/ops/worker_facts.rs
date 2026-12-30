@@ -23,7 +23,7 @@
 use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_configuration::{start_of, worker_start_columns, WorkerStart};
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
@@ -297,7 +297,7 @@ async fn listed_rows(pool: &CorePool, log: StatementLog) -> Result<Vec<Row>, Wor
         .value(&limit)
         .value(&ENDED_WORKER_LISTED_SECONDS)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline)
+    let rows = read_on(&mut conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     if rows.len() > WORKER_FACTS_MAXIMUM {

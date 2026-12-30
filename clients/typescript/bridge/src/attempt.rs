@@ -359,7 +359,7 @@ impl CoreAttempt {
             "CoreAttempt.run_wire",
             CallKind::Write,
             move |_core| async move {
-                let reply = Box::pin(handle.run_wire(call, ClientFamily::TypeScript)).await;
+                let reply = handle.run_wire(call, ClientFamily::TypeScript).await;
                 NativeWireReply::from(reply)
             },
         )

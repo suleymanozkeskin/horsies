@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
+    checkout_batch, column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on,
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
@@ -637,16 +637,6 @@ impl ScheduleListPageRequest {
             owner: None,
             firing_state: None,
         })
-    }
-
-    pub fn with_owner(mut self, owner: ScheduleOwner) -> Self {
-        self.owner = Some(owner);
-        self
-    }
-
-    pub fn with_firing_state(mut self, firing_state: ScheduleFiringState) -> Self {
-        self.firing_state = Some(firing_state);
-        self
     }
 }
 
@@ -2034,7 +2024,7 @@ async fn wait_for_replication_autocommit(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), ScheduleError> {
-    let _ = query_on(
+    let _ = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
@@ -3543,7 +3533,7 @@ pub(crate) async fn get_schedule(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_SCHEDULE_RECORD_BY_NAME, deadline).await?;
 
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &READ_SCHEDULE_RECORD_BY_NAME.bind().value(&name).finish(),
@@ -3555,7 +3545,7 @@ pub(crate) async fn get_schedule(
         return decode_schedule_record(&row, &READ_SCHEDULE_RECORD_BY_NAME);
     }
 
-    let name_rows = query_on(
+    let name_rows = read_on(
         &mut conn,
         log,
         &LOOKUP_SCHEDULE_NAME.bind().value(&name).finish(),
@@ -3591,7 +3581,7 @@ pub(crate) async fn list_schedules(
     let after_id = request.after.as_ref().map(|c| c.schedule_name_id);
     let limit_plus_one = (request.size as i64) + 1;
 
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_SCHEDULES_PAGE

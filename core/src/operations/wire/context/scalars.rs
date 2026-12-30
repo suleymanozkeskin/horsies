@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{BytesAboveBound, TextAboveBound};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
@@ -32,18 +32,6 @@ use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
 /// point, the exponent mark, its sign and 3 exponent digits, with room to
 /// spare.
 pub const FLOAT_TEXT_MAXIMUM: usize = 32;
-
-/// Reads the member `name` of the record at `from` as `W`. A missing member is
-/// the absent value of `W` when `W` has one.
-///
-/// Errors: the failure of `W::read`; a shape failure when a required member is
-/// missing.
-pub fn read_plain_member<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W, ReadFailure> {
-    match from.optional_member(name)? {
-        Some(member) => W::read(&member),
-        None => W::read_absent().ok_or_else(|| from.member_missing(name)),
-    }
-}
 
 /// A record of the context wire that is read as the arguments of a call: a
 /// value refusal of a member names the argument that the member states, or no

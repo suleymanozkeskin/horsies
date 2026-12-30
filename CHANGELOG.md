@@ -8,7 +8,29 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Added
+- **`perennial check --live` reports `STATEMENT_TIMEOUT_OFF`**, a finding, when
+  the client goes through a transaction pooler and `statement_timeout` is 0.
+  Then nothing ends a statement whose caller waits no more.
+
+### Fixed
+- **A commit that waits for a synchronous standby is never cancelled.** At its
+  deadline the outcome is unknown, and the connection stays in its place of the
+  pool until the server answers. Before, the core cancelled the wait: the commit
+  was then visible on the primary, and a failover could lose it after
+  `app.wait` had given `Completed`. A single statement that writes follows the
+  same rule. The server ends one that still waits for a lock at the
+  `statement_timeout` that the core now sets for each session (40 s with the
+  default settings). After a failover that leaves the connections to the old
+  server open, such a connection closes when the URL leads to the new server.
+
 ### Changed
+- **Rust: a log filter that names a module of the core names its crate.** The
+  core is divided into several crates, and the target of a log event begins with
+  the name of its crate. `perennial_core=debug` still covers every event of the
+  core. `perennial_core::worker=debug` covers none any more: write
+  `perennial_core_worker::worker=debug`. The logger names, such as
+  `perennial.worker`, do not change in any client.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
   closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:

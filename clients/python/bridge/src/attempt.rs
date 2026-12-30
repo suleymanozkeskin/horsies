@@ -433,7 +433,7 @@ impl CoreAttempt {
             core,
             "CoreAttempt.run_wire_async",
             CallKind::Write,
-            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
+            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
     }
 
@@ -450,7 +450,7 @@ impl CoreAttempt {
             "CoreAttempt.run_wire_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
+            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
         )
     }
 }

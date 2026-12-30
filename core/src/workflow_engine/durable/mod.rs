@@ -225,9 +225,7 @@ pub use replay::{
     ReplayMismatch, USER_RECORD_NAME,
 };
 pub(crate) use segments::commit_new_segment;
-pub use segments::{
-    check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
-};
+pub use segments::{NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome};
 pub use version_move::MoveDifference;
 
 pub(crate) use crate::catalog::{

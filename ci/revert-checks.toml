@@ -552,11 +552,11 @@ timeout_minutes = 45
 [[check]]
 id = "the-input-read-is-held-prepared-for-its-leaf"
 file = "core/src/broker/claims.rs"
-find = '''    query_leaf_on(
+find = '''    read_leaf_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",'''
-replace = '''    crate::broker::core_rows::query_unnamed_on(
+replace = '''    crate::broker::core_rows::read_unnamed_on(
         conn,
         log,
         "claims_read_task_run_inputs_leaf",'''
@@ -567,8 +567,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-linger-read-is-held-prepared-for-its-leaves"
 file = "core/src/workflow_engine/durable/linger.rs"
-find = "    let rows = match query_leaf_on("
-replace = "    let rows = match crate::broker::core_rows::query_unnamed_on("
+find = "    let rows = match read_leaf_on("
+replace = "    let rows = match crate::broker::core_rows::read_unnamed_on("
 command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::linger_due_time_tests::the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -674,7 +674,7 @@ timeout_minutes = 45
 id = "row-rules-file-is-in-the-install"
 file = "core/src/broker/migrations.rs"
 find = '''
-    "0002_row_rules.sql",
+    ROW_RULES_FILE,
 '''
 replace = '''
 '''
@@ -2155,8 +2155,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-connection-that-its-follower-left-discarded-holds-no-follower"
 file = "core/src/db/pool.rs"
-find = "            Disposition::Discard => return,"
-replace = "            Disposition::Discard => {}"
+find = "            Disposition::Discard | Disposition::CommitWaits => return,"
+replace = "            Disposition::Discard | Disposition::CommitWaits => {}"
 command = 'cargo test -p perennial-core --lib -- db::pool::follower_tests::a_connection_that_its_follower_left_discarded_holds_nothing_and_stays_discarded --exact'
 expect = "fail"
 timeout_minutes = 45

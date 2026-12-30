@@ -25,8 +25,9 @@
 //! - `NotSent`: `COMMIT` was not sent, because a statement of the transaction
 //!   failed (the transaction is rolled back) or the connection was discarded.
 //!   Nothing committed.
-//! - `OutcomeUnknown`: the `COMMIT` reply was lost. The transaction may have
-//!   committed.
+//! - `OutcomeUnknown`: the `COMMIT` reply was lost, or did not come before the
+//!   deadline. The transaction may have committed, or can still commit: the core
+//!   does not cancel a `COMMIT` ([`super::pool`]).
 //!
 //! A transaction dropped while open discards its connection: no `ROLLBACK`
 //! can be awaited in a drop, and an open transaction must not wait in the
@@ -45,12 +46,15 @@ use super::ddl::PartitionDdl;
 use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
-use super::idle_transaction::IdleBoundAtBegin;
+use super::idle_transaction::{push_postgres_millis, IdleBoundAtBegin};
 use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::read_ahead::{AheadAnswers, AheadRead, NextAhead};
 use super::retention_class_cache::RetentionClassCache;
-use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
+use super::statement::{
+    BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText,
+    SqlScript,
+};
 use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -67,6 +71,10 @@ pub enum IsolationLevel {
 /// [`StatementFailure::statement`] of a failed [`Transaction::commit`].
 pub const COMMIT_STATEMENT_NAME: &str = "commit";
 
+/// The shortest `statement_timeout` that is a limit: PostgreSQL reads 0 as no
+/// limit, and counts in milliseconds.
+const SHORTEST_STATEMENT_LIMIT: Duration = Duration::from_millis(1);
+
 /// The name of `BEGIN` (each isolation level) in errors and logs.
 pub(crate) const BEGIN_STATEMENT_NAME: &str = "begin";
 
@@ -78,7 +86,8 @@ pub(crate) const ROLLBACK_STATEMENT_NAME: &str = "rollback";
 pub enum FailedTransactionOutcome {
     /// Nothing of the transaction committed.
     NotCommitted,
-    /// The reply to `COMMIT` was lost: the transaction may have committed.
+    /// The reply to `COMMIT` was lost or did not come in time: the transaction
+    /// may have committed, or can still commit.
     Unknown,
 }
 
@@ -235,10 +244,24 @@ impl TransactionCommand {
                 let mut combined = String::with_capacity(sql.len() + 72);
                 combined.push_str(sql);
                 combined.push_str("; ");
-                IdleBoundAtBegin::push_statement_after_begin(bound, &mut combined);
+                idle.push_statement_after_begin(bound, &mut combined);
                 Cow::Owned(combined)
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => Cow::Borrowed(sql),
+            // The return of the permits can wait for a lock, and the core cancels no
+            // commit command: the server ends that statement at the deadline. The limit
+            // does not reach the `COMMIT` behind it: PostgreSQL ends no commit by it.
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                let left = deadline.statement_left().unwrap_or(Duration::ZERO);
+                let mut combined = String::with_capacity(sql.len() + 56);
+                combined.push_str("SET LOCAL statement_timeout = '");
+                push_postgres_millis(left.max(SHORTEST_STATEMENT_LIMIT), &mut combined);
+                combined.push_str("'; ");
+                combined.push_str(sql);
+                Cow::Owned(combined)
+            }
+            TransactionCommand::Commit(PermitReturns::AtOnce) | TransactionCommand::Rollback(_) => {
+                Cow::Borrowed(sql)
+            }
         }
     }
 }
@@ -615,7 +638,10 @@ impl Transaction<'_> {
         if let Some(answer) = self.answer_read_ahead(name, text, statement.values()) {
             return answer.map(|answer| answer.rows);
         }
-        let result = self.connection.query(statement, deadline).await;
+        let result = self
+            .connection
+            .query_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -631,7 +657,10 @@ impl Transaction<'_> {
         self.ensure_open(name)?;
         #[cfg(test)]
         self.assert_permit_returns_are_owed(name, statement.statement().sql());
-        let result = self.connection.execute(statement, deadline).await;
+        let result = self
+            .connection
+            .execute_in_transaction(statement, deadline)
+            .await;
         self.observe(name, &result);
         result
     }
@@ -652,7 +681,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .query_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -696,7 +732,14 @@ impl Transaction<'_> {
         self.assert_permit_returns_are_owed(name, sql);
         let result = self
             .connection
-            .execute_unnamed(name, sql, parameter_types, values, deadline)
+            .execute_unnamed(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -724,7 +767,14 @@ impl Transaction<'_> {
         }
         let result = self
             .connection
-            .query_leaf(name, sql, parameter_types, values, deadline)
+            .query_leaf(
+                name,
+                CommitOfRun::ShowsNothing,
+                sql,
+                parameter_types,
+                values,
+                deadline,
+            )
             .await;
         self.observe(name, &result);
         result
@@ -876,7 +926,7 @@ impl Transaction<'_> {
     /// in [`Transaction::query`].
     pub(crate) async fn run_schema_change(
         &mut self,
-        change: &SqlScript,
+        change: &SchemaChangeText,
         lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
         let name = change.name();
@@ -890,8 +940,8 @@ impl Transaction<'_> {
     }
 
     /// Commits the transaction within `deadline`. The outcomes are in the
-    /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// module documentation; a `COMMIT` with no reply at its deadline is
+    /// `OutcomeUnknown` and is not cancelled. The failure of the read of a feed tap
     /// is the failure of the commit: nothing committed, and the cause of the
     /// read says whether it may clear.
     ///

@@ -40,7 +40,8 @@ use super::{
     ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, one_row, query_in, query_on, read_on, roll_back, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::ExecutionMode;
@@ -1360,7 +1361,7 @@ pub(crate) async fn has_due_unclaimed_attempt(
         .value(&skipped_task_name_ids)
         .value(&runs_held_by_worker)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &HAS_DUE_UNCLAIMED_ATTEMPT)?;
     Ok(column(&row, &HAS_DUE_UNCLAIMED_ATTEMPT, "has_due")?)
 }
@@ -1422,7 +1423,7 @@ pub(crate) async fn has_due_unclaimed_wake_up(
         .value(&queue_ids)
         .value(&runs_held_by_worker)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &HAS_DUE_UNCLAIMED_WAKE_UP)?;
     Ok(column(&row, &HAS_DUE_UNCLAIMED_WAKE_UP, "has_due")?)
 }

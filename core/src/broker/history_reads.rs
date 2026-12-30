@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_batch, column, first_row, query_in, query_unnamed_in, read_on, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -636,43 +636,6 @@ pub(crate) async fn tree_root_in(
     }
 }
 
-/// The codec root of the task run `task_run_id` of the retention class
-/// `class_id`, from its own row (see [`tree_root_in`]). The row must exist: the
-/// caller read an end row of the same task run in the same snapshot.
-async fn read_task_run_tree_root_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    task_run_id: Uuid,
-    class_id: i16,
-    meta: RetentionClassMeta,
-    deadline: WorkDeadline,
-) -> Result<CodecRoot, BrokerError> {
-    let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
-    let sql = task_run_tree_facts_sql(&leaf);
-    match probe_leaf_with_savepoint(
-        tx,
-        log,
-        TASK_RUN_TREE_FACTS_STATEMENT,
-        &sql,
-        task_run_id,
-        class_id,
-        deadline,
-    )
-    .await?
-    {
-        LeafQueryOutcome::Rows(rows) => {
-            let Some(row) = rows.first() else {
-                return Err(ContractBreach::row_missing(ended_run(task_run_id), &leaf).into());
-            };
-            let facts = tree_facts_of_row(row)?;
-            tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await
-        }
-        LeafQueryOutcome::MissingLeaf => {
-            Err(ContractBreach::partition_missing(ended_run(task_run_id), &leaf).into())
-        }
-    }
-}
-
 /// The subject of a breach of a task run whose end row was read. Pure.
 fn ended_run(task_run_id: Uuid) -> String {
     format!("task run {task_run_id}, which has an end row,")
@@ -692,7 +655,7 @@ pub(crate) async fn classify_absent_task_run_on(
     deadline: WorkDeadline,
 ) -> Result<TaskAbsenceReason, BrokerError> {
     let family_code = family.as_i16();
-    let rows = query_on(
+    let rows = read_on(
         conn,
         log,
         &PROBE_COVERING_RANGES
@@ -2450,7 +2413,7 @@ pub(crate) async fn read_recent_task_runs(
     let mut conn = checkout_batch(pool, stmt, deadline).await?;
     let limit = i64::from(limit);
     let bound = stmt.bind().value(&limit).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     rows.iter()
         .map(|row| {
             let live_state: Option<i16> = column(row, stmt, "live_state")?;
@@ -2488,7 +2451,7 @@ pub async fn list_task_runs(
 
     let rows = if request.live_only {
         let live_cap = i64::try_from(LIVE_SCAN_MAXIMUM).unwrap_or(10_000);
-        query_on(
+        read_on(
             &mut conn,
             log,
             &LIST_TASK_RUNS_LIVE_ONLY
@@ -2506,7 +2469,7 @@ pub async fn list_task_runs(
         .await
         .map_err(BrokerError::from)?
     } else {
-        query_on(
+        read_on(
             &mut conn,
             log,
             &LIST_TASK_RUNS_ALL
@@ -2579,7 +2542,7 @@ pub async fn read_task_run_for_key(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_TASK_KEY_ROW, deadline).await?;
     let stmt = PROBE_TASK_KEY_ROW.bind().value(&key_digest).finish();
-    let rows = query_on(&mut conn, log, &stmt, deadline)
+    let rows = read_on(&mut conn, log, &stmt, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {

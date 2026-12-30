@@ -286,7 +286,7 @@ impl CoreTestRuntime {
                     builder = builder
                         .give_up_after(perennial_core::client::GiveUpAfter::from_micros(micros));
                 }
-                let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
+                let result = std::future::IntoFuture::into_future(builder).await;
                 PyCreateOutcome { result, loop_slot }
             },
         )
@@ -323,7 +323,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                PyWireReply(Box::pin(rt.run_wire(call)).await)
+                PyWireReply(rt.run_wire(call).await)
             },
         )
     }
@@ -461,7 +461,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                PyReplayOutcome(Box::pin(rt.replay_test(max_runs)).await)
+                PyReplayOutcome(rt.replay_test(max_runs).await)
             },
         )
     }

@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::{DecodeSample, ShortSample};
 use crate::broker::core_rows::{
-    checkout_batch, column, count_column, query_on, RowDecodeError, StatementLog,
+    checkout_batch, column, count_column, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::db::{
@@ -614,7 +614,7 @@ async fn read_page(
         .value(&wanted.second_ids)
         .value(&wanted.missing)
         .finish();
-    query_on(conn, log, &read, deadline).await
+    read_on(conn, log, &read, deadline).await
 }
 
 /// Scans `table` from its newest row on until each sample of `samples` has
@@ -735,7 +735,7 @@ pub(super) async fn read_batch(
         .value(&classes)
         .finish();
     let mut answered = Vec::with_capacity(batch.len());
-    for row in query_on(&mut conn, log, &read, deadline).await? {
+    for row in read_on(&mut conn, log, &read, deadline).await? {
         let place = place_in(column(&row, statement, "place")?, batch.len(), statement)?;
         answered.push(SampledRow {
             sample: batch[place].sample,

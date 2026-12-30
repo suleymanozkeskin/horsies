@@ -11,10 +11,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::core::defaults::FLEET_COUNT_LIMIT;
 use crate::db::{CorePool, ParameterType, TypedStatement};
-use crate::telemetry::fleet::FLEET_COUNT_LIMIT;
 
 /// The due tasks and turns that no worker has claimed, over the queues that are
 /// not paused.
@@ -85,7 +85,7 @@ pub async fn read_due_work(pool: &CorePool, log: StatementLog) -> Result<DueWork
     let mut conn = checkout_batch(pool, statement, deadline).await?;
     let limit = FLEET_COUNT_LIMIT + 1;
     let bound = statement.bind().value(&limit).finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let Some(row) = rows.first() else {
         return Err(BrokerError::from(RowDecodeError::NoRow {
             statement: statement.name(),

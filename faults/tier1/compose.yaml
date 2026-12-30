@@ -192,8 +192,9 @@ services:
       FAULT_SHARED_DIR: /fault-shared
       # The reaper loop's records at DEBUG (the recovery module only), so a
       # run of intervals in which another worker holds the reaper gate shows
-      # in the reaper's log.
-      RUST_LOG: info,perennial_core::worker::recovery=debug
+      # in the reaper's log. A directive names the crate of its module: the
+      # second name holds when the worker is a crate of its own.
+      RUST_LOG: info,perennial_core::worker::recovery=debug,perennial_core_worker::worker::recovery=debug
     volumes:
       - fault_shared:/fault-shared
     command:

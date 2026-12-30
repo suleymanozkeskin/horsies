@@ -42,8 +42,8 @@ use crate::core::defaults::{
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, read_on,
+    roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
@@ -1427,7 +1427,7 @@ pub(crate) async fn read_recorded_steps(
         .value(&key.wake_up_generation)
         .value(&key.run.retention_class_id)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let rows = read_on(&mut conn, log, &bound, deadline).await?;
     let Some(row) = first_row(rows) else {
         return Ok(RecordedSteps::NoRecord);
     };
@@ -1456,7 +1456,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
 ) -> Result<ReconciledWorkerWakeUps, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LIST_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
-    let rows = query_on(
+    let rows = read_on(
         &mut conn,
         log,
         &LIST_WORKER_CLAIMED_WAKE_UPS

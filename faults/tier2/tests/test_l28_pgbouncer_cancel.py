@@ -5,20 +5,16 @@ Proves ``P12/cancel`` as two independent row verdicts so neither sub-case colors
   (``pgbouncer-peer-1`` / ``pgbouncer-peer-2``, proven via ``SHOW CONFIG`` / ``SHOW PEERS``) behind a
   deterministic wire-level ``PgBouncerCancelRouter`` routing 100% of query connections to peer 1 and
   100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE perennial.perennial_task_runs IN ACCESS
-  EXCLUSIVE MODE``, verifies the blocked send reuses the warmed connection
-  (``blocked_send_new_connections == 0``), routes ``CancelRequest`` to peer 2, clears the backend
-  waiter from ``pg_locks`` while the table lock is still held, ends strictly within
-  ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]`` with retryable
-  ``NotSent(TransientError(DATABASE_STATEMENT_TIMED_OUT))``, commits zero rows for the cancelled
-  task, and discards the connection (``followup_new_connections >= 1`` on the same ``pool_size=1``
-  client, preventing a late cancel from affecting the follow-up).
-- ``L28-unpeered``: repeats against two unpeered transaction-mode PgBouncer v1.24.1 instances
-  (``pgbouncer-nopeer-1`` / ``pgbouncer-nopeer-2``, ``peer_id=0`` and empty ``SHOW PEERS``). Verifies
-  warm connection reuse (``blocked_send_new_connections == 0``), cross-peer cancel routing to unpeered
-  peer 2, persistence of the ``pg_locks`` waiter after cancel, abandonment strictly within
-  ``[P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2.0s]`` with retryable
-  ``MaybeSent(LostReply(...))`` / ``NotSent(TransientError(DATABASE_CONNECTION_LOST | ...))``,
-  and connection discard (``followup_new_connections >= 1``) with clean follow-up completion.
+  EXCLUSIVE MODE``. A read (``app.state``) waits for it on the warmed connection, the ``CancelRequest``
+  goes to peer 2, the waiter leaves ``pg_locks`` while the table is still locked, and the read ends within
+  ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]`` with ``NotRead(TransientError(DATABASE_STATEMENT_TIMED_OUT))``. Its
+  connection is not used again. Then a send waits for the same lock. The core sends no cancel for it: it answers
+  ``MaybeSent`` at ``P``, still waits in ``pg_locks``, and commits once when the lock is free.
+- ``L28-unpeered``: the same read against two unpeered transaction-mode PgBouncer v1.24.1 instances
+  (``pgbouncer-nopeer-1`` / ``pgbouncer-nopeer-2``, ``peer_id=0`` and empty ``SHOW PEERS``). The cancel goes to peer 2,
+  which drops it: the waiter stays in ``pg_locks``, the read ends within ``[P + CANCEL_GRACE - 0.25s,
+  P + WORST_END_AFTER_DEADLINE + 2.0s]`` with ``NotRead(TransientError(...))``, and the next send opens a new
+  connection.
 """
 
 from __future__ import annotations
@@ -43,8 +39,6 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
     db_uuid_of,
-    list_task_ids_by_name,
-    read_task_detail,
     wait_task_detail,
 )
 from faults.tier1.harness.report import RowRecord
@@ -56,9 +50,9 @@ from faults.tier2.harness.pgbouncer import (
 from faults.tier2.harness.verdicts import (
     L28_ACQUIRE_TIMEOUT_S,
     L28PeeredObservation,
-    L28SendErrorKind,
+    L28ErrorKind,
     L28UnpeeredObservation,
-    classify_l28_send_outcome,
+    classify_l28_outcome,
     decide_l28_peered_verdict,
     decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
@@ -225,12 +219,12 @@ def _verify_unpeered_snapshots(
 
 async def _wait_lock_waiter_present(
     db_url: str,
-    send_task: asyncio.Task[Any],
+    read_task: asyncio.Task[Any],
     *,
     timeout_s: float = LOCK_WAITER_OBSERVE_TIMEOUT_S,
 ) -> bool:
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline and not send_task.done():
+    while time.monotonic() < deadline and not read_task.done():
         waiters = await asyncio.to_thread(_count_tasks_lock_waiters, db_url)
         if waiters >= 1:
             return True
@@ -265,19 +259,6 @@ async def _wait_task_completed_exact(
         return False
     res = await TaskHandle(ref).get_async(wait_ms=5_000)
     return is_ok(res) and isinstance(res.ok_value, Succeeded) and res.ok_value.value == expected_label
-
-
-async def _read_task_detail_retry(task_id: UUID) -> Any:
-    deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
-    last_err: BaseException | None = None
-    while True:
-        try:
-            return await read_task_detail(app, task_id)
-        except (MonitoringReadError, OSError, TimeoutError) as exc:
-            last_err = exc
-            if time.monotonic() >= deadline:
-                raise last_err
-            await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
 async def _cleanup_pgbouncer_and_backends(
@@ -345,17 +326,22 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
     cfg_verified = False
     warmup_send_ok = False
     lock_waiter_observed = False
-    blocked_send_new_connections = -1
+    blocked_read_new_connections = -1
     cancel_packets_routed = 0
     lock_waiter_cleared_while_locked = False
-    send_timed_out_past_safety = False
-    send_returned_error = False
+    read_timed_out_past_safety = False
+    read_returned_error = False
     error_retryable = False
-    send_error_kind = L28SendErrorKind.NOT_AN_ERROR
+    read_error_kind = L28ErrorKind.NOT_AN_ERROR
     cause_class: str | None = None
     cause_sqlstate: str | None = None
     elapsed_s: float | None = None
-    committed_rows_for_cancelled_task = -1
+    blocked_task_id: UUID | None = None
+    blocked_send_maybe_sent = False
+    blocked_send_cancel_packets = -1
+    blocked_send_elapsed_s: float | None = None
+    blocked_send_waiter_persisted = False
+    blocked_send_committed_rows = -1
     followup_send_ok = False
     followup_task_completed_ok = False
     followup_new_connections = 0
@@ -416,11 +402,12 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
             warmup_label = f'{run_id}_warmup'
             warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
-            if isinstance(warmup_res, perennial.Sent):
+            if not isinstance(warmup_res, perennial.Sent):
+                raise _PreFaultSetupError(f'the warm-up send failed: {warmup_res!r}')
+            else:
                 warmup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
-            echo_ids_before_cancel = set(await list_task_ids_by_name(app, task_name='fault_echo'))
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
@@ -431,37 +418,52 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             tier2_env.primary_direct_db_url,
         )
         t0 = time.monotonic()
-        send_task = asyncio.create_task(
-            probe_app.send(fault_echo, {'label': f'{run_id}_cancelled'}),
-        )
+        read_task = asyncio.create_task(probe_app.state(warmup_res.run))
         lock_waiter_observed = await _wait_lock_waiter_present(
             tier2_env.primary_direct_db_url,
-            send_task,
+            read_task,
         )
-        # Reuse gate: the blocked send must reuse the single warmed pooled connection (0 new conns).
+        # Reuse gate: the blocked read must reuse the single warmed pooled connection (0 new conns).
         conns_during_blocked = router.query_connections_opened
-        blocked_send_new_connections = conns_during_blocked - conns_after_warmup
+        blocked_read_new_connections = conns_during_blocked - conns_after_warmup
 
-        send_result: Any = None
+        read_result: Any = None
         try:
-            send_result = await asyncio.wait_for(
-                send_task,
+            read_result = await asyncio.wait_for(
+                read_task,
                 timeout=bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S,
             )
             elapsed_s = round(time.monotonic() - t0, 3)
         except TimeoutError:
-            send_timed_out_past_safety = True
+            read_timed_out_past_safety = True
             elapsed_s = round(time.monotonic() - t0, 3)
-            send_task.cancel()
-            await asyncio.gather(send_task, return_exceptions=True)
+            read_task.cancel()
+            await asyncio.gather(read_task, return_exceptions=True)
 
         cancel_packets_routed = router.cancel_packets_routed_to_peer2
 
         # While the table lock is STILL held, verify the cancelled backend cleared from pg_locks.
-        if not send_timed_out_past_safety:
+        if not read_timed_out_past_safety:
             lock_waiter_cleared_while_locked = await _wait_lock_waiters_cleared(
                 tier2_env.primary_direct_db_url,
             )
+
+        # A send can write, so the core sends no cancel for it. It waits for the lock also after its deadline.
+        if not read_timed_out_past_safety:
+            t_send = time.monotonic()
+            blocked_send = await asyncio.wait_for(
+                probe_app.send(fault_echo, {'label': f'{run_id}_blocked'}),
+                timeout=bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S,
+            )
+            blocked_send_elapsed_s = round(time.monotonic() - t_send, 3)
+            blocked_send_cancel_packets = router.cancel_packets_routed_to_peer2 - cancel_packets_routed
+            blocked_send_waiter_persisted = (
+                await asyncio.to_thread(_count_tasks_lock_waiters, tier2_env.primary_direct_db_url)
+            ) >= 1
+            if isinstance(blocked_send, perennial.MaybeSent):
+                blocked_send_maybe_sent = True
+                blocked_task_id = UUID(db_uuid_of(blocked_send.run))
+                committed_tasks.append((blocked_task_id, blocked_send.run, f'{run_id}_blocked'))
 
         await asyncio.to_thread(
             _release_lock_connection,
@@ -471,33 +473,24 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         )
         lock_conn = None
 
-        cancelled_task_id: UUID | None = None
-        if not send_timed_out_past_safety:
-            if isinstance(send_result, (perennial.NotSent, perennial.MaybeSent)):
-                send_returned_error = True
-                error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
-                if isinstance(send_result, perennial.MaybeSent):
-                    cancelled_task_id = UUID(db_uuid_of(send_result.run))
-                classified = classify_l28_send_outcome(send_result)
-                send_error_kind = classified.kind
+        if not read_timed_out_past_safety:
+            if isinstance(read_result, perennial.NotRead):
+                read_returned_error = True
+                error_message_sample = getattr(read_result.reason, 'detail', repr(read_result.reason))
+                classified = classify_l28_outcome(read_result)
+                read_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif isinstance(send_result, perennial.Sent):
-                cancelled_task_id = UUID(db_uuid_of(send_result.run))
-                committed_tasks.append((cancelled_task_id, send_result.run, f'{run_id}_cancelled'))
 
-            if cancelled_task_id is not None:
-                sql_count = await asyncio.to_thread(
+            if blocked_task_id is not None:
+                # The lock is free: the server ends the statement of the send, and it commits.
+                await asyncio.sleep(ORPHAN_SETTLE_S)
+                blocked_send_committed_rows = await asyncio.to_thread(
                     _count_task_rows_by_id,
                     tier2_env.primary_direct_db_url,
-                    cancelled_task_id,
+                    blocked_task_id,
                 )
-                detail = await _read_task_detail_retry(cancelled_task_id)
-                committed_rows_for_cancelled_task = max(sql_count, 1 if detail is not None else 0)
-            else:
-                echo_ids_after_cancel = set(await list_task_ids_by_name(app, task_name='fault_echo'))
-                committed_rows_for_cancelled_task = len(echo_ids_after_cancel - echo_ids_before_cancel)
 
             # Follow-up send on the exact same pool_size=1 client must open a fresh connection (discard proof).
             followup_label = f'{run_id}_followup'
@@ -552,17 +545,21 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         pgbouncer_config_verified=cfg_verified,
         warmup_send_ok=warmup_send_ok,
         lock_waiter_observed=lock_waiter_observed,
-        blocked_send_new_connections=blocked_send_new_connections,
+        blocked_read_new_connections=blocked_read_new_connections,
         cancel_packets_routed_to_peer2=cancel_packets_routed,
         lock_waiter_cleared_while_locked=lock_waiter_cleared_while_locked,
-        send_timed_out_past_safety=send_timed_out_past_safety,
-        send_returned_error=send_returned_error,
+        read_timed_out_past_safety=read_timed_out_past_safety,
+        read_returned_error=read_returned_error,
         error_retryable=error_retryable,
-        send_error_kind=send_error_kind,
+        read_error_kind=read_error_kind,
         cause_class=cause_class,
         cause_sqlstate=cause_sqlstate,
         elapsed_s=elapsed_s,
-        committed_rows_for_cancelled_task=committed_rows_for_cancelled_task,
+        blocked_send_maybe_sent=blocked_send_maybe_sent,
+        blocked_send_cancel_packets=blocked_send_cancel_packets,
+        blocked_send_elapsed_s=blocked_send_elapsed_s,
+        blocked_send_waiter_persisted=blocked_send_waiter_persisted,
+        blocked_send_committed_rows=blocked_send_committed_rows,
         followup_send_ok=followup_send_ok,
         followup_task_completed_ok=followup_task_completed_ok,
         followup_new_connections=followup_new_connections,
@@ -574,10 +571,10 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
     duration_s = round(time.monotonic() - started, 2)
     summary = (
         f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s:g}s '
-        f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
-        f'cleared={lock_waiter_cleared_while_locked} hung={send_timed_out_past_safety} '
-        f'elapsed={elapsed_s}s kind={send_error_kind.value} sqlstate={cause_sqlstate} '
-        f'committed={committed_rows_for_cancelled_task} followup_new_conns={followup_new_connections}'
+        f'reused={blocked_read_new_connections == 0} cancel_peer2={cancel_packets_routed} '
+        f'cleared={lock_waiter_cleared_while_locked} hung={read_timed_out_past_safety} '
+        f'elapsed={elapsed_s}s kind={read_error_kind.value} sqlstate={cause_sqlstate} '
+        f'send(maybe={blocked_send_maybe_sent} cancels={blocked_send_cancel_packets} committed={blocked_send_committed_rows}) followup_new_conns={followup_new_connections}'
     )
     if post_fault_error:
         summary = f'{summary} | error={post_fault_error}'
@@ -588,9 +585,9 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         row='L28-peered',
         fault='Statement cancel through two peered PgBouncer transaction-mode processes (CancelRequest routed to peer 2)',
         invariant=(
-            'With peering: retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], '
-            'pg_locks waiter cleared while locked, 0 rows committed, warm-connection reuse followed by discard '
-            'after cancel (preventing any late cancel from affecting the next statement on that client)'
+            'With peering: a blocked read is cancelled (57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], leaves the '
+            'lock queue while the table is locked, and its connection is not used again. A blocked send gets no '
+            'cancel: MaybeSent at P, and one commit when the lock is free'
         ),
         clients='Python',
         precondition=(
@@ -627,18 +624,22 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             ),
             'conns_after_warmup': conns_after_warmup,
             'conns_during_blocked': conns_during_blocked,
-            'blocked_send_new_connections': blocked_send_new_connections,
+            'blocked_read_new_connections': blocked_read_new_connections,
             'followup_new_connections': followup_new_connections,
             'cancel_packets_routed_to_peer2': cancel_packets_routed,
             'lock_waiter_observed': lock_waiter_observed,
             'lock_waiter_cleared_while_locked': lock_waiter_cleared_while_locked,
-            'send_timed_out_past_safety': send_timed_out_past_safety,
+            'read_timed_out_past_safety': read_timed_out_past_safety,
             'elapsed_s': elapsed_s,
-            'send_error_kind': send_error_kind.value,
+            'read_error_kind': read_error_kind.value,
             'cause_class': cause_class,
             'cause_sqlstate': cause_sqlstate,
             'error_retryable': error_retryable,
-            'committed_rows_for_cancelled_task': committed_rows_for_cancelled_task,
+            'blocked_send_maybe_sent': blocked_send_maybe_sent,
+            'blocked_send_cancel_packets': blocked_send_cancel_packets,
+            'blocked_send_elapsed_s': blocked_send_elapsed_s,
+            'blocked_send_waiter_persisted': blocked_send_waiter_persisted,
+            'blocked_send_committed_rows': blocked_send_committed_rows,
             'followup_send_ok': followup_send_ok,
             'followup_task_completed_ok': followup_task_completed_ok,
             'worker_alive_zero_restarts': worker_alive_zero_restarts,
@@ -687,13 +688,13 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
     cfg_verified = False
     warmup_send_ok = False
     lock_waiter_observed = False
-    blocked_send_new_connections = -1
+    blocked_read_new_connections = -1
     cancel_packets_routed = 0
     lock_waiter_persisted_after_cancel = False
-    send_timed_out_past_safety = False
-    send_returned_error = False
+    read_timed_out_past_safety = False
+    read_returned_error = False
     error_retryable = False
-    send_error_kind = L28SendErrorKind.NOT_AN_ERROR
+    read_error_kind = L28ErrorKind.NOT_AN_ERROR
     cause_class: str | None = None
     cause_sqlstate: str | None = None
     elapsed_s: float | None = None
@@ -702,7 +703,6 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
     followup_new_connections = 0
     worker_alive_zero_restarts = False
     all_committed_tasks_drained = False
-    unpeered_orphan_committed = False
 
     nopeer1_snap: PgBouncerAdminSnapshot | None = None
     nopeer2_snap: PgBouncerAdminSnapshot | None = None
@@ -758,7 +758,9 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
             warmup_label = f'{run_id}_warmup'
             warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
-            if isinstance(warmup_res, perennial.Sent):
+            if not isinstance(warmup_res, perennial.Sent):
+                raise _PreFaultSetupError(f'the warm-up send failed: {warmup_res!r}')
+            else:
                 warmup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
@@ -772,23 +774,21 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
             tier2_env.primary_direct_db_url,
         )
         t0 = time.monotonic()
-        send_task = asyncio.create_task(
-            probe_app.send(fault_echo, {'label': f'{run_id}_unknown'}),
-        )
+        read_task = asyncio.create_task(probe_app.state(warmup_res.run))
         lock_waiter_observed = await _wait_lock_waiter_present(
             tier2_env.primary_direct_db_url,
-            send_task,
+            read_task,
         )
-        # Reuse gate: the blocked send must reuse the single warmed pooled connection (0 new conns).
+        # Reuse gate: the blocked read must reuse the single warmed pooled connection (0 new conns).
         conns_during_blocked = router.query_connections_opened
-        blocked_send_new_connections = conns_during_blocked - conns_after_warmup
+        blocked_read_new_connections = conns_during_blocked - conns_after_warmup
 
         # Wait until CancelRequest routes to unpeered peer 2, then confirm the PG waiter persists.
         cancel_deadline = time.monotonic() + bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S
-        while time.monotonic() < cancel_deadline and not send_task.done():
+        while time.monotonic() < cancel_deadline and not read_task.done():
             if router.cancel_packets_routed_to_peer2 >= 1:
                 await asyncio.sleep(UNPEERED_CANCEL_SETTLE_S)
-                if not send_task.done():
+                if not read_task.done():
                     waiters = await asyncio.to_thread(
                         _count_tasks_lock_waiters,
                         tier2_env.primary_direct_db_url,
@@ -797,16 +797,16 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
                 break
             await asyncio.sleep(LOCK_WAITER_POLL_S)
 
-        send_result: Any = None
+        read_result: Any = None
         remaining_safety = max(0.1, (t0 + bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S) - time.monotonic())
         try:
-            send_result = await asyncio.wait_for(send_task, timeout=remaining_safety)
+            read_result = await asyncio.wait_for(read_task, timeout=remaining_safety)
             elapsed_s = round(time.monotonic() - t0, 3)
         except TimeoutError:
-            send_timed_out_past_safety = True
+            read_timed_out_past_safety = True
             elapsed_s = round(time.monotonic() - t0, 3)
-            send_task.cancel()
-            await asyncio.gather(send_task, return_exceptions=True)
+            read_task.cancel()
+            await asyncio.gather(read_task, return_exceptions=True)
 
         cancel_packets_routed = router.cancel_packets_routed_to_peer2
 
@@ -819,21 +819,15 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         lock_conn = None
         await asyncio.sleep(ORPHAN_SETTLE_S)
 
-        unknown_task_id: UUID | None = None
-        if not send_timed_out_past_safety:
-            if isinstance(send_result, (perennial.NotSent, perennial.MaybeSent)):
-                send_returned_error = True
-                error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
-                if isinstance(send_result, perennial.MaybeSent):
-                    unknown_task_id = UUID(db_uuid_of(send_result.run))
-                classified = classify_l28_send_outcome(send_result)
-                send_error_kind = classified.kind
+        if not read_timed_out_past_safety:
+            if isinstance(read_result, perennial.NotRead):
+                read_returned_error = True
+                error_message_sample = getattr(read_result.reason, 'detail', repr(read_result.reason))
+                classified = classify_l28_outcome(read_result)
+                read_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif isinstance(send_result, perennial.Sent):
-                unknown_task_id = UUID(db_uuid_of(send_result.run))
-                committed_tasks.append((unknown_task_id, send_result.run, f'{run_id}_unknown'))
 
             # Follow-up on the exact same pool_size=1 client must discard & open a fresh TCP connection.
             followup_label = f'{run_id}_followup'
@@ -852,22 +846,6 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
                     all_done = False
                 if label == followup_label:
                     followup_task_completed_ok = ok
-
-            if unknown_task_id is not None and str(unknown_task_id) not in expected_task_ids:
-                detail = await _read_task_detail_retry(unknown_task_id)
-                if detail is not None:
-                    unpeered_orphan_committed = True
-                    expected_task_ids.append(str(unknown_task_id))
-                    orphan_deadline = time.monotonic() + TASK_COMPLETE_TIMEOUT_S
-                    while (
-                        detail is not None
-                        and detail.task_row.status != 'COMPLETED'
-                        and time.monotonic() < orphan_deadline
-                    ):
-                        await asyncio.sleep(READ_RETRY_SLEEP_S)
-                        detail = await _read_task_detail_retry(unknown_task_id)
-                    if detail is None or detail.task_row.status != 'COMPLETED':
-                        all_done = False
 
             worker_state = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
             worker_alive_zero_restarts = worker_state.running and worker_state.restart_count == 0
@@ -905,13 +883,13 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         pgbouncer_config_verified=cfg_verified,
         warmup_send_ok=warmup_send_ok,
         lock_waiter_observed=lock_waiter_observed,
-        blocked_send_new_connections=blocked_send_new_connections,
+        blocked_read_new_connections=blocked_read_new_connections,
         cancel_packets_routed_to_peer2=cancel_packets_routed,
         lock_waiter_persisted_after_cancel=lock_waiter_persisted_after_cancel,
-        send_timed_out_past_safety=send_timed_out_past_safety,
-        send_returned_error=send_returned_error,
+        read_timed_out_past_safety=read_timed_out_past_safety,
+        read_returned_error=read_returned_error,
         error_retryable=error_retryable,
-        send_error_kind=send_error_kind,
+        read_error_kind=read_error_kind,
         cause_class=cause_class,
         cause_sqlstate=cause_sqlstate,
         elapsed_s=elapsed_s,
@@ -926,9 +904,9 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
     duration_s = round(time.monotonic() - started, 2)
     summary = (
         f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s:g}s '
-        f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
-        f'persisted={lock_waiter_persisted_after_cancel} hung={send_timed_out_past_safety} '
-        f'elapsed={elapsed_s}s kind={send_error_kind.value} cause={cause_class} '
+        f'reused={blocked_read_new_connections == 0} cancel_peer2={cancel_packets_routed} '
+        f'persisted={lock_waiter_persisted_after_cancel} hung={read_timed_out_past_safety} '
+        f'elapsed={elapsed_s}s kind={read_error_kind.value} cause={cause_class} '
         f'followup_new_conns={followup_new_connections}'
     )
     if post_fault_error:
@@ -940,8 +918,8 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         row='L28-unpeered',
         fault='Statement cancel through two unpeered PgBouncer transaction-mode processes (CancelRequest dropped at peer 2)',
         invariant=(
-            'Without peering: waiter persists after cross-peer cancel, retryable CoreConnectionError '
-            '(OutcomeUnknown) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], '
+            'Without peering: a blocked read stays in the lock queue after the cancel, a transient refusal '
+            '(no reply) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], '
             'warm-connection reuse followed by connection discard on follow-up'
         ),
         clients='Python',
@@ -979,20 +957,19 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
             ),
             'conns_after_warmup': conns_after_warmup,
             'conns_during_blocked': conns_during_blocked,
-            'blocked_send_new_connections': blocked_send_new_connections,
+            'blocked_read_new_connections': blocked_read_new_connections,
             'followup_new_connections': followup_new_connections,
             'cancel_packets_routed_to_peer2': cancel_packets_routed,
             'lock_waiter_observed': lock_waiter_observed,
             'lock_waiter_persisted_after_cancel': lock_waiter_persisted_after_cancel,
-            'send_timed_out_past_safety': send_timed_out_past_safety,
+            'read_timed_out_past_safety': read_timed_out_past_safety,
             'elapsed_s': elapsed_s,
-            'send_error_kind': send_error_kind.value,
+            'read_error_kind': read_error_kind.value,
             'cause_class': cause_class,
             'cause_sqlstate': cause_sqlstate,
             'error_retryable': error_retryable,
             'followup_send_ok': followup_send_ok,
             'followup_task_completed_ok': followup_task_completed_ok,
-            'unpeered_orphan_committed': unpeered_orphan_committed,
             'worker_alive_zero_restarts': worker_alive_zero_restarts,
             'all_committed_tasks_drained': all_committed_tasks_drained,
             'error_message_sample': error_message_sample[:240],

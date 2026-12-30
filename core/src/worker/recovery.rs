@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{column, one_row, query_unnamed_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, read_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
     run_wake_up_deadline_pass, run_workflow_arrival_pass, sweep_idle_limit_keys, ArrivalPassReport,
@@ -351,7 +351,7 @@ async fn read_lost_task_runs(
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
-        let rows = match query_unnamed_on(
+        let rows = match read_unnamed_on(
             &mut conn,
             log,
             READ_LOST_TASK_RUNS_LEAF,

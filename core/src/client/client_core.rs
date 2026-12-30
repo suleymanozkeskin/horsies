@@ -40,6 +40,7 @@ use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::{CallCopy, CallName, CallerOperation, CoreOperation};
+use crate::own_frame::EntryFuture;
 use crate::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal, RefusalSubject,
 };
@@ -132,8 +133,8 @@ impl ClientCore {
     /// What `check --live` prints about the oldest open transaction of the server of
     /// this client, for its output only: a failed read gives a line with its cause, and
     /// changes nothing in the result of the check.
-    pub async fn oldest_transaction_line(&self, form: CallForm) -> String {
-        oldest_transaction_line(&self.oldest_transaction(form).await)
+    pub fn oldest_transaction_line(&self, form: CallForm) -> EntryFuture<'_, String> {
+        Box::pin(async move { oldest_transaction_line(&self.oldest_transaction(form).await) })
     }
 
     /// Reads the oldest open transaction of the server. Errors: the text of the cause.
@@ -414,7 +415,12 @@ impl ClientCore {
     /// the owed notices (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its
     /// pools. A call that is still in flight then gets the defect
     /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
-    pub async fn close(&self) -> CloseOutcome {
+    pub fn close(&self) -> EntryFuture<'_, CloseOutcome> {
+        Box::pin(self.close_connection_and_pools())
+    }
+
+    /// The body of [`Self::close`].
+    async fn close_connection_and_pools(&self) -> CloseOutcome {
         let outcome = match self.calls.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,
             ClientStage::Closed => CloseOutcome::AlreadyClosed,

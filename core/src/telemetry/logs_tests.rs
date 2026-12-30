@@ -8,8 +8,9 @@ use tracing::Level;
 use uuid::Uuid;
 
 use super::logs::{
-    install_global_stderr, render_json, render_text, Correlated, Correlation, FieldForm, IdField,
-    LogFormat, LogLevel, LogRecord, LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
+    install_global_stderr, logger_name, render_json, render_text, Correlated, Correlation,
+    FieldForm, IdField, LogFormat, LogLevel, LogRecord, LogSubscriber, CORRELATION_FIELDS,
+    JSON_KEYS,
 };
 use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
@@ -520,6 +521,19 @@ fn a_rust_record_carries_the_perennial_logger_name_of_its_target() {
         "{}",
         text[0]
     );
+}
+
+/// The prefix of a name matches only at the end of a module or of a crate.
+#[test]
+fn a_target_that_only_begins_like_a_crate_of_the_core_has_no_logger() {
+    assert_eq!(logger_name("perennial_core"), Some("perennial.core"));
+    assert_eq!(logger_name("perennial_core_store"), Some("perennial.core"));
+    assert_eq!(
+        logger_name("perennial_core::workers"),
+        Some("perennial.core")
+    );
+    assert_eq!(logger_name("perennial_core_stores::broker"), None);
+    assert_eq!(logger_name("perennial_cores::broker"), None);
 }
 
 /// A target of another crate is not a log record of Perennial.

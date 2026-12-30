@@ -536,6 +536,7 @@ def use_leaves(tokens: Sequence[Token], at: int) -> tuple[list[Leaf], int]:
                 path = prefixes[-1]
             case '*':
                 leaves.append(Leaf(path, '*'))
+                name = ''  # the word before the glob is a part of its path, and no leaf
             case '::':
                 # A path that starts with `::` names a crate; the empty segment keeps the mark.
                 path = path or ('',)

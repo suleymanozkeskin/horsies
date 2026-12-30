@@ -830,7 +830,7 @@ impl<'p> ByteChecker<'p> {
                     None => Err(CheckFailure {
                         code: CheckFailureCode::NoUnionBranch,
                         path: self.safe_path(),
-                        reason: "no record union member matched object".to_owned(),
+                        reason: no_member_reason(members),
                     }),
                 }
             }
@@ -1785,6 +1785,17 @@ fn peek_kind_bit(scanner: &mut StrictScanner<'_>, kind: JsonKind) -> Result<u8, 
     }
 }
 
+/// The reason of a refused object: it names the members of the union, and no
+/// value of the object. Pure.
+fn no_member_reason(members: &[CompiledUnionMember]) -> String {
+    const NO_MEMBER: &str = "no record union member matched object";
+    if members.is_empty() {
+        return NO_MEMBER.to_owned();
+    }
+    let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+    format!("{NO_MEMBER}; members: {}", names.join(", "))
+}
+
 /// Select the matching member of a `record_union` by scanning top-level keys
 /// and literal field values in one pass against `members`'s `known`, `required`,
 /// and `literals` marks (matching `RECORD_UNION_MEMBERS_OVERLAP`) with zero
@@ -2218,6 +2229,20 @@ mod tests {
         assert_eq!(err.code, CheckFailureCode::MemberNotInType);
         assert_eq!(err.path, "[entry 1]");
         assert!(!err.reason.contains("secretKey") && !err.path.contains("secretKey"));
+    }
+
+    #[test]
+    fn a_record_union_that_refuses_an_object_names_its_members_and_no_value() {
+        let plan = sample_order_plan();
+        let raw = br#"{"order_id":1,"price":"1","payment":{"kind":"secret-value"},"meta":{}}"#;
+        let err = plan
+            .check_bytes(raw, CheckMode::Stored)
+            .expect_err("no member has this kind");
+        assert_eq!(err.code, CheckFailureCode::NoUnionBranch);
+        assert_eq!(
+            err.reason,
+            "no record union member matched object; members: CardPayment, WalletPayment"
+        );
     }
 
     #[test]

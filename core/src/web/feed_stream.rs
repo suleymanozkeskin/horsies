@@ -34,7 +34,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, read_on, RowDecodeError, StatementLog};
 use crate::broker::outbox::CallerCommandKind;
 use crate::catalog::WorkflowOrigin;
 use crate::client::ListenerAccess;
@@ -261,7 +261,7 @@ async fn read_window(pool: &CorePool, after: FeedPosition) -> Result<Window, Fee
         .value(&window.page_rows)
         .value(&window.events_wanted)
         .finish();
-    let rows = query_on(&mut connection, StatementLog::Off, &bound, deadline)
+    let rows = read_on(&mut connection, StatementLog::Off, &bound, deadline)
         .await
         .map_err(FeedReadError::Statement)?;
     let first = rows.first().ok_or(RowDecodeError::NoRow {

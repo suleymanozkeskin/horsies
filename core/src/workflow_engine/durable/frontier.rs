@@ -1687,11 +1687,6 @@ impl DurableContext {
         self.wake_up.workflow_run_id()
     }
 
-    /// The claim generation of the wake-up, or `None` for a dry replay.
-    pub(super) fn wake_up_generation(&self) -> Option<i64> {
-        self.wake_up.generation()
-    }
-
     pub const fn root_workflow_run_id(&self) -> Uuid {
         self.root_workflow_run_id
     }

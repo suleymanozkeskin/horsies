@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::LiveFinding;
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::code_schedules::declared_target;
 use crate::broker::registries::{
@@ -231,7 +231,7 @@ pub(super) async fn schedule_set_finding(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &REGISTERED_SET, deadline).await?;
     let read = REGISTERED_SET.bind().value(&declared.name).finish();
-    let rows = query_on(&mut conn, log, &read, deadline).await?;
+    let rows = read_on(&mut conn, log, &read, deadline).await?;
     match registered_set(&rows)? {
         Some(registered) => Ok(schedule_set_disagreement(&registered, declared)?),
         None => Ok(None),

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, query_in, query_unnamed_in, read_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
@@ -679,7 +679,7 @@ pub(crate) async fn wait_for_replication(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let _replicated_rows = query_on(
+    let _replicated_rows = read_on(
         conn,
         log,
         &COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
