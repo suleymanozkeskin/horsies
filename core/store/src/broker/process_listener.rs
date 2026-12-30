@@ -61,12 +61,7 @@ pub const RUN_REPLY_CHANNEL: &str = "run_reply";
 /// PostgreSQL `NOTIFY` channel for stop requests on running attempts.
 pub const CANCEL_CHANNEL: &str = "perennial_task_cancel";
 
-/// The prefix of the worker boot's session check channel; a 32-digit hex id
-/// follows it.
-pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "perennial_check_";
-
-/// The longest the worker boot's session check waits for its NOTIFY.
-pub const SESSION_CAPABILITY_TIMEOUT: Duration = Duration::from_secs(2);
+pub use perennial_core_db::db::{SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX};
 
 /// The channel name of a fixed name, or of a generated name whose length the
 /// caller bounds below the channel limit.
@@ -222,6 +217,10 @@ pub enum SessionCheckFailure {
     /// check proves nothing. Retryable.
     #[error("the listener {0} during the session check")]
     Interrupted(CheckInterruption),
+    /// The steps of the check did not end within `bound`, so the check proves nothing.
+    /// Retryable.
+    #[error("the session check gave no answer within {} s", .bound.as_secs())]
+    NoAnswer { bound: Duration },
 }
 
 impl SessionCheckFailure {
@@ -233,7 +232,7 @@ impl SessionCheckFailure {
                 is_retryable_statement_failure(failure)
             }
             SessionCheckFailure::Subscribe(refused) => refused.is_retryable(),
-            SessionCheckFailure::Interrupted(_) => true,
+            SessionCheckFailure::Interrupted(_) | SessionCheckFailure::NoAnswer { .. } => true,
         }
     }
 }
@@ -623,7 +622,7 @@ fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
 }
 
 /// The statement name of the NOTIFY of the probe.
-const SESSION_CHECK_NOTIFY: &str = "process_listener_session_check_notify";
+pub(crate) const SESSION_CHECK_NOTIFY: &str = "process_listener_session_check_notify";
 
 /// Sends the NOTIFY of the probe on `main_pool` as an unnamed statement: a main
 /// URL that goes through a transaction pooler by mistake gives a server
