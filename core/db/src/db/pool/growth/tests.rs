@@ -215,11 +215,9 @@ async fn a_pool_that_is_seldom_full_gets_smaller_by_one_after_the_intervals_in_a
         sizes.push(numbers(&places).0);
     }
     assert_eq!(sizes, [4, 3, 3, 2, 2]);
-    // The one held place is all that the pool needs now, and all that it keeps.
-    for _ in 0..3 {
-        let _next = end_interval(&places).await;
-        assert_eq!(numbers(&places), (1, 0));
-    }
+    // The one held place is all that the pool needs now. No call waits, so no interval runs.
+    assert_eq!(end_interval(&places).await, NextJudgement::AfterALineBegan);
+    assert_eq!(numbers(&places), (1, 0));
 }
 
 /// An interval in which every place was held for the shrink share begins the count again.
