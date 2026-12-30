@@ -696,6 +696,7 @@ fn run_child_host_probe(
     ProbeRun {
         code,
         after_lease_sent,
+        stderr: StderrOfProbe::NotRead,
     }
 }
 
@@ -896,9 +897,26 @@ fn run_lease_probe() {
 struct ProbeRun {
     code: Option<i32>,
     after_lease_sent: Duration,
-    /// The text on the standard error, for [`ProbeStderr::ReadAtTheEnd`];
-    /// empty for the others.
-    stderr: String,
+    stderr: StderrOfProbe,
+}
+
+/// What a probe wrote to its standard error, as far as the test knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StderrOfProbe {
+    /// The test did not read it.
+    NotRead,
+    /// The whole text ([`ProbeStderr::ReadAtTheEnd`]).
+    Read(String),
+}
+
+impl ProbeRun {
+    /// The text on the standard error. Panics when the test did not read it.
+    fn stderr_text(&self) -> &str {
+        match &self.stderr {
+            StderrOfProbe::Read(text) => text,
+            StderrOfProbe::NotRead => panic!("the test did not read the standard error"),
+        }
+    }
 }
 
 /// The standard error of a probe.
@@ -967,20 +985,21 @@ fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) ->
     let status = process.wait().expect("the probe process ends");
     let after_lease_sent = Duration::from_nanos(monotonic_nanos().saturating_sub(sent_ns));
     let _drained = drain.join();
-    let mut written = String::new();
-    match (stderr, stderr_pipe) {
+    let stderr = match (stderr, stderr_pipe) {
         (ProbeStderr::ReadAtTheEnd, Some(mut pipe)) => {
+            let mut text = String::new();
             let _length = pipe
-                .read_to_string(&mut written)
+                .read_to_string(&mut text)
                 .expect("the standard error of the probe is text");
+            StderrOfProbe::Read(text)
         }
         (ProbeStderr::ReadAtTheEnd, None) => panic!("the standard error of the probe is piped"),
-        (ProbeStderr::Discarded | ProbeStderr::UnreadPipe, _) => {}
-    }
+        (ProbeStderr::Discarded | ProbeStderr::UnreadPipe, _) => StderrOfProbe::NotRead,
+    };
     ProbeRun {
         code: status.code(),
         after_lease_sent,
-        stderr: written,
+        stderr,
     }
 }
 
@@ -1020,18 +1039,22 @@ fn a_child_that_writes_its_cause_as_text_leaves_the_line_before_it_exits() {
     let run = probe_with_stderr("line-text", &[], ProbeStderr::ReadAtTheEnd);
     assert_ended_at_lease("line-text", &run, Duration::from_micros(SHORT_LEASE_MICROS));
     assert!(
-        run.stderr.starts_with("Perennial child "),
+        run.stderr_text().starts_with("Perennial child "),
         "{:?}",
         run.stderr
     );
-    assert!(run.stderr.contains(LINE_OF_ONE_RUN), "{:?}", run.stderr);
+    assert!(
+        run.stderr_text().contains(LINE_OF_ONE_RUN),
+        "{:?}",
+        run.stderr
+    );
 }
 
 #[test]
 fn a_child_that_writes_its_cause_as_json_leaves_the_line_before_it_exits() {
     let run = probe_with_stderr("line-json", &[], ProbeStderr::ReadAtTheEnd);
     assert_ended_at_lease("line-json", &run, Duration::from_micros(SHORT_LEASE_MICROS));
-    let line: serde_json::Value = serde_json::from_str(&run.stderr).expect("one JSON line");
+    let line: serde_json::Value = serde_json::from_str(run.stderr_text()).expect("one JSON line");
     assert_eq!(line["level"], "ERROR");
     assert_eq!(line["logger"], "perennial.worker");
     let message = line["message"].as_str().expect("the message is a text");
