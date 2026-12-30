@@ -1,4 +1,4 @@
-"""The release metadata check: every version of the 0.9.0 packages in the source is the one version of `pyproject.toml`.
+"""The release metadata check: every version of the packages in the source is the one version of `pyproject.toml`.
 
 The sources: `pyproject.toml` (Python), the `[workspace.package]` table of the root `Cargo.toml` (the published
 crates), `package.json` (the npm packages). Every other place that states a version is compared with them.
@@ -34,6 +34,8 @@ _ENDORSED_CRATES = (
 )
 _NPM_MANIFESTS = ('clients/typescript/perennial/package.json', 'clients/typescript/eslint-plugin/package.json')
 _CARGO_VERSION_FIELD = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
+# A test crate that is not of the release has this version of its own. Every other version must be the one of the release.
+_OWN_VERSION = re.compile(r'0\.1\.0(-alpha\.\d+)?')
 _LOCK_ENTRY = re.compile(r'^name = "([^"]+)"\nversion = "([^"]+)"$', re.MULTILINE)
 
 
@@ -75,7 +77,7 @@ def _disagreements() -> list[str]:
                 found[f'{manifest} dependency {dependency}'] = str(_table(wanted)['version'])
     for manifest in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.toml')):
         relative = str(manifest.relative_to(_REPO))
-        if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):
+        if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and not _OWN_VERSION.fullmatch(match[1]):
             found[relative] = match[1]
     found['tools/contract-check/Cargo.toml'] = _CARGO_VERSION_FIELD.search(_text('tools/contract-check/Cargo.toml'))[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     lock_files = ['Cargo.lock', *(str(p.relative_to(_REPO)) for p in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.lock')))]

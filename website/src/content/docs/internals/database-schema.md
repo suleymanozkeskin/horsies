@@ -1,12 +1,12 @@
 ---
 title: Database Schema
 section: shared
-summary: The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
+summary: The PostgreSQL schema of Perennial - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
 related: [performance, operational-indexes, serialization, ../concepts/architecture]
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
+The schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 

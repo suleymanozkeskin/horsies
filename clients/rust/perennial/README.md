@@ -154,6 +154,7 @@ Minimum Rust version: 1.95.
 - [Worker Setup](https://suleymanozkeskin.github.io/perennial/rust/workers/worker-setup/)
 - [Schedule Config](https://suleymanozkeskin.github.io/perennial/rust/scheduling/schedule-config/)
 - [Web UI Mount](https://suleymanozkeskin.github.io/perennial/rust/monitoring/web-ui-mount/)
+- [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/) from 0.9.0
 - [Migrating to 0.9.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-9-0/) from 0.8.2
 - [Switching to 0.8.0](https://suleymanozkeskin.github.io/perennial/rust/migrations/switching-to-0-8-0/) from `0.1.0-alpha`
 

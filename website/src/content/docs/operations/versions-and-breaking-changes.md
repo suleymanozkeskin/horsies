@@ -43,7 +43,7 @@ The range that an install command writes is wider:
 ## Where a Release Says What Breaks
 
 - The [changelog](/perennial/changelog/) marks each breaking change of a release: an entry that starts with **Breaking**, or a part "Breaking changes and their migration".
-- A minor release with breaking changes has a migration page, for example [Migrating to 0.9.0](/perennial/migrations/migration-to-0-9-0/).
+- A minor release with breaking changes has a migration page, for example [Migrating to 0.10.0](/perennial/migrations/migration-to-0-10-0/).
 - A release does not keep an old name beside the new one, and it has no compatibility layer. Do the steps of the migration page when you change the minor line.
 
 ## Update
