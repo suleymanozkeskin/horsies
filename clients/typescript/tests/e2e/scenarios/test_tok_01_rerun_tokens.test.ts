@@ -15,7 +15,7 @@ const REF = "charge-1";
 
 describe("TOK-01 the fencing token across reruns", () => {
   for (const mode of MODES) {
-    test(`tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes[${mode}]`, async () => {
+    test(`tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes [${mode}]`, async () => {
       await harness.withScenario(`tok01_${mode}`, async ({ url, workers }) => {
         const prog = program(mode);
 
