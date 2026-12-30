@@ -1032,7 +1032,8 @@ fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
 
 /// The text that both formats give for a lease that ended while one run was
 /// held.
-const LINE_OF_ONE_RUN: &str = "ms ago while the child holds 1 run(s): the worker confirmed no claim";
+const LINE_OF_ONE_RUN: &str =
+    "ms ago while the child holds 1 run(s): the worker confirmed no claim";
 
 #[test]
 fn a_child_that_writes_its_cause_as_text_leaves_the_line_before_it_exits() {
