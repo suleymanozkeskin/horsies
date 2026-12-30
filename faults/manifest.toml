@@ -3657,7 +3657,7 @@ id = "L26"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
-note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A call on the paused primary ends within its time limit and a margin, with a refusal or an unknown outcome, and its dead connection is not used again; the same client then reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
+note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A send on the paused primary ends at its time limit with an unknown outcome and no cancel; its connection keeps its place in the pool and is not used again, so the next send opens no connection. A read ends within its time limit and a margin, and its connection leaves the pool. The move of the endpoint closes the old connections, and then the same client reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
 
 [[entry]]
 cell = "P13/standby-lost"

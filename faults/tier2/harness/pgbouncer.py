@@ -182,13 +182,15 @@ class PgBouncerCancelRouter:
     async def stop(self) -> None:
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
-            self._server = None
+        # The connections first: ``wait_closed`` waits for them, and one to a server that does not answer never ends.
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
             self._tasks.clear()
+        if self._server is not None:
+            await self._server.wait_closed()
+            self._server = None
 
     async def _handle_client(
         self,
