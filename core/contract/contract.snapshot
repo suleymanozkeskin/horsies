@@ -27,6 +27,7 @@ column perennial_attempt_queue.queue_stripe smallint NULL NO DEFAULT
 column perennial_attempt_queue.retention_class_id smallint NOT NULL NO DEFAULT
 column perennial_attempt_queue.route_id integer NOT NULL NO DEFAULT
 column perennial_attempt_queue.run_limit_id integer NULL NO DEFAULT
+column perennial_attempt_queue.sent_alone smallint NULL NO DEFAULT
 column perennial_attempt_queue.state smallint NOT NULL NO DEFAULT
 column perennial_attempt_queue.step_seq integer NULL NO DEFAULT
 column perennial_attempt_queue.stop_cause smallint NULL NO DEFAULT
@@ -68,6 +69,7 @@ column perennial_cluster_settings.registered_by integer NOT NULL NO DEFAULT
 column perennial_cluster_settings.request_record_days smallint NOT NULL NO DEFAULT
 column perennial_cluster_settings.stored_value_limit bigint NULL NO DEFAULT
 column perennial_cluster_settings.stored_value_limit_kind smallint NOT NULL NO DEFAULT
+column perennial_cluster_settings.suspected_tasks smallint NOT NULL DEFAULT
 column perennial_cluster_settings.worker_snapshot_days smallint NOT NULL NO DEFAULT
 column perennial_error_codes.code text NOT NULL NO DEFAULT
 column perennial_error_codes.error_code_id integer NOT NULL NO DEFAULT
@@ -261,15 +263,24 @@ column perennial_signal_names.workflow_id integer NOT NULL NO DEFAULT
 column perennial_sweep_marks.deleted_below timestamp with time zone NOT NULL NO DEFAULT
 column perennial_sweep_marks.record_kind smallint NOT NULL NO DEFAULT
 column perennial_task_names.execution_mode smallint NULL NO DEFAULT
+column perennial_task_names.found_by smallint NULL NO DEFAULT
+column perennial_task_names.found_in_task_run_id uuid NULL NO DEFAULT
+column perennial_task_names.incident_streak smallint NOT NULL DEFAULT
 column perennial_task_names.kind smallint NOT NULL NO DEFAULT
 column perennial_task_names.name text NOT NULL NO DEFAULT
 column perennial_task_names.options_id integer NOT NULL NO DEFAULT
+column perennial_task_names.placed_at timestamp with time zone NULL NO DEFAULT
+column perennial_task_names.placed_reason text NULL NO DEFAULT
+column perennial_task_names.placement smallint NOT NULL DEFAULT
 column perennial_task_names.queue_id smallint NULL NO DEFAULT
 column perennial_task_names.registered_by integer NOT NULL NO DEFAULT
 column perennial_task_names.retention_class_id smallint NULL NO DEFAULT
 column perennial_task_names.run_limit_id integer NULL NO DEFAULT
 column perennial_task_names.run_limit_scope smallint NULL NO DEFAULT
+column perennial_task_names.runs_without_crash smallint NOT NULL DEFAULT
 column perennial_task_names.task_name_id integer NOT NULL NO DEFAULT
+column perennial_task_names.tests_open integer NOT NULL DEFAULT
+column perennial_task_names.tests_owed smallint NOT NULL DEFAULT
 column perennial_task_options.options bytea NOT NULL NO DEFAULT
 column perennial_task_options.options_digest uuid NOT NULL NO DEFAULT
 column perennial_task_options.options_id integer NOT NULL NO DEFAULT
@@ -689,7 +700,8 @@ constraint perennial_attempt_queue.perennial_attempt_queue_parked_by_state CHECK
 constraint perennial_attempt_queue.perennial_attempt_queue_permits_only_when_claimed_or_begun CHECK (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL))
 constraint perennial_attempt_queue.perennial_attempt_queue_pkey PRIMARY KEY (task_run_id)
 constraint perennial_attempt_queue.perennial_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100)
-constraint perennial_attempt_queue.perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe))
+constraint perennial_attempt_queue.perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe, sent_alone))
+constraint perennial_attempt_queue.perennial_attempt_queue_sent_alone_known CHECK (sent_alone IN (1, 2))
 constraint perennial_attempt_queue.perennial_attempt_queue_state_known CHECK (state IN (1, 2, 3, 4, 5, 6, 7))
 constraint perennial_attempt_queue.perennial_attempt_queue_step_by_origin CHECK ((origin = 4) = (step_seq IS NOT NULL))
 constraint perennial_attempt_queue.perennial_attempt_queue_stop_by_state CHECK ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at))
@@ -719,10 +731,11 @@ constraint perennial_client_family.perennial_client_family_pkey PRIMARY KEY (onl
 constraint perennial_cluster_settings.perennial_cluster_settings_batches_range CHECK (batches_at_once BETWEEN 0 AND 10000)
 constraint perennial_cluster_settings.perennial_cluster_settings_cluster_cap_range CHECK (cluster_cap IS NULL OR cluster_cap >= 1)
 constraint perennial_cluster_settings.perennial_cluster_settings_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
-constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once))
+constraint perennial_cluster_settings.perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit_kind, stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, suspected_tasks))
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_kind_known CHECK (stored_value_limit_kind IN (1, 2))
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_range CHECK (stored_value_limit BETWEEN 1024 AND 267386880)
 constraint perennial_cluster_settings.perennial_cluster_settings_stored_value_limit_with_its_kind CHECK ((stored_value_limit_kind = 1) = (stored_value_limit IS NOT NULL))
+constraint perennial_cluster_settings.perennial_cluster_settings_suspected_tasks_known CHECK (suspected_tasks IN (1, 2))
 constraint perennial_cluster_settings.perennial_cluster_settings_windows_range CHECK (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825)
 constraint perennial_error_codes.perennial_error_codes_code_key UNIQUE (code)
 constraint perennial_error_codes.perennial_error_codes_code_shape CHECK (code ~ '^[A-Z0-9_]{1,64}$')
@@ -763,13 +776,13 @@ constraint perennial_installation.perennial_installation_pkey PRIMARY KEY (only_
 constraint perennial_migrations.perennial_migrations_min_compatible_range CHECK (((min_compatible_version >= 1) AND (min_compatible_version <= version)))
 constraint perennial_migrations.perennial_migrations_pkey PRIMARY KEY (version)
 constraint perennial_notice_outbox.perennial_notice_outbox_pkey PRIMARY KEY (id)
-constraint perennial_operator_commands.perennial_operator_commands_answer_by_kind CHECK ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1))
+constraint perennial_operator_commands.perennial_operator_commands_answer_by_kind CHECK ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1))
 constraint perennial_operator_commands.perennial_operator_commands_detail_length CHECK (octet_length(answer_detail) <= 1024)
 constraint perennial_operator_commands.perennial_operator_commands_issuer CHECK ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11)))
 constraint perennial_operator_commands.perennial_operator_commands_pkey PRIMARY KEY (command_id)
 constraint perennial_operator_commands.perennial_operator_commands_reason_length CHECK (octet_length(operator_reason) BETWEEN 1 AND 1024)
 constraint perennial_operator_commands.perennial_operator_commands_row_rules CHECK (perennial_operator_commands_row_rules(subject_id, issued_by_run_id, subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason))
-constraint perennial_operator_commands.perennial_operator_commands_subject_by_kind CHECK ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL))
+constraint perennial_operator_commands.perennial_operator_commands_subject_by_kind CHECK ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL))
 constraint perennial_partition_ranges.perennial_partition_ranges_bounds CHECK (lower_id < upper_id)
 constraint perennial_partition_ranges.perennial_partition_ranges_class_fkey FOREIGN KEY (retention_class_id) REFERENCES perennial_retention_classes(retention_class_id)
 constraint perennial_partition_ranges.perennial_partition_ranges_closed_by_state CHECK ((state IN (1, 5)) = (closed_at IS NULL) AND (state <> 1 OR purged_at IS NULL) AND (state <> 5 OR purged_at IS NOT NULL) AND (state = 4) = (dropped_at IS NOT NULL))
@@ -881,10 +894,12 @@ constraint perennial_task_names.perennial_task_names_name_key UNIQUE (name)
 constraint perennial_task_names.perennial_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
 constraint perennial_task_names.perennial_task_names_options_fkey FOREIGN KEY (options_id) REFERENCES perennial_task_options(options_id)
 constraint perennial_task_names.perennial_task_names_pkey PRIMARY KEY (task_name_id)
+constraint perennial_task_names.perennial_task_names_placement_counts CHECK (tests_owed BETWEEN 0 AND 32 AND (placement = 2 OR tests_owed = 0) AND tests_open >= 0 AND incident_streak BETWEEN 0 AND 6 AND runs_without_crash BETWEEN 0 AND 99 AND (placement = 3 OR runs_without_crash = 0))
+constraint perennial_task_names.perennial_task_names_placement_facts CHECK (placement IN (1, 2, 3, 4) AND (placement = 1 OR kind = 1) AND (placement = 1) = (placed_at IS NULL) AND (placement = 3) = (found_by IS NOT NULL) AND (placement = 3) = (found_in_task_run_id IS NOT NULL) AND (found_by IS NULL OR found_by IN (1, 2, 3)) AND (placement = 4) = (placed_reason IS NOT NULL) AND (placed_reason IS NULL OR octet_length(placed_reason) BETWEEN 1 AND 1024))
 constraint perennial_task_names.perennial_task_names_queue_fkey FOREIGN KEY (queue_id) REFERENCES perennial_queues(queue_id)
 constraint perennial_task_names.perennial_task_names_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES perennial_workers(worker_id)
 constraint perennial_task_names.perennial_task_names_retention_class_fkey FOREIGN KEY (retention_class_id) REFERENCES perennial_retention_classes(retention_class_id)
-constraint perennial_task_names.perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id))
+constraint perennial_task_names.perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id, placement, tests_owed, tests_open, incident_streak, runs_without_crash, found_by, found_in_task_run_id, placed_at, placed_reason))
 constraint perennial_task_names.perennial_task_names_run_limit_fkey FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES perennial_run_limits(run_limit_id, scope)
 constraint perennial_task_names.perennial_task_names_run_limit_shape CHECK ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1)))
 constraint perennial_task_names.perennial_task_names_shape_by_kind CHECK (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL))
@@ -1148,8 +1163,8 @@ function perennial_active_wake_up_span_id(p_workflow_run_id uuid, p_retention_cl
 function perennial_arm_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_route_id integer, p_priority smallint, p_due_at timestamp with time zone, p_run_limit_id integer DEFAULT NULL::integer, p_limit_key_digest uuid DEFAULT NULL::uuid) -> text
 function perennial_attempt_drain_releases_refuse_row(claimed_at timestamp with time zone, began_at timestamp with time zone, released_at timestamp with time zone, attempt smallint, claims smallint) -> boolean
 function perennial_attempt_drain_releases_row_rules(claimed_at timestamp with time zone, began_at timestamp with time zone, released_at timestamp with time zone, attempt smallint, claims smallint) -> boolean
-function perennial_attempt_queue_refuse_row(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint) -> boolean
-function perennial_attempt_queue_row_rules(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint) -> boolean
+function perennial_attempt_queue_refuse_row(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint, sent_alone smallint) -> boolean
+function perennial_attempt_queue_row_rules(workflow_run_id uuid, limit_key_digest uuid, due_at timestamp with time zone, arrives_at timestamp with time zone, lease_until timestamp with time zone, claimed_at timestamp with time zone, parked_at timestamp with time zone, claim_generation bigint, limit_wait_seq bigint, begun_at timestamp with time zone, stop_requested_at timestamp with time zone, worker_id integer, run_limit_id integer, step_seq integer, priority smallint, state smallint, attempt smallint, claims smallint, origin smallint, suspect_count smallint, failed_begins smallint, stop_cause smallint, queue_stripe smallint, cluster_stripe smallint, sent_alone smallint) -> boolean
 function perennial_begin_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_worker_id integer, p_claim_generation bigint, p_served_version_ids integer[] DEFAULT NULL::integer[], p_crash_limit smallint DEFAULT NULL::smallint) -> TABLE(begin_status text, began_at timestamp with time zone, run_state smallint, workflow_version_id integer, pending_version_id integer, form smallint, wake_up_placement smallint, wake_up_crash_count smallint, wake_up_suspect_count smallint, ended_at timestamp with time zone, deadline timestamp with time zone, end_window_ends_at timestamp with time zone, had_older_running_defect boolean, run_trace_id uuid, run_span_id bigint, wake_up_span_id bigint)
 function perennial_caller_commands_refuse_row(applied_at timestamp with time zone, kind smallint, state smallint, answer smallint, payload bytea, answer_detail bytea) -> boolean
 function perennial_caller_commands_row_rules(applied_at timestamp with time zone, kind smallint, state smallint, answer smallint, payload bytea, answer_detail bytea) -> boolean
@@ -1158,8 +1173,8 @@ function perennial_child_process_incidents_row_rules(exit_value integer, executi
 function perennial_claim_routes_refuse_row(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_claim_routes_row_rules(workflow_version_id integer, kind smallint, execution_mode smallint) -> boolean
 function perennial_clock_timestamp() -> timestamp with time zone
-function perennial_cluster_settings_refuse_row(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
-function perennial_cluster_settings_row_rules(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer) -> boolean
+function perennial_cluster_settings_refuse_row(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer, suspected_tasks smallint) -> boolean
+function perennial_cluster_settings_row_rules(stored_value_limit_kind smallint, stored_value_limit bigint, cluster_cap integer, worker_snapshot_days smallint, incident_record_days smallint, request_record_days smallint, batches_at_once integer, suspected_tasks smallint) -> boolean
 function perennial_commit_waits_for_replication() -> void
 function perennial_count_failed_begin(p_task_run_id uuid, p_worker_id integer, p_generation bigint, p_schema_version bigint, p_ended_by smallint, p_error_code text, p_error_message text, p_delay interval) -> text
 function perennial_count_refused_wake_up(p_workflow_run_id uuid, p_retention_class_id smallint, p_worker_id integer, p_claim_generation bigint, p_crash_limit smallint) -> integer
@@ -1185,8 +1200,10 @@ function perennial_feed_pending_row_rules(event_count smallint, events bytea) ->
 function perennial_feed_readers_refuse_row(max_lag interval, name text) -> boolean
 function perennial_feed_readers_row_rules(max_lag interval, name text) -> boolean
 function perennial_feed_sequence(p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT rows_left boolean) -> record
+function perennial_feed_task_placement(p_task_name_id integer, p_task_run_id uuid, p_placement smallint, p_cause smallint, p_at timestamp with time zone, p_reason text) -> void
 function perennial_feed_waiting(p_count_cap integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint, OUT open_xact_ids bigint[]) -> record
 function perennial_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) -> bytea
+function perennial_give_back_sent_alone(p_task_name_ids integer[], p_task_run_ids uuid[], p_sent_alone smallint[]) -> void
 function perennial_give_back_unbegun_wake_up(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_due_after interval) -> text
 function perennial_graph_shapes_refuse_row(node_count smallint) -> boolean
 function perennial_graph_shapes_row_rules(node_count smallint) -> boolean
@@ -1214,8 +1231,10 @@ function perennial_owe_notice(p_channel text, p_payload text) -> void
 function perennial_owe_permit_notice(p_kind smallint, p_queue_id smallint) -> void
 function perennial_owe_run_change(p_run_id uuid) -> void
 function perennial_owed_permit_returns_of(p_owed text) -> TABLE(pool_id smallint, stripe smallint, returned integer)
+function perennial_park_waiting_step_tasks(p_workflow_run_id uuid, p_at timestamp with time zone) -> integer
 function perennial_partition_ranges_refuse_row(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
 function perennial_partition_ranges_row_rules(lower_id uuid, upper_id uuid, closed_at timestamp with time zone, purged_at timestamp with time zone, dropped_at timestamp with time zone, state smallint) -> boolean
+function perennial_place_task(p_command_id uuid, p_task_name text, p_kind smallint, p_reason text, p_clock_skew interval) -> TABLE(outcome text, at timestamp with time zone, stored_kind smallint, stored_subject integer, deleted_below timestamp with time zone)
 function perennial_quarantine_workflow_run(p_workflow_run_id uuid, p_retention_class_id smallint, p_quarantine_reason smallint, p_quarantine_detail bytea, p_worker_id integer DEFAULT NULL::integer, p_claim_generation bigint DEFAULT NULL::bigint, p_steps_recorded integer DEFAULT NULL::integer, p_event_data bytea DEFAULT NULL::bytea, p_crash_limit smallint DEFAULT NULL::smallint) -> TABLE(write_status text, run_state smallint, quarantine_event_seq bigint, quarantined_at timestamp with time zone)
 function perennial_queue_permit_pools_refuse_row(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
 function perennial_queue_permit_pools_row_rules(permit_limit integer, queue_id smallint, kind smallint, stripe_count smallint) -> boolean
@@ -1272,18 +1291,21 @@ function perennial_schedule_sets_refuse_row(name text) -> boolean
 function perennial_schedule_sets_row_rules(name text) -> boolean
 function perennial_schedule_state_refuse_row(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
 function perennial_schedule_state_row_rules(last_fire_at timestamp with time zone, paused_at timestamp with time zone, last_fire_subject_id uuid, pause_command_id uuid, fire_count integer, skipped_since_fire integer, firing_state smallint, config_hash bytea) -> boolean
+function perennial_send_attempts_alone(p_task_run_ids uuid[], p_worker_id integer, p_generations bigint[]) -> TABLE(task_run_id uuid, outcome text)
 function perennial_send_owed_notices(p_limit integer) -> TABLE(notices_sent integer, gap_rows_taken integer)
+function perennial_settle_sent_alone(p_task_name_ids integer[], p_task_run_ids uuid[], p_sent_alone smallint[], p_ended_hows smallint[], p_error_codes text[]) -> void
 function perennial_signal_names_refuse_row(buffer_limit integer, match_key_rule smallint, name text) -> boolean
 function perennial_signal_names_row_rules(buffer_limit integer, match_key_rule smallint, name text) -> boolean
 function perennial_span_carrier(p_trace_id uuid, p_span_id bigint) -> text
 function perennial_span_id_from_text(p_text text) -> bigint
 function perennial_step_span_id(p_workflow_run_id uuid, p_step_seq integer) -> bigint
 function perennial_steps_recorded_since(p_workflow_run_id uuid, p_retention_class_id smallint, p_segment_first_seq integer, p_began_at timestamp with time zone) -> integer
+function perennial_suspect_tasks(p_task_name_ids integer[]) -> void
 function perennial_sweep_marks_refuse_row(deleted_below timestamp with time zone, record_kind smallint) -> boolean
 function perennial_sweep_marks_row_rules(deleted_below timestamp with time zone, record_kind smallint) -> boolean
 function perennial_task_fact_leaf_name(p_table text, p_retention_class_id smallint, p_id uuid) -> text
-function perennial_task_names_refuse_row(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint) -> boolean
-function perennial_task_names_row_rules(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint) -> boolean
+function perennial_task_names_refuse_row(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint, placement smallint, tests_owed smallint, tests_open integer, incident_streak smallint, runs_without_crash smallint, found_by smallint, found_in_task_run_id uuid, placed_at timestamp with time zone, placed_reason text) -> boolean
+function perennial_task_names_row_rules(run_limit_id integer, queue_id smallint, kind smallint, execution_mode smallint, run_limit_scope smallint, name text, retention_class_id smallint, placement smallint, tests_owed smallint, tests_open integer, incident_streak smallint, runs_without_crash smallint, found_by smallint, found_in_task_run_id uuid, placed_at timestamp with time zone, placed_reason text) -> boolean
 function perennial_task_run_ends_refuse_row(ended_at timestamp with time zone, claimed_at timestamp with time zone, began_at timestamp with time zone, claim_generation bigint, worker_id integer, error_code_id integer, exit_value integer, final_attempt smallint, claims smallint, ended_how smallint, exit_kind smallint, outcome smallint, ended_by smallint, origin smallint, error_message text, result bytea, error_data bytea) -> boolean
 function perennial_task_run_ends_row_rules(ended_at timestamp with time zone, claimed_at timestamp with time zone, began_at timestamp with time zone, claim_generation bigint, worker_id integer, error_code_id integer, exit_value integer, final_attempt smallint, claims smallint, ended_how smallint, exit_kind smallint, outcome smallint, ended_by smallint, origin smallint, error_message text, result bytea, error_data bytea) -> boolean
 function perennial_task_run_output_refuse_row(bytes_through bigint, seq integer, attempt smallint, kind smallint, data bytea) -> boolean

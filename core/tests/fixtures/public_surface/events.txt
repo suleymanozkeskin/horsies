@@ -98,6 +98,7 @@ use SuspectGroupNotice
 use SuspectRunIds
 use TaskEndCauseNotice
 use TaskName
+use TaskPlacementChangeNotice
 use TaskRunNotice
 use TraceCarrierText
 use ValueForm
