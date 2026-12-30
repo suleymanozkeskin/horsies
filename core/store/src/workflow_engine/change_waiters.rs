@@ -42,9 +42,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
 use crate::broker::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
-use crate::broker::published_values::{
-    publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE,
-};
+use crate::broker::published_values::{publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE};
 use crate::broker::step_value_home::completed_step_end_without_result;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::broker::workflow_reads::{

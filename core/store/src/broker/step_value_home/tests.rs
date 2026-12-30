@@ -305,7 +305,9 @@ async fn a_step_error_that_is_not_packed_is_a_defect() {
     let row = row_of(&client, step, None).await;
     let refused = StepValueRead::of_row(&row, STATEMENT).expect_err("a defect");
     assert!(
-        refused.to_string().contains("malformed step error envelope"),
+        refused
+            .to_string()
+            .contains("malformed step error envelope"),
         "{refused}"
     );
     database.drop().await;

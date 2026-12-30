@@ -350,11 +350,9 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
     let pool = pool_with_unit_time(harness.db.url(), Duration::from_secs(1));
     let mut blocker = perennial_core_store::test_support::connect(harness.db.url()).await;
     let lock = blocker.transaction().await.expect("open a transaction");
-    lock.batch_execute(
-        "LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE",
-    )
-    .await
-    .expect("lock the task runs, which only the page of the step results reads");
+    lock.batch_execute("LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the task runs, which only the page of the step results reads");
     let log = LogCapture::new();
     let _default = log.set_default();
 

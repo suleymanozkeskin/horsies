@@ -187,7 +187,9 @@ pub enum ResolvedStepWork {
 /// The stored value of a step with work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedStepOutcome {
-    Succeeded { stored_value: SharedBytes },
+    Succeeded {
+        stored_value: SharedBytes,
+    },
     Failed(HeldStepError),
     /// The step ended with no value: cancelled, or a child left running.
     NoValue,
