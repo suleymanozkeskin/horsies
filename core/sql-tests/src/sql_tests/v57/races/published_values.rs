@@ -33,7 +33,7 @@ use perennial_core_durable::durable_test_support::run_end::send_test_signal;
 use perennial_core_model::core::value_codec::CodecRole;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::change_waiters::{
-    MemberFactRead, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
+    MemberFactRead, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,

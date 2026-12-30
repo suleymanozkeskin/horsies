@@ -52,7 +52,6 @@ use perennial_core_store::history::enqueue::{
 use perennial_core_store::history::identity::uuid7::{
     mint_engine_v8_id, mint_task_id, mint_task_id_at,
 };
-use perennial_core_store::history::periods::aligned_range_for_date;
 use perennial_core_store::history::reads::{
     DecodedValue, TaskAbsenceReason, TaskReadOutcome, TaskRunLifecycleState,
 };
@@ -63,7 +62,6 @@ use perennial_core_store::history::rerun::{
 };
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
-use perennial_core_store::test_support::TestDatabase;
 use perennial_core_worker::worker::relay::{relay_app_outbox, relay_same_db_commands};
 
 struct ErasableXorCodec {

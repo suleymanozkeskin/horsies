@@ -22,7 +22,7 @@ use super::task_support::{plain_item, sent, PLAIN_TASK};
 use perennial_core_db::db::{IsolationLevel, RollbackOutcome};
 use perennial_core_model::core::declarations::{
     ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
 };
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::SendOnce;

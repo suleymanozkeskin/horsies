@@ -36,6 +36,10 @@ use perennial_core_db::db::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBAC
 
 /// How a session of an order ended.
 #[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the text of a failed check prints the value of each variant"
+)]
 pub(super) enum SessionEnd<O> {
     /// The path returned.
     Returned(O),

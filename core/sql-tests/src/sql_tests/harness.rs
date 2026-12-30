@@ -12,7 +12,6 @@
 //! - [`Session::run_script`] sends a text as one simple-query message, so
 //!   every statement of the text runs, in order, as psql runs a file.
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
@@ -26,17 +25,6 @@ use perennial_core_store::broker::migrations::install_search_path;
 use perennial_core_store::broker::migrations::migration_sql_file_texts;
 use perennial_core_store::broker::owed_notices::DRAIN_ROW_LIMIT;
 use perennial_core_store::test_support::TestDatabase;
-
-/// The setup text that adds dblink, for the case files that open peer
-/// sessions.
-pub(super) const CREATE_DBLINK_SQL: &str = "CREATE EXTENSION dblink";
-
-/// The prefix of the notice of a passed case in the files that print
-/// `ok: <case>`.
-pub(super) const PASSED_PREFIX: &str = "ok: ";
-
-/// The setting that names the database for the peer sessions of a case file.
-const PEER_CONNECTION_SQL: &str = "SELECT set_config('perennial_test.peer_connstr', $1, false)";
 
 /// The search path of a test session: the schema of the Perennial objects,
 /// then `public` (the extensions and the objects of an app database).
@@ -98,22 +86,6 @@ impl BaselineDatabase {
         BaselineDatabase::install(TestDatabase::create_empty().await, setup).await
     }
 
-    /// [`BaselineDatabase::create`] on a database whose default collation
-    /// ignores punctuation at the first level, as glibc's `en_US.UTF-8`
-    /// does.
-    ///
-    /// # Panics
-    ///
-    /// When the server cannot create such a database, or when a statement
-    /// fails: the test cannot run.
-    pub(super) async fn create_ignoring_punctuation(setup: &[&str]) -> BaselineDatabase {
-        BaselineDatabase::install(
-            TestDatabase::create_empty_ignoring_punctuation().await,
-            setup,
-        )
-        .await
-    }
-
     /// Applies the text of the migration chain and then each text of `setup`
     /// to the empty `database`, in one transaction that commits.
     async fn install(database: TestDatabase, setup: &[&str]) -> BaselineDatabase {
@@ -131,19 +103,6 @@ impl BaselineDatabase {
     /// A new session on the database, in autocommit.
     pub(super) async fn session(&self) -> Session {
         Session::open(self.database.url()).await
-    }
-
-    /// A new session whose setting `perennial_test.peer_connstr` is the URL of
-    /// this database: the two-session case files open their peer sessions
-    /// (dblink) with it.
-    pub(super) async fn peer_session(&self) -> Session {
-        let session = self.session().await;
-        let _set = session
-            .client()
-            .execute(PEER_CONNECTION_SQL, &[&self.database.url()])
-            .await
-            .unwrap_or_else(|error| panic!("set the peer connection: {}", describe(&error)));
-        session
     }
 }
 
@@ -311,11 +270,4 @@ impl Session {
                 .notifications,
         )
     }
-}
-
-/// Asserts that `passed` holds `expected` case names and no name twice.
-pub(super) fn assert_passed_cases(passed: &[String], expected: usize) {
-    assert_eq!(passed.len(), expected, "{passed:?}");
-    let distinct: HashSet<&String> = passed.iter().collect();
-    assert_eq!(distinct.len(), expected, "two cases share a name");
 }
