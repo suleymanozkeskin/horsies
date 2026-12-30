@@ -1675,6 +1675,7 @@ export type Cap = CapType;
 export type IdleClose = IdleCloseType;
 
 export type OutputLimit = OutputLimitType;
+
 export type StoredValueLimit = StoredValueLimitType;
 
 export type Definitions = DefinitionsType;
