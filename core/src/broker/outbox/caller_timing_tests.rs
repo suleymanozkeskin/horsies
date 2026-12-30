@@ -16,10 +16,10 @@ use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use super::{
-    call_answer_perennial, encode_start_payload, hold_starts_in_caller, send_in_caller_tx,
-    signal_in_caller_tx, signal_or_start_in_caller_tx, test_definition_of, CallAnswerOutcome,
-    CallerCommandKind, CallerSendOutcome, DeferredCallRecord, DeferredVerb, HeldCallOrigin,
-    HeldWrite, Keying, OutcomeUnknowableReason, CALLER_TRANSACTION_STATUS,
+    call_answer_perennial, encode_start_payload, hold_starts_owned_in_caller, send_in_caller_tx,
+    signal_in_caller_tx, signal_or_start_in_caller_tx, CallAnswerOutcome, CallerCommandKind,
+    CallerSendOutcome, DeferredCallRecord, DeferredVerb, HeldCallOrigin, Keying,
+    OutcomeUnknowableReason, CALLER_TRANSACTION_STATUS,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
@@ -212,15 +212,11 @@ async fn hold_start(
 ) -> Result<(), String> {
     let starts = std::slice::from_ref(start);
     let payload = encode_start_payload(start, HeldCallOrigin::Caller).expect("a payload");
-    let held = HeldWrite {
-        command_id: start.workflow_run_id,
-        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::Keyed),
-        payload: &payload,
-        definition: test_definition_of(starts),
-    };
+    let verb = DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::Keyed);
     let mut own = OwnTransaction::new(tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    match hold_starts_in_caller(&mut run, &held, starts).await {
+    match hold_starts_owned_in_caller(&mut run, start.workflow_run_id, verb, payload, starts).await
+    {
         Ok(_caller_transaction) => Ok(()),
         Err(error) => Err(format!("{error:?}")),
     }

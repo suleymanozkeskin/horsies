@@ -42,7 +42,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
 use crate::db::{CorePool, FeedTap, TapFeedOutcome};
-use crate::events::{notice_of, FeedNotice};
+use crate::events::from_feed::notice_of;
+use crate::events::FeedNotice;
 use crate::feed::decode::{decode_event, needs_of, read_facts, DecodeFacts, NameCache};
 use crate::feed::packed::{decode_group, PackedEvent};
 use crate::telemetry::worker::{Emitted, ForwarderDrop, WorkerTelemetry};

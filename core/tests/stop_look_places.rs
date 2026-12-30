@@ -19,8 +19,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The folder of the durable context, below the folder of the crate.
-const FOLDER: &str = "src/workflow_engine/durable";
+use crate::core_crates::place_in_the_core;
+
+/// The folder of the durable context, from the source folder of its crate.
+const FOLDER: &str = "workflow_engine/durable";
 
 /// How deep the scan follows folders below [`FOLDER`]. The folder has 3 levels today. A
 /// folder below the bound fails the scan; it is not left out.
@@ -132,7 +134,7 @@ fn function_begun_by(line: &str) -> Option<&str> {
 
 /// The functions of [`FOLDER`] that name `mark` outside a comment, as `<file>::<function>`.
 fn functions_that_name(mark: &str) -> BTreeSet<String> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(FOLDER);
+    let folder = place_in_the_core(FOLDER);
     let mut found = BTreeSet::new();
     for (file, path) in sources(&folder) {
         let source = fs::read_to_string(&path).expect("read a source file");

@@ -25,7 +25,8 @@ use perennial_test_worker::tasks::basic::{
     UnwritableInput,
 };
 use perennial_test_worker::tasks::fencing::{
-    FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
+    CHAIN_ATTEMPTS, CHAIN_FAILED_STARTS, ChainStart, FenceChain, FenceCode, FenceIsolatedAsync,
+    FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread, chain_marker,
 };
 use perennial_test_worker::tasks::retry::{
     Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryLongInterval, RetryOtherCode,
@@ -433,6 +434,76 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
     assert_eq!(fr.counted_run, 2);
     assert_eq!(fr.fence.attempt, 2);
     assert!(fr.fence.value >= 2);
+}
+
+/// The token of a rerun is above the token of every attempt before it in the
+/// chain, although the attempt numbers begin again in each run.
+#[tokio::test]
+#[serial]
+async fn the_fencing_token_of_a_rerun_is_above_every_attempt_before_it_in_the_chain() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+    let token = format!("fence-chain-{}", Uuid::new_v4().simple());
+
+    let sent = suite
+        .app
+        .send(FenceChain::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send fence_chain");
+    let first = failed(&suite.app, &sent.run, RESULT_WAIT).await;
+    assert!(
+        matches!(first, WaitError::Failed(FenceCode::Transient { .. })),
+        "the sent run: {first:?}"
+    );
+    let rerun = suite
+        .app
+        .rerun(&sent.run, "the first rerun")
+        .await
+        .must("rerun the sent run");
+    let second = failed(&suite.app, &rerun.run, RESULT_WAIT).await;
+    assert!(
+        matches!(second, WaitError::Failed(FenceCode::Transient { .. })),
+        "the first rerun: {second:?}"
+    );
+    let last = suite
+        .app
+        .rerun(&rerun.run, "the rerun of the rerun")
+        .await
+        .must("rerun the rerun");
+    assert_eq!(
+        succeeded(&suite.app, &last.run, RESULT_WAIT).await,
+        CHAIN_FAILED_STARTS + 1
+    );
+
+    let starts: Vec<ChainStart> = suite
+        .markers
+        .read(&chain_marker(&token))
+        .expect("the marker of the chain")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line of the chain"))
+        .collect();
+    let numbers: Vec<u32> = starts.iter().map(|start| start.attempt).collect();
+    let of_a_failed_run = 1..=CHAIN_ATTEMPTS;
+    let expected: Vec<u32> = of_a_failed_run
+        .clone()
+        .chain(of_a_failed_run)
+        .chain([1])
+        .collect();
+    assert_eq!(numbers, expected, "the attempt numbers begin again");
+    assert!(
+        starts
+            .iter()
+            .all(|start| start.operation_key == starts[0].operation_key),
+        "one chain has one operation key: {starts:?}"
+    );
+    assert!(
+        starts
+            .windows(2)
+            .all(|pair| pair[0].fencing_token < pair[1].fencing_token),
+        "the tokens of the chain do not strictly grow: {starts:?}"
+    );
 }
 
 fn ended_attempt(facts: &AttemptFacts) -> &AttemptEnded {

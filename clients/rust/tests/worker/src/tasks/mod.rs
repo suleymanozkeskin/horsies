@@ -90,6 +90,7 @@ fn default_definitions() -> Definitions {
         .task::<fencing::FenceSharedAsync>()
         .blocking_task::<fencing::FenceSharedThread>()
         .task::<fencing::FenceRetry>()
+        .task::<fencing::FenceChain>()
         // Running-cancel tasks
         .task::<cancel::CancelIsolatedAsync>()
         .blocking_task::<cancel::CancelIsolatedBlocking>()

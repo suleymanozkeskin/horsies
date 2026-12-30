@@ -24,7 +24,7 @@ use crate::test_runtime::CrashPoint;
 
 /// A client scope on the migrated test database at `url`.
 pub(crate) async fn app_on(url: &str) -> Connected {
-    Connected::for_test_url(url, 16).await
+    Connected::for_test_url(url).await
 }
 
 /// The first copy of `op` from the app.

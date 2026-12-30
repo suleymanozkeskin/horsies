@@ -30,8 +30,7 @@ use crate::check::{format_lost_worker_line, CheckProblem, CheckedClient, LostWor
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
-    connected_for, name_capacity_of, value_codec_of, ClientShared, ClientStage, ConnectWait,
-    NotConnected, StageCell,
+    connected_for, ClientShared, ClientStage, ConnectWait, NotConnected, StageCell,
 };
 use crate::client::connected::{Connected, OwnPoolsClosed, SchemaCheckRefused};
 use crate::client::creating::{run_creation_of, RunCreation};
@@ -159,10 +158,7 @@ impl ClientCore {
             crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
         }
         ClientCore {
-            shared: Arc::new(ClientShared {
-                checked,
-                stage: Arc::new(StageCell::new()),
-            }),
+            shared: Arc::new(ClientShared::of(checked)),
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
             faults,
             ids,
@@ -287,7 +283,7 @@ impl ClientCore {
             give_up: CallGiveUp::AppDefault,
             copy,
         };
-        self.run_call(BuiltOperation(op), terms).await
+        self.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
@@ -306,7 +302,7 @@ impl ClientCore {
             give_up,
             copy: CallCopy::First,
         };
-        self.run_call(BuiltOperation(op), terms).await
+        self.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of
@@ -404,7 +400,7 @@ impl ClientCore {
     ) -> Result<O::Answer, Refusal> {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
         let connected = if op.is_outbox_call() {
-            Arc::new(self.detached_connected())
+            self.detached_connected()
         } else {
             self.connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
                 .await
@@ -476,12 +472,10 @@ impl ClientCore {
         guarded_subject(&self.shared, call, target, form)
     }
 
-    /// A connected value with the app codec and no Perennial connection: an
-    /// outbox call uses the caller's connection only.
-    pub(crate) fn detached_connected(&self) -> Connected {
-        let codec = value_codec_of(&self.shared.checked.config().codec);
-        let capacity = name_capacity_of(self.shared.checked.definitions());
-        Connected::detached(codec, capacity)
+    /// The one connected value of the outbox calls of this client
+    /// ([`ClientShared::detached`]).
+    pub(crate) fn detached_connected(&self) -> Arc<Connected> {
+        self.shared.detached()
     }
 
     /// The facts of this client that the attempts of its test runtime read for

@@ -54,11 +54,13 @@ const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/perennial_v10r_unuse
 fn only_a_repeat_adds_the_answer_that_its_record_is_gone() {
     let listed: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
 
-    assert_eq!(*refusals_of_copy(CallCopy::First, listed), *listed);
-    assert_eq!(
-        *refusals_of_copy(CallCopy::Repeat, listed),
-        [RefusalCode::OutcomeUnknown, RefusalCode::OutcomeUnknowable]
-    );
+    let first = AllowedRefusals::of_copy(CallCopy::First, listed);
+    assert!(first.contains(RefusalCode::OutcomeUnknown));
+    assert!(!first.contains(RefusalCode::OutcomeUnknowable));
+
+    let repeat = AllowedRefusals::of_copy(CallCopy::Repeat, listed);
+    assert!(repeat.contains(RefusalCode::OutcomeUnknown));
+    assert!(repeat.contains(RefusalCode::OutcomeUnknowable));
 }
 
 fn scripted_connection() -> Connected {
@@ -68,7 +70,6 @@ fn scripted_connection() -> Connected {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     )
 }
 
@@ -895,7 +896,7 @@ impl TestFaultHooks for FaultScript {
 
 async fn sent_under(steps: Vec<Step>) -> (TaskSendFixture, Uuid, Arc<FaultScript>, RepairCounts) {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let mut item = TaskSendItem::new(
         "plain_task",
         fixture.period_14d_class,
@@ -988,7 +989,7 @@ async fn repaired_under<O: CoreOperation>(
 async fn a_keyed_send_whose_reply_is_lost_after_the_commit_is_called_again_and_answers_its_own_run()
 {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let mut item = TaskSendItem::new(
         "plain_task",
         fixture.period_14d_class,
@@ -1068,7 +1069,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
             .observing_all_definitions(),
     )
     .await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run = h.start_graph("dur.repair", 1, b"{}").await;
     let request = SignalSendRequest {
         target: WorkflowRunLocation {
@@ -1177,7 +1178,7 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
         .with_workflow(durable)
         .observing_all_definitions();
     let h = GraphTestHarness::new(cfg).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
     let run = first.new_run_id();
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
@@ -1282,7 +1283,7 @@ async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_i
         .with_workflow(durable)
         .observing_all_definitions();
     let h = GraphTestHarness::new(cfg).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
     let run = first.new_run_id();
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
@@ -1339,7 +1340,7 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
         ..WorkflowSpecConfig::graph("dur.repair")
     };
     let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let mut item =
         WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
     item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
@@ -1414,4 +1415,84 @@ fn a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect() {
             what: crate::refusal::ContractDefect::NewBuildAskedWhereNoneFollows,
         }
     );
+}
+
+struct CountingHappyOp {
+    target_calls: Arc<AtomicUsize>,
+    lost_reply_calls: Arc<AtomicUsize>,
+    clone_calls: Arc<AtomicUsize>,
+}
+
+impl Clone for CountingHappyOp {
+    fn clone(&self) -> Self {
+        self.clone_calls.fetch_add(1, Ordering::Relaxed);
+        Self {
+            target_calls: Arc::clone(&self.target_calls),
+            lost_reply_calls: Arc::clone(&self.lost_reply_calls),
+            clone_calls: Arc::clone(&self.clone_calls),
+        }
+    }
+}
+
+impl sealed::Sealed for CountingHappyOp {}
+
+impl CoreOperation for CountingHappyOp {
+    const CALL: CallName = CallName::SendBatch;
+    const REFUSALS: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
+    type Answer = u32;
+
+    fn target(&self) -> SubjectTarget {
+        self.target_calls.fetch_add(1, Ordering::Relaxed);
+        SubjectTarget::Run(run_id())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        self.lost_reply_calls.fetch_add(1, Ordering::Relaxed);
+        LostReplyRepair::Repeat(record())
+    }
+
+    fn is_write(&self) -> bool {
+        true
+    }
+
+    fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async { Ok(42) })
+    }
+
+    fn apply_ref<'a>(&'a self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async { Ok(42) })
+    }
+}
+
+/// A happy-path call through `dispatch_within_bound` never builds `target()`,
+/// `lost_reply()`, or clones the operation when `apply_ref` is implemented,
+/// for both first and repeat copies.
+#[tokio::test]
+async fn happy_path_dispatch_within_bound_skips_target_and_lost_reply() {
+    let on = scripted_connection();
+    for mode in [
+        CallMode::FIRST_FROM_APP,
+        CallMode {
+            copy: CallCopy::Repeat,
+            ..CallMode::FIRST_FROM_APP
+        },
+    ] {
+        let target_calls = Arc::new(AtomicUsize::new(0));
+        let lost_reply_calls = Arc::new(AtomicUsize::new(0));
+        let clone_calls = Arc::new(AtomicUsize::new(0));
+        let op = CountingHappyOp {
+            target_calls: Arc::clone(&target_calls),
+            lost_reply_calls: Arc::clone(&lost_reply_calls),
+            clone_calls: Arc::clone(&clone_calls),
+        };
+        let within = bound(5_000);
+        let bounds = within.call();
+        let answer = dispatch_within_bound(&on, op, mode, &FaultSeam::Production, &bounds)
+            .await
+            .expect("happy op succeeds");
+        assert_eq!(answer, 42);
+        assert_eq!(target_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(lost_reply_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(clone_calls.load(Ordering::Relaxed), 0);
+    }
 }

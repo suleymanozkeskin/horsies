@@ -36,6 +36,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
+use crate::core_crates::{core_crates, repository};
+
 /// The deepest nesting of token trees that the walk enters.
 const MAX_TREE_DEPTH: usize = 256;
 /// The most module files that one crate may have.
@@ -146,9 +148,7 @@ struct Known {
     allowed: Allowed,
 }
 
-const CORE: &str = "core/src/";
-
-/// Every read into `Value` of the active production modules of `perennial-core`,
+/// Every read into `Value` of the active production modules of the core,
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
@@ -167,6 +167,33 @@ const KNOWN_SITES: &[Known] = &[
         count: 2,
         allowed: Allowed::NotUserValue(
             "the codec role and the codec root of a published value, in the metadata of a journal frame; the value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredChangeAnswer::decode_member_answer",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedRead::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedWaitAnswer::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
     },
     Known {
@@ -192,6 +219,15 @@ const KNOWN_SITES: &[Known] = &[
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "decode_framed",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
         allowed: Allowed::NotUserValue(
             "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
@@ -1197,12 +1233,16 @@ fn crate_files(root: &Path, src: &str, row_types: &mut RowTypes) -> Vec<ModuleFi
     files
 }
 
-/// The sites of every active production module of `perennial-core`, keyed from
+/// The sites of every active production module of each crate of the core, keyed from
 /// the repository root `root`: a first pass collects the module files and their
 /// row types, a second pass finds the sites.
 fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
     let mut row_types = RowTypes::default();
-    let files = crate_files(root, CORE.trim_end_matches('/'), &mut row_types);
+    let mut files = Vec::new();
+    for one in core_crates() {
+        let source = relative_text(root, &one.source());
+        files.extend(crate_files(root, &source, &mut row_types));
+    }
     let scanned_files: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
     let mut sites = BTreeMap::new();
     for file in &files {
@@ -1220,8 +1260,7 @@ fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {
 
 #[test]
 fn every_read_into_value_of_active_core_modules_is_listed() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (scanned_files, found) = scan_crates(&root);
+    let (scanned_files, found) = scan_crates(&repository());
     assert!(
         scanned_files.contains("core/src/core/value_codec.rs"),
         "core/src/core/value_codec.rs must be reachable from core/src/lib.rs and scanned"
@@ -1261,11 +1300,20 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 21);
+    let root = repository();
+    let sources: Vec<String> = core_crates()
+        .iter()
+        .map(|one| format!("{}/", relative_text(&root, &one.source())))
+        .collect();
+    assert_eq!(KNOWN_SITES.len(), 25);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
-        assert!(site.file.starts_with(CORE), "{}", site.file);
+        assert!(
+            sources.iter().any(|source| site.file.starts_with(source)),
+            "{}",
+            site.file
+        );
     }
 }
 

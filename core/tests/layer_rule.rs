@@ -10,6 +10,9 @@
 //! `PERENNIAL_UPDATE_LAYERS=1` writes it from the source. It writes nothing when an item of an upper layer is new in the list:
 //! such an item goes to a lower layer, or its user goes up.
 //!
+//! The scan reads the crate `perennial-core` only. Each module of another crate of the core has the layer of its crate, and the
+//! compiler refuses a use of a crate above it.
+//!
 //! What the scan does not see: a method that is called on a value, and the names that a macro makes. Test code is not read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

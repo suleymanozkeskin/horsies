@@ -72,7 +72,6 @@ async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
             log: StatementLog::Info,
         },
         Arc::new(RootFramedCodec),
-        4,
     ));
     let handle = AttemptHandle::direct(
         CallOrigin::Attempt(QueuedAttempt {

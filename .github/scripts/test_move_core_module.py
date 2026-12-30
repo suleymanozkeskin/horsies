@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -48,6 +50,16 @@ use crate::store::{
 /// Reads [`crate::store::rows::Row`].
 fn read(row: rows::Row) -> crate::Row { row.crate_name() }
 """
+CRATES = """\
+[[crate]]
+package = "perennial-core"
+folder = "core"
+test_features = []
+[[crate]]
+package = "perennial-core-lower"
+folder = "core/lower"
+test_features = []
+"""
 CHECKS = """\
 [[check]]
 id = "a-row-has-a-key"
@@ -78,12 +90,13 @@ def repository(tmp_path: Path) -> Path:
             'core/src/store/rows/wide.rs': 'use super::Row;\nuse super::super::keys::Key;\n',
             'core/src/store/rows/read.sql': 'SELECT 1',
             'core/src/worker.rs': WORKER,
-            'core/lower/Cargo.toml': '[package]\nname = "perennial-core-lower"\n',
+            'core/lower/Cargo.toml': '[package]\nname = "perennial-core-lower"\n[features]\nmetrics-endpoint = []\n',
             'core/lower/src/lib.rs': '//! The lower crate.\n',
             'core/tests/scan.rs': 'const FILE: &str = "store/rows.rs";\n',
             'ci/revert-checks.toml': CHECKS,
             'ci/test-map.toml': 'paths = ["core/src/store/rows/**"]\nother = ["core/src/store/**"]\n',
             'docs.md': 'See `core/src/store/rows.rs:3` and core/src/store/rows/wide.rs.\n',
+            tool.CRATE_LIST: CRATES,
             tool.LAYER_FILE: '# layers\n[modules]\n"store" = "store"\n"store::rows" = "model"\n"worker" = "worker"\n',
             tool.KNOWN_USES_FILE: 'model store::rows -> store store::keys::Key\n',
         },
@@ -145,7 +158,39 @@ def test_a_move_to_another_crate_writes_the_crate_name(repository: Path) -> None
     assert 'mod store;' not in _text(repository, 'core/src/lib.rs')
     assert 'use perennial_core_lower::store::rows::{Cell as Part, Row};' in _text(repository, 'core/src/worker.rs')
     assert '-> crate::store::rows::Cell' in _text(repository, 'core/lower/src/store/rows.rs')
-    assert any('"store/rows.rs" is now core/lower/src/store/rows.rs' in note for note in notes)
+    # A scan reads each crate of the list, so the path from the source folder still names the file.
+    assert _text(repository, 'core/tests/scan.rs') == 'const FILE: &str = "store/rows.rs";\n'
+    assert not any('no scan reads it' in note for note in notes)
+
+
+def test_a_file_that_leaves_the_crates_of_the_scans_is_noted(repository: Path) -> None:
+    _write(repository, {tool.CRATE_LIST: CRATES.partition('[[crate]]\npackage = "perennial-core-lower"')[0]})
+    notes = _move(repository, 'store=perennial-core-lower:store')
+    assert any('does not name perennial-core-lower: no scan reads it' in note for note in notes)
+
+
+@pytest.mark.parametrize(
+    ('features', 'left', 'noted'),
+    [
+        ('web,metrics-endpoint', ' --features metrics-endpoint', 'has no feature web,'),
+        ('web', '', 'has no feature web,'),
+        ('metrics-endpoint', ' --features metrics-endpoint', None),
+    ],
+)
+def test_a_command_keeps_the_features_that_its_new_crate_has(repository: Path, features: str, left: str, noted: str | None) -> None:
+    _write(repository, {'ci/test-map.toml': f'command = "cargo test -p perennial-core --features {features} --lib store::rows::"\n'})
+    notes = _move(repository, 'store::rows=perennial-core-lower:rows')
+    assert _text(repository, 'ci/test-map.toml') == f'command = "cargo test -p perennial-core-lower{left} --lib rows::"\n'
+    assert any('has no feature' in note for note in notes) == (noted is not None)
+    assert noted is None or any(noted in note for note in notes)
+
+
+def test_a_path_directly_after_a_keyword_follows_too(repository: Path) -> None:
+    derive = 'fn made() { quote! { <T as ::perennial_core::host::Runs>::run(match crate::host::run() {}) } }\n'
+    _write(repository, {'core/src/worker.rs': derive})
+    _move(repository, 'host=perennial-core-lower:host')
+    written = _text(repository, 'core/src/worker.rs')
+    assert '<T as ::perennial_core_lower::host::Runs>::run(match perennial_core_lower::host::run() {})' in written
 
 
 def test_a_public_module_stays_public_at_its_old_place(repository: Path) -> None:
@@ -222,7 +267,8 @@ def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
     """A module that the reader misses would keep its old paths."""
     world = tool.read_world(REPOSITORY)
     unread = {
-        path.relative_to(REPOSITORY).as_posix() for path in (REPOSITORY / 'core/src').rglob('*.rs')
+        path.relative_to(REPOSITORY).as_posix() for crate in tomllib.loads((REPOSITORY / tool.CRATE_LIST).read_text(encoding='utf-8'))['crate']
+        for path in (REPOSITORY / crate['folder'] / 'src').rglob('*.rs')
     } - world.sources.keys()
     # No `mod` line names these three.
     assert unread <= {
@@ -230,3 +276,14 @@ def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
         'core/src/worker/cli/mod.rs',
         'core/src/worker/recovery/early_coverage/tests.rs',
     }
+
+
+def test_each_program_writes_a_source_path_of_the_core_in_one_text() -> None:
+    """The tool writes the new place of `core/src/db/pool.rs`. It does not see a path that a program joins from its parts."""
+    joined = r"""['"]core['"] *(/|,) *['"]src['"]"""
+    found = subprocess.run(
+        ['git', 'grep', '-lE', joined, '--', '*.py', '*.mjs', '*.ts', ':!.github/scripts/test_move_core_module.py'],
+        cwd=REPOSITORY, capture_output=True, text=True, check=False,
+    )
+    # 1: git found no such line.
+    assert (found.returncode, found.stdout) == (1, '')
