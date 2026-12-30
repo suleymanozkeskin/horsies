@@ -12,7 +12,7 @@ use super::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
     FeedReadError, FeedReadRequest, FeedReaderName, FeedStart,
 };
-use super::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use super::sequencer::{sequence_once, SequenceBatch, SequenceScope, SequencerOutcome};
 use super::support::{event_of, write_group};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::drop_expired_feed_leaves;
@@ -43,9 +43,15 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
         )
         .await;
     }
-    let moved = sequence_once(&core, StatementLog::Off, SequenceBatch::DESIGN, None)
-        .await
-        .expect("the sequencer");
+    let moved = sequence_once(
+        &core,
+        StatementLog::Off,
+        SequenceBatch::DESIGN,
+        SequenceScope::FromTheLastPass,
+        None,
+    )
+    .await
+    .expect("the sequencer");
     assert!(
         matches!(moved, SequencerOutcome::Moved { groups: 10, .. }),
         "{moved:?}"

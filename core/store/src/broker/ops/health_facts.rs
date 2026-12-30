@@ -37,18 +37,18 @@ use crate::history::purge::{
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, StatementFailure};
 
-/// The oldest pending group of the feed and when a read first saw it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SeenGroup {
-    /// The writing transaction of the oldest pending group.
-    oldest_xact_id: i64,
-    first_seen: Instant,
+/// An earlier read and its moment. While a group of a transaction that had ended at that read is
+/// pending, the group has waited since the moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    snapshot: PendingSnapshot,
+    at: Instant,
 }
 
 /// The process memory of the sequencer check. One per reader of health.
 #[derive(Debug, Default)]
 pub struct FeedSequencerWatch {
-    seen: Mutex<Option<SeenGroup>>,
+    mark: Mutex<Option<Mark>>,
 }
 
 impl FeedSequencerWatch {
@@ -58,26 +58,30 @@ impl FeedSequencerWatch {
     }
 
     /// Records `snapshot` read at `at` and answers the sequencer facts.
-    /// The oldest pending group is the same group as the one remembered when
-    /// both name the same writing transaction; any other oldest group, or no
-    /// group, replaces the memory.
+    /// The remembered moment stays while a group from before it is pending, also
+    /// when the sequencer moves other groups meanwhile. When every such group has
+    /// moved, this read is the new moment.
     pub fn observe(&self, snapshot: &PendingSnapshot, at: Instant) -> FeedSequencerFacts {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut remembered = self.mark.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(oldest_xact_id) = snapshot.oldest_pending_xact_id else {
-            *seen = None;
+            *remembered = None;
             return FeedSequencerFacts::NothingPending;
         };
-        let first_seen = match *seen {
-            Some(group) if group.oldest_xact_id == oldest_xact_id => group.first_seen,
-            Some(_) | None => at,
+        let oldest_waited = match &*remembered {
+            Some(mark) if mark.snapshot.had_ended(oldest_xact_id) => {
+                at.saturating_duration_since(mark.at)
+            }
+            Some(_) | None => {
+                *remembered = Some(Mark {
+                    snapshot: snapshot.clone(),
+                    at,
+                });
+                Duration::ZERO
+            }
         };
-        *seen = Some(SeenGroup {
-            oldest_xact_id,
-            first_seen,
-        });
         FeedSequencerFacts::Pending {
             groups: pending_count(snapshot.groups),
-            oldest_waited: at.saturating_duration_since(first_seen),
+            oldest_waited,
         }
     }
 }

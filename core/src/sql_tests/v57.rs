@@ -71,8 +71,8 @@ const EXPECTED_ROW_RULE_TABLES: usize = 58;
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 33;
 const EXPECTED_TABLES: i64 = 67;
-const EXPECTED_INDEXES: i64 = 126;
-const EXPECTED_RELATIONS: i64 = 204;
+const EXPECTED_INDEXES: i64 = 127;
+const EXPECTED_RELATIONS: i64 = 205;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).
