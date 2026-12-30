@@ -8122,6 +8122,106 @@ code_set!(StepEndFailure => FailureCause {
     ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
+/// The `DeployError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskCommandDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, ClientClockSkewTooLarge,
+    DatabaseConnectionSettingsUnreadable, SessionUrlKeepsNoSessionState, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandInvalid {
+    TextSizeOutOfRange,
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskCommandInvalid => InvalidCallCode {
+    TextSizeOutOfRange, NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskCommandTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskCommandTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseServerInternalError, DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded, DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown, DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse,
+    DatabaseStorageFailed,
+});
+
 /// The `DeployError` codes of the calls of profile `task_rerun`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskRerunDeploy {
@@ -8315,6 +8415,103 @@ code_set!(TaskRunEndFailure => FailureCause {
     AttemptLostSeatStartFailed, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
+});
+
+/// The `DeployError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing,
+    DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
+}
+
+code_set!(TaskStateReadDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, DatabaseConnectionSettingsUnreadable,
+    SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
+});
+
+/// The `InvalidCall` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadInvalid {
+    NameInvalid,
+    TextHasNul,
+}
+
+code_set!(TaskStateReadInvalid => InvalidCallCode {
+    NameInvalid, TextHasNul,
+});
+
+/// The `TransientError` codes of the calls of profile `task_state_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStateReadTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(TaskStateReadTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, DatabaseServerInternalError, DatabaseConnectionException,
+    DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded, DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown, DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown, DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -21866,6 +22063,182 @@ impl FromAnyRefusal for QueueCommandReason {
     }
 }
 
+/// The reasons of `tasks.state:NotRead`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TaskStateReadReason {
+    InvalidCall(InvalidCall<TaskStateReadInvalid>),
+    DeployError(DeployError<TaskStateReadDeploy>),
+    TransientError(TransientError<TaskStateReadTransient>),
+}
+
+reason_set!(TaskStateReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for TaskStateReadReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(TaskStateReadReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(TaskStateReadReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(TaskStateReadReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `tasks.run_alone:NotApplied`, `tasks.share_again:NotApplied`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TaskCommandReason {
+    InvalidCall(InvalidCall<TaskCommandInvalid>),
+    DeployError(DeployError<TaskCommandDeploy>),
+    TransientError(TransientError<TaskCommandTransient>),
+}
+
+reason_set!(TaskCommandReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for TaskCommandReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(TaskCommandReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(TaskCommandReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(TaskCommandReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LimitSetMaxOpenReason {
@@ -25905,6 +26278,11 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "QueueCommandReason",
         &["queues.pause:NotApplied", "queues.resume:NotApplied"],
     ),
+    ("TaskStateReadReason", &["tasks.state:NotRead"]),
+    (
+        "TaskCommandReason",
+        &["tasks.run_alone:NotApplied", "tasks.share_again:NotApplied"],
+    ),
     ("LimitSetMaxOpenReason", &["limits.set_max_open:NotApplied"]),
     ("LimitReadReason", &["limits.state:NotRead"]),
     ("LimitRunsReadReason", &["limits.list_runs:NotRead"]),
@@ -27468,6 +27846,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "TaskCommandDeploy",
+            TaskCommandDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskCommandInvalid",
+            TaskCommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskCommandTransient",
+            TaskCommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "TaskRerunDeploy",
             TaskRerunDeploy::ALL
                 .iter()
@@ -27505,6 +27904,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "TaskRunEndFailure",
             TaskRunEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskStateReadDeploy",
+            TaskStateReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskStateReadInvalid",
+            TaskStateReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskStateReadTransient",
+            TaskStateReadTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -28057,8 +28477,10 @@ pub mod in_sets {
         SignalWaitEndCancel, SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid,
         StartReason, StartTransient, StateReadDeploy, StateReadInvalid, StateReadTransient,
         StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
+        TaskCommandDeploy, TaskCommandInvalid, TaskCommandReason, TaskCommandTransient,
         TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel,
-        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy,
+        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TaskStateReadDeploy,
+        TaskStateReadInvalid, TaskStateReadReason, TaskStateReadTransient, TestClockAdvanceDeploy,
         TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy,
         TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
         TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid,

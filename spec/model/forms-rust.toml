@@ -605,7 +605,7 @@ calls = [
   "app.cancel.task", "app.cancel.workflow", "no_wait_app.cancel.task", "no_wait_app.cancel.workflow", "app.pause",
   "no_wait_app.pause", "app.resume", "no_wait_app.resume", "app.unblock", "no_wait_app.unblock", "app.fail",
   "no_wait_app.fail", "schedules.pause", "schedules.resume", "queues.pause",
-  "queues.resume", "ops.drain_worker",
+  "queues.resume", "tasks.run_alone", "tasks.share_again", "ops.drain_worker",
 ]
 source = "a write that can end in a Maybe gives one flat outcome enum; `CommandOutcome<N>`: `N` is the reason set of the command"
 

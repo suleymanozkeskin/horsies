@@ -9,7 +9,8 @@ use perennial_core::operations::commands::types::CommandApplied as CoreCommandAp
 use perennial_core::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded,
     FailWorkflowRun, ListLimitRuns, MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun,
-    QueueClaiming, ReadLimitState, ReadQueueState, RequestWorkflowEnd, ResumeQueue,
+    QueueClaiming, ReadLimitState, ReadQueueState, ReadTaskState, RequestWorkflowEnd, ResumeQueue, RunTaskAlone,
+    RunsAloneCause as CoreRunsAloneCause, ShareTaskAgain, TaskSharing,
     ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
     VersionMoveRecorded as CoreVersionMoveRecorded,
 };
@@ -151,12 +152,13 @@ pub(crate) async fn queue_state(
     }
 }
 
-async fn queue_command<O>(
+/// Sends the command `O`, which names one object and gives a reason. `N` is the reason set of its refusals.
+async fn named_command<O, N: FromAnyRefusal>(
     shared: &ClientShared,
     call: CallName,
     name: &str,
     reason: &str,
-) -> CommandOutcome<QueueCommandReason>
+) -> CommandOutcome<N>
 where
     O: perennial_core::operations::wire::operation::WireOperation<
             Request = NamedCommandArgs,
@@ -165,11 +167,11 @@ where
 {
     let name = match wire::registered_name(call, "name", name) {
         Ok(value) => value,
-        Err(invalid) => return not_applied::<QueueCommandReason>(invalid).into(),
+        Err(invalid) => return not_applied::<N>(invalid).into(),
     };
     let reason = match wire::operator_reason(call, reason) {
         Ok(value) => value,
-        Err(invalid) => return not_applied::<QueueCommandReason>(invalid).into(),
+        Err(invalid) => return not_applied::<N>(invalid).into(),
     };
     match shared
         .link
@@ -187,7 +189,7 @@ pub(crate) async fn queue_pause(
     name: &str,
     reason: &str,
 ) -> CommandOutcome<QueueCommandReason> {
-    queue_command::<PauseQueue>(shared, CallName::PauseQueue, name, reason).await
+    named_command::<PauseQueue, _>(shared, CallName::PauseQueue, name, reason).await
 }
 
 /// `Queues::resume`.
@@ -196,7 +198,70 @@ pub(crate) async fn queue_resume(
     name: &str,
     reason: &str,
 ) -> CommandOutcome<QueueCommandReason> {
-    queue_command::<ResumeQueue>(shared, CallName::ResumeQueue, name, reason).await
+    named_command::<ResumeQueue, _>(shared, CallName::ResumeQueue, name, reason).await
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// `Tasks::state`.
+pub(crate) async fn task_state(
+    shared: &ClientShared,
+    name: &str,
+) -> Result<TaskState, TaskStateReadReason> {
+    let name = wire::registered_name(CallName::TaskState, "name", name)
+        .map_err(reason_of_invalid::<TaskStateReadReason>)?;
+    match shared.link.run::<ReadTaskState>(NameArgs { name }).await {
+        Ok(state) => Ok(match state.sharing {
+            TaskSharing::SharesProcess => TaskState::SharesProcess,
+            TaskSharing::OnTest { runs_left, since } => TaskState::OnTest { runs_left, since },
+            TaskSharing::RunsAlone {
+                cause,
+                since,
+                runs_without_crash,
+            } => TaskState::RunsAlone {
+                cause: runs_alone_cause_of(cause),
+                since,
+                runs_without_crash,
+            },
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+fn runs_alone_cause_of(cause: CoreRunsAloneCause) -> RunsAloneCause {
+    let run_of = TaskRunId::of_core;
+    match cause {
+        CoreRunsAloneCause::CrashedAlone { task_run } => RunsAloneCause::CrashedAlone {
+            run: run_of(task_run),
+        },
+        CoreRunsAloneCause::BlockedEventLoop { task_run } => RunsAloneCause::BlockedEventLoop {
+            run: run_of(task_run),
+        },
+        CoreRunsAloneCause::Stuck { task_run } => RunsAloneCause::Stuck {
+            run: run_of(task_run),
+        },
+        CoreRunsAloneCause::SetByOperator { reason } => RunsAloneCause::SetByOperator { reason },
+    }
+}
+
+/// `Tasks::run_alone`.
+pub(crate) async fn task_run_alone(
+    shared: &ClientShared,
+    name: &str,
+    reason: &str,
+) -> CommandOutcome<TaskCommandReason> {
+    named_command::<RunTaskAlone, _>(shared, CallName::RunTaskAlone, name, reason).await
+}
+
+/// `Tasks::share_again`.
+pub(crate) async fn task_share_again(
+    shared: &ClientShared,
+    name: &str,
+    reason: &str,
+) -> CommandOutcome<TaskCommandReason> {
+    named_command::<ShareTaskAgain, _>(shared, CallName::ShareTaskAgain, name, reason).await
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -40,7 +40,7 @@ use crate::run_ops::{IntoStepAddress, WorkflowOps as _};
 use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
-    QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
+    QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState, TaskState,
     StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
     WorkerId, WorkflowRef, WorkflowRunFacts, WorkflowRunId,
 };
@@ -2022,6 +2022,28 @@ impl Queues {
     }
 }
 
+/// Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone.
+#[derive(Debug, Clone)]
+pub struct Tasks {
+    shared: Arc<ClientShared>,
+}
+
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub async fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        crate::commands::task_state(&self.shared, name).await
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub async fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_run_alone(&self.shared, name, reason).await
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub async fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        crate::commands::task_share_again(&self.shared, name, reason).await
+    }
+}
+
 /// Which key of a run limit `limits().list_runs` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitKey<'a> {
@@ -2281,6 +2303,7 @@ pub struct Client {
     pub(crate) shared: Arc<ClientShared>,
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -2390,6 +2413,9 @@ impl Client {
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -2837,6 +2863,9 @@ impl Client {
                 shared: Arc::clone(&shared),
             },
             queues: Queues {
+                shared: Arc::clone(&shared),
+            },
+            tasks: Tasks {
                 shared: Arc::clone(&shared),
             },
             limits: Limits {

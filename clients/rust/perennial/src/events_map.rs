@@ -10,7 +10,7 @@ use perennial_core::events::{
     HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice, HookNotStartedNotice,
     InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, OptionalCount, OptionalExitKind,
     OptionalItem, OptionalReason, OptionalStep, OriginNotice, RunRefNotice, SignalDeliveryNotice,
-    StepKindNotice, StepStateNotice, SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice,
+    StepKindNotice, StepStateNotice, SuspectGroupNotice, TaskEndCauseNotice, TaskPlacementChangeNotice, TaskRunNotice,
     WorkflowEndCauseNotice, WorkflowRunNotice,
 };
 use perennial_core::text_forms::{ChildProcessIncidentIdText, WorkerIdText};
@@ -22,8 +22,8 @@ use crate::runs::{
     AttemptFailureCode, ChildProcessIncidentId, DeclaredErrorCode, EndHookNotStartedCause,
     EndRequestReason, EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused,
     HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun, InboxItemKind,
-    IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind, StepStateCode,
-    SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
+    IncidentSuspects, Origin, QuarantineId, RunsAloneCause, StateChangeCause, StepKind, StepStateCode,
+    SuspectGroup, TaskPlacementChange, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
     WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
@@ -92,6 +92,42 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
             code: held_call_code_of(*refusal),
             refused_at: *refused_at,
         },
+        FeedEventNotice::TaskPlacementChanged {
+            task,
+            change,
+            changed_at: _,
+        } => FeedEvent::TaskPlacementChanged {
+            task: task.as_str().to_owned(),
+            change: task_placement_change_of(change),
+        },
+    }
+}
+
+fn task_placement_change_of(change: &TaskPlacementChangeNotice) -> TaskPlacementChange {
+    let alone = |cause: RunsAloneCause| TaskPlacementChange::RunsAlone { cause };
+    match change {
+        TaskPlacementChangeNotice::CrashedAlone { run } => alone(RunsAloneCause::CrashedAlone {
+            run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
+        }),
+        TaskPlacementChangeNotice::BlockedEventLoop { run } => {
+            alone(RunsAloneCause::BlockedEventLoop {
+                run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
+            })
+        }
+        TaskPlacementChangeNotice::Stuck { run } => alone(RunsAloneCause::Stuck {
+            run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
+        }),
+        TaskPlacementChangeNotice::SetAloneByOperator { reason } => {
+            alone(RunsAloneCause::SetByOperator {
+                reason: reason.as_str().to_owned(),
+            })
+        }
+        TaskPlacementChangeNotice::RanWithoutCrash => TaskPlacementChange::RanWithoutCrash,
+        TaskPlacementChangeNotice::SharedAgainByOperator { reason } => {
+            TaskPlacementChange::SharedAgainByOperator {
+                reason: reason.as_str().to_owned(),
+            }
+        }
     }
 }
 
@@ -101,6 +137,7 @@ pub(crate) fn workflow_run_event_of_notice(notice: &FeedNotice) -> WorkflowRunEv
         other @ (FeedEventNotice::TaskRun { .. }
         | FeedEventNotice::ChildProcessIncident { .. }
         | FeedEventNotice::ScheduleFireRefused { .. }
+        | FeedEventNotice::TaskPlacementChanged { .. }
         | FeedEventNotice::HeldCallRefused { .. }) => crate::link::defect(
             "history".to_owned(),
             format!("workflow history returned non-workflow event: {other:?}"),

@@ -34,7 +34,7 @@ use crate::runs::{
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
     RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId,
-    TaskRunOpenCode, TaskRunRef, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts,
+    TaskRunOpenCode, TaskRunRef, TaskState, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunFacts,
     WorkflowRunId,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
@@ -1579,6 +1579,28 @@ impl Queues {
     }
 }
 
+/// Where the attempts of a task run. A task that crashes shared child processes is found by the engine and runs alone.
+#[derive(Debug)]
+pub struct Tasks {
+    client: (),
+}
+
+impl Tasks {
+    /// Where the attempts of the task run.
+    pub async fn state(&self, name: &str) -> Result<TaskState, TaskStateReadReason> {
+        unimplemented!("API design crate")
+    }
+    /// Every new attempt of the task runs alone in an isolated child process, until `share_again`. Attempts that run now
+    /// go on where they are.
+    pub async fn run_alone(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        unimplemented!("API design crate")
+    }
+    /// The attempts of the task share a process again, and nothing is known against it. For use after a repair.
+    pub async fn share_again(&self, name: &str, reason: &str) -> CommandOutcome<TaskCommandReason> {
+        unimplemented!("API design crate")
+    }
+}
+
 /// Which key of a run limit `limits().list_runs` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitKey<'a> {
@@ -1792,6 +1814,7 @@ impl Ops {
 pub struct Client {
     schedules: Schedules,
     queues: Queues,
+    tasks: Tasks,
     limits: Limits,
     feed: Feed,
     ops: Ops,
@@ -1832,6 +1855,9 @@ impl Client {
     }
     pub fn queues(&self) -> &Queues {
         &self.queues
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn limits(&self) -> &Limits {
         &self.limits

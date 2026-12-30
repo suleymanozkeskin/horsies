@@ -1462,6 +1462,50 @@ pub struct QueueState {
     pub claimed: u64,
 }
 
+/// Why each attempt of a task runs alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunsAloneCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run: TaskRunId },
+    /// An operator decided it, with this reason. Only `share_again` ends it.
+    SetByOperator { reason: String },
+}
+
+/// Where the attempts of a task run (`tasks().state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskState {
+    /// On the seats of its declared execution.
+    SharesProcess,
+    /// The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone
+    /// without a crash; its other attempts share a process.
+    OnTest { runs_left: u32, since: Timestamp },
+    /// Each attempt runs alone. A task that the engine found shares a process again when `runs_without_crash` reaches
+    /// 100; for `SetByOperator` it is 0 and is not counted.
+    RunsAlone {
+        cause: RunsAloneCause,
+        since: Timestamp,
+        runs_without_crash: u32,
+    },
+}
+
+/// What changed where the attempts of a task run ([`FeedEvent::TaskPlacementChanged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskPlacementChange {
+    /// Each attempt runs alone now.
+    RunsAlone { cause: RunsAloneCause },
+    /// The attempts share a process again: 100 of them in sequence ran alone and ended without a crash.
+    RanWithoutCrash,
+    /// The attempts share a process again, by an operator with this reason.
+    SharedAgainByOperator { reason: String },
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunLimitState {
@@ -2103,6 +2147,12 @@ pub enum FeedEvent {
         item: Option<u32>,
         code: HeldCallRefusalCode,
         refused_at: Timestamp,
+    },
+    /// The attempts of a task began to run alone, or share a process again. A test alone gives no event: the
+    /// `ChildProcessIncident` before it names the suspects.
+    TaskPlacementChanged {
+        task: String,
+        change: TaskPlacementChange,
     },
 }
 

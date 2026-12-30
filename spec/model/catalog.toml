@@ -630,6 +630,11 @@ catalog = "DeployCode"
 source = "core/operations/src/operations/commands/queues.rs, core/worker/src/worker/start_refusals.rs"
 codes = ["QUEUE_NOT_REGISTERED"]
 
+[family.d_task_name]
+catalog = "DeployCode"
+source = "core/operations/src/operations/commands/tasks.rs"
+codes = ["TASK_NOT_REGISTERED"]
+
 [family.d_run_limit]
 catalog = "DeployCode"
 source = "core/operations/src/operations/commands/limits.rs"
@@ -1346,6 +1351,16 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 [profile.queue_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue", "d_clock"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
+
+[profile.task_state_read]
+TransientError = ["t_database", "t_read_completion"]
+DeployError = ["d_database", "d_connect", "d_task_name"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+[profile.task_command]
+TransientError = ["t_database"]
+DeployError = ["d_database", "d_database_write", "d_connect", "d_task_name", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.limit_read]
