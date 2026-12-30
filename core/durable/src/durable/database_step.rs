@@ -154,6 +154,7 @@ use perennial_core_store::broker::core_rows::{
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::outbox::task_caller::send_in_caller_with_origin;
 use perennial_core_store::broker::outbox::{CallerSendOutcome, OutboxError};
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
     EndTaskRunRetry, ErrorDataOverLimit,
@@ -416,6 +417,9 @@ pub struct DatabaseStepRequest {
     /// The step's end hooks, written with the step row in the transaction
     /// that writes the step's first attempt end.
     pub end_hooks: DeclaredEndHooks,
+    /// The rank of the next ended step, as the wake-up knows it. The row of the run can be
+    /// behind ([`perennial_core_store::broker::run_counters`]).
+    pub next_ended_rank: i32,
 }
 
 /// The wake-up facts that one database step call runs under.
@@ -780,7 +784,8 @@ pub enum DatabaseStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
-        stored_envelope: Vec<u8>,
+        /// The same error as its stored row gives it.
+        stored_error: HeldStepError,
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -1448,7 +1453,10 @@ async fn lock_run_for_the_end_in(
 ) -> Result<i32, DurableBodyError> {
     let read = RunRead::OfTheEnd;
     let next_rank: i32 = match run_of_claim_in(tx, call, step, read, deadline).await? {
-        RunOfClaim::Held(run) => get_col(&run, read.statement(), "next_ended_rank")?,
+        RunOfClaim::Held(run) => {
+            let stored: i32 = get_col(&run, read.statement(), "next_ended_rank")?;
+            stored.max(call.req.next_ended_rank)
+        }
         RunOfClaim::Lost => return Err(DurableBodyError::LostClaim),
         RunOfClaim::Absent => return Err(DurableBodyError::RunAbsent),
     };
@@ -2166,11 +2174,10 @@ struct FailedEnd<'f> {
 enum WrittenFailure {
     /// The superseded attempt row; the step stays started.
     RetryDueAt(DateTime<Utc>),
-    /// The failed end of the step, with its error envelope.
+    /// The failed end of the step.
     StepEnded {
         ended_at: DateTime<Utc>,
         ended_rank: i32,
-        envelope: Vec<u8>,
     },
 }
 
@@ -2209,14 +2216,17 @@ async fn end_failed(
         WrittenFailure::StepEnded {
             ended_at,
             ended_rank,
-            envelope,
         } => Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
             step_seq: call.req.step_seq,
             task_run_id: step.task_run_id,
+            stored_error: HeldStepError::as_stored(
+                failure.error_code.as_str(),
+                failure.error_message.as_deref(),
+                error_data,
+            ),
             error_code: failure.error_code.to_string(),
             error_message: failure.error_message,
             error_data: failure.error_data,
-            stored_envelope: envelope,
             seat_end: failure.seat_end,
             ended_at,
             ended_rank,
@@ -2277,7 +2287,6 @@ async fn write_failed_end_in(
     Ok(WrittenFailure::StepEnded {
         ended_at: ended.ended_at,
         ended_rank,
-        envelope,
     })
 }
 
@@ -2658,7 +2667,8 @@ async fn insert_started_step_in(
         "WITH step AS ( \
              INSERT INTO perennial.{steps} ({STEP_ROW_COLUMNS}, state) \
              VALUES ($1, $2, $3, $4, $10, $5, $6, perennial.perennial_step_span_id($1, $5), 3::smallint, $7, $8, $9, $11, 3::smallint)) \
-         UPDATE perennial.{runs} SET open_steps = open_steps + 1 \
+         UPDATE perennial.{runs} SET open_steps = open_steps + 1, \
+             next_ended_rank = greatest(next_ended_rank, $12) \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
         runs = step.run_leaf,
@@ -2681,6 +2691,7 @@ async fn insert_started_step_in(
             &req.end_hooks.stored_ids(),
             &recorded_at,
             &req.wake_up_span_id,
+            &req.next_ended_rank,
         ],
         deadline,
     )
@@ -2689,8 +2700,8 @@ async fn insert_started_step_in(
 }
 
 /// The parameter types of [`insert_started_step_in`]: [`STEP_ROW_COLUMNS`]
-/// plus `recorded_at` and `wake_up_span_id`.
-const INSERT_STARTED_STEP_TYPES: [ParameterType; 11] = [
+/// plus `recorded_at`, `wake_up_span_id` and the rank of the next ended step.
+const INSERT_STARTED_STEP_TYPES: [ParameterType; 12] = [
     ParameterType::Uuid,
     ParameterType::Uuid,
     ParameterType::Uuid,
@@ -2702,6 +2713,7 @@ const INSERT_STARTED_STEP_TYPES: [ParameterType; 11] = [
     ParameterType::Int4Array,
     ParameterType::Timestamptz,
     ParameterType::Int8,
+    ParameterType::Int4,
 ];
 
 /// The parameter types of [`insert_ended_step_in`]: [`STEP_ROW_COLUMNS`] plus
@@ -2842,7 +2854,7 @@ async fn count_step_end_in(
         _ => 1,
     };
     let sql = format!(
-        "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1, \
+        "UPDATE perennial.{} SET next_ended_rank = greatest(next_ended_rank, $5) + 1, \
              failed_steps = failed_steps + $3, open_steps = open_steps - $4 \
          WHERE id = $1 AND retention_class_id = $2",
         step.run_leaf
@@ -2857,12 +2869,14 @@ async fn count_step_end_in(
             ParameterType::Int2,
             ParameterType::Int4,
             ParameterType::Int4,
+            ParameterType::Int4,
         ],
         &[
             &call.req.workflow_run_id,
             &call.req.retention_class_id,
             &failed,
             &closed,
+            &call.req.next_ended_rank,
         ],
         deadline,
     )

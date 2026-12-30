@@ -24,6 +24,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::step_value_home::HeldStepError;
 use crate::broker::terminalization::stored_error_message;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause};
 use perennial_core_model::core::codec::{check_json_bytes, check_json_text, object_members};
@@ -430,9 +431,9 @@ pub enum UpstreamStepOutcome {
         stored_value: Vec<u8>,
         role: CodecRole,
     },
-    /// Upstream step failed; `error_envelope` carries the `"HSTE\x01"` bytes.
+    /// Upstream step failed with this stored error.
     Failed {
-        error_envelope: Vec<u8>,
+        error: HeldStepError,
         ended_at: Option<DateTime<Utc>>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
@@ -472,7 +473,7 @@ pub enum UpstreamOutcomeRef<'a> {
         role: CodecRole,
     },
     Failed {
-        error_envelope: &'a [u8],
+        error: &'a HeldStepError,
         ended_at: Option<DateTime<Utc>>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
@@ -509,12 +510,12 @@ impl UpstreamStepOutcome {
                 role: *role,
             },
             Self::Failed {
-                error_envelope,
+                error,
                 ended_at,
                 cancel_cause,
                 deadline_cause,
             } => UpstreamOutcomeRef::Failed {
-                error_envelope: error_envelope.as_slice(),
+                error,
                 ended_at: *ended_at,
                 cancel_cause: *cancel_cause,
                 deadline_cause: *deadline_cause,
@@ -1017,8 +1018,7 @@ fn write_source_outcome<O: UpstreamOutcomeLookup>(
 /// value of a succeeded step and the data of an error are decoded under their
 /// roles.
 ///
-/// Errors: the errors of [`plain_part`]; [`ArgsMergeError::MalformedEnvelope`]
-/// for an error envelope that does not decode.
+/// Errors: the errors of [`plain_part`].
 fn write_plain_outcome_json(
     out: &mut Vec<u8>,
     outcome: UpstreamOutcomeRef<'_>,
@@ -1031,21 +1031,20 @@ fn write_plain_outcome_json(
             out.push(b'}');
         }
         UpstreamOutcomeRef::Failed {
-            error_envelope,
+            error,
             ended_at,
             cancel_cause,
             deadline_cause,
         } => {
-            let env = decode_step_error_envelope(error_envelope)?;
             out.extend_from_slice(br#"{"kind":"err","code":"#);
-            write_json_string(out, &env.code);
+            write_json_string(out, &error.code);
             out.extend_from_slice(br#","message":"#);
-            match env.message.as_deref() {
+            match error.message.as_deref() {
                 Some(msg) => write_json_string(out, msg),
                 None => out.extend_from_slice(b"null"),
             }
             out.extend_from_slice(br#","data":"#);
-            match env.data_stored.as_deref() {
+            match error.data.as_deref() {
                 Some(data) => {
                     out.extend_from_slice(&plain_part(data, CodecRole::ErrorData, encoding)?);
                 }
@@ -1304,20 +1303,15 @@ mod tests {
         let static_in = encode_plain_json_bytes(r#"{"static_k":"hello"}"#);
         let big_int_raw = r#"{"big":999999999999999999999999999999999999999,"float":1.000}"#;
         let big_int_stored = encode_plain_json_bytes(big_int_raw);
-        let failed_env = encode_step_error_envelope(
-            "UPSTREAM_FAIL",
-            Some("bad input"),
-            Some(&encode_plain_json_bytes(
-                r#"{"exact":18446744073709551616000}"#,
-            )),
-        );
+        let exact = encode_plain_json_bytes(r#"{"exact":18446744073709551616000}"#);
+        let failed = HeldStepError::as_stored("UPSTREAM_FAIL", Some("bad input"), Some(exact));
 
         let mut outcomes = HashMap::new();
         outcomes.insert(1, output(big_int_stored));
         outcomes.insert(
             2,
             UpstreamStepOutcome::Failed {
-                error_envelope: failed_env,
+                error: failed,
                 ended_at: None,
                 cancel_cause: None,
                 deadline_cause: None,
@@ -1538,15 +1532,18 @@ mod tests {
             Some("TASK_FAILED".to_owned()),
             Some("boom".to_owned()),
         );
+        let stored = decode_step_error_envelope(&encode_end_join_not_met_envelope(&detail))
+            .expect("the stored error of the child");
+        let end_join_not_met = HeldStepError {
+            code: stored.code,
+            message: stored.message,
+            data: stored.data_stored.map(Into::into),
+        };
         let outcomes = HashMap::from([
             (
                 1,
                 UpstreamStepOutcome::Failed {
-                    error_envelope: encode_step_error_envelope(
-                        "DEADLINE_PASSED_BEFORE_ATTEMPT",
-                        None,
-                        None,
-                    ),
+                    error: HeldStepError::as_stored("DEADLINE_PASSED_BEFORE_ATTEMPT", None, None),
                     ended_at: Some(t1),
                     cancel_cause: None,
                     deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
@@ -1565,7 +1562,7 @@ mod tests {
             (
                 3,
                 UpstreamStepOutcome::Failed {
-                    error_envelope: encode_end_join_not_met_envelope(&detail),
+                    error: end_join_not_met,
                     ended_at: Some(t3),
                     cancel_cause: None,
                     deadline_cause: None,
@@ -1880,15 +1877,8 @@ mod tests {
     fn each_part_of_an_input_is_decoded_under_its_role_and_the_input_is_encoded_once() {
         let encoding = encoded_with(&RoleFramedCodec);
         let big = r#"{"big":999999999999999999999999999999999999999}"#;
-        let failed = encode_step_error_envelope(
-            "CARD_DECLINED",
-            None,
-            Some(&stored_under(
-                encoding,
-                CodecRole::ErrorData,
-                r#"{"decline":"05"}"#,
-            )),
-        );
+        let data = stored_under(encoding, CodecRole::ErrorData, r#"{"decline":"05"}"#);
+        let failed = HeldStepError::as_stored("CARD_DECLINED", None, Some(data));
         let outcomes = HashMap::from([
             (1, output(stored_under(encoding, CodecRole::Output, big))),
             (
@@ -1901,7 +1891,7 @@ mod tests {
             (
                 3,
                 UpstreamStepOutcome::Failed {
-                    error_envelope: failed,
+                    error: failed,
                     ended_at: None,
                     cancel_cause: None,
                     deadline_cause: None,

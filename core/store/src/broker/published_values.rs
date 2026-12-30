@@ -53,7 +53,9 @@ mod named;
 mod named_tests;
 mod workflow_run;
 
-pub(crate) use workflow_run::stored_role;
+pub(crate) use workflow_run::{
+    publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE, PUBLISHED_WORK_WITHOUT_END,
+};
 
 pub use named::{
     list_task_published_values, list_workflow_published_values_in, NamedPublishedValue,

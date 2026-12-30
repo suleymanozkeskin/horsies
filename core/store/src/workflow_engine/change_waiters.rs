@@ -42,7 +42,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
 use crate::broker::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
-use crate::broker::published_values::stored_role;
+use crate::broker::published_values::{
+    publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE, PUBLISHED_WORK_WITHOUT_END,
+};
+use crate::broker::step_value_home::completed_step_end_without_result;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
@@ -493,6 +496,10 @@ async fn read_workflow_fact(
         return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     let decoded = decode_workflow_fact(&row)?;
+    if let Some(task_run_id) = decoded.lost_work_of(fact, token) {
+        let work = (task_run_id, location.retention_class_id);
+        return absent_member(tx, log, work, LeafPresence::Missing, deadline).await;
+    }
     match fact {
         WorkflowRunFact::State => {
             return read_state_change_in(
@@ -658,30 +665,24 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
         "{in_drop_order}\
          SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
-                ps.kind AS published_kind, \
-                coalesce(o.envelope, sg.payload) AS published_value \
+                s.kind AS published_kind, \
+                {PUBLISHED_STEP_VALUE} AS published_value, \
+                {PUBLISHED_WORK_WITHOUT_END} AS published_work_without_end \
          FROM perennial.{runs} w \
          LEFT JOIN perennial.{published} pv \
            ON pv.workflow_run_id = w.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
-         LEFT JOIN perennial.{steps} ps \
-           ON ps.workflow_run_id = w.id AND ps.step_seq = pv.step_seq AND ps.retention_class_id = $2 \
-         LEFT JOIN perennial.{outcomes} o \
-           ON o.workflow_run_id = w.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN perennial.{signals} sg \
-           ON sg.workflow_run_id = w.id AND sg.signal_seq = o.signal_seq AND sg.retention_class_id = $2 \
+         {publishing_step} \
          WHERE w.id = $1 AND w.retention_class_id = $2",
         in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", &leaves.task_ends),
             ("perennial_workflow_runs", &leaves.run),
             ("perennial_workflow_run_steps", &leaves.steps),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
             ("perennial_workflow_run_signals", &leaves.signals),
             ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         runs = leaves.run,
         published = leaves.published,
-        steps = leaves.steps,
-        outcomes = leaves.outcomes,
-        signals = leaves.signals,
+        publishing_step = publishing_step_joins(&leaves.task_ends, &leaves.steps, &leaves.signals),
     )
 }
 
@@ -699,8 +700,46 @@ struct WorkflowFactRow {
 struct PublishedFact {
     step_seq: i32,
     publish_count: i32,
-    stored_value: Vec<u8>,
-    codec_role: CodecRole,
+    stored: PublishedFactValue,
+}
+
+/// Where the published value of a [`PublishedFact`] is.
+enum PublishedFactValue {
+    Stored {
+        value: Vec<u8>,
+        role: CodecRole,
+    },
+    /// The end row of this task run, which held the value, is gone.
+    WorkEndGone {
+        task_run_id: Uuid,
+    },
+}
+
+impl WorkflowFactRow {
+    /// The task run whose end row held the published value past `token` that `fact`
+    /// watches, when that row is gone. Pure.
+    fn lost_work_of(&self, fact: WorkflowRunFact, token: SeenToken) -> Option<Uuid> {
+        let WorkflowRunFact::PublishedValue { .. } = fact else {
+            return None;
+        };
+        let published = self.published.as_ref()?;
+        match published.stored {
+            PublishedFactValue::WorkEndGone { task_run_id }
+                if published.publish_count > seen_publish_count(token) =>
+            {
+                Some(task_run_id)
+            }
+            PublishedFactValue::WorkEndGone { .. } | PublishedFactValue::Stored { .. } => None,
+        }
+    }
+}
+
+/// The publish count that the token of a member has seen; 0 for none. Pure.
+fn seen_publish_count(token: SeenToken) -> i32 {
+    match token {
+        SeenToken::PublishCount(count) => count,
+        SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
+    }
 }
 
 fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, BrokerError> {
@@ -715,17 +754,23 @@ fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, BrokerError> {
     let count: Option<i32> = value(row, WORKFLOW_FACT, "published_count")?;
     let kind: Option<i16> = value(row, WORKFLOW_FACT, "published_kind")?;
     let stored: Option<Vec<u8>> = value(row, WORKFLOW_FACT, "published_value")?;
-    let published = match (step, count, kind, stored) {
-        (Some(step_seq), Some(publish_count), Some(kind), Some(stored_value)) => {
-            Some(PublishedFact {
-                step_seq,
-                publish_count,
-                stored_value,
-                codec_role: stored_role(&format!("the published step {step_seq}"), kind)?,
-            })
-        }
-        (None, _, _, _) => None,
-        (Some(step_seq), _, _, _) => {
+    let without_end: Option<Uuid> = value(row, WORKFLOW_FACT, "published_work_without_end")?;
+    let stored = match (stored, kind, without_end) {
+        (Some(value), Some(kind), _) => Some(PublishedFactValue::Stored {
+            value,
+            role: stored_role("the published step", kind)?,
+        }),
+        (None, Some(_), Some(task_run_id)) => Some(PublishedFactValue::WorkEndGone { task_run_id }),
+        (_, None, _) | (None, Some(_), None) => None,
+    };
+    let published = match (step, count, stored) {
+        (Some(step_seq), Some(publish_count), Some(stored)) => Some(PublishedFact {
+            step_seq,
+            publish_count,
+            stored,
+        }),
+        (None, _, _) => None,
+        (Some(step_seq), _, _) => {
             return Err(shape(
                 WORKFLOW_FACT,
                 format!("published step {step_seq} has no count, no kind or no value"),
@@ -836,21 +881,23 @@ fn compare_workflow_fact(
             ));
         }
         WorkflowRunFact::PublishedValue { value_name_id } => {
-            let seen_count = match token {
-                SeenToken::PublishCount(count) => count,
-                SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
-            };
+            let seen_count = seen_publish_count(token);
             match &row.published {
-                Some(published) if published.publish_count > seen_count => {
+                Some(PublishedFact {
+                    step_seq,
+                    publish_count,
+                    stored: PublishedFactValue::Stored { value, role },
+                }) if *publish_count > seen_count => {
                     MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
-                        step_seq: published.step_seq,
-                        publish_count: published.publish_count,
+                        step_seq: *step_seq,
+                        publish_count: *publish_count,
                         value_name_id,
-                        stored_value: published.stored_value.clone(),
-                        codec_role: published.codec_role,
+                        stored_value: value.clone(),
+                        codec_role: *role,
                         codec_root: row.root,
                     })
                 }
+                // The caller refused a member whose value is gone.
                 Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishCount(seen_count)),
             }
         }
@@ -1261,10 +1308,9 @@ fn task_end_causes(
 
 /// The end fact of an ended task run, from its row of [`task_fact_sql`].
 ///
-/// The failure of a failed run and the result of a completed step are in its
-/// full stored state (a workflow step keeps its values on its outcome row),
-/// which later statements read. The purge can delete the run before them: the
-/// answer is then the refusal of a run with no row.
+/// The failure of a failed run is in its full stored state, which later
+/// statements read. The purge can delete the run before them: the answer is then
+/// the refusal of a run with no row.
 ///
 /// Errors: a failed statement; an end outside its contract.
 async fn read_task_end(
@@ -1282,9 +1328,8 @@ async fn read_task_end(
         .ok_or_else(|| shape(TASK_FACT, format!("unknown task ended_by {ended_by_raw}")))?;
     let error_code: Option<String> = value(row, TASK_FACT, "error_code")?;
     let (cancel_cause, deadline_cause) = task_end_causes(outcome, ended_by, error_code.as_deref())?;
-    let origin: i16 = value(row, TASK_FACT, "origin")?;
-    let (failure, stored_result, codec_root) = match (outcome, origin) {
-        (TaskEndOutcome::Failed, _) | (TaskEndOutcome::Completed, STEP_ORIGIN) => {
+    let (failure, stored_result, codec_root) = match outcome {
+        TaskEndOutcome::Failed => {
             let Some(stored) =
                 read_stored_task_run_state_in_tx(tx, log, location, run.meta, deadline).await?
             else {
@@ -1292,14 +1337,16 @@ async fn read_task_end(
                 return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
             };
             let codec_root = stored.value_codec_root;
-            let (failure, stored_result) = values_of_stored_end(outcome, stored)?;
-            (failure, stored_result, codec_root)
+            (Some(failure_of_stored_end(stored)?), None, codec_root)
         }
-        (TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired, _) => (
+        TaskEndOutcome::Completed => (
             None,
-            value(row, TASK_FACT, "result")?,
+            stored_result_of(row, location.task_run_id)?,
             run.codec_root_in(tx, log, deadline).await?,
         ),
+        TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
+            (None, None, run.codec_root_in(tx, log, deadline).await?)
+        }
     };
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
@@ -1315,20 +1362,23 @@ async fn read_task_end(
 /// The origin of a step task run.
 const STEP_ORIGIN: i16 = perennial_core_model::core::task::TaskRunOrigin::WorkflowStep.to_db_code();
 
-/// The failure and the result of a task run that ended `outcome`, from its full
-/// stored state: a failure exactly for a failed run. Pure.
+/// The stored result of the completed task run of `row`, a row of
+/// [`task_fact_sql`]; none for a run that returned nothing.
 ///
-/// Errors: a failed run whose stored state holds no end or no error code.
-fn values_of_stored_end(
-    outcome: TaskEndOutcome,
-    stored: StoredTaskRunState,
-) -> Result<(Option<TaskEndFailure>, Option<Vec<u8>>), RowDecodeError> {
-    match outcome {
-        TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
-            return Ok((None, stored.stored_result));
-        }
-        TaskEndOutcome::Failed => {}
+/// Errors: a completed step has no result: its value is lost.
+fn stored_result_of(row: &Row, task_run_id: Uuid) -> Result<Option<Vec<u8>>, BrokerError> {
+    let origin: i16 = value(row, TASK_FACT, "origin")?;
+    let result: Option<Vec<u8>> = value(row, TASK_FACT, "result")?;
+    match (origin, result) {
+        (STEP_ORIGIN, None) => Err(completed_step_end_without_result(task_run_id).into()),
+        (_, result) => Ok(result),
     }
+}
+
+/// The failure of a failed task run, from its full stored state. Pure.
+///
+/// Errors: the stored state holds no end or no error code.
+fn failure_of_stored_end(stored: StoredTaskRunState) -> Result<TaskEndFailure, RowDecodeError> {
     let ended = match stored.state {
         PublicTaskRunLifecycle::Ended(ended) => ended,
         PublicTaskRunLifecycle::Live(live) => {
@@ -1344,14 +1394,13 @@ fn values_of_stored_end(
             "a failed task run has no error code".to_owned(),
         ));
     };
-    let failure = TaskEndFailure {
+    Ok(TaskEndFailure {
         failure: EndFailure {
             code,
             message: FailureMessage::of_stored(ended.error_message),
         },
         stored_error_data: stored.stored_error_data,
-    };
-    Ok((Some(failure), stored.stored_result))
+    })
 }
 
 /// A published value of a task run: how many times it was published, and its
@@ -2096,8 +2145,10 @@ mod pure_tests {
         PublishedFact {
             step_seq,
             publish_count,
-            stored_value: b"v".to_vec(),
-            codec_role: CodecRole::PublishedValue,
+            stored: PublishedFactValue::Stored {
+                value: b"v".to_vec(),
+                role: CodecRole::PublishedValue,
+            },
         }
     }
 

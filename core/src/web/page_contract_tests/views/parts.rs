@@ -33,6 +33,7 @@ pub(super) fn published_values() -> Vec<PublishedValueView> {
             3,
             ShownValueView::TooLargeToShow { bytes: 91_250 },
         ),
+        published("score", 1, ShownValueView::Removed),
         published("sealed_note", 1, ShownValueView::Unreadable),
         published(
             "stage",

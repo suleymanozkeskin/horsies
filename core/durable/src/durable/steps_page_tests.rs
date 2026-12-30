@@ -126,14 +126,14 @@ async fn the_pages_of_the_steps_are_the_whole_list_in_order() {
     assert_eq!(paged, all);
 }
 
-/// A page in the middle of the run does not read the steps or the outcomes before it.
+/// A page in the middle of the run does not read the steps or the values before it.
 #[tokio::test]
 async fn a_page_of_the_steps_reads_the_rows_of_its_own_steps() {
     let fx = DurableFixture::new().await;
     let run = long_run(&fx).await;
     let steps_leaf = leaf_of(&fx, "perennial_workflow_run_steps", run).await;
-    let outcomes_leaf = leaf_of(&fx, "perennial_workflow_run_step_outcomes", run).await;
-    let page = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf)
+    let task_ends_leaf = leaf_of(&fx, "perennial_task_run_ends", run).await;
+    let page = build_workflow_steps_by_run_sql(&steps_leaf, &task_ends_leaf)
         .replace("$1", &format!("'{run}'"))
         .replace("$2", &format!("{}::smallint", fx.wf_rc_id))
         .replace("$3", "250::bigint")

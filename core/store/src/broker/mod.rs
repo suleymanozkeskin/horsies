@@ -52,6 +52,7 @@ pub mod result_types;
 #[cfg(any(test, feature = "test-support"))]
 pub mod round_trip_ceilings;
 pub mod row;
+pub mod run_counters;
 pub mod run_limits;
 pub mod schedules;
 pub mod schema_admission;
@@ -60,6 +61,7 @@ mod send_failure_tests;
 pub mod send_in_one_statement;
 #[cfg(test)]
 mod session_url_tests;
+pub mod step_value_home;
 #[cfg(any(test, feature = "test-support"))]
 pub mod task_contract_tests;
 pub mod task_run_cancel;

@@ -25,8 +25,8 @@ use crate::durable::journal_state::StoredChangeAnswer;
 use crate::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
 use crate::durable::observed_definitions::require_observed_receiver_in;
 use crate::durable::replay::{
-    OutcomeNotDecoded, OutcomeSignal, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
-    StoredSignal,
+    OutcomeNotDecoded, OutcomeSignal, RecordedStepRow, RecordedStepValue, RecordedValue,
+    ReplayDecision, StoredSignal,
 };
 use crate::durable::waits::answers::{
     AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
@@ -95,7 +95,7 @@ enum EndedWait {
 /// What the frontier transaction of a new wait wrote.
 struct RecordedWait {
     row: RecordedStepRow,
-    outcome: Option<RecordedStepOutcomeRow>,
+    outcome: Option<RecordedStepValue>,
     open_steps: i32,
     next_ended_rank: i32,
 }
@@ -354,7 +354,9 @@ impl DurableContext {
             deadline,
         );
         let run = match load.await? {
-            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(Some(run)) => {
+                run.with_the_rank_of_the_wake_up(self.next_ended_rank)
+            }
             LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
                 return Err(DurableBodyError::RunAbsent)
             }
@@ -766,10 +768,14 @@ impl DurableContext {
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let signal = taken.map(|signal| OutcomeSignal::Read(std::sync::Arc::new(signal)));
-        let envelope = match answer {
-            WaitOutcomeValue::TakenSignal { .. } => None,
-            WaitOutcomeValue::Framed(envelope) => Some(envelope.into()),
+        let value = match (answer, taken) {
+            (WaitOutcomeValue::TakenSignal { .. }, Some(signal)) => {
+                RecordedValue::TookSignal(OutcomeSignal::Read(std::sync::Arc::new(signal)))
+            }
+            (WaitOutcomeValue::TakenSignal { signal_seq }, None) => {
+                RecordedValue::TookSignal(OutcomeSignal::Named { signal_seq })
+            }
+            (WaitOutcomeValue::Framed(answer), _) => RecordedValue::Succeeded(answer.into()),
         };
         let mut row = wait_step_row(facts);
         row.state = DurableStepState::Succeeded;
@@ -779,13 +785,9 @@ impl DurableContext {
             row.remaining_members = Some(0);
         }
         Ok(RecordedWait {
-            outcome: Some(RecordedStepOutcomeRow {
+            outcome: Some(RecordedStepValue {
                 step_seq: facts.open.step_seq,
-                outcome_kind: 1,
-                error_code_id: None,
-                error_code: None,
-                envelope,
-                signal,
+                value,
             }),
             row,
             open_steps,
@@ -1023,24 +1025,29 @@ impl DurableContext {
         if !row.state.is_ended() {
             return Ok(None);
         }
-        let raw = self
+        let value = self
             .cursor
-            .raw_outcome(row.step_seq)
-            .ok_or_else(|| record_unreadable(row.step_seq, "has no outcome row"))?;
-        match &raw.signal {
-            Some(OutcomeSignal::Read(stored)) => {
-                return self.decode_received(plan, stored).map(Some);
-            }
-            Some(OutcomeSignal::Named { .. }) => {
-                return Err(record_unreadable(0, "names a signal that has no row"));
-            }
-            None => {}
-        }
-        let envelope = raw
-            .envelope
-            .as_deref()
+            .recorded_value(row.step_seq)
             .ok_or_else(|| record_unreadable(row.step_seq, "has no answer"))?;
-        let answer = RecordedWaitAnswer::decode(envelope)
+        let stored = match value {
+            RecordedValue::Succeeded(stored) => stored,
+            RecordedValue::TookSignal(OutcomeSignal::Read(signal)) => {
+                return self.decode_received(plan, signal).map(Some);
+            }
+            RecordedValue::TookSignal(OutcomeSignal::Named { .. }) => {
+                return Err(record_unreadable(
+                    row.step_seq,
+                    "names a signal that has no row",
+                ));
+            }
+            RecordedValue::Failed(_) => {
+                return Err(record_unreadable(
+                    row.step_seq,
+                    "holds an error and no answer",
+                ));
+            }
+        };
+        let answer = RecordedWaitAnswer::decode(stored)
             .map_err(|detail| record_unreadable(row.step_seq, &detail))?;
         Ok(Some(EndedWait::Recorded(answer)))
     }

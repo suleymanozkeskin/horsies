@@ -59,7 +59,7 @@ const REPEATS: usize = 2 * PIECES_WITH_STATEMENTS_MAXIMUM + 1;
 /// The statements that read the inbox and the outcomes of the steps.
 const LOAD_INBOX: &str = "durable_frontier_load_inbox";
 
-const LOAD_OUTCOMES: &str = "durable_load_active_segment_outcomes";
+const LOAD_OUTCOMES: &str = "durable_load_segment_values_on_step_rows";
 
 /// The commit of phase 1, and the one of the drain after it.
 const PHASE_1: usize = 1;

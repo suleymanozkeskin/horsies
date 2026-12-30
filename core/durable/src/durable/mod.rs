@@ -93,6 +93,8 @@ mod return_encode_count_tests;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
+mod run_counters_tests;
+#[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]
 mod run_leaf_plan_tests;
@@ -247,8 +249,8 @@ use perennial_core_store::workflow_engine::version_move::MoveDifference;
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
-    DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
-    ReplayMismatch, USER_RECORD_NAME,
+    DurableReplayOp, RecordedStepRow, RecordedStepValue, RecordedValue, ReplayCursor,
+    ReplayDecision, ReplayMismatch, USER_RECORD_NAME,
 };
 pub(crate) use segments::commit_new_segment;
 pub use segments::{NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome};

@@ -27,8 +27,10 @@ use super::{
 };
 use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::query_in;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::HeldStepValue;
 use perennial_core_store::broker::workflow_reads::WorkflowStepState;
 use perennial_core_store::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_end_join_not_met_envelope, EndJoinNotMetDetail,
@@ -274,12 +276,19 @@ async fn output_of_run_in(
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let Some(outcome) = state.outcomes.of_step(output_node) else {
-        return Ok(LeafAnswer::Answered(Ok(None)));
-    };
-    match outcome.signal_seq {
-        Some(signal_seq) => signal_output_in(tx, &ctx.start, output_node, signal_seq).await,
-        None => Ok(LeafAnswer::Answered(Ok(outcome.envelope.clone()))),
+    match state.outcomes.of_step(output_node) {
+        Some(HeldStepValue::Succeeded(output)) => {
+            Ok(LeafAnswer::Answered(Ok(Some(output.to_vec()))))
+        }
+        Some(HeldStepValue::TookSignal { signal_seq }) => {
+            signal_output_in(tx, &ctx.start, output_node, *signal_seq).await
+        }
+        // The end rule needs the output node to complete, and the node gives a value.
+        Some(HeldStepValue::Failed(_)) | None => {
+            let run = ctx.start.begun.workflow_run_id;
+            let step = format!("the output step {output_node} of the completed workflow run {run}");
+            Err(ContractBreach::fact_missing(step, "result").into())
+        }
     }
 }
 
@@ -340,13 +349,10 @@ async fn end_rule_failure_in(
     let LeafAnswer::Answered(()) = read.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let error = failed_step
-        .and_then(|step_seq| state.outcomes.of_step(step_seq))
-        .and_then(|outcome| outcome.envelope.as_deref())
-        .and_then(|envelope| decode_step_error_envelope(envelope).ok());
+    let error = failed_step.and_then(|step_seq| state.outcomes.of_step(step_seq));
     let (code, message) = match error {
-        Some(error) => (Some(error.code), error.message),
-        None => (None, None),
+        Some(HeldStepValue::Failed(error)) => (Some(error.code.clone()), error.message.clone()),
+        Some(HeldStepValue::Succeeded(_) | HeldStepValue::TookSignal { .. }) | None => (None, None),
     };
     let not_completed = end_join_not_completed(shape, &state.steps.rows);
     let detail = EndJoinNotMetDetail::bounded(not_completed, code, message);

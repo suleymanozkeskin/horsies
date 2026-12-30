@@ -103,8 +103,8 @@ impl PendingStepEnd {
             failed_steps,
             ..
         } = self.unwritten;
-        assert_eq!(
-            run.next_ended_rank, end.ended_rank,
+        assert!(
+            run.next_ended_rank <= end.ended_rank,
             "workflow run {run_id}: the rank of the pending end of step {}",
             end.step_seq
         );

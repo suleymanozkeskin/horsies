@@ -163,26 +163,26 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "{in_drop_order}\
          SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
-                o.envelope AS reply_value, \
+                s.envelope AS reply_value, \
                 sg.signal_seq, sg.consumed_by_step_seq \
          FROM perennial.{runs} r \
          LEFT JOIN perennial.{signals} sg \
            ON sg.workflow_run_id = r.id AND sg.dedup_digest = $2 AND sg.retention_class_id = $3 \
          LEFT JOIN perennial.{replies} rep \
            ON rep.workflow_run_id = r.id AND rep.dedup_digest = $2 AND rep.retention_class_id = $3 \
-         LEFT JOIN perennial.{outcomes} o \
-           ON o.workflow_run_id = r.id AND o.step_seq = rep.step_seq AND o.retention_class_id = $3 \
+         LEFT JOIN perennial.{steps} s \
+           ON s.workflow_run_id = r.id AND s.step_seq = rep.step_seq AND s.retention_class_id = $3 \
          WHERE r.id = $1 AND r.retention_class_id = $3",
         in_drop_order = leaves_in_drop_order(&[
             ("perennial_workflow_runs", &leaves.run),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_steps", &leaves.steps),
             ("perennial_workflow_run_signals", &leaves.signals),
             ("perennial_workflow_run_signal_replies", &leaves.replies),
         ]),
         runs = leaves.run,
         signals = leaves.signals,
         replies = leaves.replies,
-        outcomes = leaves.outcomes,
+        steps = leaves.steps,
     )
 }
 
@@ -267,7 +267,7 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
              OFFSET 0 \
          ) AS rep ON true \
          LEFT JOIN LATERAL ( \
-             SELECT octet_length(e.envelope) AS reply_bytes FROM perennial.{outcomes} e \
+             SELECT octet_length(e.envelope) AS reply_bytes FROM perennial.{steps} e \
              WHERE e.workflow_run_id = $1 AND e.step_seq = rep.step_seq \
                AND e.retention_class_id = $3 \
              OFFSET 0 \
@@ -276,14 +276,14 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
          ORDER BY u.place",
         in_drop_order = leaves_in_drop_order(&[
             ("perennial_workflow_runs", &leaves.run),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_steps", &leaves.steps),
             ("perennial_workflow_run_signals", &leaves.signals),
             ("perennial_workflow_run_signal_replies", &leaves.replies),
         ]),
         runs = leaves.run,
         signals = leaves.signals,
         replies = leaves.replies,
-        outcomes = leaves.outcomes,
+        steps = leaves.steps,
     )
 }
 
@@ -291,7 +291,7 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
 /// from the column `reply_value`. Pure.
 ///
 /// Errors: a column that does not decode, an unknown run state, or a reply step with no
-/// outcome.
+/// value.
 fn decode_reply_fact<'row, Column, Value>(
     row: &'row Row,
     statement: &'static str,
@@ -315,7 +315,7 @@ where
         let stored: Option<Column> = value(row, statement, "reply_value")?;
         let stored = stored.ok_or(RowDecodeError::Shape {
             statement,
-            reason: format!("reply step {reply_step_seq} has no outcome row"),
+            reason: format!("reply step {reply_step_seq} has no value"),
         })?;
         return Ok(ReplyFact::Replied {
             reply_step_seq,

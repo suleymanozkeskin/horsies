@@ -731,16 +731,31 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-repeated-inline-success-end-counts-the-step-once"
+id = "a-repeated-inline-end-with-a-retry-counts-the-step-once"
 file = "core/durable/src/durable/inline_step.rs"
-find = '''                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' \
-               AND r.id = $27 AND r.retention_class_id = $28 \'''
-replace = '''                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE r.id = $27 AND r.retention_class_id = $28 \'''
-command = 'cargo test -p perennial-core-worker --lib -- worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
+find = ''' AND s.inline_attempt_claim_generation IS NOT NULL \
+             RETURNING s.step_seq'''
+replace = ''' \
+             RETURNING s.step_seq'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::durable_tests::step_attempt::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-end-takes-the-rank-that-its-wake-up-knows"
+file = "core/durable/src/durable/inline_step.rs"
+find = '''SELECT greatest(r.next_ended_rank, $13::integer) AS next_ended_rank'''
+replace = '''SELECT greatest(r.next_ended_rank, least($13::integer, 1)) AS next_ended_rank'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::run_counters_tests::inline_steps_that_succeed_write_nothing_to_the_row_of_their_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-next-inline-attempt-leaves-the-stored-count-of-open-steps"
+file = "core/durable/src/durable/inline_step.rs"
+find = '''             SET open_steps = r.open_steps - 1, \'''
+replace = '''             SET open_steps = r.open_steps, \'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::run_counters_tests::a_step_that_waits_for_its_retry_is_in_the_stored_count_until_the_next_attempt --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1315,12 +1330,12 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "phase-one-ends-when-the-leaf-of-the-outcomes-is-gone"
-file = "core/durable/src/durable/frontier.rs"
-find = '''        // The leaf of the outcomes or of the signals is gone.
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(Vec::new())),'''
-command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_turn_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent --exact'
+id = "a-replay-ends-when-the-leaf-of-the-signals-is-gone"
+file = "core/durable/src/durable/frontier/segment_values.rs"
+find = '''        // The leaf of the steps or of the signals is gone.
+        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::Answered(Vec::new())),'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_turn_whose_signals_leaf_is_gone_at_its_replay_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1377,12 +1392,12 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-dry-replay-ends-when-the-leaf-of-the-outcomes-is-gone"
-file = "core/durable/src/durable/frontier.rs"
-find = '''        // The leaf of the outcomes or of the signals is gone.
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
-replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(Vec::new())),'''
-command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_dry_replay_whose_outcomes_leaf_is_gone_answers_that_the_run_is_gone --exact'
+id = "a-dry-replay-ends-when-the-leaf-of-the-signals-is-gone"
+file = "core/durable/src/durable/frontier/segment_values.rs"
+find = '''        // The leaf of the steps or of the signals is gone.
+        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::LeafGone),'''
+replace = '''        Err(failure) if is_undefined_table(&failure) => return Ok(LeafAnswer::Answered(Vec::new())),'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::leaf_gone_tests::a_dry_replay_whose_signals_leaf_is_gone_answers_that_the_run_is_gone --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2371,9 +2386,9 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-graph-node-input-ends-the-slice-with-no-outcomes-leaf"
+id = "a-graph-node-input-ends-the-slice-with-no-task-run-ends-leaf"
 file = "core/durable/src/durable/graph_steps.rs"
-find = '''        // The leaf of the outcomes is gone.
+find = '''        // The leaf of the steps or of the ends of their task runs is gone.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),'''
 replace = '''        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::Answered(HashMap::new())),'''
 command = 'cargo test -p perennial-core-durable --lib -- durable::graph_engine_tests::leaf_gone::a_node_that_binds_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
@@ -2975,15 +2990,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-begin-of-a-new-inline-step-counts-no-open-step-after-a-stop"
-file = "core/durable/src/durable/inline_step.rs"
-find = "             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \\"
-replace = "             WHERE id = $1 AND retention_class_id = $2 \\"
-command = 'cargo test -p perennial-core-durable --lib -- durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "the-begin-of-a-new-inline-step-writes-no-task-run-after-a-stop"
 file = "core/durable/src/durable/inline_step.rs"
 find = '''             FROM look WHERE NOT look.stop_accepted \
@@ -3280,5 +3286,20 @@ file = "core/store/src/broker/workflow_reads.rs"
 find = "            (None, Some(_)) => resolved[idx] = Some(CancelledStepWork::ChildRun),"
 replace = "            (None, Some(_)) => {}"
 command = 'cargo test -p perennial-core-durable --lib -- durable::purge_tests::cancelled_steps::a_cancelled_child_step_keeps_its_cause_when_the_purge_removed_the_child --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-graph-step-that-lost-its-value-gives-no-null"
+file = "core/durable/src/durable/graph_steps.rs"
+find = '''        (None, GraphNodeKind::Sleep(_) | GraphNodeKind::Join) => Ok(plain_null_stored()),
+        (
+            None,
+            GraphNodeKind::Task(_) | GraphNodeKind::ChildWorkflow(_) | GraphNodeKind::SignalWait(_),
+        ) => Err('''
+replace = '''        (None, _) => Ok(plain_null_stored()),
+        #[allow(unreachable_patterns)]
+        (None, _) => Err('''
+command = 'cargo test -p perennial-core-durable --lib -- a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null'
 expect = "fail"
 timeout_minutes = 45

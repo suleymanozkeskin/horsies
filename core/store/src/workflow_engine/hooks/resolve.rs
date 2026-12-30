@@ -28,6 +28,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::ops::list_runs::RunForm;
+use crate::broker::step_value_home::{
+    step_value_joins, HeldStepError, HeldStepValue, SharedBytes, StepValueRead, STEP_VALUE_COLUMNS,
+};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::workflow_engine::hooks::end_cause::{
@@ -181,18 +184,15 @@ pub enum ResolvedStepWork {
     ChildRun(Uuid),
 }
 
-/// The recorded outcome of a step.
+/// The stored value of a step with work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedStepOutcome {
     Succeeded {
-        stored_envelope: Option<Vec<u8>>,
+        stored_value: SharedBytes,
     },
-    Failed {
-        error_code_id: i32,
-        stored_envelope: Option<Vec<u8>>,
-    },
-    /// The step ended with no outcome row: cancelled, or a child left running.
-    NoOutcomeRow,
+    Failed(HeldStepError),
+    /// The step ended with no value: cancelled, or a child left running.
+    NoValue,
 }
 
 /// How a step with work ended.
@@ -711,7 +711,7 @@ async fn read_step_end_in(
         end_cause,
         work: work.resolved(),
         stored_input,
-        outcome: decode_outcome(step(), &row)?,
+        outcome: outcome_of_row(step(), &row)?,
         ended_at: step_end_column(&row, "ended_at")?,
     }))
 }
@@ -729,8 +729,8 @@ async fn read_step_end_row_in(
     // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     let sql = format!(
         "{in_drop_order}\
-         SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, o.outcome_kind, \
-                o.error_code_id, o.envelope, coalesce(t.input, c.input) AS work_input, \
+         SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, \
+                {STEP_VALUE_COLUMNS}, coalesce(t.input, c.input) AS work_input, \
                 (SELECT r.root_workflow_run_id FROM perennial.{runs} r \
                   WHERE r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id) \
                   AS root_workflow_run_id, \
@@ -741,25 +741,21 @@ async fn read_step_end_row_in(
                     AND a.retention_class_id = s.retention_class_id) AS superseded_attempts, \
                 c.state AS child_state \
          FROM perennial.{steps} s \
-         LEFT JOIN perennial.{outcomes} o \
-           ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-          AND o.retention_class_id = s.retention_class_id \
+         {step_value} \
          LEFT JOIN perennial.perennial_task_runs t \
            ON t.id = s.task_run_id AND t.retention_class_id = s.retention_class_id \
-         LEFT JOIN perennial.perennial_task_run_ends e \
-           ON e.task_run_id = s.task_run_id AND e.retention_class_id = s.retention_class_id \
          LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
          LEFT JOIN perennial.{runs} c \
            ON c.id = s.child_workflow_run_id AND c.retention_class_id = s.retention_class_id \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
            AND s.state IN (4, 5, 7, 8) AND s.kind IN (1, 2, 3, 4)",
         in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", &leaves.task_ends),
             ("perennial_workflow_runs", &leaves.run),
             ("perennial_workflow_run_steps", &leaves.steps),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
         ]),
         steps = leaves.steps,
-        outcomes = leaves.outcomes,
+        step_value = step_value_joins(&leaves.task_ends),
         runs = leaves.run
     );
     let rows = query_unnamed_in(
@@ -911,24 +907,27 @@ fn decode_step_state(step: String, stored: i16) -> Result<ResolvedStepState, Con
     }
 }
 
-/// The outcome row of `step`: its CHECK ties the error code to a failed kind.
-/// Pure.
+/// The value of the ended `step`, whose work is a task run or a child run. The caller read
+/// the end of that work before.
 ///
-/// Errors: a column that does not decode; another pair of kind and code.
-fn decode_outcome(step: String, row: &Row) -> Result<ResolvedStepOutcome, BrokerError> {
-    let kind: Option<i16> = step_end_column(row, "outcome_kind")?;
-    let code: Option<i32> = step_end_column(row, "error_code_id")?;
-    let stored_envelope: Option<Vec<u8>> = step_end_column(row, "envelope")?;
-    match (kind, code) {
-        (None, None) => Ok(ResolvedStepOutcome::NoOutcomeRow),
-        (Some(1), None) => Ok(ResolvedStepOutcome::Succeeded { stored_envelope }),
-        (Some(2), Some(error_code_id)) => Ok(ResolvedStepOutcome::Failed {
-            error_code_id,
-            stored_envelope,
-        }),
-        (found_kind, found_code) => Err(ContractBreach::impossible(
-            step,
-            format!("its outcome has the kind {found_kind:?} and the error code {found_code:?}"),
+/// Errors: a row that does not decode; a value that work never gives.
+fn outcome_of_row(step: String, row: &Row) -> Result<ResolvedStepOutcome, BrokerError> {
+    match StepValueRead::of_row(row, STEP_END_STATEMENT)? {
+        StepValueRead::NoneStored => Ok(ResolvedStepOutcome::NoValue),
+        StepValueRead::Stored(value) => match value.into_held() {
+            HeldStepValue::Succeeded(stored_value) => {
+                Ok(ResolvedStepOutcome::Succeeded { stored_value })
+            }
+            HeldStepValue::Failed(error) => Ok(ResolvedStepOutcome::Failed(error)),
+            HeldStepValue::TookSignal { signal_seq } => Err(ContractBreach::impossible(
+                step,
+                format!("it has work of its own and took the signal {signal_seq}"),
+            )
+            .into()),
+        },
+        StepValueRead::EndRowMissing { task_run_id } => Err(ContractBreach::fact_missing(
+            format!("the task run {task_run_id} of {step}"),
+            "end row",
         )
         .into()),
     }

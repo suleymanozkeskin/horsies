@@ -112,14 +112,17 @@ macro_rules! scan_page {
     };
 }
 
-/// The page of the ended task runs. The first id of a row is `$first_id`.
+/// The page of the ended task runs. The first id of a row is `$first_id`. The
+/// result of the work of a step (origin 4) has no size here, so no sample takes
+/// it: an open run reads such a result again, and [`STEP_OUTCOMES_PAGE`] has it.
 macro_rules! task_results_page {
     ($first_id:literal) => {
         scan_page!(
             [
                 "SELECT e.task_run_id AS run_id, 0 AS step_seq, e.retention_class_id AS class, ",
                 $first_id,
-                " AS first_id, 0 AS second_id, octet_length(e.result) AS value_bytes \
+                " AS first_id, 0 AS second_id, \
+                 CASE WHEN e.origin <> 4 THEN octet_length(e.result) END AS value_bytes \
                  FROM perennial.perennial_task_run_ends e \
                  WHERE (e.task_run_id, 0, e.retention_class_id) \
                        < ($1::uuid, $2::integer, $3::smallint) \
@@ -158,32 +161,32 @@ static WORKFLOW_RESULTS_PAGE: TypedStatement = TypedStatement::new(
     PAGE_PARAMETERS,
 );
 
+/// The results of the steps whose work is a task run: each is on the end row of
+/// that task run, which is the key of the row here.
+///
 /// Each lookup of a page row is a `LATERAL` with a limit of its own: the
 /// server can then only read it by the primary key. A plain join takes the
-/// parameter `$4` for a share of the table and reads the whole steps table.
+/// parameter `$4` for a share of the table and reads the whole table of the runs.
 static STEP_OUTCOMES_PAGE: TypedStatement = TypedStatement::new(
     "check_live_step_outcomes_page",
     scan_page!(
         [
-            "SELECT o.workflow_run_id AS run_id, o.step_seq, o.retention_class_id AS class, \
-                    CASE WHEN o.outcome_kind = 1 THEN octet_length(o.envelope) END AS value_bytes \
-             FROM perennial.perennial_workflow_run_step_outcomes o \
-             WHERE (o.workflow_run_id, o.step_seq, o.retention_class_id) \
+            "SELECT e.task_run_id AS run_id, 0 AS step_seq, e.retention_class_id AS class, \
+                    e.task_name_id AS second_id, \
+                    CASE WHEN e.origin = 4 THEN octet_length(e.result) END AS value_bytes \
+             FROM perennial.perennial_task_run_ends e \
+             WHERE (e.task_run_id, 0, e.retention_class_id) \
                    < ($1::uuid, $2::integer, $3::smallint) \
-             ORDER BY o.workflow_run_id DESC, o.step_seq DESC, o.retention_class_id DESC"
+             ORDER BY e.task_run_id DESC, e.retention_class_id DESC"
         ],
-        "SELECT p.*, r.workflow_version_id AS first_id, t.task_name_id AS second_id \
+        "SELECT p.*, r.workflow_version_id AS first_id \
          FROM page_rows p \
          CROSS JOIN LATERAL ( \
+           SELECT t.workflow_run_id FROM perennial.perennial_task_runs t \
+           WHERE t.id = p.run_id AND t.retention_class_id = p.class LIMIT 1) t \
+         CROSS JOIN LATERAL ( \
            SELECT r.workflow_version_id FROM perennial.perennial_workflow_runs r \
-           WHERE r.id = p.run_id AND r.retention_class_id = p.class LIMIT 1) r \
-         CROSS JOIN LATERAL ( \
-           SELECT s.task_run_id FROM perennial.perennial_workflow_run_steps s \
-           WHERE s.workflow_run_id = p.run_id AND s.step_seq = p.step_seq \
-             AND s.retention_class_id = p.class AND s.kind IN (1, 2, 3) LIMIT 1) s \
-         CROSS JOIN LATERAL ( \
-           SELECT t.task_name_id FROM perennial.perennial_task_runs t \
-           WHERE t.id = s.task_run_id AND t.retention_class_id = p.class LIMIT 1) t \
+           WHERE r.id = t.workflow_run_id AND r.retention_class_id = p.class LIMIT 1) r \
          WHERE p.value_bytes IS NOT NULL AND r.workflow_version_id = ANY ($5::integer[])"
     ),
     PAGE_PARAMETERS,
@@ -217,7 +220,7 @@ static PENDING_CHILD_RUNS_PAGE: TypedStatement = TypedStatement::new(
 /// [`perennial_core_model::core::value_codec::value_tree_root`], the one rule of the codec
 /// root: the statement reads the facts, and Rust applies the rule.
 /// `open_run_reads_it` says whether a run that has not ended can read the value
-/// again: no run reads the result of a task run that ended.
+/// again: no run reads the result of a task run that is not the work of a step.
 static TASK_RESULTS: TypedStatement = TypedStatement::new(
     "check_live_task_results",
     "SELECT k.place, e.task_run_id AS run_id, e.result AS stored, \
@@ -230,7 +233,7 @@ static TASK_RESULTS: TypedStatement = TypedStatement::new(
      JOIN perennial.perennial_task_runs t \
        ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
      LEFT JOIN perennial.perennial_workflow_runs w ON w.id = t.workflow_run_id \
-     WHERE e.result IS NOT NULL \
+     WHERE e.result IS NOT NULL AND e.origin <> 4 \
      ORDER BY k.place",
     KEY_PARAMETERS,
 );
@@ -254,22 +257,24 @@ static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
     KEY_PARAMETERS,
 );
 
-/// The outcomes of steps, in the columns of [`TASK_RESULTS`]. The run is the
-/// workflow run of the step: while it is open, it reads the outcome again.
+/// The results of steps, in the columns of [`TASK_RESULTS`], by the task run that
+/// is the work of the step. The run is the workflow run of the step: while it is
+/// open, it reads the result again.
 static STEP_OUTCOMES: TypedStatement = TypedStatement::new(
     "check_live_step_outcomes",
-    "SELECT k.place, r.id AS run_id, o.envelope AS stored, \
+    "SELECT k.place, r.id AS run_id, e.result AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
             NULL::uuid AS rerun_root_task_run_id, \
             r.ended_at IS NULL AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
-     JOIN perennial.perennial_workflow_run_step_outcomes o \
-       ON o.workflow_run_id = k.run_id AND o.step_seq = k.step_seq \
-       AND o.retention_class_id = k.class \
+     JOIN perennial.perennial_task_run_ends e \
+       ON e.task_run_id = k.run_id AND e.retention_class_id = k.class \
+     JOIN perennial.perennial_task_runs t \
+       ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
      JOIN perennial.perennial_workflow_runs r \
-       ON r.id = k.run_id AND r.retention_class_id = k.class \
-     WHERE o.envelope IS NOT NULL \
+       ON r.id = t.workflow_run_id AND r.retention_class_id = k.class \
+     WHERE e.result IS NOT NULL AND e.origin = 4 \
      ORDER BY k.place",
     KEY_PARAMETERS,
 );
@@ -317,8 +322,8 @@ pub(super) enum SampledTable {
     /// The workflow runs. A sample takes the results of one workflow version
     /// ([`SampleIds::of_version`]).
     WorkflowResults,
-    /// The step outcomes. A sample takes the outcomes of one step of one
-    /// workflow version ([`SampleIds::of_step`]).
+    /// The ended task runs that are the work of a step. A sample takes the results
+    /// of one step of one workflow version ([`SampleIds::of_step`]).
     StepOutcomes,
     /// The open runs of one workflow version. The one sample takes the runs that
     /// have a pending child ([`SampleIds::of_version`]).

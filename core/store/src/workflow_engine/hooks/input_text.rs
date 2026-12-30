@@ -134,8 +134,8 @@ impl From<ContractBreach> for NoText {
 /// texts are built from the innermost end out. Pure.
 ///
 /// Errors (outer): a stored end that breaks its contract: a stored value on a
-/// cancelled or expired end, an outcome with no envelope, a stored error that
-/// is no error envelope. The inner one is a value that the codec does not give.
+/// cancelled or expired end, a stored error of a run that is no error envelope.
+/// The inner one is a value that the codec does not give.
 ///
 /// Panics (a defect) on a chain of run ends deeper than
 /// [`HOOK_SUBJECT_CHAIN_MAXIMUM`], which the resolve never builds.
@@ -348,31 +348,16 @@ fn end_cause_json(cause: &ResolvedEndCause) -> String {
     }
 }
 
-/// The outcome of a step with work. Its outcome row always stores the
-/// envelope (the row's CHECK: only a signal wait names a signal instead).
-fn step_outcome(end: &ResolvedStepEnd, values: &Values<'_>) -> Result<Vec<u8>, NoText> {
-    let subject = format!(
-        "step {} of workflow run {}",
-        end.step_seq, end.run.workflow_run_id
-    );
+/// The outcome of a step with work.
+fn step_outcome(
+    end: &ResolvedStepEnd,
+    values: &Values<'_>,
+) -> Result<Vec<u8>, EndHookInputTextError> {
     match &end.outcome {
-        ResolvedStepOutcome::NoOutcomeRow => Ok(br#"{"kind":"NONE"}"#.to_vec()),
-        ResolvedStepOutcome::Succeeded {
-            stored_envelope: Some(stored),
-        } => Ok(values.value_outcome(stored)?),
-        ResolvedStepOutcome::Failed {
-            stored_envelope: Some(stored),
-            ..
-        } => values.error_outcome(stored, &subject),
-        ResolvedStepOutcome::Succeeded {
-            stored_envelope: None,
-        }
-        | ResolvedStepOutcome::Failed {
-            stored_envelope: None,
-            ..
-        } => {
-            let outcome = format!("the outcome of {subject}");
-            Err(ContractBreach::fact_missing(outcome, "envelope").into())
+        ResolvedStepOutcome::NoValue => Ok(br#"{"kind":"NONE"}"#.to_vec()),
+        ResolvedStepOutcome::Succeeded { stored_value } => values.value_outcome(stored_value),
+        ResolvedStepOutcome::Failed(error) => {
+            values.error_of_parts(&error.code, error.message.as_deref(), error.data.as_deref())
         }
     }
 }
@@ -437,12 +422,23 @@ impl Values<'_> {
         let envelope = decode_step_error_envelope(stored).map_err(|cause| {
             ContractBreach::does_not_decode(format!("the stored error of {subject}"), cause)
         })?;
-        let mut out =
-            format!(r#"{{"kind":"ERROR","code":{}"#, json_string(&envelope.code)).into_bytes();
-        if let Some(message) = &envelope.message {
+        let (message, data) = (envelope.message.as_deref(), envelope.data_stored.as_deref());
+        Ok(self.error_of_parts(&envelope.code, message, data)?)
+    }
+
+    /// `{"kind":"ERROR",..}` of an error with this code, this message and this stored
+    /// data.
+    fn error_of_parts(
+        &self,
+        code: &str,
+        message: Option<&str>,
+        data: Option<&[u8]>,
+    ) -> Result<Vec<u8>, EndHookInputTextError> {
+        let mut out = format!(r#"{{"kind":"ERROR","code":{}"#, json_string(code)).into_bytes();
+        if let Some(message) = message {
             out.extend_from_slice(format!(r#","message":{}"#, json_string(message)).as_bytes());
         }
-        if let Some(data) = &envelope.data_stored {
+        if let Some(data) = data {
             out.extend_from_slice(br#","data":"#);
             out.extend_from_slice(&self.plain(EndHookInputValue::ErrorData, data)?);
         }

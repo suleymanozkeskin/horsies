@@ -174,6 +174,7 @@ impl StepEntry {
 /// The failure of a step at its start.
 pub struct RefusedAtStart {
     pub code: &'static str,
+    pub message: String,
     pub envelope: Vec<u8>,
     pub ended_rank: i32,
 }
@@ -185,6 +186,7 @@ impl BatchPlace {
         *next_rank += 1;
         Self::Refused(RefusedAtStart {
             code,
+            message: message.to_owned(),
             envelope: encode_step_error_envelope(code, Some(message), None),
             ended_rank,
         })
@@ -197,7 +199,7 @@ pub(super) struct WrittenGroup {
     pub refused: i32,
     pub owes_notices: bool,
     /// The step rows with the outcomes of the refused ones, in step order.
-    pub record: Vec<(RecordedStepRow, Option<RecordedStepOutcomeRow>)>,
+    pub record: Vec<(RecordedStepRow, Option<RecordedStepValue>)>,
 }
 
 /// The statement that writes the step rows of a group into `steps_leaf`, a leaf name of
@@ -256,8 +258,7 @@ impl DurableContext {
             .await?;
         self.insert_step_rows_in(tx, (&meta, now), placed, deadline)
             .await?;
-        let code_ids = self
-            .write_refusals_in(tx, now, &refused, hook_plan, deadline)
+        self.write_refusals_in(tx, now, &refused, hook_plan, deadline)
             .await?;
         self.count_group_in(tx, count_of(&starting), count_of(&refused), deadline)
             .await?;
@@ -276,7 +277,7 @@ impl DurableContext {
             owes_notices: first_claimable.is_some() || hook_plan.is_some(),
             record: placed
                 .iter()
-                .map(|placed| self.record_of(placed, &meta, now, &code_ids))
+                .map(|placed| self.record_of(placed, &meta, now))
                 .collect(),
         })
     }
@@ -458,7 +459,7 @@ impl DurableContext {
     }
 
     /// Writes the outcomes and the change events of the refused steps, and starts their
-    /// hooks. Gives the id of each error code. Runs no statement when none is refused.
+    /// hooks. Runs no statement when none is refused.
     async fn write_refusals_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -466,11 +467,11 @@ impl DurableContext {
         refused: &[(&NewBatchStep, &RefusedAtStart)],
         hook_plan: Option<&StepHookPlan>,
         deadline: WorkDeadline,
-    ) -> Result<BTreeMap<&'static str, i32>, BrokerError> {
-        let mut code_ids = BTreeMap::new();
+    ) -> Result<(), BrokerError> {
         if refused.is_empty() {
-            return Ok(code_ids);
+            return Ok(());
         }
+        let mut code_ids = BTreeMap::new();
         for code in refused
             .iter()
             .map(|(_, refusal)| refusal.code)
@@ -530,7 +531,7 @@ impl DurableContext {
                 .start_for_ended_and_refused_in(tx, self.log, steps, now, deadline)
                 .await?;
         }
-        Ok(code_ids)
+        Ok(())
     }
 
     async fn insert_refused_outcomes_in(
@@ -590,7 +591,7 @@ impl DurableContext {
         let sql = format!(
             "UPDATE perennial.{} \
              SET open_steps = open_steps + $3, failed_steps = failed_steps + $4, \
-                 next_ended_rank = next_ended_rank + $4 \
+                 next_ended_rank = greatest(next_ended_rank, $5) + $4 \
              WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
@@ -605,12 +606,14 @@ impl DurableContext {
                 ParameterType::Int2,
                 ParameterType::Int4,
                 ParameterType::Int4,
+                ParameterType::Int4,
             ],
             &[
                 &run.workflow_run_id,
                 &run.retention_class_id,
                 &started,
                 &refused,
+                &self.next_ended_rank,
             ],
             deadline,
         )
@@ -624,8 +627,7 @@ impl DurableContext {
         placed: &PlacedStep<'_>,
         meta: &DurableStepMetadata,
         now: DateTime<Utc>,
-        code_ids: &BTreeMap<&'static str, i32>,
-    ) -> (RecordedStepRow, Option<RecordedStepOutcomeRow>) {
+    ) -> (RecordedStepRow, Option<RecordedStepValue>) {
         let step_seq = placed.step.step_seq;
         let (state, task_run_id, ended_at, ended_rank, outcome) = match &placed.place {
             BatchPlace::Starts(_) => {
@@ -633,13 +635,10 @@ impl DurableContext {
                 (DurableStepState::Started, task_run_id, None, None, None)
             }
             BatchPlace::Refused(refusal) => {
-                let outcome = RecordedStepOutcomeRow {
+                let error = HeldStepError::as_stored(refusal.code, Some(&refusal.message), None);
+                let outcome = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 2,
-                    error_code_id: code_ids.get(refusal.code).copied(),
-                    error_code: Some(refusal.code.to_owned()),
-                    envelope: Some(refusal.envelope.clone().into()),
-                    signal: None,
+                    value: RecordedValue::Failed(error),
                 };
                 let rank = Some(refusal.ended_rank);
                 (

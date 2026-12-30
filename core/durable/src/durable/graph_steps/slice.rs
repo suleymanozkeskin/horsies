@@ -108,6 +108,8 @@ pub(super) type SliceAnswer = (PostSliceAction, ChildCascades, bool);
 pub struct GraphRunLeaves<'a> {
     pub runs: &'a str,
     pub steps: &'a str,
+    /// The ends of the task runs of the tree: the values of its task steps.
+    pub task_ends: &'a str,
     pub outcomes: &'a str,
     pub signals: &'a str,
     pub published_values: &'a str,
@@ -296,6 +298,8 @@ impl SliceFacts {
         SliceContext {
             start: RootStartContext {
                 log: input.log,
+                steps_leaf: input.leaves.steps,
+                task_ends_leaf: input.leaves.task_ends,
                 outcomes_leaf: input.leaves.outcomes,
                 signals_leaf: input.leaves.signals,
                 begun: input.begun,

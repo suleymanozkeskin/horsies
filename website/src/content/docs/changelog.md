@@ -62,6 +62,10 @@ and there is no migration contract between pre-1.0 versions.
   8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
+- **An inline step that succeeds at its first attempt makes two row updates
+  less.** Its begin and its end no longer update the row of its run. A reader computes the
+  open steps of the run and the rank of the next end from the last two steps.
+  The answers do not change.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in

@@ -30,10 +30,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::segment_values::{load_segment_values_in, StepsToReadValuesOf};
 use super::{
-    durable_run_input, load_active_segment_outcomes_in, load_active_segment_steps_in,
-    load_durable_run_row_in, DurableContext, DurableRunInput, LeafNames, VersionMeta,
-    LOAD_VERSION_META,
+    durable_run_input, load_active_segment_steps_in, load_durable_run_row_in, DurableContext,
+    DurableRunInput, LeafNames, VersionMeta, LOAD_VERSION_META,
 };
 use crate::durable::body_panic::{legacy_result, settle_ended_body, BodyFuture, CaughtBody};
 use crate::durable::context_database::ContextDatabase;
@@ -151,6 +151,7 @@ fn leaves_of(
     let leaf =
         |table: &str| retention_leaf_name(table, run.workflow_run_id, run.retention_class_id, meta);
     Ok(LeafNames {
+        task_ends_leaf: leaf("perennial_task_run_ends")?,
         run_leaf: leaf("perennial_workflow_runs")?,
         steps_leaf: leaf("perennial_workflow_run_steps")?,
         outcomes_leaf: leaf("perennial_workflow_run_step_outcomes")?,
@@ -341,7 +342,7 @@ type Journal = (
     super::DurableRunWithInput,
     VersionMeta,
     Vec<super::RecordedStepRow>,
-    Vec<super::RecordedStepOutcomeRow>,
+    Vec<super::RecordedStepValue>,
     CancelledCauses,
     usize,
 );
@@ -386,7 +387,7 @@ async fn read_journal(
     let (log, run) = (inputs.log, inputs.run);
     let deadline = inputs.pool.worker_parent_work_deadline();
     let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run, None, false, deadline);
-    let loaded = match load.await? {
+    let mut loaded = match load.await? {
         LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(None),
     };
@@ -409,15 +410,13 @@ async fn read_journal(
     let LeafAnswer::Answered(steps) = load.await? else {
         return Ok(None);
     };
-    let load = load_active_segment_outcomes_in(
-        tx,
-        log,
-        leaves,
-        run.workflow_run_id,
-        run.retention_class_id,
-        loaded.run.segment_first_seq,
-        deadline,
-    );
+    loaded.run = loaded.run.with_the_counters_of_now(&steps);
+    let segment = StepsToReadValuesOf {
+        run,
+        after_seq: loaded.run.segment_first_seq,
+        steps: &steps,
+    };
+    let load = load_segment_values_in(tx, log, leaves, &segment, deadline);
     let LeafAnswer::Answered(outcomes) = load.await? else {
         return Ok(None);
     };

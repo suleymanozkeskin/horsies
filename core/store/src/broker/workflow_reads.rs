@@ -17,6 +17,7 @@
 //!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
 //!   [`WorkflowAbsenceReason::RunDroppedByRetention`].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -32,10 +33,15 @@ use crate::broker::error::BrokerError;
 use crate::broker::range_absence::{
     absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
 };
+use crate::broker::run_counters::counters_now_join;
 use crate::broker::schedules::ScheduleFiredBy;
+use crate::broker::step_value_home::{
+    missing_end_row, step_value_joins, StepValueRead, StoredStepValue, STEP_VALUE_COLUMNS,
+};
 use crate::feed::event::DeclaredErrorCode;
 use crate::history::identity::keys::workflow_key_digest;
 use crate::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
+use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::reads::{
     validate_page_size, DecodedValue, PageRequestError, RunKeyText, TaskAbsenceReason,
@@ -561,8 +567,8 @@ pub enum RowRemover {
     OutsideRetention,
 }
 
-/// The end of the task run of a cancelled step, which is no longer stored. The
-/// transaction that cancels a step with a task run writes that end, so its absence
+/// The end of the task run of an ended step, which is no longer stored. The transaction
+/// that ends a step with a task run writes that end, or finds it written, so its absence
 /// always means that the row was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemovedTaskRunEnd {
@@ -570,9 +576,10 @@ pub struct RemovedTaskRunEnd {
     pub remover: RowRemover,
 }
 
-/// What the work of a cancelled step says about the cause.
+/// What a step read needs from the work of an ended step beside the row of the step: why
+/// the work of a cancelled step ended, or that the end of the work is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CancelledStepWork {
+enum StepWorkRead {
     /// The step ran no work (a sleep, a signal wait): the ending of its run cancelled it.
     NoWork,
     /// Its task run ended for this cause.
@@ -613,8 +620,9 @@ pub enum WorkflowStepOutcomeRead {
     Cancelled { cause: CancelCause },
     /// The step's work ended at its deadline.
     DeadlinePassed { cause: DeadlineCause },
-    /// A cancelled task step whose cause cannot be read: the end of its task run is gone.
-    CauseRemoved(RemovedTaskRunEnd),
+    /// A task step whose value, or whose cancel cause, cannot be read: the end of its task
+    /// run is gone.
+    WorkEndRemoved(RemovedTaskRunEnd),
     /// A child workflow step whose child run ended with an unmet end join.
     EndJoinNotMet {
         not_completed: Vec<String>,
@@ -1029,14 +1037,18 @@ impl WorkflowReadError {
 
 /// Builds the leaf-named by-id query on `perennial_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
-pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
+///
+/// The counts of its steps are those of now ([`crate::broker::run_counters`]), from the row and
+/// from the last two steps in `steps_leaf`, the leaf of the same range.
+pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str, steps_leaf: &str) -> String {
+    let counters_now = counters_now_join("w", steps_leaf);
     format!(
         "SELECT \
              w.id, w.root_workflow_run_id, w.parent_workflow_run_id, w.parent_step_seq, \
              w.workflow_version_id, wf.name AS workflow_name, wv.version, w.form, \
              w.retention_class_id, w.origin, w.depth, w.state, \
              w.build_stage, w.shape_id, w.segment, w.segment_first_seq, \
-             w.open_steps, w.failed_steps, w.next_ended_rank, \
+             counters_now.open_steps, w.failed_steps, counters_now.next_ended_rank, \
              w.pause_reason, w.pause_event_seq, \
              w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
              w.intended_end, w.ending_task_policy, w.ending_cause, w.pending_version_id, \
@@ -1053,6 +1065,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
              w.wake_up_placement, w.result_or_error, w.state_change_seq \
          FROM perennial.{leaf_name} w \
+         {counters_now} \
          JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          LEFT JOIN perennial.perennial_workflow_versions pv \
@@ -1122,46 +1135,38 @@ pub(crate) fn build_workflow_run_step_header_sql(leaf_name: &str) -> String {
     )
 }
 
-/// Builds the leaf-named single-step query on `perennial_workflow_run_steps_<leaf>`
-/// joined with `perennial_workflow_run_step_outcomes_<leaf>`. Names every PK column
-/// `(workflow_run_id, step_seq, retention_class_id)` on both leaves.
-pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
+/// The columns of a step row `s` that a step read gives, beside its value.
+const STEP_COLUMNS: &str = "s.workflow_run_id, s.step_seq, s.kind, s.state, \
+     s.task_run_id, s.child_workflow_run_id, s.target_workflow_run_id, \
+     s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
+     s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies";
+
+/// Builds the leaf-named query of one step in `perennial_workflow_run_steps_<leaf>` with its
+/// value. Names every PK column `(workflow_run_id, step_seq, retention_class_id)`.
+pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, task_ends_leaf: &str) -> String {
     format!(
-        "SELECT \
-             s.workflow_run_id, s.step_seq, s.kind, s.state, \
-             s.task_run_id, s.child_workflow_run_id, s.target_workflow_run_id, \
-             s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
-             s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
-             o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
-             ec.code AS error_code \
+        "{in_drop_order}\
+         SELECT {STEP_COLUMNS}, {STEP_VALUE_COLUMNS} \
          FROM perennial.{steps_leaf} s \
-         LEFT JOIN perennial.{outcomes_leaf} o \
-           ON o.workflow_run_id = s.workflow_run_id \
-          AND o.step_seq = s.step_seq \
-          AND o.retention_class_id = s.retention_class_id \
-         LEFT JOIN perennial.perennial_error_codes ec \
-           ON ec.error_code_id = o.error_code_id \
+         {step_value} \
          WHERE s.workflow_run_id = $1 \
            AND s.step_seq = $2 \
-           AND s.retention_class_id = $3"
+           AND s.retention_class_id = $3",
+        in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", task_ends_leaf),
+            ("perennial_workflow_run_steps", steps_leaf),
+        ]),
+        step_value = step_value_joins(task_ends_leaf),
     )
 }
 
 /// Builds the leaf-named query of the steps of a run in `perennial_workflow_run_steps_<leaf>`,
-/// each with its outcome in `perennial_workflow_run_step_outcomes_<leaf>`: the steps after
-/// the step `$3`, in their order, at most `$4` (`NULL`: all). It reads the rows of that
-/// part only. The outcome of each step is a probe of its whole primary key (a `LATERAL`
-/// subquery with `OFFSET 0`): as a plain join, a plan of a leaf with no statistics can
-/// read every outcome of the run for each step.
-pub fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
+/// each with its value: the steps after the step `$3`, in their order, at most `$4`
+/// (`NULL`: all). It reads the rows of that part only.
+pub fn build_workflow_steps_by_run_sql(steps_leaf: &str, task_ends_leaf: &str) -> String {
     format!(
-        "SELECT \
-             s.workflow_run_id, s.step_seq, s.kind, s.state, \
-             s.task_run_id, s.child_workflow_run_id, s.target_workflow_run_id, \
-             s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
-             s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
-             o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
-             ec.code AS error_code \
+        "{in_drop_order}\
+         SELECT {STEP_COLUMNS}, {STEP_VALUE_COLUMNS} \
          FROM ( \
              SELECT * FROM perennial.{steps_leaf} \
              WHERE workflow_run_id = $1 \
@@ -1170,17 +1175,13 @@ pub fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &str) ->
              ORDER BY step_seq ASC \
              LIMIT $4 \
          ) s \
-         LEFT JOIN LATERAL ( \
-             SELECT r.outcome_kind, r.error_code_id, r.signal_seq, r.envelope \
-             FROM perennial.{outcomes_leaf} r \
-             WHERE r.workflow_run_id = s.workflow_run_id \
-               AND r.step_seq = s.step_seq \
-               AND r.retention_class_id = s.retention_class_id \
-             OFFSET 0 \
-         ) o ON true \
-         LEFT JOIN perennial.perennial_error_codes ec \
-           ON ec.error_code_id = o.error_code_id \
-         ORDER BY s.step_seq ASC"
+         {step_value} \
+         ORDER BY s.step_seq ASC",
+        in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", task_ends_leaf),
+            ("perennial_workflow_run_steps", steps_leaf),
+        ]),
+        step_value = step_value_joins(task_ends_leaf),
     )
 }
 
@@ -1279,7 +1280,13 @@ pub(crate) async fn look_up_run_in(
     for (class_id, meta) in &classes {
         let leaf_name =
             retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
-        let sql = build_workflow_run_by_id_sql(&leaf_name);
+        let steps_leaf = retention_leaf_name(
+            "perennial_workflow_run_steps",
+            workflow_run_id,
+            *class_id,
+            *meta,
+        )?;
+        let sql = build_workflow_run_by_id_sql(&leaf_name, &steps_leaf);
         match query_leaf_with_savepoint(
             tx,
             log,
@@ -1464,7 +1471,7 @@ pub async fn read_stored_workflow_run_state_in_tx(
     )>,
     BrokerError,
 > {
-    let sql = build_workflow_run_by_id_sql(&leaves.run);
+    let sql = build_workflow_run_by_id_sql(&leaves.run, &leaves.steps);
     let rows = query_unnamed_in(
         tx,
         log,
@@ -2171,8 +2178,8 @@ pub async fn read_workflow_step(
         matched_class_id,
         meta,
     )?;
-    let outcomes_leaf = retention_leaf_name(
-        "perennial_workflow_run_step_outcomes",
+    let task_ends_leaf = retention_leaf_name(
+        "perennial_task_run_ends",
         workflow_run_id,
         matched_class_id,
         meta,
@@ -2183,7 +2190,7 @@ pub async fn read_workflow_step(
         matched_class_id,
         meta,
     )?;
-    let step_sql = build_workflow_step_by_seq_sql(&steps_leaf, &outcomes_leaf);
+    let step_sql = build_workflow_step_by_seq_sql(&steps_leaf, &task_ends_leaf);
 
     let step_row = match query_step_leaf_with_savepoint(
         &mut tx,
@@ -2210,7 +2217,8 @@ pub async fn read_workflow_step(
         });
     };
 
-    let signal_seq_opt: Option<i64> = row_col(&row, "workflow_reads_step_by_seq", "signal_seq")?;
+    let signal_seq_opt: Option<i64> =
+        row_col(&row, "workflow_reads_step_by_seq", "value_signal_seq")?;
     let signal_payload_raw = match signal_seq_opt {
         Some(sseq) => {
             load_signal_payload_in_snapshot(
@@ -2231,7 +2239,7 @@ pub async fn read_workflow_step(
         workflow_run_id,
         retention_class_id: matched_class_id,
     };
-    let cancelled_work = resolve_cancelled_steps_in(
+    let work_read = read_work_of_steps_in(
         &mut tx,
         log,
         location,
@@ -2248,7 +2256,7 @@ pub async fn read_workflow_step(
         resolved_node.as_ref(),
         root_workflow_run_id,
         signal_payload_raw.as_deref(),
-        cancelled_work.first().and_then(Option::as_ref),
+        work_read.first().and_then(Option::as_ref),
         codec,
     )?;
     Ok(WorkflowStepReadOutcome::Found(record))
@@ -2395,8 +2403,8 @@ pub async fn read_workflow_steps_in_range(
         matched_class_id,
         meta,
     )?;
-    let outcomes_leaf = retention_leaf_name(
-        "perennial_workflow_run_step_outcomes",
+    let task_ends_leaf = retention_leaf_name(
+        "perennial_task_run_ends",
         workflow_run_id,
         matched_class_id,
         meta,
@@ -2407,7 +2415,7 @@ pub async fn read_workflow_steps_in_range(
         matched_class_id,
         meta,
     )?;
-    let steps_sql = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf);
+    let steps_sql = build_workflow_steps_by_run_sql(&steps_leaf, &task_ends_leaf);
     let (after, at_most) = range.bounds();
     let probe = LeafQuery {
         label: "workflow_reads_steps_by_run",
@@ -2428,7 +2436,8 @@ pub async fn read_workflow_steps_in_range(
     let mut signal_seqs: Vec<i64> = Vec::new();
     let mut row_signal_seqs: Vec<Option<i64>> = Vec::with_capacity(step_rows.len());
     for row in &step_rows {
-        let sseq_opt: Option<i64> = row_col(row, "workflow_reads_steps_by_run", "signal_seq")?;
+        let sseq_opt: Option<i64> =
+            row_col(row, "workflow_reads_steps_by_run", "value_signal_seq")?;
         if let Some(sseq) = sseq_opt {
             signal_seqs.push(sseq);
         }
@@ -2449,7 +2458,7 @@ pub async fn read_workflow_steps_in_range(
         workflow_run_id,
         retention_class_id: matched_class_id,
     };
-    let cancelled_work = resolve_cancelled_steps_in(
+    let work_read = read_work_of_steps_in(
         &mut tx,
         log,
         location,
@@ -2461,11 +2470,7 @@ pub async fn read_workflow_steps_in_range(
     roll_back(tx, deadline).await?;
 
     let mut out = Vec::with_capacity(step_rows.len());
-    for ((row, sseq_opt), work) in step_rows
-        .iter()
-        .zip(row_signal_seqs.iter())
-        .zip(&cancelled_work)
-    {
+    for ((row, sseq_opt), work) in step_rows.iter().zip(row_signal_seqs.iter()).zip(&work_read) {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
         let sig_raw = sseq_opt.and_then(|sseq| signal_payloads.get(&sseq).map(Vec::as_slice));
         out.push(decode_workflow_step_row(
@@ -3345,25 +3350,28 @@ async fn resolve_cancelled_task_causes_in(
     Ok(causes)
 }
 
-/// How the work of each cancelled step of `rows` ended, in the order of
-/// `rows`; `None` for every other step. One statement reads the ends of all task runs, and
+/// How the work of each cancelled step of `rows` ended, and who removed the end of the work
+/// of a step that lost its value, in the order of `rows`; `None` for every other step. One statement reads the ends of all task runs, and
 /// one more reads the id range when such an end is gone.
-async fn resolve_cancelled_steps_in(
+async fn read_work_of_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: WorkflowRunLocation,
     stmt: &'static str,
     rows: &[Row],
     deadline: WorkDeadline,
-) -> Result<Vec<Option<CancelledStepWork>>, WorkflowReadError> {
+) -> Result<Vec<Option<StepWorkRead>>, WorkflowReadError> {
     let mut resolved = vec![None; rows.len()];
     let mut task_steps: Vec<(usize, Uuid)> = Vec::new();
     for (idx, row) in rows.iter().enumerate() {
         let state: i16 = row_col(row, stmt, "state")?;
         if WorkflowStepState::from_db_code(state) != Some(WorkflowStepState::Cancelled) {
+            if let Some(task_run_id) = missing_end_row(row, stmt)? {
+                task_steps.push((idx, task_run_id));
+            }
             continue;
         }
-        resolved[idx] = Some(CancelledStepWork::NoWork);
+        resolved[idx] = Some(StepWorkRead::NoWork);
         let kind: i16 = row_col(row, stmt, "kind")?;
         if !matches!(kind, 1..=4) {
             continue;
@@ -3372,7 +3380,7 @@ async fn resolve_cancelled_steps_in(
         let child_run_id: Option<Uuid> = row_col(row, stmt, "child_workflow_run_id")?;
         match (task_run_id, child_run_id) {
             (Some(task_id), None) => task_steps.push((idx, task_id)),
-            (None, Some(_)) => resolved[idx] = Some(CancelledStepWork::ChildRun),
+            (None, Some(_)) => resolved[idx] = Some(StepWorkRead::ChildRun),
             (None, None) | (Some(_), Some(_)) => {}
         }
     }
@@ -3395,7 +3403,7 @@ async fn work_of_cancelled_tasks_in(
     retention_class_id: i16,
     steps: Vec<(usize, Uuid)>,
     deadline: WorkDeadline,
-) -> Result<Vec<(usize, CancelledStepWork)>, WorkflowReadError> {
+) -> Result<Vec<(usize, StepWorkRead)>, WorkflowReadError> {
     let ids: Vec<Uuid> = steps.iter().map(|(_, id)| *id).collect();
     let mut causes =
         resolve_cancelled_task_causes_in(tx, log, retention_class_id, &ids, deadline).await?;
@@ -3403,7 +3411,7 @@ async fn work_of_cancelled_tasks_in(
     let mut work = Vec::with_capacity(steps.len());
     for (idx, task_run_id) in steps {
         if let Some(cause) = causes.remove(&task_run_id) {
-            work.push((idx, CancelledStepWork::Ended(cause)));
+            work.push((idx, StepWorkRead::Ended(cause)));
             continue;
         }
         let remover = match known_remover {
@@ -3418,7 +3426,7 @@ async fn work_of_cancelled_tasks_in(
             task_run_id,
             remover,
         };
-        work.push((idx, CancelledStepWork::TaskRunEndRemoved(end)));
+        work.push((idx, StepWorkRead::TaskRunEndRemoved(end)));
     }
     Ok(work)
 }
@@ -3450,13 +3458,99 @@ pub(crate) async fn remover_of_task_run_end_in(
     }
 }
 
+/// The outcome of a step of `kind` in `state` that has no value: none. Pure.
+///
+/// Errors: a step of this kind that succeeded always has a value: it is lost.
+fn without_a_value(
+    stmt: &'static str,
+    kind: WorkflowStepKind,
+    state: WorkflowStepState,
+) -> Result<Option<WorkflowStepOutcomeRead>, BrokerError> {
+    match (state, kind) {
+        (
+            WorkflowStepState::Succeeded,
+            WorkflowStepKind::Sleep | WorkflowStepKind::StopSteps | WorkflowStepKind::Join,
+        ) => Ok(None),
+        (WorkflowStepState::Succeeded, _) => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt,
+            reason: format!("a succeeded step of the kind {kind:?} has no value"),
+        })),
+        (
+            WorkflowStepState::Pending
+            | WorkflowStepState::Ready
+            | WorkflowStepState::Started
+            | WorkflowStepState::Failed
+            | WorkflowStepState::Skipped
+            | WorkflowStepState::Cancelled
+            | WorkflowStepState::KeptRunning,
+            _,
+        ) => Ok(None),
+    }
+}
+
+/// Decodes the stored values of one tree for the caller.
+struct StoredValueReader<'a> {
+    codec: Option<&'a dyn ValueCodec>,
+    root: CodecRoot,
+}
+
+impl StoredValueReader<'_> {
+    fn decode(&self, role: CodecRole, stored: &[u8]) -> Result<DecodedValue, WorkflowReadError> {
+        decode_value_with_erasure(self.codec, stored, &CodecContext::new(role, self.root))
+    }
+
+    /// The outcome that `stored`, the value of a step of `kind`, gives; none for a recorded
+    /// answer, which no read shows as a value. `signal_payload` is the payload of the signal
+    /// that the step took, when its row is there.
+    ///
+    /// Errors: a value that the codec cannot read.
+    fn outcome_of(
+        &self,
+        kind: WorkflowStepKind,
+        stored: StoredStepValue<'_>,
+        signal_payload: Option<&[u8]>,
+    ) -> Result<Option<WorkflowStepOutcomeRead>, WorkflowReadError> {
+        match stored {
+            StoredStepValue::Succeeded(result) => match kind.succeeded_envelope() {
+                SucceededEnvelope::StoredValue(role) => {
+                    let value = self.decode(role, result)?;
+                    Ok(Some(WorkflowStepOutcomeRead::Succeeded { value }))
+                }
+                SucceededEnvelope::RecordedAnswer => Ok(None),
+            },
+            StoredStepValue::TookSignal { signal_seq } => {
+                let payload = match signal_payload {
+                    Some(raw) => Some(self.decode(CodecRole::SignalPayload, raw)?),
+                    None => None,
+                };
+                Ok(Some(WorkflowStepOutcomeRead::SignalConsumed {
+                    signal_seq,
+                    payload,
+                }))
+            }
+            StoredStepValue::Failed(error) => {
+                let data = match error.data.as_deref() {
+                    Some(raw) => Some(self.decode(CodecRole::ErrorData, raw)?),
+                    None => None,
+                };
+                Ok(Some(WorkflowStepOutcomeRead::Failed {
+                    code: error.code.into_owned(),
+                    message: error.message.map(Cow::into_owned),
+                    data,
+                    error_code_id: error.error_code_id,
+                }))
+            }
+        }
+    }
+}
+
 fn decode_workflow_step_row(
     row: &Row,
     stmt: &'static str,
     node: Option<&ShapeNodeMeta>,
     root_workflow_run_id: Uuid,
     signal_payload_raw: Option<&[u8]>,
-    cancelled_work: Option<&CancelledStepWork>,
+    work_read: Option<&StepWorkRead>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowStepRecord, WorkflowReadError> {
     let kind_raw: i16 = row_col(row, stmt, "kind")?;
@@ -3474,107 +3568,28 @@ fn decode_workflow_step_row(
         })
     })?;
 
-    let outcome_kind: Option<i16> = row_col(row, stmt, "outcome_kind")?;
-    let error_code_id: Option<i32> = row_col(row, stmt, "error_code_id")?;
-    let signal_seq: Option<i64> = row_col(row, stmt, "signal_seq")?;
-    let envelope: Option<&[u8]> = row_col(row, stmt, "envelope")?;
-    let error_code_col: Option<String> = row_col(row, stmt, "error_code")?;
-
-    let outcome = match outcome_kind {
-        None => None,
-        Some(1) => {
-            if let Some(sseq) = signal_seq {
-                let decoded_payload = match signal_payload_raw {
-                    Some(raw) => {
-                        let ctx = CodecContext::new(
-                            CodecRole::SignalPayload,
-                            CodecRoot::workflow_run(root_workflow_run_id),
-                        );
-                        Some(decode_value_with_erasure(codec, raw, &ctx)?)
-                    }
-                    None => None,
-                };
-                Some(WorkflowStepOutcomeRead::SignalConsumed {
-                    signal_seq: sseq,
-                    payload: decoded_payload,
-                })
-            } else {
-                let raw = envelope.ok_or_else(|| {
-                    BrokerError::RowDecode(RowDecodeError::Shape {
-                        statement: stmt,
-                        reason: "succeeded step outcome missing both envelope and signal_seq"
-                            .to_owned(),
-                    })
-                })?;
-                match kind.succeeded_envelope() {
-                    SucceededEnvelope::StoredValue(role) => {
-                        let ctx =
-                            CodecContext::new(role, CodecRoot::workflow_run(root_workflow_run_id));
-                        let value = decode_value_with_erasure(codec, raw, &ctx)?;
-                        Some(WorkflowStepOutcomeRead::Succeeded { value })
-                    }
-                    SucceededEnvelope::RecordedAnswer => None,
-                }
+    let value = StepValueRead::of_row(row, stmt)?;
+    let codec_of_the_run = StoredValueReader {
+        codec,
+        root: CodecRoot::workflow_run(root_workflow_run_id),
+    };
+    let outcome = match value {
+        StepValueRead::NoneStored => without_a_value(stmt, kind, state)?,
+        StepValueRead::EndRowMissing { task_run_id } => match work_read {
+            Some(StepWorkRead::TaskRunEndRemoved(end)) => {
+                Some(WorkflowStepOutcomeRead::WorkEndRemoved(*end))
             }
-        }
-        Some(2) => {
-            let err_id = error_code_id.ok_or_else(|| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: stmt,
-                    reason: "failed step outcome missing error_code_id".to_owned(),
-                })
-            })?;
-            let raw = envelope.ok_or_else(|| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: stmt,
-                    reason: "failed step outcome missing envelope".to_owned(),
-                })
-            })?;
-            if is_step_error_envelope(raw) {
-                let env = decode_step_error_envelope(raw).map_err(|err| {
-                    BrokerError::RowDecode(RowDecodeError::Shape {
-                        statement: stmt,
-                        reason: format!("malformed step error envelope: {err}"),
-                    })
-                })?;
-                let data = match env.data_stored {
-                    None => None,
-                    Some(data_bytes) => {
-                        let ctx = CodecContext::new(
-                            CodecRole::ErrorData,
-                            CodecRoot::workflow_run(root_workflow_run_id),
-                        );
-                        Some(decode_value_with_erasure(codec, &data_bytes, &ctx)?)
-                    }
-                };
-                Some(WorkflowStepOutcomeRead::Failed {
-                    code: env.code,
-                    message: env.message,
-                    data,
-                    error_code_id: err_id,
-                })
-            } else {
-                let ctx = CodecContext::new(
-                    CodecRole::ErrorData,
-                    CodecRoot::workflow_run(root_workflow_run_id),
-                );
-                let data = Some(decode_value_with_erasure(codec, raw, &ctx)?);
-                let code = required_column(stmt, "error_code", error_code_col)
-                    .map_err(BrokerError::RowDecode)?;
-                Some(WorkflowStepOutcomeRead::Failed {
-                    code,
-                    message: None,
-                    data,
-                    error_code_id: err_id,
-                })
+            Some(StepWorkRead::NoWork | StepWorkRead::Ended(_) | StepWorkRead::ChildRun) | None => {
+                let end = format!("the end of task run {task_run_id}, the work of a step,");
+                return Err(ContractBreach::impossible(
+                    end,
+                    "is gone, and nobody asked who removed it",
+                )
+                .into());
             }
-        }
-        Some(other) => {
-            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: stmt,
-                reason: format!("unknown step outcome_kind {other}"),
-            })
-            .into());
+        },
+        StepValueRead::Stored(stored) => {
+            codec_of_the_run.outcome_of(kind, stored, signal_payload_raw)?
         }
     };
 
@@ -3586,7 +3601,7 @@ fn decode_workflow_step_row(
         node_id: node.map(|node| node.node_id.as_str()),
         child: child_workflow_run_id,
         ended_at,
-        cancelled_work,
+        work_read,
     };
     let outcome = typed_step_outcome(&ended, outcome)?;
     let end = step_end_kind(state, outcome.as_ref());
@@ -3621,7 +3636,7 @@ struct StepEndInputs<'a> {
     child: Option<Uuid>,
     ended_at: Option<DateTime<Utc>>,
     /// What the work of the step says about the cause, for a cancelled step.
-    cancelled_work: Option<&'a CancelledStepWork>,
+    work_read: Option<&'a StepWorkRead>,
 }
 
 /// The typed outcome of a step from its state and its stored outcome.
@@ -3654,8 +3669,12 @@ fn typed_step_outcome(
                 | WorkflowStepOutcomeRead::SignalConsumed { .. }),
             ),
         ) => Ok(Some(outcome)),
-        // A join node succeeds with no outcome row: it has no value.
+        // A sleep and a join node give no value, and a recorded answer is shown as none.
         (WorkflowStepState::Succeeded, None) => Ok(None),
+        (
+            WorkflowStepState::Succeeded | WorkflowStepState::Failed,
+            Some(outcome @ WorkflowStepOutcomeRead::WorkEndRemoved(_)),
+        ) => Ok(Some(outcome)),
         (WorkflowStepState::Succeeded, other) => Err(shape(format!(
             "a succeeded step holds the outcome {other:?}"
         ))),
@@ -3680,7 +3699,7 @@ fn typed_step_outcome(
             })
             .ok_or_else(|| shape("a skipped step has no node id".to_owned())),
         (WorkflowStepState::Cancelled, stored) => Ok(Some(cancelled_outcome(
-            ended.cancelled_work,
+            ended.work_read,
             stored.as_ref(),
             &shape,
         )?)),
@@ -3705,7 +3724,7 @@ fn cancel_cause_of_stored_failure(stored: &WorkflowStepOutcomeRead) -> Option<Ca
         | WorkflowStepOutcomeRead::SystemFailure { .. }
         | WorkflowStepOutcomeRead::Cancelled { .. }
         | WorkflowStepOutcomeRead::DeadlinePassed { .. }
-        | WorkflowStepOutcomeRead::CauseRemoved(_)
+        | WorkflowStepOutcomeRead::WorkEndRemoved(_)
         | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
         | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
         | WorkflowStepOutcomeRead::NodeSkipped { .. }
@@ -3715,24 +3734,24 @@ fn cancel_cause_of_stored_failure(stored: &WorkflowStepOutcomeRead) -> Option<Ca
 
 /// The outcome of a cancelled step from its work, or for a child run from its own outcome.
 fn cancelled_outcome(
-    work: Option<&CancelledStepWork>,
+    work: Option<&StepWorkRead>,
     stored: Option<&WorkflowStepOutcomeRead>,
     shape: &dyn Fn(String) -> WorkflowReadError,
 ) -> Result<WorkflowStepOutcomeRead, WorkflowReadError> {
     match work {
-        Some(CancelledStepWork::NoWork) => Ok(WorkflowStepOutcomeRead::Cancelled {
+        Some(StepWorkRead::NoWork) => Ok(WorkflowStepOutcomeRead::Cancelled {
             cause: CancelCause::CancelledByWorkflowEnding,
         }),
-        Some(CancelledStepWork::Ended(ResolvedEndCause::Cancel(cause))) => {
+        Some(StepWorkRead::Ended(ResolvedEndCause::Cancel(cause))) => {
             Ok(WorkflowStepOutcomeRead::Cancelled { cause: *cause })
         }
-        Some(CancelledStepWork::Ended(ResolvedEndCause::Deadline(cause))) => {
+        Some(StepWorkRead::Ended(ResolvedEndCause::Deadline(cause))) => {
             Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause: *cause })
         }
-        Some(CancelledStepWork::TaskRunEndRemoved(end)) => {
-            Ok(WorkflowStepOutcomeRead::CauseRemoved(*end))
+        Some(StepWorkRead::TaskRunEndRemoved(end)) => {
+            Ok(WorkflowStepOutcomeRead::WorkEndRemoved(*end))
         }
-        Some(CancelledStepWork::ChildRun) => stored
+        Some(StepWorkRead::ChildRun) => stored
             .and_then(cancel_cause_of_stored_failure)
             .map(|cause| WorkflowStepOutcomeRead::Cancelled { cause })
             .ok_or_else(|| {
@@ -3740,7 +3759,7 @@ fn cancelled_outcome(
                     "a cancelled child step holds the outcome {stored:?}"
                 ))
             }),
-        Some(CancelledStepWork::Ended(other)) => Err(shape(format!(
+        Some(StepWorkRead::Ended(other)) => Err(shape(format!(
             "a cancelled step's work ended with {other:?}"
         ))),
         None => Err(shape(
@@ -5059,6 +5078,15 @@ mod tests {
         .as_str()
         .to_owned();
 
+        let steps_leaf = period_leaf_name(
+            "perennial_workflow_run_steps",
+            fx.period_class_id,
+            lower_date,
+        )
+        .unwrap()
+        .as_str()
+        .to_owned();
+
         let mut gen = MonotonicUuid7Generator::new(move || future_day.timestamp_millis(), || 7);
         let sample_id = gen.mint().unwrap();
 
@@ -5072,7 +5100,12 @@ mod tests {
             (
                 "p_wf_run",
                 runs_leaf.as_str(),
-                build_workflow_run_by_id_sql(&runs_leaf),
+                build_workflow_run_by_id_sql(&runs_leaf, &steps_leaf),
+            ),
+            (
+                "p_wf_run_last_steps",
+                steps_leaf.as_str(),
+                build_workflow_run_by_id_sql(&runs_leaf, &steps_leaf),
             ),
             (
                 "p_wf_input",

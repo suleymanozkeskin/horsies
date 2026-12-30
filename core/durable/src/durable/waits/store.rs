@@ -130,6 +130,7 @@ pub(super) const fn durable_step_kind(kind: StoredWaitKind) -> DurableStepKind {
 /// The signals leaves of a durable run, as the signal paths name them.
 pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
     WorkflowRunLeaves {
+        task_ends: leaves.task_ends_leaf.clone(),
         run: leaves.run_leaf.clone(),
         steps: leaves.steps_leaf.clone(),
         outcomes: leaves.outcomes_leaf.clone(),
@@ -1041,6 +1042,7 @@ pub(super) mod tests {
             retention_leaf_name(table, run, class_id, meta).expect("the leaf of the run")
         };
         LeafNames {
+            task_ends_leaf: name("perennial_task_run_ends"),
             run_leaf: name("perennial_workflow_runs"),
             steps_leaf: name("perennial_workflow_run_steps"),
             outcomes_leaf: name("perennial_workflow_run_step_outcomes"),
