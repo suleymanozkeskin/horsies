@@ -37,7 +37,6 @@ DIRECT_DB_URL: Final = os.environ.get(
 config = build_app_config()
 
 EVENTS_DIR_NAME: Final = '_events'
-END_WRITE_SPAN_ENDED_EVENTS_FILE: Final = 'end_write_span_ended.jsonl'
 ATTEMPT_COMPLETED_EVENTS_FILE: Final = 'attempt_completed.jsonl'
 
 Ok = perennial.Ok
@@ -2423,8 +2422,6 @@ definitions = perennial.Definitions(
         fault_l4_diamond,
     ),
 )
-
-
 
 
 def _create_app(worker: perennial.Worker | None = None) -> perennial.AsyncPerennial:

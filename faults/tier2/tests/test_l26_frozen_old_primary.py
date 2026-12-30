@@ -19,15 +19,13 @@ Proves ``P13/frozen-old-primary`` (calibrated on ``default-bounds``):
   connections stay open after the move: that client waits for its place until they close.
 - All pre-failover synchronous commits (plain task, keyed send + replay, completed workflow)
   are preserved on timeline 2, all held ends (2 tasks + 1 in-flight workflow) complete once
-  with exact results (proven held during the pause on ``default-bounds``: every read of
+  with exact results. They are proven held during the pause: every read of
   ``perennial_finalize_held_ends`` summed over the ``worker`` and ``reaper`` containers, both of
-  which serve the held runs' queue, reads 3 from ``FINALIZING_MARKER_END`` + slack after the
-  gates to the repoint; on ``fast``,
-  ``outage_tolerance=8s <= FINALIZING_MARKER_BOUND=10s``, so the row still detects any
-  product defect as ``RED`` and reports ``INCONCLUSIVE`` with
-  ``profile_cannot_prove_held_ends_below_tolerance`` when healthy), and both ``worker`` and
-  ``reaper`` survive with 0 restarts and regain liveness locks with strictly newer generations
-  within ``RB``.
+  which serve the held runs' queue, reads 3 from 2 s after the gates to the repoint. The parent holds an
+  end before the first send of its write, so the frozen primary cannot delay the hold. The 2 s are slack of
+  the harness: the row proves no bound of the product for the time from the body to the hold.
+- Both ``worker`` and ``reaper`` survive with 0 restarts and beat again on the new primary
+  within ``self_stop_after``.
 """
 
 from __future__ import annotations
@@ -387,7 +385,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     bounds = derive_l26_frozen_primary_bounds(timing)
     hold_timeout_s = max(
         HOLD_TIMEOUT_MIN_S,
-        bounds.regain_bound_s + bounds.stmt_max_elapsed_s + HOLD_TIMEOUT_MARGIN_S,
+        bounds.self_stop_after_s + bounds.stmt_max_elapsed_s + HOLD_TIMEOUT_MARGIN_S,
     )
 
     run_id = tier2_env.new_run_id('l26_frozen')
@@ -775,7 +773,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
 
                 # The workers regain their locks while the frozen statement still waits, so the regain is read beside
                 # it. A read after the statement gives the time of the statement, which is longer than a fast regain.
-                regain_timeout_s = bounds.regain_bound_s + REGAIN_WAIT_EXTRA_S
+                regain_timeout_s = bounds.self_stop_after_s + REGAIN_WAIT_EXTRA_S
 
                 async def _wait_both_locks() -> tuple[WorkerLivenessRow, WorkerLivenessRow]:
                     return await asyncio.gather(
@@ -999,12 +997,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         post_standby_timeline=post_standby_timeline,
         proxies_repointed_verified=proxies_repointed_verified,
         held_ends_during_pause=held_ends_during_pause,
-        held_ends_reachable_below_tolerance=bounds.held_ends_reachable_below_tolerance,
         actual_worker_outage_s=actual_worker_outage_s,
         target_worker_outage_s=bounds.target_worker_outage_s,
         outage_lower_bound_s=bounds.outage_lower_bound_s,
         outage_upper_bound_s=bounds.outage_upper_bound_s,
-        regain_bound_s=bounds.regain_bound_s,
+        self_stop_after_s=bounds.self_stop_after_s,
         stmt_min_elapsed_s=bounds.stmt_min_elapsed_s,
         stmt_max_elapsed_s=bounds.stmt_max_elapsed_s,
         frozen_stmt_elapsed_s=frozen_stmt_elapsed_s,
@@ -1060,12 +1057,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     precondition_label = (
         f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
-        f'profile={timing.name} (worker_outage={bounds.target_worker_outage_s:g}s < T={bounds.outage_upper_bound_s:g}s, '
-        f'RB={bounds.regain_bound_s:g}s, probe_timeout={bounds.probe_pool_timeout_s}s, '
+        f'profile={timing.name} (worker_outage={bounds.target_worker_outage_s:g}s < survivable={bounds.outage_upper_bound_s:g}s, '
+        f'self_stop_after={bounds.self_stop_after_s:g}s, probe_timeout={bounds.probe_pool_timeout_s}s, '
         f'stmt_bound=[{bounds.stmt_min_elapsed_s:g},{bounds.stmt_max_elapsed_s:g}]s, '
         f'discard_bound=[{bounds.second_send_min_elapsed_s:g},{bounds.second_send_max_elapsed_s:g}]s, '
-        f'held_ends_due=gates+{bounds.held_ends_due_after_gates_s:g}s, '
-        f'held_ends_reachable={bounds.held_ends_reachable_below_tolerance})'
+        f'held_ends_due=gates+{bounds.held_ends_due_after_gates_s:g}s)'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -1108,7 +1104,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             'connection keeps its place, and the next send opens no connection; a read ends within deadline + E '
             'and its connection leaves the pool; after the repoint the same client reaches the new primary; zero lost '
             'commits, held ends and workflow complete once (held during pause proven on default-bounds), '
-            'worker & reaper regain within RB with 0 restarts'
+            'worker & reaper beat again within self_stop_after with 0 restarts'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -1131,7 +1127,6 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             'second_send_max_elapsed_s': bounds.second_send_max_elapsed_s,
             'outage_lower_bound_s': bounds.outage_lower_bound_s,
             'outage_upper_bound_s': bounds.outage_upper_bound_s,
-            'held_ends_reachable_below_tolerance': bounds.held_ends_reachable_below_tolerance,
             'frozen_stmt_elapsed_s': frozen_stmt_elapsed_s,
             'frozen_stmt_timed_out': frozen_stmt_timed_out,
             'frozen_stmt_succeeded': frozen_stmt_succeeded,

@@ -38,7 +38,6 @@ from faults.runner.model import Requirement, RunnerKind
 from faults.runner.resolve import _extract_fault_row_markers
 from faults.tier1.app.config import (
     END_SEND_LONGEST_WAIT_MS,
-    FINALIZING_MARKER_END_S,
     WORST_END_AFTER_DEADLINE_MS,
     end_send_wait_s,
     load_profile_timing,
@@ -183,7 +182,6 @@ def _clean_l27_standby_lost_obs() -> L27StandbyLostObservation:
         child_unbeat_span_s=10.3,
         max_child_unbeat_span_s=24.0,
         proxy_outage_s=5.4,
-        liveness_regain_bound_s=25.0,
         end_held_total_s=7.2,
         held_span_s=25.0,
         worker_alive_zero_restarts=True,
@@ -218,7 +216,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert fast.failover_end_observe_s == 2.5
     assert fast.task_end_observe_s <= fast.held_span_s - fast.min_span_headroom_s
     assert fast.failover_end_observe_s <= fast.held_span_s - fast.min_span_headroom_s
-    assert fast.syncrep_wait_timeout_s == FINALIZING_MARKER_END_S + 15.0
+    assert fast.syncrep_wait_timeout_s == fast.primary_local_commit_poll_timeout_s + 15.0
     assert fast.terminal_wait_s == round(
         fast.end_write_deadline_s
         + fast.worst_end_after_deadline_s
@@ -231,7 +229,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     default = derive_l27_standby_lost_bounds(def_t)
     assert default.end_write_deadline_ms == 30_000
     assert default.end_write_deadline_s == 30.0
-    assert default.held_span_s == def_t.held_span_s == 95.0
+    assert default.held_span_s == def_t.held_span_s == 150.0
     assert default.max_child_unbeat_span_s == 120.0
     assert default.end_waiter_min_s == 29.6
     assert default.end_waiter_max_s == 40.0
@@ -240,7 +238,7 @@ def test_derive_l27_standby_lost_bounds_both_profiles() -> None:
     assert default.task_end_observe_s <= default.held_span_s - default.min_span_headroom_s
     assert default.failover_end_observe_s <= default.held_span_s - default.min_span_headroom_s
 
-    too_tight = replace(fast_t, finalizing_stale_threshold_ms=10_000)
+    too_tight = replace(fast_t, running_stale_threshold_ms=20_000)
     with pytest.raises(ValueError, match='task_end_observe_s'):
         derive_l27_standby_lost_bounds(too_tight)
 
@@ -250,7 +248,8 @@ def test_decide_l27_task_end_green_and_setup_failed() -> None:
     assert green.verdict is Verdict.GREEN
     assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
     assert green.fault_proof is not None and 'standby_stopped=True' in green.fault_proof
-    assert 'c2r_s=[0.04, 0.05]' in green.fault_proof
+    # The core cancels no wait of a commit, so a green run has no cancelled waiter.
+    assert 'cancelled=0' in green.fault_proof and 'c2r_s=[]' in green.fault_proof
 
     sf = decide_l27_task_end_verdict(replace(_clean_l27_task_end_obs(), setup_failed=True))
     assert sf.verdict is Verdict.SETUP_FAILED

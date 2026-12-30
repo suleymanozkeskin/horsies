@@ -18,6 +18,7 @@ from typing import Final, assert_never
 from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
+from faults.tier1.harness.metrics import FLEET_STATE_GAUGES_ALWAYS_WRITTEN
 from faults.tier1.harness.report import Verdict
 
 
@@ -167,7 +168,6 @@ class L7VerdictReason(str, Enum):
     CHILD_PROBE_FAILED = 'child_probe_failed'
     CHILD_NOT_SAMPLED = 'child_not_sampled'
     UNEXPECTED_WORKER_EXIT_CODE = 'unexpected_worker_exit_code'
-    PROFILE_DOES_NOT_ISOLATE_EXIT_79 = 'profile_does_not_isolate_exit_79'
     PRODUCT_DEFECT = 'product_defect'
     ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
@@ -280,7 +280,7 @@ class L1Observation:
     is_default_bounds: bool
     fail_closed_window_s: float
     cases: tuple[L1SubcaseObservation, ...]
-    outage_tolerance_s: float | None = None
+    survivable_outage_s: float | None = None
     cleanup_failed: bool = False
 
 
@@ -322,14 +322,14 @@ def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
 def _l01_worker_failed_closed_past_tolerance(
     case: L1SubcaseObservation,
     *,
-    outage_tolerance_s: float | None,
+    survivable_outage_s: float | None,
 ) -> bool:
-    """The sub-case outage is longer than the profile's declared tolerance (with the
-    verdict margin), and the worker ended with a fail-closed exit. A worker that
+    """The sub-case outage is longer than a worker of the profile lives through (with
+    the verdict margin), and the worker ended with a fail-closed exit. A worker that
     exits closes its own backends, so their absence before restore is explained. Pure."""
     return (
-        outage_tolerance_s is not None
-        and (case.outage_s + case.declared_tolerance_margin_s) > outage_tolerance_s
+        survivable_outage_s is not None
+        and (case.outage_s + case.declared_tolerance_margin_s) > survivable_outage_s
         and not case.worker_running_after
         and case.worker_exit_code in FAIL_CLOSED_EXIT_CODES
     )
@@ -338,7 +338,7 @@ def _l01_worker_failed_closed_past_tolerance(
 def _l01_fault_window(
     case: L1SubcaseObservation,
     *,
-    outage_tolerance_s: float | None,
+    survivable_outage_s: float | None,
 ) -> L1FaultWindowProven | L1VerdictReason:
     """The first unproven observable of the sub-case window, in the order the row checks them. Pure.
 
@@ -361,7 +361,7 @@ def _l01_fault_window(
         case L1FaultMode.BLACKHOLE:
             mechanism_proven = case.pre_outage_backends_connected and (
                 case.blackhole_backends_present_before_restore
-                or _l01_worker_failed_closed_past_tolerance(case, outage_tolerance_s=outage_tolerance_s)
+                or _l01_worker_failed_closed_past_tolerance(case, survivable_outage_s=survivable_outage_s)
             )
         case L1FaultMode.PAUSE:
             mechanism_proven = (
@@ -386,8 +386,8 @@ def _l01_fault_window(
     ):
         return L1VerdictReason.OUTAGE_LENGTH_OUT_OF_BOUNDS
     if (
-        outage_tolerance_s is not None
-        and (effective + case.declared_tolerance_margin_s) > outage_tolerance_s
+        survivable_outage_s is not None
+        and (effective + case.declared_tolerance_margin_s) > survivable_outage_s
     ):
         return L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE
     if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
@@ -439,12 +439,12 @@ def _evaluate_l01_subcase(
     *,
     is_default_bounds: bool,
     fail_closed_window_s: float,
-    outage_tolerance_s: float | None,
+    survivable_outage_s: float | None,
 ) -> L1SubcaseDecision:
     """Evaluate one L1 sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED."""
     if case.setup_failed:
         return L1SubcaseDecision(Verdict.SETUP_FAILED, L1VerdictReason.SETUP_FAILED, None)
-    match _l01_fault_window(case, outage_tolerance_s=outage_tolerance_s):
+    match _l01_fault_window(case, survivable_outage_s=survivable_outage_s):
         case L1VerdictReason() as unproven:
             return L1SubcaseDecision(Verdict.INCONCLUSIVE, unproven, None)
         case L1FaultWindowProven():
@@ -455,8 +455,8 @@ def _evaluate_l01_subcase(
         return L1SubcaseDecision(Verdict.GREEN, L1VerdictReason.SUBCASE_PASSED, frag)
 
     effective_window = (
-        min(fail_closed_window_s, outage_tolerance_s)
-        if outage_tolerance_s is not None
+        min(fail_closed_window_s, survivable_outage_s)
+        if survivable_outage_s is not None
         else fail_closed_window_s
     )
     if is_default_bounds or case.outage_s < effective_window:
@@ -492,7 +492,7 @@ def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
             case,
             is_default_bounds=obs.is_default_bounds,
             fail_closed_window_s=obs.fail_closed_window_s,
-            outage_tolerance_s=obs.outage_tolerance_s,
+            survivable_outage_s=obs.survivable_outage_s,
         )
         for case in obs.cases
     ]
@@ -1087,7 +1087,6 @@ def child_stop_floor_s(
     *,
     fail_closed_window_s: float,
     runner_heartbeat_s: float,
-    liveness_regain_bound_s: float,
     tolerance_s: float = CHILD_STOP_EARLY_TOLERANCE_S,
 ) -> float:
     """The earliest time after a fault at which a fail-closed stop can have ended a child. Pure.
@@ -1095,8 +1094,7 @@ def child_stop_floor_s(
     The worker counts `fail_closed_window_s` from its last confirmed beat, which can be one beat interval older than the
     fault. A child that ends earlier ended for another cause, such as its own time limit.
     """
-    earliest = min(max(0.0, fail_closed_window_s - runner_heartbeat_s), liveness_regain_bound_s)
-    return max(1.0, earliest - tolerance_s)
+    return max(1.0, fail_closed_window_s - runner_heartbeat_s - tolerance_s)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1104,7 +1102,6 @@ class L7SubcaseObservation:
     case_id: str
     mechanism: L7FaultMechanism
     fault_proven: bool
-    liveness_path_reachable: bool
     worker_exited_during_fault: bool
     worker_exit_code: int | None
     time_to_worker_exit_s: float | None
@@ -1178,7 +1175,6 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
         )
 
     proof = ';'.join(_l7_subcase_proof_label(sub) for sub in obs.subcases)
-    saw_inconclusive = False
 
     for sub in obs.subcases:
         # Only ChildProcState.GONE proves the child was killed; STOPPED_OR_ZOMBIE (T/t) is not killed.
@@ -1194,40 +1190,19 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
             and sub.attempts == (1, 2)
             and sub.reaper_running_after_fault
         )
-        if sub.liveness_path_reachable:
-            exit_in_bounds = (
-                sub.worker_exited_during_fault
-                and sub.worker_exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
-                and sub.time_to_worker_exit_s is not None
-                and sub.time_to_worker_exit_s <= sub.liveness_exit_upper_bound_s
-            )
-            if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
-                return VerdictDecision(
-                    verdict=Verdict.RED,
-                    fault_proof=proof,
-                    reason=L7VerdictReason.PRODUCT_DEFECT.value,
-                )
-        else:
-            # Profile does not isolate the liveness exit 5 from the runner-heartbeat watchdog (W - I <= RB).
-            fast_ok = (
-                child_killed_in_bounds
-                and recovered_ok
-                and sub.zero_overlap
-                and sub.worker_exit_code in FAIL_CLOSED_EXIT_CODES
-            )
-            if not fast_ok:
-                return VerdictDecision(
-                    verdict=Verdict.RED,
-                    fault_proof=proof,
-                    reason=L7VerdictReason.PRODUCT_DEFECT.value,
-                )
-            saw_inconclusive = True
-
-    if saw_inconclusive:
-        return VerdictDecision(
-            verdict=Verdict.INCONCLUSIVE,
-            reason=L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value,
+        exit_in_bounds = (
+            sub.worker_exited_during_fault
+            and sub.worker_exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
+            and sub.time_to_worker_exit_s is not None
+            and sub.time_to_worker_exit_s <= sub.liveness_exit_upper_bound_s
         )
+        if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
+            return VerdictDecision(
+                verdict=Verdict.RED,
+                fault_proof=proof,
+                reason=L7VerdictReason.PRODUCT_DEFECT.value,
+            )
+
     return VerdictDecision(
         verdict=Verdict.GREEN,
         fault_proof=proof,
@@ -1465,7 +1440,7 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L36: Downstream reset_peer on finalize (all modes + batch) and phase-2 replies
+# L36: Downstream reset_peer on the answers to task ends (all modes + batch) and workflow wake-ups
 # --------------------------------------------------------------------------- #
 
 L36_MIN_TASK_OVERLAP_FRACTION: Final = 0.5
@@ -1984,7 +1959,7 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L39B: No task claimed before liveness lock is regained after outage > RB
+# L39B: No task claimed until a beat is answered on both database paths
 # --------------------------------------------------------------------------- #
 
 
@@ -2000,7 +1975,7 @@ class L39BVerdictReason(str, Enum):
 @dataclass(frozen=True, slots=True)
 class L39BObservation:
     task_count: int
-    regain_bound_s: float
+    beat_interval_s: float
     notify_poll_interval_s: float
     proxies_disabled_initial: bool
     proxies_disabled_before_probe: bool
@@ -2060,6 +2035,51 @@ def l39b_main_pool_wait_s(timing: ProfileTiming) -> float:
     )
 
 
+L39B_OUTAGE_PAST_BEAT_INTERVAL_S: Final = 3.0
+L39B_OUTAGE_MIN_PAST_BEAT_INTERVAL_S: Final = 1.0
+L39B_PROBE_POLL_INTERVALS: Final = 4
+L39B_PROBE_MARGIN_S: Final = 2.0
+L39B_MIN_PROBE_POLL_INTERVALS: Final = 2
+L39B_MIN_PROBE_MARGIN_S: Final = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class L39BWindow:
+    """The times of ``L39B``: the outage on both paths, the wait for the main path, and the probe."""
+
+    outage_s: float
+    min_outage_s: float
+    main_pool_wait_s: float
+    probe_s: float
+    min_probe_s: float
+
+
+def derive_l39b_window(timing: ProfileTiming) -> L39BWindow:
+    """The times of ``L39B`` on ``timing``. Pure.
+
+    The outage is longer than one beat interval, so a beat fails and closes the claim gate. No beat commits before
+    the session path is back, so the outage, the wait and the probe together must end below ``survivable_outage_s``.
+    fast: 4 + 7 + 6 = 17 s of 24 s; default-bounds: 33 + 45 + 22 = 100 s of 120 s.
+
+    Raises ``ValueError`` when they do not: a defect of the constants of this row, not a verdict.
+    """
+    poll_s = timing.notify_poll_interval_ms / 1000.0
+    window = L39BWindow(
+        outage_s=timing.runner_heartbeat_s + L39B_OUTAGE_PAST_BEAT_INTERVAL_S,
+        min_outage_s=timing.runner_heartbeat_s + L39B_OUTAGE_MIN_PAST_BEAT_INTERVAL_S,
+        main_pool_wait_s=l39b_main_pool_wait_s(timing),
+        probe_s=L39B_PROBE_POLL_INTERVALS * poll_s + L39B_PROBE_MARGIN_S,
+        min_probe_s=L39B_MIN_PROBE_POLL_INTERVALS * poll_s + L39B_MIN_PROBE_MARGIN_S,
+    )
+    total_s = window.outage_s + window.main_pool_wait_s + window.probe_s
+    if total_s >= timing.survivable_outage_s:
+        raise ValueError(
+            f'L39B needs {total_s:g}s without a committed beat; a worker of profile {timing.name!r} lives through '
+            f'{timing.survivable_outage_s:g}s',
+        )
+    return window
+
+
 def l39b_probe_start_summary(
     start: L39BProbeStart,
     *,
@@ -2084,14 +2104,14 @@ def l39b_probe_start_summary(
 
 
 def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
-    """Decide L39B verdict requiring proven post-RB pre-regain probe before RED. Pure."""
+    """Decide L39B verdict requiring a proven probe with the session path down before RED. Pure."""
     if obs.task_count <= 0:
         return VerdictDecision(
             verdict=Verdict.NOT_EXERCISED,
             reason=L39BVerdictReason.NO_TASKS.value,
         )
 
-    # Check fault proof BEFORE RED: outage must drop both proxies past regain_bound on a live
+    # Check fault proof BEFORE RED: outage must drop both proxies past a beat interval on a live
     # idle worker, then open worker-pg while keeping worker-session-pg down (0 session backends),
     # reconnect worker-pg, and prove the claim loop stayed active across >= 2 poll intervals
     # (via /livez, /readyz LockNotHeld, and pre-outage metrics) unless the worker already claimed
@@ -2144,7 +2164,7 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE, reason=reason.value)
 
     proof = (
-        f'outage_s={obs.elapsed_outage_s:.2f}>rb={obs.regain_bound_s:.1f},'
+        f'outage_s={obs.elapsed_outage_s:.2f}>beat_interval={obs.beat_interval_s:g},'
         f'session_down_during_probe=True,worker_pg_up=True,'
         f'poll_s={obs.notify_poll_interval_s:g},'
         f'probe_s={obs.probe_elapsed_s:.2f},'
@@ -2230,7 +2250,6 @@ class L40PastWObservation:
     hold_duration_s: float
     fail_closed_window_s: float
     runner_heartbeat_s: float
-    liveness_regain_bound_s: float
     early_exit_tolerance_s: float
     producer_send_returned_ok_during_exhaustion: bool
     producer_send_failed_retryable: bool
@@ -2312,9 +2331,8 @@ def _evaluate_l40_past_w(p: L40PastWObservation | None) -> tuple[Verdict, str | 
         and p.active_connections_start >= capacity_threshold
         and p.active_connections_end >= capacity_threshold
     )
-    required_hold_if_no_exit_s = max(p.fail_closed_window_s, p.liveness_regain_bound_s)
     hold_not_past_w = (
-        not p.worker_exited_during_fault and p.hold_duration_s < required_hold_if_no_exit_s
+        not p.worker_exited_during_fault and p.hold_duration_s < p.fail_closed_window_s
     )
     child_sample_inconclusive = p.child_state_during_fault in (
         ChildProcState.NOT_SAMPLED,
@@ -2359,7 +2377,6 @@ def _evaluate_l40_past_w(p: L40PastWObservation | None) -> tuple[Verdict, str | 
     early_exit_floor_s = child_stop_floor_s(
         fail_closed_window_s=p.fail_closed_window_s,
         runner_heartbeat_s=p.runner_heartbeat_s,
-        liveness_regain_bound_s=p.liveness_regain_bound_s,
         tolerance_s=p.early_exit_tolerance_s,
     )
     child_gone_proven = p.child_state_during_fault in (
@@ -2450,7 +2467,6 @@ class L44SubcaseObservation:
     server_keepalive_config_proven: bool
     client_tcp_config_proven: bool
     worker_row_live_before_cut: bool
-    liveness_path_reachable: bool
     worker_exited_during_fault: bool
     worker_exit_code: int | None
     time_to_worker_exit_s: float | None
@@ -2485,7 +2501,6 @@ class L44Observation:
     """Combined L44 observation across server keepalive OFF and ON subcases."""
 
     subcases: tuple[L44SubcaseObservation, ...]
-    require_keepalive_contrast: bool
 
 
 def _l44_stop_before_start_gap_s(sub: L44SubcaseObservation) -> float | None:
@@ -2573,10 +2588,9 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
             stop_gap_s is not None
             and stop_gap_s >= sub.stop_before_start_min_margin_s
         )
-        allowed_codes = {LIVENESS_LOCK_LOST_EXIT_CODE} if sub.liveness_path_reachable else FAIL_CLOSED_EXIT_CODES
         worker_exit_ok = (
             sub.worker_exited_during_fault
-            and sub.worker_exit_code in allowed_codes
+            and sub.worker_exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
             and sub.time_to_worker_exit_s is not None
             and 0.0 <= sub.time_to_worker_exit_s <= sub.worker_exit_upper_bound_s
         )
@@ -2602,7 +2616,6 @@ class L44SilentPeerVerdictReason(str, Enum):
     LOCK_RELEASED_WITHOUT_KEEPALIVE = 'lock_released_without_keepalive'
     LOCK_NOT_RELEASED_WITH_KEEPALIVE = 'lock_not_released_with_keepalive'
     PRODUCT_DEFECT = 'product_defect'
-    PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY = 'profile_cannot_compare_keepalive_recovery'
     RECOVERY_IN_DOCUMENTED_SLACK = 'recovery_in_documented_slack'
     ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
@@ -2645,10 +2658,9 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     (held past recovery with server keepalives OFF; released within the derived
     bound with them ON) and peer recovery time from the redesigned worker death
     span against the documented window (``AMBER`` with ``L44_DOC_LIMIT_REF`` if
-    within the separate operational slack band, ``RED`` outside it). When the
-    profile cannot exercise the keepalive contrast, real recovery/window
-    failures still return ``RED`` while otherwise passing runs return
-    ``INCONCLUSIVE``.
+    within the separate operational slack band, ``RED`` outside it). The recovery
+    time has the same window with and without server keepalives: a peer judges a
+    worker by its beats only.
     """
     if not obs.subcases:
         return VerdictDecision(
@@ -2683,13 +2695,6 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
             return _l44_silent_peer_red(proof)
         if not (sub.doc_recovery_lower_bound_s <= t_rec <= sub.doc_recovery_upper_bound_s):
             used_slack = True
-
-    if not obs.require_keepalive_contrast:
-        return VerdictDecision(
-            verdict=Verdict.INCONCLUSIVE,
-            fault_proof=proof,
-            reason=L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value,
-        )
 
     if used_slack:
         return VerdictDecision(
@@ -3064,7 +3069,7 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L15: Mounted monitoring web UI & fleet collector under db.refuse and db.pause
+# L15: Mounted monitoring web UI and its fleet metrics under db.refuse and db.pause
 # --------------------------------------------------------------------------- #
 
 
@@ -3114,7 +3119,11 @@ class L15ColdBootObservation:
 
 @dataclass(frozen=True, slots=True)
 class L15FaultSubcaseObservation:
-    """Warm observe-only mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+    """Warm mounted web UI and its fleet metrics route under ``db.refuse`` or ``db.pause``.
+
+    Each reading of the fleet metrics comes from the same route of the same process: the last one before the fault, the
+    one in the fault, and the one after it.
+    """
 
     client: str
     mechanism: L15FaultMechanism
@@ -3133,17 +3142,15 @@ class L15FaultSubcaseObservation:
     web_metrics_upper_bound_s: float
     web_metrics_failed_queries_count: int
     expected_fleet_queries: tuple[str, ...]
-    collector_running_during_fault: bool
-    collector_status_during_fault: int | None
-    collector_failed_queries_during_fault: int
-    collector_per_query_errors_delta: tuple[tuple[str, int], ...]
-    collector_stale_gauge_absent: bool
+    per_query_errors_delta: tuple[tuple[str, int], ...]
+    state_gauges_before_fault: frozenset[str]
+    state_gauges_during_fault: frozenset[str]
+    web_running_during_fault: bool
     web_running_after_fault: bool
-    collector_running_after_fault: bool
     post_recovery_read_status: int | None
     post_recovery_meta_schema_state: str | None
-    post_recovery_collector_failed_queries: int
-    post_recovery_collector_schema_gauge_present: bool
+    post_recovery_failed_queries: int
+    post_recovery_state_gauges: frozenset[str]
     setup_failed: bool = False
     cleanup_failed: bool = False
 
@@ -3206,8 +3213,9 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
     - no DB leak (200/409) during the fault;
     - for ``db.pause``, lower-bound latency check so an instant refusal cannot masquerade
       as a frozen server;
-    - per-query collector error counter growth (>= 1 on every expected fleet query),
-      strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
+    - state gauges of the fleet before the fault, else their absence in the fault proves nothing;
+    - growth of the error counter of every query (>= 1), no state gauge of an earlier reading in
+      the fault, strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
       and clean zero-restart recovery. Cleanup errors never hide a proven RED.
     """
     if obs.setup_failed:
@@ -3219,6 +3227,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         or not obs.ddl_trigger_installed
         or not obs.web_requests
         or not obs.expected_fleet_queries
+        or not FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.state_gauges_before_fault
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
@@ -3241,7 +3250,7 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     expected_count = len(obs.expected_fleet_queries)
-    delta_map = dict(obs.collector_per_query_errors_delta)
+    delta_map = dict(obs.per_query_errors_delta)
     error_queries = tuple(q for q in obs.expected_fleet_queries if q != 'class_coverage')
     min_query_err_delta = min(
         (delta_map.get(q, 0) for q in error_queries),
@@ -3260,11 +3269,12 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
         f'in[{obs.web_metrics_lower_bound_s:g},{obs.web_metrics_upper_bound_s:g}]'
         f'(failed={obs.web_metrics_failed_queries_count}/{expected_count}),'
-        f'collector_alive={obs.collector_running_during_fault}/{obs.collector_running_after_fault},'
-        f'collector_failed={obs.collector_failed_queries_during_fault}/{expected_count},'
-        f'collector_per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'web_alive={obs.web_running_during_fault}/{obs.web_running_after_fault},'
+        f'per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'state_gauges={len(obs.state_gauges_before_fault)}->{len(obs.state_gauges_during_fault)}'
+        f'->{len(obs.post_recovery_state_gauges)},'
         f'recovered_read={obs.post_recovery_read_status},'
-        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}'
+        f'recovered_failed={obs.post_recovery_failed_queries}'
     )
 
     requests_ok = all(
@@ -3286,27 +3296,24 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
         <= obs.web_metrics_upper_bound_s
         and obs.web_metrics_failed_queries_count == expected_count
     )
-    collector_fault_ok = (
-        obs.collector_running_during_fault
-        and obs.collector_status_during_fault == 200
-        and obs.collector_failed_queries_during_fault == expected_count
+    fleet_metrics_fault_ok = (
+        obs.web_running_during_fault
         and all(delta_map.get(q, 0) >= 1 for q in error_queries)
-        and obs.collector_stale_gauge_absent
+        and not obs.state_gauges_during_fault
     )
     recovery_ok = (
         obs.web_running_after_fault
-        and obs.collector_running_after_fault
         and obs.post_recovery_read_status == 200
         and obs.post_recovery_meta_schema_state == 'MATCH'
-        and obs.post_recovery_collector_failed_queries == 0
-        and obs.post_recovery_collector_schema_gauge_present
+        and obs.post_recovery_failed_queries == 0
+        and FLEET_STATE_GAUGES_ALWAYS_WRITTEN <= obs.post_recovery_state_gauges
     )
     ok = (
         obs.ddl_events_count == 0
         and requests_ok
         and meta_ok
         and web_metrics_ok
-        and collector_fault_ok
+        and fleet_metrics_fault_ok
         and recovery_ok
     )
     if not ok:
@@ -3390,7 +3397,7 @@ class L22VerdictReason(str, Enum):
     WORKER_KILLED_EXTERNALLY = 'worker_killed_externally'
     REAPER_NOT_RUNNING = 'reaper_not_running'
     PRODUCT_DEFECT = 'product_defect'
-    PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
+    FAULT_NOT_LONGER_THAN_A_BEAT_INTERVAL = 'fault_not_longer_than_a_beat_interval'
     SUBCASE_PASSED = 'subcase_passed'
     ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
@@ -3415,13 +3422,11 @@ class L22LockSubcaseObservation:
 
     lock_target_s: float
     actual_lock_s: float
-    outage_tolerance_s: float
-    no_tolerance_regain_bound_s: float
-    regain_bound_s: float
+    survivable_outage_s: float
+    beat_interval_s: float
     lock_duration_tolerance_s: float
     lock_overflow_max_s: float
-    declared_tolerance_margin_s: float
-    regain_bound_margin_s: float
+    survivable_outage_margin_s: float
     lock_granted_proven: bool
     worker_blocked_on_lock: bool
     mode_proven: bool
@@ -3456,13 +3461,11 @@ class L22PauseSubcaseObservation:
 
     pause_target_s: float
     actual_pause_s: float
-    outage_tolerance_s: float
-    no_tolerance_regain_bound_s: float
-    regain_bound_s: float
+    survivable_outage_s: float
+    beat_interval_s: float
     pause_duration_tolerance_s: float
     pause_overflow_max_s: float
-    declared_tolerance_margin_s: float
-    regain_bound_margin_s: float
+    survivable_outage_margin_s: float
     paused_initial: bool
     paused_before_unpause: bool
     probe_initial: PostgresProbeResult
@@ -3503,10 +3506,8 @@ def _l22_window(
     target_s: float,
     duration_tolerance_s: float,
     overflow_max_s: float,
-    declared_tolerance_margin_s: float,
-    outage_tolerance_s: float,
-    regain_bound_margin_s: float,
-    regain_bound_s: float,
+    survivable_outage_margin_s: float,
+    survivable_outage_s: float,
     worker_running_throughout: bool,
     worker_exit_code: int | None,
     reaper_running_after: bool,
@@ -3518,8 +3519,7 @@ def _l22_window(
     if (
         actual_s < (target_s - duration_tolerance_s)
         or actual_s > (target_s + overflow_max_s)
-        or (actual_s + declared_tolerance_margin_s) > outage_tolerance_s
-        or (actual_s + regain_bound_margin_s) > regain_bound_s
+        or (actual_s + survivable_outage_margin_s) > survivable_outage_s
     ):
         return L22VerdictReason.FAULT_WINDOW_OUT_OF_BOUNDS
     if not worker_running_throughout and worker_exit_code == SIGKILL_EXIT_CODE:
@@ -3533,16 +3533,16 @@ def _l22_after_window(
     *,
     ok: bool,
     actual_s: float,
-    no_tolerance_regain_bound_s: float,
+    beat_interval_s: float,
     frag: str,
 ) -> L22SubcaseDecision:
-    """RED on a failed claim, INCONCLUSIVE when the fault is not past ``O``, else GREEN. Pure."""
+    """RED on a failed claim, INCONCLUSIVE when no beat had to fail in the fault, else GREEN. Pure."""
     if not ok:
         return L22SubcaseDecision(Verdict.RED, L22VerdictReason.PRODUCT_DEFECT, frag)
-    if actual_s <= no_tolerance_regain_bound_s:
+    if actual_s <= beat_interval_s:
         return L22SubcaseDecision(
             Verdict.INCONCLUSIVE,
-            L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD,
+            L22VerdictReason.FAULT_NOT_LONGER_THAN_A_BEAT_INTERVAL,
             None,
         )
     return L22SubcaseDecision(Verdict.GREEN, L22VerdictReason.SUBCASE_PASSED, frag)
@@ -3551,10 +3551,8 @@ def _l22_after_window(
 def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecision:
     """Evaluate L22 ``db.lock`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure.
 
-    A passing run requires ``O < actual_lock_s < T (< RB)`` to separate tolerance ride-through
-    from the no-tolerance regain overhead ``O``; when a profile has ``T <= O`` (such as ``fast``),
-    real fail-closed / cancel / resume defects still return ``RED``, while otherwise passing runs
-    return ``INCONCLUSIVE`` rather than claiming ``GREEN``.
+    A passing run requires ``beat_interval < actual_lock_s < survivable_outage``: a beat was due in the
+    lock, and the worker is not allowed to stop itself yet.
     """
     if obs.setup_failed:
         return L22SubcaseDecision(Verdict.SETUP_FAILED, L22VerdictReason.SETUP_FAILED, None)
@@ -3571,10 +3569,8 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
         target_s=obs.lock_target_s,
         duration_tolerance_s=obs.lock_duration_tolerance_s,
         overflow_max_s=obs.lock_overflow_max_s,
-        declared_tolerance_margin_s=obs.declared_tolerance_margin_s,
-        outage_tolerance_s=obs.outage_tolerance_s,
-        regain_bound_margin_s=obs.regain_bound_margin_s,
-        regain_bound_s=obs.regain_bound_s,
+        survivable_outage_margin_s=obs.survivable_outage_margin_s,
+        survivable_outage_s=obs.survivable_outage_s,
         worker_running_throughout=obs.worker_running_throughout,
         worker_exit_code=obs.worker_exit_code,
         reaper_running_after=obs.reaper_running_after,
@@ -3587,8 +3583,8 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
             pass
 
     frag = (
-        f'db_lock({obs.actual_lock_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
-        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
+        f'db_lock({obs.actual_lock_s}s,beat_interval={obs.beat_interval_s:g}s,'
+        f'survivable={obs.survivable_outage_s:g}s,'
         f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_lock_count},'
         f'cancelled={obs.cancelled_beats_count},'
         f'lifetime=[{obs.min_cancelled_lifetime_s},{obs.max_cancelled_lifetime_s}]s,'
@@ -3623,7 +3619,7 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecis
     return _l22_after_window(
         ok=ok,
         actual_s=obs.actual_lock_s,
-        no_tolerance_regain_bound_s=obs.no_tolerance_regain_bound_s,
+        beat_interval_s=obs.beat_interval_s,
         frag=frag,
     )
 
@@ -3647,10 +3643,8 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> L22SubcaseDec
         target_s=obs.pause_target_s,
         duration_tolerance_s=obs.pause_duration_tolerance_s,
         overflow_max_s=obs.pause_overflow_max_s,
-        declared_tolerance_margin_s=obs.declared_tolerance_margin_s,
-        outage_tolerance_s=obs.outage_tolerance_s,
-        regain_bound_margin_s=obs.regain_bound_margin_s,
-        regain_bound_s=obs.regain_bound_s,
+        survivable_outage_margin_s=obs.survivable_outage_margin_s,
+        survivable_outage_s=obs.survivable_outage_s,
         worker_running_throughout=obs.worker_running_throughout,
         worker_exit_code=obs.worker_exit_code,
         reaper_running_after=obs.reaper_running_after,
@@ -3663,8 +3657,8 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> L22SubcaseDec
             pass
 
     frag = (
-        f'db_pause({obs.actual_pause_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
-        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
+        f'db_pause({obs.actual_pause_s}s,beat_interval={obs.beat_interval_s:g}s,'
+        f'survivable={obs.survivable_outage_s:g}s,'
         f'probes={obs.probe_initial.value}+{obs.probe_before_unpause.value},'
         f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_pause_count},'
         f'resume={obs.first_beat_after_unpause_s}s<={obs.beat_resume_upper_bound_s:g}s,'
@@ -3689,7 +3683,7 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> L22SubcaseDec
     return _l22_after_window(
         ok=ok,
         actual_s=obs.actual_pause_s,
-        no_tolerance_regain_bound_s=obs.no_tolerance_regain_bound_s,
+        beat_interval_s=obs.beat_interval_s,
         frag=frag,
     )
 
@@ -3744,14 +3738,10 @@ def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
         )
     if Verdict.INCONCLUSIVE in verdicts:
         reasons = [d.reason for d in decisions if d.verdict is Verdict.INCONCLUSIVE]
-        operational = [
-            r for r in reasons
-            if r is not L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD
-        ]
         return VerdictDecision(
             verdict=Verdict.INCONCLUSIVE,
             fault_proof=proof,
-            reason=(operational or reasons)[0].value,
+            reason=reasons[0].value,
         )
     return VerdictDecision(
         verdict=Verdict.GREEN, fault_proof=proof, reason=L22VerdictReason.ALL_SUBCASES_PASSED.value,
@@ -3848,7 +3838,7 @@ class L20Observation:
 
     expected_tasks: int
     nominal_outage_s: float
-    outage_tolerance_s: float
+    survivable_outage_s: float
     refuse_proxies_disabled_initial: bool
     refuse_proxies_disabled_before_restore: bool
     pre_outage_backends_connected: bool
@@ -3870,7 +3860,7 @@ class L20Observation:
     actual_outage_s: float | None
     outage_duration_tolerance_s: float
     outage_overflow_max_s: float
-    declared_tolerance_margin_s: float
+    survivable_outage_margin_s: float
     worker_stayed_running_until_restore: bool
     worker_entered_stopping_during_outage: bool
     metrics_scraped_after_sigterm: bool
@@ -3951,7 +3941,7 @@ def decide_l20_verdict(obs: L20Observation) -> VerdictDecision:
         obs.actual_outage_s is None
         or obs.actual_outage_s < (obs.nominal_outage_s - obs.outage_duration_tolerance_s)
         or obs.actual_outage_s > (obs.nominal_outage_s + obs.outage_overflow_max_s)
-        or (obs.actual_outage_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+        or (obs.actual_outage_s + obs.survivable_outage_margin_s) > obs.survivable_outage_s
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if obs.worker_exited and obs.worker_exit_code == SIGKILL_EXIT_CODE:
@@ -4014,8 +4004,8 @@ class L21Observation:
     """Observed external facts for L21 (``L5/past-regain-bound``)."""
 
     expected_tasks: int
-    regain_bound_s: float
-    owner_gone_span_s: float
+    self_stop_after_s: float
+    death_span_s: float
     exit_lower_bound_s: float
     exit_upper_bound_s: float
     outage_past_rb_min_extra_s: float
@@ -4109,7 +4099,7 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if (
         not obs.worker_exited_during_fault
-        and obs.outage_duration_s < (obs.regain_bound_s + obs.outage_past_rb_min_extra_s)
+        and obs.outage_duration_s < (obs.self_stop_after_s + obs.outage_past_rb_min_extra_s)
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if not obs.reaper_running_after or obs.reaper_restart_count != 0:
@@ -4123,14 +4113,14 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
         f'(ended_bodies={obs.ended_bodies_count_before_exit}),'
         f'pg_backends=0_start_and_while_alive,'
         f'exit={obs.worker_exit_code}@{obs.time_to_worker_exit_s}s'
-        f'in[{obs.exit_lower_bound_s:g},{obs.exit_upper_bound_s:g}](RB={obs.regain_bound_s:g}s),'
+        f'in[{obs.exit_lower_bound_s:g},{obs.exit_upper_bound_s:g}](self_stop_after={obs.self_stop_after_s:g}s),'
         f'peer_before_exit={obs.peer_recovered_while_worker_alive or obs.recovered_before_exit_count > 0}'
         f'(before={obs.recovered_before_exit_count},ambiguous={obs.recovered_in_ambiguous_exit_slice_count},'
         f'after={obs.recovered_after_exit_count}),'
         f'recovered={obs.recovered_count}/{obs.expected_tasks},'
         f'crashed={obs.worker_crashed_count}/{obs.expected_tasks},'
         f'owner_gone={obs.owner_gone_evidence_count}/{obs.expected_tasks}'
-        f'(span={obs.owner_gone_span_s:g}s,parsed={obs.owner_gone_lock_free_epochs_parsed_count},'
+        f'(span={obs.death_span_s:g}s,parsed={obs.owner_gone_lock_free_epochs_parsed_count},'
         f'ineligible_before_exit={obs.owner_gone_not_eligible_before_exit_count},'
         f'after_span={obs.owner_gone_terminal_after_span_count}),'
         f'beat_age={obs.beat_age_evidence_count}/{obs.expected_tasks},'
@@ -4674,235 +4664,6 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
 # --------------------------------------------------------------------------- #
 # L1-lock: ACCESS EXCLUSIVE lock on perennial_tasks past EndWriteSpan min(RB, F)
 # --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True, slots=True)
-class L1LockObservation:
-    """External observables for ``L1-lock`` (``L4/lock``).
-
-    Measures an ``ISOLATED`` task whose finalize write is blocked by
-    ``LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE`` held past the
-    worker's derived end-write span ``min(RB, F)`` by a named margin.
-    """
-
-    held_span_s: float
-    min_lock_held_s: float
-    span_duration_lower_bound_s: float
-    span_duration_upper_bound_s: float
-    held_1_to_0_lower_bound_s: float
-    held_1_to_0_upper_bound_s: float
-    recovery_upper_bound_s: float
-    lock_granted_initial: bool
-    lock_still_held_before_unlock: bool
-    end_write_blocked_on_lock_seen: bool
-    end_write_blocked_after_lock_start: bool
-    end_write_blocked_statement: str | None
-    mode_proven: bool
-    marker_id_matches_sent: bool
-    returning_marker_matches_sent: bool
-    started_before_lock_proven: bool
-    metrics_scrape_ok_count: int
-    metrics_scrape_failed_count: int
-    held_ends_seen_during_lock: bool
-    held_ends_after_span_ended: int
-    held_1_to_0_duration_s: float | None
-    span_ended_metric_delta: int
-    span_ended_event_seen: bool
-    span_ended_event_last_send: str | None
-    span_ended_event_record_duration_s: float | None
-    span_ended_event_during_lock: bool
-    lock_held_s: float
-    worker_running_throughout: bool
-    worker_running_after: bool
-    worker_exit_code: int | None
-    worker_restart_count: int
-    worker_livez_head_attempts: int
-    worker_livez_head_ok: int
-    worker_livez_head_before_event: int
-    worker_livez_head_after_event: int
-    min_worker_livez_head_samples: int
-    min_worker_livez_before_event: int
-    min_worker_livez_after_event: int
-    worker_livez_tail_attempts: int
-    worker_livez_tail_ok: int
-    min_worker_livez_tail_samples: int
-    worker_livez_ok_after: bool
-    reaper_running_after: bool
-    reaper_restart_count: int
-    recovered: bool
-    recovered_status: str | None
-    recovered_error_code: str | None
-    attempts_count: int
-    recorded_by: str | None
-    recovery_after_unlock_s: float | None
-    worker_recovery_running_failed_delta: int
-    reaper_recovery_running_failed_delta: int
-    recovery_metrics_scraped: bool
-    followup_task_succeeded: bool
-    setup_failed: bool = False
-    post_fault_error: str | None = None
-
-
-def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
-    """Decide ``L1-lock`` (``L4/lock``). Pure.
-
-    Invariant: holding ``ACCESS EXCLUSIVE`` on ``perennial_tasks`` past the worker's
-    end-write span ``min(RB, F)`` by a named margin while an ``ISOLATED`` end write
-    is blocked emits the public
-    ``AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))``
-    event inside the lock window, increments ``perennial_finalize_span_ended_total``
-    by +1, and drops ``perennial_finalize_held_ends`` from >=1 back to 0 within
-    derived bounds; the worker stays alive across head (lock) and tail (recovery
-    wait) ``/livez`` probes with zero restarts and serves a follow-up task; after
-    unlock, recovery (attributed via ``perennial_recovery_tasks_total{action="running_failed"}``
-    across worker and reaper) marks the abandoned attempt ``FAILED (WORKER_CRASHED)``
-    with 1 attempt only (no second attempt; child-exit/overlap check not exercised).
-
-    All harness-proof ``INCONCLUSIVE`` checks execute before any ``RED`` check so
-    an unproven lock, missing source-block proof, unseen held end, or insufficient
-    sampling never produces a false ``RED``.
-    """
-    if obs.setup_failed:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
-    if obs.post_fault_error is not None:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # External SIGKILL of the worker container -> INCONCLUSIVE (not a product defect).
-    if (
-        not obs.worker_running_throughout or not obs.worker_running_after
-    ) and obs.worker_exit_code == SIGKILL_EXIT_CODE:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # All harness-side fault-injection, source-block, scrape, and sampling proofs
-    # MUST pass before judging product behavior (INCONCLUSIVE before RED).
-    if (
-        not obs.lock_granted_initial
-        or not obs.lock_still_held_before_unlock
-        or not obs.end_write_blocked_on_lock_seen
-        or not obs.end_write_blocked_after_lock_start
-        or not obs.mode_proven
-        or not obs.marker_id_matches_sent
-        or not obs.returning_marker_matches_sent
-        or not obs.started_before_lock_proven
-        or obs.metrics_scrape_ok_count < 1
-        or not obs.held_ends_seen_during_lock
-        or not obs.reaper_running_after
-        or obs.reaper_restart_count != 0
-    ):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # When the worker remained running through the lock, verify the lock was held
-    # past span + named margin and head /livez sampling met its derived minimums.
-    if obs.worker_running_throughout:
-        if obs.lock_held_s < obs.min_lock_held_s:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        head_samples_insufficient = (
-            obs.worker_livez_head_attempts < obs.min_worker_livez_head_samples
-            or obs.worker_livez_head_before_event < obs.min_worker_livez_before_event
-            or (
-                obs.span_ended_event_seen
-                and obs.worker_livez_head_after_event < obs.min_worker_livez_after_event
-            )
-        )
-        if head_samples_insufficient:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    if obs.worker_running_after and (
-        obs.worker_livez_tail_attempts < obs.min_worker_livez_tail_samples
-        or (obs.recovered and not obs.recovery_metrics_scraped)
-    ):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    recovery_counter_total = (
-        obs.worker_recovery_running_failed_delta + obs.reaper_recovery_running_failed_delta
-    )
-    recovery_writer = (
-        'reaper'
-        if obs.reaper_recovery_running_failed_delta == 1
-        and obs.worker_recovery_running_failed_delta == 0
-        else 'worker'
-        if obs.worker_recovery_running_failed_delta == 1
-        and obs.reaper_recovery_running_failed_delta == 0
-        else f'worker={obs.worker_recovery_running_failed_delta},reaper={obs.reaper_recovery_running_failed_delta}'
-    )
-    proof = (
-        f'db_lock_past_span:held_span={obs.held_span_s:g}s,'
-        f'lock_held={obs.lock_held_s}s>={obs.min_lock_held_s:g}s,'
-        f'blocked_stmt={obs.end_write_blocked_statement},'
-        f'held_1_to_0={obs.held_1_to_0_duration_s}s'
-        f'in[{obs.held_1_to_0_lower_bound_s:g},{obs.held_1_to_0_upper_bound_s:g}],'
-        f'held_after={obs.held_ends_after_span_ended},'
-        f'scrapes={obs.metrics_scrape_ok_count}ok/{obs.metrics_scrape_failed_count}fail,'
-        f'span_ended_metric_delta={obs.span_ended_metric_delta},'
-        f'event={obs.span_ended_event_seen}'
-        f'(last_send={obs.span_ended_event_last_send},'
-        f'dur={obs.span_ended_event_record_duration_s}s'
-        f'in[{obs.span_duration_lower_bound_s:g},{obs.span_duration_upper_bound_s:g}],'
-        f'in_lock={obs.span_ended_event_during_lock}),'
-        f'worker_alive={obs.worker_running_throughout}/{obs.worker_running_after}'
-        f'(exit={obs.worker_exit_code},restarts={obs.worker_restart_count},'
-        f'livez_head={obs.worker_livez_head_ok}/{obs.worker_livez_head_attempts}'
-        f'[pre={obs.worker_livez_head_before_event},post={obs.worker_livez_head_after_event}],'
-        f'livez_tail={obs.worker_livez_tail_ok}/{obs.worker_livez_tail_attempts},'
-        f'after={obs.worker_livez_ok_after}),'
-        f'recovered={obs.recovered}'
-        f'({obs.recovered_status}/{obs.recovered_error_code},'
-        f'att={obs.attempts_count},by={obs.recorded_by},writer={recovery_writer},'
-        f'after_unlock={obs.recovery_after_unlock_s}s<={obs.recovery_upper_bound_s:g}s),'
-        f'followup={obs.followup_task_succeeded}'
-    )
-
-    duration_in_bounds = (
-        obs.span_ended_event_record_duration_s is not None
-        and obs.span_duration_lower_bound_s
-        <= obs.span_ended_event_record_duration_s
-        <= obs.span_duration_upper_bound_s
-    )
-    held_1_to_0_in_bounds = (
-        obs.held_1_to_0_duration_s is not None
-        and obs.held_1_to_0_lower_bound_s
-        <= obs.held_1_to_0_duration_s
-        <= obs.held_1_to_0_upper_bound_s
-    )
-    recovery_timing_ok = (
-        obs.recovery_after_unlock_s is not None
-        and 0.0 <= obs.recovery_after_unlock_s <= obs.recovery_upper_bound_s
-    )
-    livez_head_ok = (
-        obs.worker_livez_head_attempts > 0
-        and obs.worker_livez_head_ok == obs.worker_livez_head_attempts
-    )
-    livez_tail_ok = (
-        obs.worker_livez_tail_attempts > 0
-        and obs.worker_livez_tail_ok == obs.worker_livez_tail_attempts
-    )
-    proven_product_failure = (
-        not obs.worker_running_throughout
-        or not obs.worker_running_after
-        or obs.worker_restart_count != 0
-        or not livez_head_ok
-        or not livez_tail_ok
-        or not obs.worker_livez_ok_after
-        or obs.span_ended_metric_delta != 1
-        or obs.held_ends_after_span_ended != 0
-        or not held_1_to_0_in_bounds
-        or not obs.span_ended_event_seen
-        or obs.span_ended_event_last_send != 'ROW_UNCHANGED'
-        or not duration_in_bounds
-        or not obs.span_ended_event_during_lock
-        or not obs.recovered
-        or obs.recovered_status != 'FAILED'
-        or obs.recovered_error_code != 'WORKER_CRASHED'
-        or obs.attempts_count != 1
-        or obs.recorded_by != 'recovery'
-        or not recovery_timing_ok
-        or recovery_counter_total != 1
-        or not obs.followup_task_succeeded
-    )
-    if proven_product_failure:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
 # --------------------------------------------------------------------------- #

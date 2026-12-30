@@ -53,6 +53,12 @@ and there is no migration contract between pre-1.0 versions.
   less.** Its begin and its end no longer update the row of its run. A reader computes the
   open steps of the run and the rank of the next end from the last two steps.
   The answers do not change.
+- **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
+  reports a cycle that goes through an end hook of a graph node or through a
+  child node of a graph, and its detail names the workflows of the cycle in
+  their order. Definitions with such a cycle passed the check before and are
+  refused now. A target that a durable function may start does not count: the
+  body decides whether it starts it.
 - **Rust: a log filter that names a module of the core names its crate.** The
   core is divided into several crates, and the target of a log event begins with
   the name of its crate. `perennial_core=debug` still covers every event of the
@@ -98,6 +104,19 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **A step read does not make up the cause of a cancel.** Retention removes a large
+  workflow run in parts, and the end of a task step, which holds the cause of its
+  cancel, can go before the run. `app.step` and `app.steps` then answered
+  `CANCELLED_BY_WORKFLOW_ENDING` for each such step. They now give
+  `NotRead(RunDroppedByRetention)`, and the detail names the task run. A page
+  of steps is refused only for a step that it holds. The text of the reason is now
+  "Retention removed the run, or a part of its record that this read needs."
+  A cancelled child workflow step had the same fault after retention removed its
+  child: the step now gives the cause that it stored when the child ended.
+- **A Python or TypeScript child always leaves the reason when the lease of its
+  runs ended.** The child ends itself in this case, and its log record could be
+  lost, because another thread writes the log. The child now writes one line
+  directly to the standard error, in the log format of the app.
 - **A commit that waits for a synchronous standby is never cancelled.** At its
   deadline the outcome is unknown, and the connection stays in its place of the
   pool until the server answers. Before, the core cancelled the wait: the commit
@@ -137,6 +156,9 @@ and there is no migration contract between pre-1.0 versions.
   there. The deadline passes also read on behind a full batch of runs that
   they cannot end, for task runs, for workflow runs that wait at a run limit,
   and for workflow runs on a paused queue.
+- **The stop grace that a worker logs at its start is long enough.** It counted
+  one of the two waits for killed children that end a drain. With the default
+  times it is 562 s, not 557 s: give the process supervisor at least that.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

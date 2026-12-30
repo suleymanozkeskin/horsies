@@ -35,7 +35,7 @@ use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
     ChildLogSetup, ChildMode, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet,
     EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreState, HostCoreStop,
-    HostCoreWatch, CHILD_MODE_ARGUMENT,
+    HostCoreWatch, LeaseEndLog, CHILD_MODE_ARGUMENT,
 };
 use perennial_core_durable::durable::{
     DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
@@ -335,6 +335,7 @@ fn test_app() -> ChildApp {
         host: ChildHostFacts {
             hostname: "core-test-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
+            lease_end_log: LeaseEndLog::TracingEvent,
             body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
             handler_child: HandlerChildApp {
                 handlers: recording_handlers(),
