@@ -14,7 +14,7 @@ const OWN_PROCESS: OwnProcess =
 /// The statements of the one transaction of such a wait, `BEGIN` and `COMMIT` included. The
 /// write that takes the signal gives its values, so nothing is read after the commit.
 /// Measured: a change of it is a change of the cost.
-const STATEMENTS_OF_THE_WAIT: u64 = 19;
+const STATEMENTS_OF_THE_WAIT: u64 = 18;
 
 #[test]
 fn the_counts_run_in_a_process_of_their_own() {

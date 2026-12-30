@@ -21,6 +21,7 @@ use perennial_core_store::broker::workflow_reads::{
     build_workflow_steps_by_run_sql, read_workflow_steps_in_range, StepRange, WorkflowStepRecord,
     WorkflowStepsReadOutcome,
 };
+use perennial_core_store::test_support::purge_pass::leaf_of;
 
 /// The recorded values of the long run.
 const LONG_RUN_STEPS: usize = 300;
@@ -75,24 +76,6 @@ async fn steps_of(fx: &DurableFixture, run: Uuid, range: StepRange) -> Vec<Workf
     }
 }
 
-/// The leaf of `table` that holds the rows of `run`.
-async fn leaf_of(fx: &DurableFixture, table: &str, run: Uuid) -> String {
-    let name: String = fx
-        .db
-        .client()
-        .query_one(
-            &format!(
-                "SELECT c.relname::text FROM perennial.{table} t \
-                 JOIN pg_class c ON c.oid = t.tableoid WHERE t.workflow_run_id = $1 LIMIT 1"
-            ),
-            &[&run],
-        )
-        .await
-        .expect("the leaf of the run")
-        .get(0);
-    name
-}
-
 /// The rows that the node `node` of a plan gave or filtered, with those of the nodes
 /// below it.
 fn rows_of_plan(node: &Value) -> f64 {
@@ -129,8 +112,8 @@ async fn the_pages_of_the_steps_are_the_whole_list_in_order() {
 async fn a_page_of_the_steps_reads_the_rows_of_its_own_steps() {
     let fx = DurableFixture::new().await;
     let run = long_run(&fx).await;
-    let steps_leaf = leaf_of(&fx, "perennial_workflow_run_steps", run).await;
-    let task_ends_leaf = leaf_of(&fx, "perennial_task_run_ends", run).await;
+    let steps_leaf = leaf_of("perennial_workflow_run_steps", fx.wf_rc_id, run);
+    let task_ends_leaf = leaf_of("perennial_task_run_ends", fx.wf_rc_id, run);
     let page = build_workflow_steps_by_run_sql(&steps_leaf, &task_ends_leaf)
         .replace("$1", &format!("'{run}'"))
         .replace("$2", &format!("{}::smallint", fx.wf_rc_id))
