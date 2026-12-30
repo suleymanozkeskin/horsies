@@ -10,8 +10,8 @@ use super::{
     fixture, raises, step_through_the_run_lock, COMMAND_WITHOUT_STATE_CHANGE, GO, HELD,
     STATE_CHANGE, VERSION_MOVE_REFUSED,
 };
-use crate::durable::DurableTurnOutcome;
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable::DurableTurnOutcome;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowEventKind};
 use perennial_core_model::core::id_texts::QuarantineId;
 use perennial_core_store::broker::core_rows::StatementLog;

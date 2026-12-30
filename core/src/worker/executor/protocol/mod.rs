@@ -319,15 +319,6 @@ mod logged_step_tests;
 #[cfg(test)]
 mod tests;
 
-pub use crate::host::running_body::end_path::EndWork;
-pub use crate::host::running_body::end_path::END_WORK_BOUND;
-pub use crate::host::running_body::end_path::END_WORK_PER_BYTE;
-pub use crate::host::running_body::host_seat::HostSeatReport;
-pub use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
-pub use crate::host::running_body::wake_up_report::WakeUpCancelCause;
-pub use crate::host::running_body::wake_up_report::{
-    ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
-};
 pub use attempt_frames::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallMetaRefused, CallNotFramed, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -366,6 +357,15 @@ pub use parent_frames::{
     ParentFrameRefusal, PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild,
     SharedRunFrame, SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal,
     WakeUpFrame,
+};
+pub use perennial_core_durable::host::running_body::end_path::EndWork;
+pub use perennial_core_durable::host::running_body::end_path::END_WORK_BOUND;
+pub use perennial_core_durable::host::running_body::end_path::END_WORK_PER_BYTE;
+pub use perennial_core_durable::host::running_body::host_seat::HostSeatReport;
+pub use perennial_core_durable::host::running_body::host_seat::HOST_SEAT_START_BOUND;
+pub use perennial_core_durable::host::running_body::wake_up_report::WakeUpCancelCause;
+pub use perennial_core_durable::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 pub use perennial_core_model::core::boot_failure::ShortageErrno;
 pub use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;

@@ -29,8 +29,8 @@ use super::tests::{
 };
 use super::*;
 use crate::client::operation_tests::wire_support::answered;
-use crate::host::current_attempt;
-use crate::host::running_body::run_work::{
+use perennial_core_durable::host::current_attempt;
+use perennial_core_durable::host::running_body::run_work::{
     run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, CancelCause,
     RunCancelState,
 };

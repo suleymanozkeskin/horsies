@@ -7,11 +7,11 @@ use std::num::NonZeroU32;
 use super::frame_writer::FrameWriter;
 use super::host::child_broker_config;
 use super::wake_up_seat::{open_wake_up_database, tell_commits, StepConnections, WakeUpDatabase};
-use crate::durable::StepPool;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
 };
 use perennial_core_db::db::KeptOpen;
+use perennial_core_durable::durable::StepPool;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_operations::client_calls::attempt::AttemptAppFacts;
 use perennial_core_operations::operations::wire::operation::BuildFacts;

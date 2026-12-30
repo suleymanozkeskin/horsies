@@ -253,16 +253,16 @@ paths = ["core/src/worker/**"]
 groups = ["core-worker", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/durable/wire_context/**"]
+paths = ["core/durable/src/durable/wire_context/**"]
 groups = ["answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "body-ends-python", "body-ends-rust", "body-ends-typescript", "core-operations-wire", "core-workflow-engine", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/durable/child_cascade.rs", "core/src/durable/engine_failure.rs", "core/src/durable/graph_steps.rs", "core/src/durable/graph_steps/**", "core/src/durable/wake_up.rs", "core/src/durable/wake_up/**"]
+paths = ["core/durable/src/durable/child_cascade.rs", "core/durable/src/durable/engine_failure.rs", "core/durable/src/durable/graph_steps.rs", "core/durable/src/durable/graph_steps/**", "core/durable/src/durable/wake_up.rs", "core/durable/src/durable/wake_up/**"]
 groups = ["body-ends-python", "body-ends-rust", "body-ends-typescript", "core-state-events", "core-workflow-engine", "python-statement-costs"]
 
 # The durable engine waits for the end of a body before it frees its seat.
 [[rules]]
-paths = ["core/src/durable/**"]
+paths = ["core/durable/src/durable/**"]
 groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
@@ -350,11 +350,11 @@ groups = ["core-db", "core-contracts"]
 
 # The scope of a running body and the start hooks of a child: the tests of the child host run this code.
 [[rules]]
-paths = ["core/src/host/running_body/**", "core/model/src/core/child_start.rs"]
+paths = ["core/durable/src/host/running_body/**", "core/model/src/core/child_start.rs"]
 groups = ["core-host", "core-worker-executor", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/host/**"]
+paths = ["core/durable/src/host/**"]
 groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 # The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
@@ -717,7 +717,7 @@ lane = "live"
 targets = ["worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"]
 
 [groups.core-claims]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib -- broker::claims::tests durable::store_call_tests::claims_batch_plans:: durable::store_call_tests::claims_left_in_routes:: --test-threads 4"
+command = "cargo test --offline -p perennial-core-durable --lib -- broker::claims::tests durable::store_call_tests::claims_batch_plans:: durable::store_call_tests::claims_left_in_routes:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"

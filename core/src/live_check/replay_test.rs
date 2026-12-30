@@ -33,12 +33,12 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::client::Connected;
-use crate::durable::frontier::dry_replay::{
+use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_durable::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
-use crate::host::hosted_steps::CodeAccess;
-use crate::host::{AppCode, WorkflowCodeKey};
-use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use perennial_core_durable::host::hosted_steps::CodeAccess;
+use perennial_core_durable::host::{AppCode, WorkflowCodeKey};
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::operation_form::sealed;

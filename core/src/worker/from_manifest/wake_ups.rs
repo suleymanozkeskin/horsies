@@ -39,8 +39,6 @@ use uuid::Uuid;
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftOfRun};
-use crate::durable::wake_up::WakeUpRecordKey;
-use crate::host::running_body::wake_up_report::WakeUpEndedFrame;
 use crate::worker::cancel_router::WakeUpFenceKey;
 use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
@@ -52,6 +50,8 @@ use crate::worker::executor::slots::{
 use crate::worker::held_ends::EndSubject;
 use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{VersionWithdrawn, WorkerCoordinator, WorkerCoordinatorError};
+use perennial_core_durable::durable::wake_up::WakeUpRecordKey;
+use perennial_core_durable::host::running_body::wake_up_report::WakeUpEndedFrame;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_store::broker::contract_breach::ContractBreach;

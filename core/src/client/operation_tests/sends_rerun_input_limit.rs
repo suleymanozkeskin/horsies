@@ -16,9 +16,11 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::client::operation_tests::wire_sends_test_support::{call, call_in, client_on, key};
-use crate::durable::operation_tests::sends_workflow_start_fixture::{harness, DURABLE};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
+    harness, DURABLE,
+};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
 use perennial_core_operations::operations::wire::WireReply;

@@ -36,12 +36,14 @@ use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{
     caller_signal, checkout_statement, hand_off, pid_in, signals_fixture, DURABLE, GO,
 };
-use crate::durable::recorded_calls::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::recorded_calls::{
     RecordedRead, RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat,
 };
-use crate::durable::DurableBodyResult;
-use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, TaskHandlerOutcome,
+};
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::workflow_reads::{

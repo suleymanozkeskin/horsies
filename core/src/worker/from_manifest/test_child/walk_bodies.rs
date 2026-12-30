@@ -22,9 +22,9 @@ use super::{
     code_raised, input_value, register_test_durable, succeeded, ECHO_TASK, FLOW_OUTPUT, LEAF_FLOW,
     STEP_INPUT,
 };
-use crate::durable::DurableStepOutcome;
-use crate::host::running_body::run_work::run_cancel_signal;
-use crate::host::{
+use perennial_core_durable::durable::DurableStepOutcome;
+use perennial_core_durable::host::running_body::run_work::run_cancel_signal;
+use perennial_core_durable::host::{
     DatabaseStepCall, DatabaseStepConfig, DurableBody, DurableBodyError, DurableBodyFuture,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableSleepRequest,
     DurableTaskRequest, GraphTimerTarget, InlineStepCall, InlineStepConfig, RecordedSend,

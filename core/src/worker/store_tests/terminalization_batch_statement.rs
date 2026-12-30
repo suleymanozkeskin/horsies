@@ -1,8 +1,8 @@
 //! The tests of `broker::terminalization::batch_statement_tests` that use the layer worker.
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::terminalization_batch_statement::begun_steps;
 use crate::worker::finalize_batch::statement::HELD_LOCK_WAIT;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::terminalization_batch_statement::begun_steps;
 use perennial_core_store::broker::round_trip_ceilings::END_BATCH_ONE_ITEM;
 use perennial_core_store::broker::terminalization::end_task_run_batch;
 use perennial_core_store::test_support::terminalization_batch_statement::{

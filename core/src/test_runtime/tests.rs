@@ -24,12 +24,12 @@ use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, task as task_json, task_item, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::durable::database_step::DatabaseStepConfig;
-use crate::durable::{
+use perennial_core_durable::durable::database_step::DatabaseStepConfig;
+use perennial_core_durable::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
 };
-use crate::host::{
+use perennial_core_durable::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
     DurableBody, DurableContextHandle, InlineStepCall,
 };
@@ -727,7 +727,7 @@ static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, perennial_core_model::core::task
     std::sync::Mutex::new(Vec::new());
 
 fn note_place() {
-    let attempt = crate::host::running_body::run_work::run_task_attempt()
+    let attempt = perennial_core_durable::host::running_body::run_work::run_task_attempt()
         .expect("the body runs in the scope of its test run");
     SEEN_PLACES
         .lock()
@@ -834,9 +834,9 @@ fn registry_with(texts: HookTexts) -> TaskRegistry {
 
 /// The body of the database step of the fixture: it answers its input.
 fn echo_step<'a, 'tx>(
-    _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+    _tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
     input: Vec<u8>,
-) -> crate::host::DatabaseStepFuture<'a> {
+) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
     Box::pin(async move { Ok(input) })
 }
 
@@ -1427,9 +1427,9 @@ impl StepStandInProbe {
 impl DatabaseStepBody for StepStandInProbe {
     fn run<'a, 'tx>(
         &self,
-        _tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        _tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
-    ) -> crate::host::DatabaseStepFuture<'a> {
+    ) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
         let _before = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { Ok(plain_input) })
     }
@@ -1445,9 +1445,9 @@ struct CallerSendStepStandIn {
 impl DatabaseStepBody for CallerSendStepStandIn {
     fn run<'a, 'tx>(
         &self,
-        mut tx: crate::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        mut tx: perennial_core_durable::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
-    ) -> crate::host::DatabaseStepFuture<'a> {
+    ) -> perennial_core_durable::host::DatabaseStepFuture<'a> {
         let args = json!({"database": {"kind": "engine"}, "call": send_args(ECHO, b"2", None)});
         let call = WireCall {
             meta: serde_json::to_vec(&json!({"op": "send_task_in_caller", "args": args}))

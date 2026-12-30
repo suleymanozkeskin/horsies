@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::durable::DurableBodyResult;
-use crate::host::WorkflowCode;
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::worker::from_manifest::test_child::register_test_durable;
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::host::WorkflowCode;
+use perennial_core_durable::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::registry::task::TaskRegistry;
 

@@ -22,14 +22,14 @@ use uuid::Uuid;
 use super::change_waits::{pass_delivers, register, registration_first, waiters_and_notices};
 use super::harness::{wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait};
 use super::support::{at, durable, hand_off, HandOff, APPROVAL, DURABLE};
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome, DurableWakeUpReport,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::send_test_signal;
+use perennial_core_durable::durable_test_support::run_end::send_test_signal;
 use perennial_core_model::core::value_codec::CodecRole;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::change_waiters::{

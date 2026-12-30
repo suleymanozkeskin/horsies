@@ -33,15 +33,17 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable::{
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableSleepRequest, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WaitTarget;

@@ -18,11 +18,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
 use crate::worker::executor::protocol::{FailureDetail, ProcessId};
 use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
+use perennial_core_durable::durable::inline_step::END_RESEND_FIRST_WAIT;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::events::{LostClaimEnd, SpanEndState};
 use perennial_core_store::broker::core_rows::StatementLog;

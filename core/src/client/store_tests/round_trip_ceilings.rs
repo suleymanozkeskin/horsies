@@ -1,12 +1,14 @@
 //! The tests of `broker::round_trip_ceilings` that use the layer core.
 
 use crate::client::operation_tests::wire_sends_test_support as wire;
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::durable_test_support::round_trip_ceilings::{
+use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
+use perennial_core_durable::durable_test_support::round_trip_ceilings::{
     graph_harness, pool_for_a_transaction_pooler, rows_and_entries, send_one_with_the_statement,
     start_with_the_statement,
 };
-use perennial_core_db::db::CorePool;
 use perennial_core_model::core::declarations::RetentionKind;
 use perennial_core_operations::operations::wire::WireReply;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;

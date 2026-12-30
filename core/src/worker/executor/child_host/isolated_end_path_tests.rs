@@ -16,11 +16,11 @@ use super::cancel_tests::{
 };
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_isolated, TaskServeEnd};
-use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, IsolatedEndPathFrame, ParentFrame,
     RunEnd, RunLease,
 };
+use perennial_core_durable::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 
 /// How long a body holds its end path: longer than one progress interval.

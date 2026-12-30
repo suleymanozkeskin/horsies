@@ -11,8 +11,10 @@
 
 use std::sync::Arc;
 
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use chrono::Utc;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::id_texts::WorkerIdText;

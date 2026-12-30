@@ -29,8 +29,8 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
-use crate::durable::operation_tests::repair::{FaultScript, Step};
 use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_durable::durable::operation_tests::repair::{FaultScript, Step};
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::fault_seam::FaultSeam;
 use perennial_core_model::core::task::SendOnce;

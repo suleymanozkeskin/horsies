@@ -34,8 +34,8 @@ use super::support::{
     close_setup_pool, counters_when_alone, install_window_reads, print_measure, statement_counts,
     wal_parts, wal_position, wal_work, HARNESS_KEPT_SESSIONS,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_store::broker::core_rows::StatementLog;

@@ -8272,7 +8272,7 @@ def test_end_send_wait_pinned_to_core() -> None:
     from faults.tier1.app import config as cfg
 
     repo_root = Path(__file__).resolve().parents[3]
-    rs = (repo_root / 'core/src/durable/inline_step.rs').read_text(encoding='utf-8')
+    rs = (repo_root / 'core/durable/src/durable/inline_step.rs').read_text(encoding='utf-8')
     assert (
         f'pub const END_RESEND_FIRST_WAIT: Duration = '
         f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'

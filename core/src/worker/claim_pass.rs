@@ -57,13 +57,15 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable::engine_failure::EngineFailure;
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::worker::claim_release::{log_claim_release, ClaimRelease};
 use crate::worker::executor::slots::{AttemptLog, Settlement, TerminalState, WrittenEnd};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use perennial_core_db::db::{CorePool, StatementFailure};
+use perennial_core_durable::durable::engine_failure::EngineFailure;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
 use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::declarations::WorkflowForm;

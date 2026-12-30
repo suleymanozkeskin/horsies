@@ -31,11 +31,54 @@ pub mod definitions;
 // The public lifecycle events of the core worker and their wire codec.
 pub use perennial_core_model::events;
 
-pub mod host;
+/// The module of `perennial_core_durable`, with the public paths whose code stands higher.
+pub mod host {
+    pub use crate::worker::executor::child_host::args::child_mode;
+    pub use crate::worker::executor::child_host::args::ChildArgs;
+    pub use crate::worker::executor::child_host::args::ChildArgsError;
+    pub use crate::worker::executor::child_host::args::ChildMode;
+    pub use crate::worker::executor::child_host::args::CHILD_MODE_ARGUMENT;
+    pub use crate::worker::executor::child_host::body_scope::BodyCarrier;
+    pub use crate::worker::executor::child_host::body_scope::BodyOutcome;
+    pub use crate::worker::executor::child_host::body_scope::BodyRun;
+    pub use crate::worker::executor::child_host::body_scope::BodyRunKey;
+    pub use crate::worker::executor::child_host::body_scope::BodyScope;
+    pub use crate::worker::executor::child_host::body_scope::BodyScopeSource;
+    pub use crate::worker::executor::child_host::body_scope::BodySpans;
+    pub use crate::worker::executor::child_host::ended_spans::EndedAttempt;
+    pub use crate::worker::executor::child_host::ended_spans::EndedSpanMaker;
+    pub use crate::worker::executor::child_host::ended_spans::EndedSpanScope;
+    pub use crate::worker::executor::child_host::ended_spans::HandlerSpanSource;
+    pub use crate::worker::executor::child_host::event_loop::EventLoopWatch;
+    pub use crate::worker::executor::child_host::event_loop::HostLoop;
+    pub use crate::worker::executor::child_host::event_loop::HostLoopProgram;
+    pub use crate::worker::executor::child_host::event_loop::LoopSpanDefect;
+    pub use crate::worker::executor::child_host::handlers::EventHandlerRefused;
+    pub use crate::worker::executor::child_host::handlers::EventHandlerSet;
+    pub use crate::worker::executor::child_host::handlers::HandlerChildApp;
+    pub use crate::worker::executor::child_host::handlers::HandlerError;
+    pub use crate::worker::executor::child_host::host::child_command;
+    pub use crate::worker::executor::child_host::host::child_runtime_shape;
+    pub use crate::worker::executor::child_host::host::default_child_runtime_shape;
+    pub use crate::worker::executor::child_host::host::run_child_host;
+    pub use crate::worker::executor::child_host::host::ChildApp;
+    pub use crate::worker::executor::child_host::host::ChildHostExit;
+    pub use crate::worker::executor::child_host::host::ChildHostFacts;
+    pub use crate::worker::executor::child_host::host::ChildLogSetup;
+    pub use crate::worker::executor::child_host::host::CHILD_START_HOOK_BOUND;
+    pub use crate::worker::executor::child_host::host_core::HostCoreRead;
+    pub use crate::worker::executor::child_host::host_core::HostCoreState;
+    pub use crate::worker::executor::child_host::host_core::HostCoreStop;
+    pub use crate::worker::executor::child_host::host_core::HostCoreWatch;
+    pub use crate::worker::executor::protocol::run_workflow::RunWorkflow;
+    pub use crate::worker::otlp::OtlpBodySpans;
+    pub use crate::worker::otlp::OtlpEndedSpanMaker;
+    pub use crate::worker::otlp::OtlpTraceError;
+    pub use perennial_core_durable::host::*;
+}
 // Deferred to task-path phase
 // pub mod handle;
 pub(crate) mod cluster_gauges;
-pub(crate) mod durable;
 pub(crate) mod live_check;
 pub use perennial_core_model::manifest;
 pub use perennial_core_model::manifest_schema;
@@ -49,7 +92,7 @@ pub mod operations {
         pub use perennial_core_operations::operations::ops::*;
     }
     pub mod wire {
-        pub use crate::durable::wire_context as context;
+        pub use perennial_core_durable::durable::wire_context as context;
         pub use perennial_core_operations::operations::wire::*;
     }
 }
@@ -77,8 +120,6 @@ pub mod telemetry {
     pub use crate::worker::telemetry as worker;
     pub use perennial_core_telemetry::telemetry::*;
 }
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) mod durable_test_support;
 pub(crate) mod test_runtime;
 pub mod testing;
 /// The module of `perennial_core_store`, with the public paths whose code stands higher.
@@ -343,19 +384,6 @@ pub(crate) use crate::worker::runner_beats::{
 };
 pub(crate) use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
 // The registration input of the worker entry (`AppDefinitions`).
-pub(crate) use crate::durable::{
-    compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
-    decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
-    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableReplayOp,
-    DurableSleepRequest, DurableStepOutcome, DurableSuspendReason, DurableSuspendSignal,
-    DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, HeldRunNotActive,
-    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
-    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow,
-    RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
-    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-};
 pub(crate) use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,
     ChildExitClassification, ChildExitTrigger, ChildOccupantFacts, ChildProcessIncidentDraft,
@@ -372,6 +400,19 @@ pub(crate) use crate::worker::scheduler::service::{
 };
 pub(crate) use crate::worker::scheduler::state::{
     DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
+};
+pub(crate) use perennial_core_durable::durable::{
+    compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
+    decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
+    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableReplayOp,
+    DurableSleepRequest, DurableStepOutcome, DurableSuspendReason, DurableSuspendSignal,
+    DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, HeldRunNotActive,
+    InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
+    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow,
+    RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
+    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
 };
 pub(crate) use perennial_core_model::catalog::{
     ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,

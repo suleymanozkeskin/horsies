@@ -68,8 +68,6 @@ use super::dispatch::{
 use super::pool::TaskLimit;
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
 use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, EndProgressFrame, FailureDetail, LeftoverCancelFrame,
@@ -77,6 +75,10 @@ use crate::worker::executor::protocol::{
     SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::host_seat::{
+    HostSeatReport, HOST_SEAT_START_BOUND,
+};
 use perennial_core_model::core::child_start::MemoryLimit;
 use perennial_core_model::core::reported_work::{DispatchNumber, RssReading, STUCK_REPORT_DELAY};
 use perennial_core_model::events::{AttemptStart, LostClaimEnd};

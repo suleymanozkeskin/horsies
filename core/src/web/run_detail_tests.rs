@@ -11,14 +11,14 @@ use uuid::Uuid;
 use super::db_tests::{get, handler_on, handler_with_codec, NoTextCodec};
 use super::time_text::{task_run_text, workflow_run_text};
 use super::StatusCode;
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::{
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::{durable_spec, send_test_signal};
+use perennial_core_durable::durable_test_support::run_end::{durable_spec, send_test_signal};
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 use perennial_core_model::core::task::SendOnce;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};

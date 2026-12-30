@@ -24,18 +24,20 @@ use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
 use super::standing::{Command, End, EndsAs, NothingChanged, RunningSteps};
 use super::task_table::EndOfBody;
 use super::task_world::one_place_limit;
-use crate::durable::child_cascade::ChildCommand;
-use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
-use crate::durable::wake_up::{
+use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_durable::durable::child_cascade::ChildCommand;
+use perennial_core_durable::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
+};
+use perennial_core_durable::durable::wake_up::{
     begin_wake_up, record_wake_up_crash_or_quarantine, release_unreached_wake_up,
     BeginWakeUpOutcome, BeginWakeUpRequest, EngineStopCause, WakeUpCrashRecordRequest,
     WakeUpFailureKind,
 };
-use crate::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_model::catalog::{
     ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
 };

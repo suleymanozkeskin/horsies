@@ -31,12 +31,14 @@ use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::pending_step_end::{command, failure_of, Outcome};
 use super::walk_plan;
-use crate::durable::{
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
     DurableTaskBatchItem, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,

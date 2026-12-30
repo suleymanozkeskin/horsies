@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio_postgres::Client;
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_store::broker::pools::core_pool_for_test_url;
 use perennial_core_store::test_support::LogCapture;
 

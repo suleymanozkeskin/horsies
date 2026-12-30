@@ -23,7 +23,7 @@ use super::metadata::{
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::RunWorkflow;
 use super::PROTOCOL_VERSION;
-use crate::host::running_body::wake_up_report::WakeUpCancelCause;
+use perennial_core_durable::host::running_body::wake_up_report::WakeUpCancelCause;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::child_start::MemoryLimit;
 use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};

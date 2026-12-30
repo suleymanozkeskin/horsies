@@ -15,13 +15,13 @@ use uuid::Uuid;
 
 use super::channel::{enqueue, Enqueued, ProgressRun};
 use super::*;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, ChildFrame, EndProgressFrame, IsolatedEndPathFrame,
     LoopBlockedFrame, LoopCulprit, NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RunEnd,
     RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, DIRECT_BODY_BYTES,
 };
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::{
     BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
 };

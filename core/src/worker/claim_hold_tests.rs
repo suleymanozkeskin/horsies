@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
@@ -53,6 +52,7 @@ use crate::worker::worker::{
 };
 use crate::worker_test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::bounded::PassBatchSize;

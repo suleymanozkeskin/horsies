@@ -10,17 +10,17 @@ use super::{
     fixture, go_arrives, raises, step_through_the_run_lock, turn_under_the_lock, GO, GRAPH, HELD,
     HOUR, PEER, QUARANTINED, STATE_CHANGE, STEP_CHANGE, VERSION_MOVED, VERSION_MOVE_REFUSED,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::wake_up::{
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::wake_up::{
     keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
     FreshConfirmationOutcome, FreshConfirmationRequest, WakeUpCrashRecordRequest,
     WakeUpFailureKind,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, RunningTestAttempt, TaskHandlerOutcome,
 };
 use perennial_core_model::catalog::{

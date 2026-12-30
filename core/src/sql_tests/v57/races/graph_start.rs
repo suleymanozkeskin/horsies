@@ -20,10 +20,12 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, wait_until_lock_waiters, Holder, LockWait};
 use super::support::{at, checkout_statement, pid_in, signals_fixture, GRAPH};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 use perennial_core_model::core::defaults::LOCK_NS_SHAPE;

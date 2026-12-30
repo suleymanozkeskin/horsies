@@ -29,12 +29,12 @@ use super::scripted::{
 };
 use super::seat_runs::{BodyClock, LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ProcessId, RunRef, SeatEnd, SharedResultFrame,
     TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame, Spawner};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::core::reported_work::{DispatchNumber, RssReading};

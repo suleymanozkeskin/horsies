@@ -21,14 +21,14 @@ use super::{
     ClaimPassOutcome, ClaimPassScope, RegisteredTaskBodies, RegisteredWorkflowVersions,
     WakeUpClaimPassOutcome,
 };
-use crate::durable::DurableBodyResult;
-use crate::durable_test_support::claims_replaced_wake_ups::{
+use crate::worker::held_claims::HeldClaims;
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::durable_test_support::claims_replaced_wake_ups::{
     break_the_wake_up_record, run_lost_in_a_reused_child,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::worker::held_claims::HeldClaims;
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};

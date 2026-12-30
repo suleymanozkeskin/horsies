@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use super::lost_call_texts::lost_call_texts;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::durable::wire_context::{
+use perennial_core_durable::durable::wire_context::{
     ContextCallSchema, UnansweredReply, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
     SEGMENT_STEPS_LEFT_SCHEMA,
 };

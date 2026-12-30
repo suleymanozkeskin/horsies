@@ -32,8 +32,8 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::answered;
 use crate::client::ClientCore;
-use crate::durable::operation_tests::sends_workflow_start_fixture::GRAPH;
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::GRAPH;
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::caught_future::{caught, Panicked};

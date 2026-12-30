@@ -1,6 +1,6 @@
 //! Helpers of the tests of `workflow_engine::port_tests::joins_and_patterns`.
 
-use crate::durable_test_support::held_graph::HeldGraph;
+use perennial_core_durable::durable_test_support::held_graph::HeldGraph;
 
 /// The worker of the held attempt of `node` dies and a reaper pass settles its begun attempt, as the reaper of a
 /// live worker does (`TaskEndDeadWorkerReleaser`): the attempt is lost with its worker, no retry. Gives the

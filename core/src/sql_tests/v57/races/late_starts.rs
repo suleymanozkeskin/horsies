@@ -20,7 +20,9 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::core::defaults::{
     LOCK_NS_CALL, LOCK_NS_ID_RANGE, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
 };

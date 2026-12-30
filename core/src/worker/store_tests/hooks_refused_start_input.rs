@@ -1,18 +1,22 @@
 //! Live PostgreSQL tests of the input that the code of an end hook receives for a step whose start was refused: the input that the step had and the code of its refusal.
 
-use crate::durable::frontier::{DurableChildRequest, DurableRunOptions, DurableTaskRequest};
-use crate::durable::DurableBodyResult;
-use crate::durable_test_support::graph_harness::{
+use crate::worker_test_support::hook_attempts::begin_hook_attempts;
+use perennial_core_durable::durable::frontier::{
+    DurableChildRequest, DurableRunOptions, DurableTaskRequest,
+};
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::durable_test_support::graph_harness::{
     plain_stored, GraphTestHarness, SealingCodec, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::hooks::{
+use perennial_core_durable::durable_test_support::hooks::{
     harness, harness_config, hook_task_runs, one_task_graph, task_target, workflow_target,
 };
-use crate::durable_test_support::hooks_host_input::{complete_recording, parsed, Inputs};
-use crate::durable_test_support::hooks_refused_start::{
+use perennial_core_durable::durable_test_support::hooks_host_input::{
+    complete_recording, parsed, Inputs,
+};
+use perennial_core_durable::durable_test_support::hooks_refused_start::{
     hold_the_place, late_task, run_begun_with, run_of,
 };
-use crate::worker_test_support::hook_attempts::begin_hook_attempts;
 use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WaitTarget};
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;

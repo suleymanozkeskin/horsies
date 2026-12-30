@@ -13,7 +13,6 @@ use uuid::Uuid;
 use super::board::ChildDrain;
 use super::scripted::{drop_bytes, take_init, ScriptCount, Shown};
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
@@ -27,6 +26,7 @@ use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_KILL_WAIT,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
 use perennial_core_model::core::reported_work::{

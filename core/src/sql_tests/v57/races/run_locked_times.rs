@@ -34,8 +34,8 @@ use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{caller_signal, durable};
-use crate::durable::{DurableBodyError, DurableContext, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::{DurableBodyError, DurableContext, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_store::broker::core_rows::StatementLog;

@@ -9,12 +9,12 @@ use uuid::Uuid;
 use super::db_tests::get;
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::durable::waits::{WaitMember, WaitUntil};
-use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::waits::{WaitMember, WaitUntil};
+use perennial_core_durable::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
-use crate::durable_test_support::run_end::durable_spec;
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::ops::step_times::{read_step_times, StepAttemptEnd};
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;

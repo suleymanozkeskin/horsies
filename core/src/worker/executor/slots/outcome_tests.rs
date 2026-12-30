@@ -1201,7 +1201,7 @@ async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
 }
 
 async fn seed_plain_begun_tasks(
-    h: &crate::durable_test_support::graph_harness::GraphTestHarness,
+    h: &perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness,
     count: usize,
 ) -> Vec<ClaimedTask> {
     let now = Utc::now();
@@ -1266,7 +1266,7 @@ async fn seed_plain_begun_tasks(
 
 fn step_claimed_tasks(
     wf_run_id: Uuid,
-    running_attempts: &[crate::durable_test_support::graph_harness::RunningTestAttempt],
+    running_attempts: &[perennial_core_durable::durable_test_support::graph_harness::RunningTestAttempt],
 ) -> Vec<ClaimedTask> {
     let now = Utc::now();
     running_attempts
@@ -1308,7 +1308,9 @@ fn step_claimed_tasks(
 
 #[tokio::test]
 async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlock() {
-    use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
+    use perennial_core_durable::durable_test_support::graph_harness::{
+        GraphTestHarness, TaskHandlerOutcome,
+    };
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };

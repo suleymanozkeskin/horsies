@@ -29,12 +29,14 @@ use super::harness::{
 use super::support::{
     at, declared, hand_off, signals_fixture, until_hour, HandOff, APPROVAL, DURABLE, GO,
 };
-use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
-use crate::durable::{
+use perennial_core_durable::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
     DurableWakeUpReport,
 };
-use crate::durable_test_support::graph_harness::{DurableBodyFuture, GraphTestHarness};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness,
+};
 use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
@@ -79,7 +81,7 @@ async fn turn(
     h: &GraphTestHarness,
     begun: &BegunWakeUp,
     peer: Uuid,
-) -> crate::durable::DurableWakeUpReport {
+) -> perennial_core_durable::durable::DurableWakeUpReport {
     run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,

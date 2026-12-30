@@ -11,12 +11,12 @@ use super::db_tests::get;
 use super::limit_load::{load_view, LoadView, WaitView};
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use crate::durable_test_support::run_end::durable_spec;
-use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
 use perennial_core_model::core::declarations::{
     PlaceReuse, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };

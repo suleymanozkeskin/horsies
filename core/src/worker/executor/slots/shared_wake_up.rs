@@ -41,9 +41,6 @@ use super::dispatch::NotRunCause;
 use super::isolated_wake_up::{linger_frame, WAKE_UP_REPORT_MARGIN};
 use super::shared::QueuedSeatWakeUp;
 use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
-use crate::host::running_body::wake_up_report::{
-    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
-};
 use crate::worker::cancel_router::{
     CancelBell, HeldChildControl, HeldWakeUp, LiveWakeUps, RegistryClosed, WakeUpFenceKey,
 };
@@ -52,6 +49,9 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
 use crate::worker::probation::WakeUpStuck;
+use perennial_core_durable::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
+};
 use perennial_core_model::core::reported_work::{DispatchNumber, RssReading};
 use perennial_core_model::core::task::execution::ExecutionMode;
 
@@ -467,8 +467,8 @@ pub(super) fn finish_with_exit(wake_ups: Vec<SeatWakeUp>, report: &Arc<ChildExit
 mod tests {
     use super::super::scripted::wake_up_frame;
     use super::*;
-    use crate::host::running_body::wake_up_report::WakeUpPhase;
     use crate::worker::cancel_router::SeatLease;
+    use perennial_core_durable::host::running_body::wake_up_report::WakeUpPhase;
     use perennial_core_model::catalog::SeatEndCode;
     use tokio::sync::oneshot;
 

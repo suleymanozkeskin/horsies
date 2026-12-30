@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::check::blueprint::BuiltBlueprint;
 use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
-use crate::host::AppCode;
+use perennial_core_durable::host::AppCode;
 use perennial_core_model::check_words::client_problem::ClientCheckProblem;
 use perennial_core_model::check_words::declared::DeclaredDefinitions;
 use perennial_core_model::check_words::inputs::{DurableBodyScan, RecordUnionDeclaration};

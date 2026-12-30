@@ -66,33 +66,35 @@ use super::rss::read_rss;
 use super::run::HostContext;
 use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
-use crate::durable::database_step_app_database;
-use crate::durable::engine_failure::{
-    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
-};
-use crate::durable::graph_steps::{
-    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
-};
-use crate::durable::wake_up::{LostReplyResolution, WakeUpPolicy};
-use crate::durable::{
-    drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
-    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
-};
-use crate::host::running_body::wake_up_host::{
-    BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
-    WakeUpBodyPlace, WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
-    WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
-    WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
-};
-use crate::host::running_body::wake_up_report::{WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
-use crate::host::DurableBody;
-use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ChildFrame, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame, WakeUpCodeMissingFrame,
     WakeUpEndNotWrittenFrame, WakeUpFrame,
 };
 use perennial_core_db::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
+use perennial_core_durable::durable::database_step_app_database;
+use perennial_core_durable::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
+};
+use perennial_core_durable::durable::graph_steps::{
+    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
+};
+use perennial_core_durable::durable::wake_up::{LostReplyResolution, WakeUpPolicy};
+use perennial_core_durable::durable::{
+    drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
+    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
+};
+use perennial_core_durable::host::running_body::wake_up_host::{
+    BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
+    WakeUpBodyPlace, WakeUpCommitError, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
+    WakeUpControlSignal, WakeUpEnginePanic, WakeUpHost, WakeUpHostError, WakeUpPhaseTracker,
+    WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
+};
+use perennial_core_durable::host::running_body::wake_up_report::{
+    WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+};
+use perennial_core_durable::host::DurableBody;
+use perennial_core_durable::host::{AppCode, HostedCode};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::declarations::SegmentStepLimit;
@@ -148,7 +150,7 @@ pub(super) struct ChildWakeUpCore {
     step_pool: StepPool,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
-    registry_cache: Arc<crate::durable::registry_cache::DurableRegistryCache>,
+    registry_cache: Arc<perennial_core_durable::durable::registry_cache::DurableRegistryCache>,
     /// The facts of the client that serves the worker, for the calls that the
     /// steps of the wake-ups make.
     app_facts: AttemptAppFacts,
@@ -287,7 +289,9 @@ pub(super) fn open_wake_up_database(
         step_pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
-        registry_cache: Arc::new(crate::durable::registry_cache::DurableRegistryCache::new()),
+        registry_cache: Arc::new(
+            perennial_core_durable::durable::registry_cache::DurableRegistryCache::new(),
+        ),
         app_facts,
         notice_tap,
         committed,
@@ -1194,8 +1198,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::host::running_body::run_work::{current_run, HostWork};
-    use crate::host::running_body::wake_up_report::{ChildAfterFrame, WakeUpCancelCause};
+    use perennial_core_durable::host::running_body::run_work::{current_run, HostWork};
+    use perennial_core_durable::host::running_body::wake_up_report::{
+        ChildAfterFrame, WakeUpCancelCause,
+    };
     use perennial_core_model::catalog::WorkflowRunState;
     use perennial_core_model::core::declarations::WorkflowForm;
     use perennial_core_model::core::reported_work::RssReading;
@@ -1355,11 +1361,12 @@ mod tests {
     #[test]
     fn a_hosted_wake_up_carries_the_body_hosting_of_its_child() {
         let frame = frame();
-        let seat_threads = crate::host::running_body::wake_up_host::SeatThreads::start(
-            std::num::NonZeroUsize::MIN,
-            "hosting-test",
-        )
-        .expect("one seat thread starts");
+        let seat_threads =
+            perennial_core_durable::host::running_body::wake_up_host::SeatThreads::start(
+                std::num::NonZeroUsize::MIN,
+                "hosting-test",
+            )
+            .expect("one seat thread starts");
         let threaded = hosted_of(
             &frame,
             WakeUpSeat::SharedThread(DispatchNumber::new(2).expect("a dispatch number")),

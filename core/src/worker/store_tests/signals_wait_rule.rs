@@ -1,16 +1,16 @@
 //! The tests of `workflow_engine::signals::wait_rule_tests` that use the layer worker.
 
-use crate::durable::frontier::{DurableContext, DurableTaskRequest};
-use crate::durable::waits::{WaitAllAnswer, WaitFirstAnswer, WaitMember};
-use crate::durable::{DurableBodyError, DurableBodyResult};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::signals::{
+use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
+use perennial_core_durable::durable::frontier::{DurableContext, DurableTaskRequest};
+use perennial_core_durable::durable::waits::{WaitAllAnswer, WaitFirstAnswer, WaitMember};
+use perennial_core_durable::durable::{DurableBodyError, DurableBodyResult};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::signals::{
     approval, count, finish_step_tasks, fixture, turn, until_hour,
 };
-use crate::durable_test_support::signals_wait_rule::{
+use perennial_core_durable::durable_test_support::signals_wait_rule::{
     early_approval, send_approval, suspends, told, FIRST_APPROVAL, WAITER,
 };
-use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
 use perennial_core_store::workflow_engine::signals::{SignalDelivery, SignalSendAnswer};
 use std::sync::Arc;
 use uuid::Uuid;

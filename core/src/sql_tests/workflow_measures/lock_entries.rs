@@ -21,7 +21,7 @@ use tokio_postgres::Client;
 use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, Phase,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};

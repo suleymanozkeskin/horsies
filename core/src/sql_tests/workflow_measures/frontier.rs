@@ -27,11 +27,11 @@ use super::support::{
     close_setup_pool, counters_when_alone, install_window_reads, print_measure, wal_parts,
     wal_position, wal_work, DatabaseCounters, HARNESS_KEPT_SESSIONS,
 };
-use crate::durable::recorded_calls::RecordedSend;
-use crate::durable::{
+use perennial_core_durable::durable::recorded_calls::RecordedSend;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::WorkflowForm;

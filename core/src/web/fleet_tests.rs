@@ -6,8 +6,8 @@ use super::db_tests::{handler_on, send_plain_task, ALLOWED};
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict};
 use crate::cluster_gauges::fleet::FleetReading;
 use crate::cluster_gauges::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::web::WebHandler;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
@@ -1286,7 +1286,7 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
 
 #[tokio::test]
 async fn workflows_count_open_active_and_paused_rows_only() {
-    use crate::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
@@ -1348,11 +1348,11 @@ async fn workflows_count_open_active_and_paused_rows_only() {
 async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
     use std::time::Duration;
 
-    use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
-    use crate::durable_test_support::graph_harness::{
+    use perennial_core_durable::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+    use perennial_core_durable::durable_test_support::graph_harness::{
         DurableBodyFuture, GraphTestHarness, HarnessConfig,
     };
-    use crate::durable_test_support::run_end::durable_spec;
+    use perennial_core_durable::durable_test_support::run_end::durable_spec;
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
     };

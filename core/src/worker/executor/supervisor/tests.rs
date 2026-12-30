@@ -1442,7 +1442,8 @@ async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
         },
         rss: RssReading::Unreadable,
         task_loop: crate::worker::executor::protocol::NoLeftWork::NoTaskLoop,
-        child: crate::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
+        child:
+            perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
     });
     assert_frame_wins_with_delayed_reader(result, 0).await;
 }

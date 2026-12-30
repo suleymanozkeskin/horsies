@@ -20,7 +20,7 @@ use crate::check::{
     CHECK_PROBLEM_LIST_MAXIMUM,
 };
 use crate::client::ClientConfig;
-use crate::host::AppCode;
+use perennial_core_durable::host::AppCode;
 use perennial_core_model::check_words::client_problem::ClientCheckProblem;
 use perennial_core_model::check_words::declared::DeclaredDefinitions;
 use perennial_core_model::check_words::defaults::used_defaults;

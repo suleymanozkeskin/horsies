@@ -27,8 +27,8 @@ use crate::client::{
 use crate::client::{
     ClientConfigData, LogFormat, MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
 };
-use crate::durable::DurableBodyResult;
-use crate::host::{
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::host::{
     AppCode, AppCodeParts, DurableBody, DurableBodyFuture, WorkflowCode, WorkflowCodeKey,
 };
 use perennial_core_model::catalog::BuiltInCode;

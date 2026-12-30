@@ -24,12 +24,12 @@ use super::harness::{
     in_flight_tables_written, wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait,
 };
 use super::support::{checkout_statement, durable, pid_in};
-use crate::durable::recorded_calls::{RecordedLimit, RecordedSend};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::recorded_calls::{RecordedLimit, RecordedSend};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -122,7 +122,8 @@ async fn send_limited(h: &GraphTestHarness, tag: &str) -> SendLimitDisposition {
 fn sends_limited(
     item: TaskSendItem,
     seen: Arc<Mutex<Option<RecordedSend>>>,
-) -> impl for<'a> FnOnce(&'a mut crate::durable::DurableContext) -> DurableBodyFuture<'a> {
+) -> impl for<'a> FnOnce(&'a mut perennial_core_durable::durable::DurableContext) -> DurableBodyFuture<'a>
+{
     move |ctx| {
         Box::pin(async move {
             let sent = ctx.send(item).await?;

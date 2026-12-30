@@ -1,21 +1,21 @@
 //! Tests of `durable::step_attempt_tests` that use the layer worker.
 
-use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions};
-use crate::durable::inline_step::InlineStepConfig;
-use crate::durable::started_step_tests::cancel;
-use crate::durable::tests::DurableFixture;
-use crate::durable::wake_up::EngineStopCause;
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
-use crate::durable_test_support::step_attempts::{
+use perennial_core_durable::durable::frontier::{run_durable_wake_up, DurableRunOptions};
+use perennial_core_durable::durable::inline_step::InlineStepConfig;
+use perennial_core_durable::durable::started_step_tests::cancel;
+use perennial_core_durable::durable::tests::DurableFixture;
+use perennial_core_durable::durable::wake_up::EngineStopCause;
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
+use perennial_core_durable::durable_test_support::step_attempts::{
     hosted_alone, long_wake_up, pass_a_minute, retry_in_a_minute, step_end_hook, step_run_end,
     turn, InlineBodyEnd, StepRunEnd,
 };
-use crate::host::running_body::run_work::run_cancel_signal;
-use crate::host::running_body::wake_up_host::{
+use perennial_core_durable::host::running_body::run_work::run_cancel_signal;
+use perennial_core_durable::host::running_body::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpControlSignal, WakeUpHost,
 };
-use crate::host::running_body::wake_up_report::WakeUpCancelCause;
+use perennial_core_durable::host::running_body::wake_up_report::WakeUpCancelCause;
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_store::broker::core_rows::StatementLog;

@@ -30,7 +30,9 @@ use super::harness::{
     count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait, BLOCKED_POLL_INTERVAL,
 };
 use super::support::{signals_fixture, DURABLE};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, TaskHandlerOutcome,
+};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::defaults::{
     CHANGE_WAITER_BATCH, RUN_CHANGED_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,

@@ -34,19 +34,19 @@ use super::run::HostContext;
 use super::run_work::{current_run, run_cancel_signal, HostWork};
 use super::seats::{seat_threads_for_test, serve_isolated, serve_shared_thread, TaskServeEnd};
 use super::wake_up_seat::{open_wake_up_database, StepConnections};
-use crate::durable::DurableBodyResult;
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::host::running_body::wake_up_host::BodyHosting;
-use crate::host::{
-    AppCode, AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode, WorkflowCodeKey,
-};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledLoop, ChildConnection, ChildFrame, ChildPool,
     NoticeForwarding, ParentFrame, PoolMaxSize, PoolMinSize, RunLease, WakeUpFrame,
 };
 use perennial_core_db::db::KeptOpen;
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_durable::host::running_body::wake_up_host::BodyHosting;
+use perennial_core_durable::host::{
+    AppCode, AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode, WorkflowCodeKey,
+};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::{WorkflowForm, TEST_DURABLE_SEGMENT_STEPS};

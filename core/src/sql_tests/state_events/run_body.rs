@@ -14,13 +14,13 @@ use std::sync::Arc;
 use super::run_table::{Does, OwnStep};
 use super::run_world::{AWAITED_SIGNAL, A_WHILE, SIGNAL_LIMIT};
 use crate::client::IdClock;
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::{
+use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::{
     database_step_app_database, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
     DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
     InlineStepBodyError, InlineStepConfig, StepRetry,
 };
-use perennial_core_db::db::CorePool;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::lifecycle::{

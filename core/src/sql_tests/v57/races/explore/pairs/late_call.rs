@@ -43,14 +43,14 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd, WalkPlan};
 use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use perennial_core_db::db::claim_of_call::{
     is_claim_of_call_lost, with_claim_of_call, ClaimOfCall,
 };
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_db::db::{CorePool, COMMIT_STATEMENT_NAME};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{

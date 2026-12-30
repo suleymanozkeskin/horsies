@@ -22,12 +22,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
-};
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
@@ -44,6 +38,12 @@ use crate::worker::worker::{
     ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
 };
 use crate::worker_test_support::telemetry::WatchedTelemetry;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, WakeUpPolicy,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::declarations::WorkflowForm;

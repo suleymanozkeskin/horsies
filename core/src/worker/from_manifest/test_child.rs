@@ -31,19 +31,19 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::durable::{
-    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
-    DurableTaskRequest,
-};
-use crate::host::{
-    AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, WorkflowCode,
-    WorkflowCodeKey,
-};
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
     ChildLogSetup, ChildMode, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet,
     EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreState, HostCoreStop,
     HostCoreWatch, CHILD_MODE_ARGUMENT,
+};
+use perennial_core_durable::durable::{
+    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskRequest,
+};
+use perennial_core_durable::host::{
+    AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, WorkflowCode,
+    WorkflowCodeKey,
 };
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::child_start::ChildStartHook;

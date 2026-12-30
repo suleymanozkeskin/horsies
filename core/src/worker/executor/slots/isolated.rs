@@ -101,9 +101,6 @@ use super::pool::{
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
@@ -117,6 +114,11 @@ use crate::worker::executor::supervisor::{
     ExitState, FrameWait, LossCause, MailboxBound, RunFenceFacts, SendFailure, CHANNEL_LOST_GRACE,
 };
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::host_seat::{
+    HostSeatReport, HOST_SEAT_START_BOUND,
+};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::child_start::MemoryLimit;
 use perennial_core_model::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
 use perennial_core_model::core::task::execution::ExecutionMode;

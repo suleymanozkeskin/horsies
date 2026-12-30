@@ -30,16 +30,16 @@ use super::task_calls::{cancel_a_task_run, TWENTY_MINUTES};
 use super::task_table::{Canceller, EndOfBody, Release, Stop, TaskAnswer};
 use super::task_world::one_place_limit;
 use super::walk::Machine;
-use crate::durable::wake_up::{
+use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_durable::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_model::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode};
 use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WorkflowForm};
 use perennial_core_model::core::id_texts::QuarantineId;

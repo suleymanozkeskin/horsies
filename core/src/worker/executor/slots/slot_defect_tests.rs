@@ -13,11 +13,11 @@ use super::scripted::{
     tickets, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     ChildFrame, FailureDetail, RunEnd, RunRef, SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::model_test_support::test_dir::TestDir;

@@ -2,7 +2,7 @@
 //! a typed refusal or a value that reads back to the same value.
 
 use perennial_core_model::events::{decode_event, encode_event, WireValue};
-use perennial_core::host::{SubWorkflowSummary, TaskError};
+use perennial_core_durable::host::{SubWorkflowSummary, TaskError};
 use perennial_core_store::text_forms::signal::OutcomeUnknownSignal;
 use perennial_core_store::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use perennial_core_store::text_forms::task_rerun::OutcomeUnknownTaskRerun;

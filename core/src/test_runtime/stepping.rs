@@ -35,17 +35,6 @@ use uuid::Uuid;
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::client::AttemptAppFacts;
-use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::durable::wake_up::{
-    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
-};
-use crate::durable::{
-    database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
-    RunEndNote,
-};
-use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::worker::claim_pass::{
     BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
 };
@@ -55,6 +44,19 @@ use crate::worker::executor::slots::ChildExitReport;
 use crate::worker::from_manifest::child_exits::{settle_wake_up_exit_share, Dispatched};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
 use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
+use perennial_core_durable::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
+};
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
+use perennial_core_durable::durable::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
+use perennial_core_durable::durable::{
+    database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
+    RunEndNote,
+};
+use perennial_core_durable::host::{AppCode, HostedCode, WorkflowCodeKey};
 use perennial_core_model::core::crash_points::{until_the_child_dies, WakeUpChildDied};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::execution::ExecutionMode;
@@ -520,18 +522,18 @@ impl Stepper<'_> {
             max_steps_per_segment,
             codec: value_codec_of(self.code.codec()),
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
-            phase: crate::host::running_body::wake_up_host::WakeUpPhaseTracker::default(),
+            phase: perennial_core_durable::host::running_body::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
-            work_came: crate::host::running_body::wake_up_host::WakeUpWorkBell::default(),
+            work_came: perennial_core_durable::host::running_body::wake_up_host::WakeUpWorkBell::default(),
             cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
-            registry_cache: Arc::new(crate::durable::registry_cache::DurableRegistryCache::new()),
-            step_pool: crate::durable::StepPool::SameAsWakeUp,
-            linger: crate::durable::LingerWindow::Closed,
+            registry_cache: Arc::new(perennial_core_durable::durable::registry_cache::DurableRegistryCache::new()),
+            step_pool: perennial_core_durable::durable::StepPool::SameAsWakeUp,
+            linger: perennial_core_durable::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
-            kept_front: crate::durable::KeptFront::default(),
+            kept_front: perennial_core_durable::durable::KeptFront::default(),
         }
     }
 

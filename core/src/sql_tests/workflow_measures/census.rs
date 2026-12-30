@@ -36,13 +36,15 @@ use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, print_measure,
     Phase,
 };
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable::{
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::WorkflowForm;

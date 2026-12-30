@@ -40,20 +40,22 @@ use super::kept_claim_tests::{
 use super::permit_return_tests::{
     claim_one_attempt, each_of, locked_stripes, use_of_each_pool, with_two_due_steps,
 };
-use crate::durable::database_step::{run_script_after_a_body, scripts_around_a_body};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::wake_up::BeginWakeUpOutcome;
-use crate::durable::{
+use perennial_core_db::db::{
+    IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_durable::durable::database_step::{
+    run_script_after_a_body, scripts_around_a_body,
+};
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::wake_up::BeginWakeUpOutcome;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
     DatabaseStepTx, DurableBodyResult, DurableContext, DurableRunOptions, DurableStepOutcome,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
-};
-use perennial_core_db::db::{
-    IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;

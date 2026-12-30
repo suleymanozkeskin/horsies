@@ -59,7 +59,6 @@ use super::wake_up_seat_tests::{
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::worker::executor::slots::scripted::{
     isolated_child_dying_at_its_run, isolated_child_dying_at_its_run_or_never_ready, process_ended,
     runs_by_child_log,
@@ -68,6 +67,9 @@ use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
 use perennial_core_model::catalog::{
     ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState,
 };
@@ -1716,7 +1718,7 @@ const CLOCK_TOLERANCE: Duration = Duration::from_millis(250);
 /// Less [`CLOCK_TOLERANCE`].
 fn kill_at_max_drain_time_floor() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS
+        + perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS
         + super::wake_up_seat_tests::SHARED_MAX_DRAIN_TIME_MICROS;
     Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
@@ -2605,7 +2607,7 @@ async fn until_the_wake_up_runs(database: &TestDatabase, run: Uuid) {
 /// grace, less [`CLOCK_TOLERANCE`].
 fn own_stuck_report_floor() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+        + perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
     Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
 
@@ -2615,7 +2617,7 @@ fn own_stuck_report_floor() -> Duration {
 /// own bound of the report is past it.
 fn own_stuck_report_bound() -> Duration {
     let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
-        + crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+        + perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
     Duration::from_micros(total_micros).saturating_add(WAKE_UP_REPORT_MARGIN / 2)
 }
 
@@ -2733,7 +2735,7 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
 /// report of the child at the end of that grace would come before the drain
 /// deadline.
 pub(super) const DRAIN_PAST_THE_CANCEL_GRACE_MICROS: u64 =
-    crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
+    perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
 
 /// A durable function whose code holds its thread once, and the seats of its
 /// wake-ups.

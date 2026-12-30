@@ -445,7 +445,7 @@ async fn a_shared_thread_body_that_returns_a_stop_request_at_a_cancel_ends_cance
 #[test]
 fn each_cancel_run_cause_keeps_its_own_stop_cause() {
     use super::seats::{cancel_cause_of, BodyStart, GateCancel, GateEnd, RunGate};
-    use crate::host::running_body::end_path::EndPathEntry;
+    use perennial_core_durable::host::running_body::end_path::EndPathEntry;
 
     let cases = [
         (CancelRunCause::Operator, CancelCause::Operator),

@@ -7,13 +7,13 @@ use tokio_postgres::Client;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::held_ends::{test_held_ends_watched, HELD_ENDS_BYTE_BOUND};
 use crate::worker::worker::wake_up_ends::route_tests::{
     coordinator_claiming, fixture, start_with_its_own_priority, CRASH_LIMIT,
 };
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker_test_support::telemetry::WatchedTelemetry;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::QuarantineReason;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::task::execution::ExecutionMode;

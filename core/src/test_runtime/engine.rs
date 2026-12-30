@@ -25,7 +25,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{ConnectionRefused, DirectConnection};
-use crate::durable::wake_up::WakeUpPolicy;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
@@ -41,6 +40,7 @@ use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::HistoryError;
 use perennial_core_db::db::{ConnectPlan, CorePool, LoopWork};
+use perennial_core_durable::durable::wake_up::WakeUpPolicy;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::core::declarations::AppDefinitions;

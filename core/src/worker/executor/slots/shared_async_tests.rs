@@ -28,7 +28,6 @@ use super::seat_runs::{
     LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
 };
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RunEnd, SeatEnd,
     SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,
@@ -36,6 +35,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::{RssMb, RssReading};
 use perennial_core_model::model_test_support::test_dir::TestDir;
 

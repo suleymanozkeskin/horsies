@@ -19,8 +19,10 @@ use crate::client::operation_tests::wire_sends_test_support::{
     run_of, slot, whole, with_members, workflow_item, DUE_MICROS,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, DURABLE, GRAPH};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
+    failed_run, DURABLE, GRAPH,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::WorkflowForm;

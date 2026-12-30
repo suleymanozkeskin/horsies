@@ -20,11 +20,11 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::client::operation_tests::wire_sends_test_support::failed_task_run;
-use crate::durable::operation_tests::repair::{FaultScript, Step};
-use crate::durable::operation_tests::sends_workflow_start_fixture::{
+use perennial_core_durable::durable::operation_tests::repair::{FaultScript, Step};
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, rerun_request, DURABLE, GRAPH,
 };
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::caught_future::{caught, Panicked};
 use perennial_core_model::core::crash_points::CrashPoint;

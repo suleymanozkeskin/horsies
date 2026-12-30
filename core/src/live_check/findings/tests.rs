@@ -18,14 +18,14 @@ use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
 };
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
 use perennial_core_db::db::{CorePool, SessionSetup};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::config::app_databases::{
@@ -1284,7 +1284,9 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 use super::settings::findings_of_settings;
 use super::SynchronousReplicationGap;
 use crate::check::CheckText;
-use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
+use perennial_core_durable::host::{
+    StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey,
+};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind,
 };
@@ -2488,18 +2490,16 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
 
 /// The body of `dur.step`: one queued step `t.a`, then the end.
 fn one_step_body(
-    ctx: &mut crate::durable::DurableContext,
-) -> crate::durable_test_support::graph_harness::DurableBodyFuture<'_> {
+    ctx: &mut perennial_core_durable::durable::DurableContext,
+) -> perennial_core_durable::durable_test_support::graph_harness::DurableBodyFuture<'_> {
     Box::pin(async move {
         let _ = ctx
-            .run_task(crate::durable::DurableTaskRequest::new(
+            .run_task(perennial_core_durable::durable::DurableTaskRequest::new(
                 "t.a",
                 b"{\"a\":1}".to_vec(),
             ))
             .await?;
-        Ok(crate::durable::DurableBodyResult::Completed(
-            b"null".to_vec(),
-        ))
+        Ok(perennial_core_durable::durable::DurableBodyResult::Completed(b"null".to_vec()))
     })
 }
 
@@ -2516,8 +2516,8 @@ async fn durable_step_harness() -> GraphTestHarness {
 /// Starts a run of `dur.step` and ends its step: the outcome of the step is
 /// stored, and the run is open.
 async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
-    use crate::durable::DurableTurnOutcome;
-    use crate::durable_test_support::graph_harness::TaskHandlerOutcome;
+    use perennial_core_durable::durable::DurableTurnOutcome;
+    use perennial_core_durable::durable_test_support::graph_harness::TaskHandlerOutcome;
     let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
     h.on_task("t.a", move |_| output());
     let _run = h.start_graph("dur.step", 1, b"{}").await;
@@ -2532,7 +2532,7 @@ async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
 
 /// Runs the next wake-up of a run of `dur.step`, which ends it.
 async fn end_the_durable_run(h: &GraphTestHarness) {
-    use crate::durable::DurableTurnOutcome;
+    use perennial_core_durable::durable::DurableTurnOutcome;
     let last = h.durable_turn_of("dur.step", one_step_body).await;
     assert!(matches!(last.outcome, DurableTurnOutcome::Completed { .. }));
 }
@@ -3115,7 +3115,7 @@ fn a_task_reference_tag_other_than_wait_edge_or_hook_is_refused_and_never_a_hook
 /// time: a client whose pool has one connection gets its findings.
 #[tokio::test]
 async fn the_registration_findings_need_one_connection_of_the_pool() {
-    use crate::durable_test_support::graph_harness::GraphTestHarness as Harness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness as Harness;
     use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
 
     let h = Harness::default_harness().await;

@@ -36,11 +36,11 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
-use crate::durable::{
-    run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
-};
 use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport};
 use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::{
+    run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
+};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::core_pool_for_test_url;
@@ -201,7 +201,7 @@ async fn wake_up_failures(
 /// harness worker claimed and began, with that worker declared dead.
 async fn set_up() -> (
     ReleaseReap,
-    crate::durable_test_support::graph_harness::GraphTestHarness,
+    perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness,
 ) {
     let h = fixture().await;
     let _run = h.start_graph(BOSS, 1, b"{}").await;

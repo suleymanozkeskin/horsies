@@ -34,9 +34,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::host::running_body::wake_up_host::WakeUpEnginePanic;
 use crate::worker::executor::child_host::frame_writer::{Flushed, FrameWriter};
 use crate::worker::executor::protocol::{CORE_STOPPED_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE};
+use perennial_core_durable::host::running_body::wake_up_host::WakeUpEnginePanic;
 
 /// The longest wait for the frames queued before the end of a child whose
 /// host core stopped. The frames go to a local socket; the bound keeps a
@@ -280,11 +280,11 @@ mod tests {
     async fn a_core_stop_after_a_body_writes_the_frame_then_logs_the_cause() {
         use std::os::unix::net::UnixStream;
 
-        use crate::host::running_body::wake_up_report::ChildAfterFrame;
         use crate::worker::executor::protocol::{
             decode_child_frame, ChildFrame, FrameReader, NoLeftWork, ReportedResult, ResultFrame,
             RunEnd,
         };
+        use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
         use perennial_core_model::core::reported_work::RssReading;
         use perennial_core_model::process_exit::ProcessExit;
         use perennial_core_store::test_support::LogCapture;

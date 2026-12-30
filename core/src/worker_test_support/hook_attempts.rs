@@ -1,9 +1,9 @@
 //! Helpers of the tests of `workflow_engine::hooks::host_input_tests`.
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::claim_pass::{
     run_claim_and_begin_pass, BeginRoom, BegunForChild, ClaimPassScope, RegisteredTaskBodies,
 };
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::value_codec::ValueCodec;
 use perennial_core_store::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};

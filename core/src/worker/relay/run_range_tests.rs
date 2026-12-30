@@ -24,8 +24,10 @@ use super::worker_pass_tests::{
 use super::{
     relay_app_outbox, relay_same_db_commands, CallOfNewerVersion, CallWithoutRange, RelayPassReport,
 };
-use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, TaskHandlerOutcome,
+};
 use perennial_core_model::core::config::app_databases::OutboxSchema;
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::task::send_types::SendOnce;

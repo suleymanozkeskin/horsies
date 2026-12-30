@@ -912,7 +912,7 @@ fn each_failed_step_counts_under_the_label_of_its_name() {
 
 #[test]
 fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten_one_its_cause() {
-    use crate::host::running_body::wake_up_report::{
+    use perennial_core_durable::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
     use perennial_core_model::core::reported_work::RssReading;
@@ -1004,7 +1004,7 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
 /// the number in the frame is not the count.
 #[test]
 fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
-    use crate::host::running_body::wake_up_report::{
+    use perennial_core_durable::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
     use perennial_core_model::core::reported_work::RssReading;
@@ -1040,7 +1040,7 @@ fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
 
 #[test]
 fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
-    use crate::host::running_body::wake_up_report::{
+    use perennial_core_durable::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
     use perennial_core_model::core::reported_work::RssReading;

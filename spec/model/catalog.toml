@@ -685,7 +685,7 @@ codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
 
 [family.i_value]
 catalog = "InvalidCallCode"
-source = "core/src/durable: a recorded value"
+source = "core/durable/src/durable: a recorded value"
 codes = ["VALUE_TOO_LARGE"]
 
 [family.i_text]
@@ -855,7 +855,7 @@ codes = ["BYTE_SIZE_OUT_OF_RANGE"]
 
 [family.i_durable_body]
 catalog = "InvalidCallCode"
-source = "core/src/durable/invalid_call.rs:217-238 (the codes), produced by durable/frontier.rs:1767, :2679, :6795 (await_step, stop_steps, the run limit key), durable/waits.rs:384, :400 and waits/frontier_record.rs:149 (wait members), durable/step_hooks.rs:90, :95 (step end hooks), durable/database_step.rs:1445, inline_step.rs:570, durable/mod.rs:758 (declared error codes). Public form: a wrong call of a durable body quarantines the run (WORKFLOW_CODE_RAISED, the code in the quarantine detail); no public call gives them. Kept: each has a producer."
+source = "core/durable/src/durable/invalid_call.rs:217-238 (the codes), produced by durable/frontier.rs:1767, :2679, :6795 (await_step, stop_steps, the run limit key), durable/waits.rs:384, :400 and waits/frontier_record.rs:149 (wait members), durable/step_hooks.rs:90, :95 (step end hooks), durable/database_step.rs:1445, inline_step.rs:570, durable/mod.rs:758 (declared error codes). Public form: a wrong call of a durable body quarantines the run (WORKFLOW_CODE_RAISED, the code in the quarantine detail); no public call gives them. Kept: each has a producer."
 codes = [
   "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK",
   "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY",
@@ -880,27 +880,27 @@ codes = [
 
 [family.b_step_start]
 catalog = "BuiltInCode"
-source = "core/src/durable/graph_steps.rs: a step or a child that made no run"
+source = "core/durable/src/durable/graph_steps.rs: a step or a child that made no run"
 codes = ["STEP_INPUT_REFUSED", "RUN_LIMIT_FULL"]
 
 [family.b_child_start]
 catalog = "BuiltInCode"
-source = "core/src/durable/graph_steps.rs: a child workflow that made no run"
+source = "core/durable/src/durable/graph_steps.rs: a child workflow that made no run"
 codes = ["CHILD_DEPTH_LIMIT_REACHED"]
 
 [family.b_signal_wait_node]
 catalog = "BuiltInCode"
-source = "core/src/durable/graph_steps/due_waits.rs, record_ended_waits_in: a graph signal-wait node whose wait timed out; public as the failure code of that node's step outcome (step reads, history). Kept with its producer."
+source = "core/durable/src/durable/graph_steps/due_waits.rs, record_ended_waits_in: a graph signal-wait node whose wait timed out; public as the failure code of that node's step outcome (step reads, history). Kept with its producer."
 codes = ["SIGNAL_WAIT_TIMED_OUT"]
 
 [family.b_workflow_end]
 catalog = "BuiltInCode"
-source = "core/src/durable and core/src/host: the built-in codes that end a workflow run; FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
+source = "core/durable/src/durable and core/durable/src/host: the built-in codes that end a workflow run; FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
 codes = ["RESULT_TOO_LARGE", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME"]
 
 [family.b_returned_outcome]
 catalog = "BuiltInCode"
-source = "core/src/host/unhandled_failed_outcome.rs: a body that returned the failed outcome of one of its calls ends failed with FAILED_OUTCOME_RETURNED, carried by the separate reason FailedOutcomeReturned"
+source = "core/durable/src/host/unhandled_failed_outcome.rs: a body that returned the failed outcome of one of its calls ends failed with FAILED_OUTCOME_RETURNED, carried by the separate reason FailedOutcomeReturned"
 codes = ["FAILED_OUTCOME_RETURNED"]
 
 [family.b_task_family_operational]
@@ -920,7 +920,7 @@ codes = ["TASK_CANCELLED", "TASK_TIMEOUT"]
 
 [family.b_durable_step_limit]
 catalog = "BuiltInCode"
-source = "core/src/durable/mod.rs: a durable step that ends itself because a value is over the stored size limit"
+source = "core/durable/src/durable/mod.rs: a durable step that ends itself because a value is over the stored size limit"
 codes = ["VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"]
 
 [family.b_attempt_cancelled]
@@ -935,7 +935,7 @@ codes = ["FAILED_BY_OPERATOR", "FAILED_BY_RUN"]
 
 [family.w_end_join]
 catalog = "WorkflowFailureCause"
-source = "core/src/durable/graph_steps.rs:3448 (build_graph_failure_envelope), core/store/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
+source = "core/durable/src/durable/graph_steps.rs:3448 (build_graph_failure_envelope), core/store/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
 codes = ["END_JOIN_NOT_MET"]
 
 [family.c_task]
@@ -959,7 +959,7 @@ codes = [
 
 [family.l_task]
 catalog = "DeadlineCause"
-source = "core/model/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/store/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/store/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/durable/graph_steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
+source = "core/model/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/store/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/store/src/broker/claims.rs (a deadline passed at the attempt begin), core/durable/src/durable/graph_steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
 codes = ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"]
 
 [family.l_workflow]

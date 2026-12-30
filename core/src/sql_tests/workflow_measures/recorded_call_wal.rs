@@ -21,13 +21,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_postgres::Client;
 
 use super::support::{install_window_reads, wal_parts, wal_position};
-use crate::durable::recorded_calls::{
+use perennial_core_durable::durable::recorded_calls::{
     RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedStart,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::WorkflowForm;

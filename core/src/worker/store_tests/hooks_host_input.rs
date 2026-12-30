@@ -1,16 +1,20 @@
 //! The tests of `workflow_engine::hooks::host_input_tests` that use the layer worker.
 
-use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use crate::worker_test_support::hook_attempts::begin_hook_attempts;
+use perennial_core_durable::durable::frontier::{
+    run_durable_wake_up, DurableContext, DurableRunOptions,
+};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::hooks::{
+use perennial_core_durable::durable_test_support::hooks::{
     begin_durable, durable_body, harness, harness_config, one_task_graph, task_target,
     workflow_target, BodyFuture,
 };
-use crate::durable_test_support::hooks_host_input::{complete_recording, parsed, Inputs};
-use crate::worker_test_support::hook_attempts::begin_hook_attempts;
+use perennial_core_durable::durable_test_support::hooks_host_input::{
+    complete_recording, parsed, Inputs,
+};
 use perennial_core_model::core::declarations::{HookTargetSpec, WorkflowForm};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec;

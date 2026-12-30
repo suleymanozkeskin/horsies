@@ -12,7 +12,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
+use perennial_core_durable::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,17 +23,21 @@ use tokio::sync::{oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable::claim_fence_tests::{
+use perennial_core_db::db::{CorePool, StatementFailure};
+use perennial_core_durable::durable::claim_fence_tests::{
     create_ledger, database_target, ledger_rows, steal_the_claim, written_by,
 };
-use crate::durable::database_step::{
+use perennial_core_durable::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx, StepStopCause,
 };
-use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions, DurableWakeUpReport};
-use crate::durable::step_retry::StepRetry;
-use crate::durable::tests::{database_step_attempts, flaky_retry_options, DurableFixture};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use perennial_core_db::db::{CorePool, StatementFailure};
+use perennial_core_durable::durable::frontier::{
+    run_durable_wake_up, DurableRunOptions, DurableWakeUpReport,
+};
+use perennial_core_durable::durable::step_retry::StepRetry;
+use perennial_core_durable::durable::tests::{
+    database_step_attempts, flaky_retry_options, DurableFixture,
+};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -544,11 +548,12 @@ async fn a_statement_after_the_timeout_of_the_step_is_refused_with_the_timeout_a
                 while db_tx.stopped_by().is_none() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                let late = crate::host::StepStatement {
+                let late = perennial_core_durable::host::StepStatement {
                     sql: "SELECT 1".to_owned(),
                     params: Vec::new(),
                 };
-                let answer = crate::host::answer_step_statement(&mut db_tx, &late).await?;
+                let answer =
+                    perennial_core_durable::host::answer_step_statement(&mut db_tx, &late).await?;
                 told.send(answer).expect("the test waits for the answer");
                 Ok(b"\"done\"".to_vec())
             })
@@ -563,8 +568,8 @@ async fn a_statement_after_the_timeout_of_the_step_is_refused_with_the_timeout_a
     );
     assert_eq!(
         heard.await.expect("the body ran its late statement"),
-        crate::host::StepStatementOutcome::Refused(
-            crate::host::StepStatementRefusal::StepStopped {
+        perennial_core_durable::host::StepStatementOutcome::Refused(
+            perennial_core_durable::host::StepStatementRefusal::StepStopped {
                 by: StepStopCause::StepTimeout,
             }
         )

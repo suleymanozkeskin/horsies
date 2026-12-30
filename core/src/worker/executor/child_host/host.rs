@@ -27,8 +27,6 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
-use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
-use crate::host::AppCode;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildConnection,
@@ -43,6 +41,10 @@ use perennial_core_db::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
 };
+use perennial_core_durable::host::running_body::wake_up_host::{
+    BodyHosting, SeatThreadRefused, SeatThreads,
+};
+use perennial_core_durable::host::AppCode;
 use perennial_core_model::core::boot_failure::ShortageErrno;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::child_start::{AsyncSeats, MemoryLimit, ThreadSeats};
@@ -1214,10 +1216,10 @@ pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::StepPool;
     use crate::worker::executor::protocol::{
         DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
     };
+    use perennial_core_durable::durable::StepPool;
     use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
     use perennial_core_model::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,

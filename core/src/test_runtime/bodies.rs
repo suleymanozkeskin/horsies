@@ -32,11 +32,13 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::client::AttemptHandle;
-use crate::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
-use crate::host::running_body::run_work::{
+use perennial_core_durable::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use perennial_core_durable::host::running_body::run_work::{
     run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
 };
-use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
+use perennial_core_durable::host::{
+    current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture,
+};
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::codec::JsonText;
 use perennial_core_model::core::task::lineage::{AttemptOrigin, RerunEpoch};

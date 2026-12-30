@@ -104,7 +104,6 @@ use super::shared_wake_up::{
     finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
     WakeUpReport, WakeUpStep,
 };
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake, WakeUpFenceKey,
 };
@@ -119,6 +118,7 @@ use crate::worker::executor::supervisor::{
     LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
 use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit, ChildExitTrigger};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::events::LostClaimEnd;

@@ -13,11 +13,11 @@ use super::db_tests::{get, send_plain_task};
 use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
 use crate::client::operation_tests::wire_sends_test_support::client_on;
 use crate::client::{CallForm, ClientCore, ConnectWait};
-use crate::durable::DurableContext;
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::DurableContext;
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use crate::durable_test_support::run_end::durable_spec;
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
 use perennial_core_model::refusal::SubjectTarget;
 use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES;
 use perennial_core_operations::operations::CallName;

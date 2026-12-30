@@ -25,25 +25,25 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::durable::waits::{
-    ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
-};
-use crate::durable::wake_up::{
-    begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, YieldWakeUpRequest,
-};
-use crate::durable::{
-    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
-    DurableTurnOutcome,
-};
-use crate::durable_test_support::graph_harness::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
 use perennial_core_db::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
+use perennial_core_durable::durable::waits::{
+    ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
+};
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, YieldWakeUpRequest,
+};
+use perennial_core_durable::durable::{
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableTurnOutcome,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
 use perennial_core_model::core::defaults::RELAY_BATCH;

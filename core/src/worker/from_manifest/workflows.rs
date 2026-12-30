@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use super::claimed::QueueNames;
 use super::WakeUpPolicyRefused;
-use crate::durable::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
+use perennial_core_durable::durable::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use perennial_core_model::core::config::recovery::RecoveryConfig;
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::SegmentStepLimit;

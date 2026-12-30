@@ -3,11 +3,11 @@
 
 use uuid::Uuid;
 
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use perennial_core_db::db::{
     CancelRequestOutcome, CheckoutClass, StatementFailure, UnknownOutcomeCause,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::catalog::{
     DeployCode, EndingTaskPolicy, TransientCode, WorkflowRunState,

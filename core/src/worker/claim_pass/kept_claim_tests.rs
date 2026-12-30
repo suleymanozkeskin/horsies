@@ -40,10 +40,10 @@ use uuid::Uuid;
 use super::permit_return_tests::{
     claim_one_attempt, each_of, locked_stripes, use_of_each_pool, with_two_due_steps,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::{IsolationLevel, PermitReturns, TransactionCommand};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::config::bounded::PassBatchSize;
 use perennial_core_model::core::declarations::WorkflowForm;

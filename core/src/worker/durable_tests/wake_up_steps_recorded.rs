@@ -19,19 +19,19 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::wake_up::{reconcile_worker_claimed_wake_ups, WakeUpPolicy};
-use crate::durable_test_support::graph_harness::{
+use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::wake_up::{reconcile_worker_claimed_wake_ups, WakeUpPolicy};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::durable_spec;
-use crate::host::running_body::wake_up_host::{
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
+use perennial_core_durable::host::running_body::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
     WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpHost,
     WakeUpSeatKind,
 };
-use crate::host::running_body::wake_up_report::WakeUpCancelCause;
-use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
+use perennial_core_durable::host::running_body::wake_up_report::WakeUpCancelCause;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::caught_future::caught;
 use perennial_core_model::core::config::bounded::ClaimLimit;

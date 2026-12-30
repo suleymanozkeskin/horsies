@@ -18,22 +18,24 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::durable::database_step::{DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTx};
-use crate::durable::invalid_call::InvalidDurableCall;
-use crate::durable::segments::NewSegmentError;
-use crate::durable::tests::{flaky_retry_options, DurableFixture};
-use crate::durable::{
+use crate::live_check::replay_test::{
+    ReplayCouldNotTestReason, ReplayReachedStep, ReplayReport, ReplayTest,
+};
+use perennial_core_durable::durable::database_step::{
+    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTx,
+};
+use perennial_core_durable::durable::invalid_call::InvalidDurableCall;
+use perennial_core_durable::durable::segments::NewSegmentError;
+use perennial_core_durable::durable::tests::{flaky_retry_options, DurableFixture};
+use perennial_core_durable::durable::{
     run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult,
     DurableChildRequest, DurableRunOptions, DurableStepOutcome, DurableTaskRequest,
     DurableTurnOutcome, InlineStepConfig, StepRetry,
 };
-use crate::host::{
+use perennial_core_durable::host::{
     AppCode, AppCodeParts, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody,
     DurableBodyFuture, DurableContextHandle, HostedCode, InlineStepCall, WorkflowCode,
     WorkflowCodeKey,
-};
-use crate::live_check::replay_test::{
-    ReplayCouldNotTestReason, ReplayReachedStep, ReplayReport, ReplayTest,
 };
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::declarations::AppCodec;

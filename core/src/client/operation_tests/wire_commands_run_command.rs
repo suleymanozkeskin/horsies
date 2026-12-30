@@ -25,7 +25,7 @@ use crate::client::operation_tests::wire_commands_test_support::{
 use crate::client::operation_tests::wire_sends_test_support::client_with_definitions_and_codec;
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
 use crate::client::ClientCore;
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
 use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
 use perennial_core_model::core::fault_seam::IdClock;

@@ -19,8 +19,6 @@ use super::scripted::{
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, IsolatedEndPathFrame, NoLeftWork,
@@ -28,6 +26,10 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::Spawner;
 use crate::worker::probation::AttemptStuck;
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::host_seat::{
+    HostSeatReport, HOST_SEAT_START_BOUND,
+};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::events::{AttemptStart, OperatorCancelEnd};
 

@@ -14,13 +14,13 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, ChildFrame, IsolatedWork, LeftWorkEnd,
     LeftWorkEndedFrame, LeftWorkStuckFrame, NoLeftWork, ParentFrame, ReportedResult, ResultFrame,
     RunEnd, TaskInputText, CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
 use perennial_core_model::model_test_support::test_dir::TestDir;
 

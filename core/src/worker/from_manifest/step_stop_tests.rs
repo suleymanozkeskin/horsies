@@ -31,8 +31,8 @@ use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children,
 use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
-use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use crate::worker::executor::slots::scripted::process_ended;
+use perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
 use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::declarations::AppDefinitions;
 use perennial_core_model::core::declarations::{

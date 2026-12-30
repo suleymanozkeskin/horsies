@@ -28,10 +28,10 @@ use super::{
     relay_app_outbox, relay_held_commands, relay_outbox, relay_same_db_commands, PassLimits,
     RelayError, RelayFailedStep, RelayInputs, RelayPassReport, RelayWalk,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{

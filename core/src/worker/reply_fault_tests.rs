@@ -16,15 +16,15 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::{
+use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::task::send_types::SendOnce;
@@ -300,7 +300,7 @@ async fn a_slice_whose_commit_never_reaches_the_server_writes_neither_the_comple
     assert!(
         matches!(
             again,
-            crate::durable::graph_steps::GraphWakeUpOutcome::Completed { .. }
+            perennial_core_durable::durable::graph_steps::GraphWakeUpOutcome::Completed { .. }
         ),
         "got {again:?}"
     );
@@ -389,10 +389,10 @@ fn end_command(h: &GraphTestHarness, run: Uuid) -> EndRequestCommand {
 /// Waits for the first of a signal and the time bound: the run is open.
 fn waits_open(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let members = [crate::durable::waits::WaitMember::Signal(
-            crate::durable::waits::SignalArrival::EndRequest,
+        let members = [perennial_core_durable::durable::waits::WaitMember::Signal(
+            perennial_core_durable::durable::waits::SignalArrival::EndRequest,
         )];
-        let until = crate::durable::waits::WaitUntil::Bound(
+        let until = perennial_core_durable::durable::waits::WaitUntil::Bound(
             perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget::after_duration(
                 WAIT_BOUND,
             ),

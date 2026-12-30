@@ -32,10 +32,10 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::dispatch::{Settlement, LOST_CHILD_REASON_PREFIX};
-use crate::durable::wake_up::FreshConfirmationOutcome;
 use crate::worker::executor::protocol::FailureDetail;
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger, WakeUpStuck};
+use perennial_core_durable::durable::wake_up::FreshConfirmationOutcome;
 use perennial_core_model::catalog::ChildProcessExitKind;
 use perennial_core_model::core::lifecycle::ExitFacts;
 use perennial_core_model::core::reported_work::BlockedWhere;

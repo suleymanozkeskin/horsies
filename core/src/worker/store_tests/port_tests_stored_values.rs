@@ -1,8 +1,10 @@
 //! The tests of `workflow_engine::port_tests::stored_values` that use the layer worker.
 
-use crate::durable::graph_steps::GraphWakeUpOutcome;
-use crate::durable_test_support::graph_harness::{plain_stored, SealingCodec};
-use crate::durable_test_support::stored_values::{harness, input_of, stored_inputs_of, GRAPH};
+use perennial_core_durable::durable::graph_steps::GraphWakeUpOutcome;
+use perennial_core_durable::durable_test_support::graph_harness::{plain_stored, SealingCodec};
+use perennial_core_durable::durable_test_support::stored_values::{
+    harness, input_of, stored_inputs_of, GRAPH,
+};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 use perennial_core_store::workflow_engine::graph_runtime::{

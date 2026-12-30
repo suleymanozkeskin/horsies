@@ -47,7 +47,7 @@ pub(crate) async fn run_isolated_in_process_scoped(
     let writer =
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
-        code: Arc::new(crate::host::AppCode::of_tasks(registry)),
+        code: Arc::new(perennial_core_durable::host::AppCode::of_tasks(registry)),
         host: Arc::new(ChildHostFacts {
             hostname: IN_PROCESS_HOSTNAME.to_owned(),
             log_setup: ChildLogSetup::NoSetup,
@@ -63,7 +63,8 @@ pub(crate) async fn run_isolated_in_process_scoped(
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
-        body_hosting: crate::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
+        body_hosting:
+            perennial_core_durable::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
         claimed_by: ClaimHolder::Worker,
     };
     let scope = RunScope::new(run.task_attempt());

@@ -19,11 +19,13 @@ use crate::client::operation_tests::wire_sends_test_support::{
     outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, DURABLE, GRAPH};
-use crate::durable_test_support::graph_harness::{
+use crate::worker::relay::relay_same_db_commands;
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
+    failed_run, DURABLE, GRAPH,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::worker::relay::relay_same_db_commands;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::RELAY_BATCH;

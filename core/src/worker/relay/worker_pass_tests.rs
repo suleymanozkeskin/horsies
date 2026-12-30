@@ -30,9 +30,6 @@ use super::{
     relay_outbox, AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxRelays, PassLimits,
     RelayError, RelayFailedStep, RelayInputs, RelayPassReport, RelayWalk,
 };
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::connection_fit::{SessionPoolTerm, WorkerConnectionNeed};
 use crate::worker::finalize_batch::CloseReport;
@@ -44,6 +41,9 @@ use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use perennial_core_db::db::{
     CheckoutFailure, ConnectionEnvironment, CorePool, IsolationLevel, LoopWork, NotSentCause,
     PoolRole, StatementFailure, TypedStatement,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake,

@@ -18,7 +18,7 @@ use super::names::name_is_in_bounds;
 use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
 use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
-use crate::host::{AppCode, WorkflowCodeKey};
+use perennial_core_durable::host::{AppCode, WorkflowCodeKey};
 use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
     DeclaredVersionBody, DeclaredWorkflowVersion,

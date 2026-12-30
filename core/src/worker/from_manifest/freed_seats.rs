@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::Notify;
 
-use crate::host::running_body::wake_up_report::WakeUpEndedFrame;
 use crate::worker::executor::slots::{Settlement, WrittenEnd};
+use perennial_core_durable::host::running_body::wake_up_report::WakeUpEndedFrame;
 use perennial_core_model::catalog::SeatEndCode;
 
 /// What an end left of its run in the queues.

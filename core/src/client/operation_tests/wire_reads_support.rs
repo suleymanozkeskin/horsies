@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::operation_tests::wire_support::connect;
 use crate::client::ClientCore;
-use crate::durable::{DurableBodyResult, DurableContext};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::{DurableBodyResult, DurableContext};
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;

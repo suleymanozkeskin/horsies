@@ -2,7 +2,7 @@
 //!
 //! A run has one count of failed wake-ups, `wake_up_crash_count` of its row. A refused begin
 //! raises it as a begun wake-up does that ends because the database refused a statement
-//! ([`perennial_core::durable::engine_failure`]). The wake-up never began, so it has no
+//! ([`perennial_core_durable::durable::engine_failure`]). The wake-up never began, so it has no
 //! wake-up record, and the run keeps its route. At the crash limit the run is quarantined
 //! with the refusal in place of the count.
 

@@ -39,7 +39,6 @@ use super::seats::{
     run_isolated, seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread,
     BodyStart, PollWatch, RunAfter, RunGate, TaskServeEnd,
 };
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
@@ -47,6 +46,7 @@ use crate::worker::executor::protocol::{
     RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
     TaskTimeoutMicros,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::core::task::fn_trait::{
@@ -456,7 +456,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
     let writer =
         FrameWriter::start(ours, 16, ProcessExit::Standard).expect("the frame writer starts");
     let context = HostContext {
-        code: Arc::new(crate::host::AppCode::of_tasks(registry)),
+        code: Arc::new(perennial_core_durable::host::AppCode::of_tasks(registry)),
         host: Arc::new(ChildHostFacts {
             hostname: "cancel-host".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
@@ -472,7 +472,8 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
-        body_hosting: crate::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
+        body_hosting:
+            perennial_core_durable::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
         claimed_by: super::run::ClaimHolder::Worker,
     };
     (context, ChildFrames::start(theirs))

@@ -21,8 +21,10 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, declared, durable, until_hour, GO};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::core::declarations::WorkflowRunDeadline;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;

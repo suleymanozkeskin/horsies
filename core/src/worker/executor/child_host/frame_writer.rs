@@ -52,12 +52,12 @@ use std::thread;
 use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::latch_watcher::LatchWatcher;
 use crate::worker::executor::protocol::{
     ChildFrame, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
     PARENT_GONE_EXIT_CODE,
 };
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::latch_watcher::LatchWatcher;
 use perennial_core_model::caught_future::Panicked;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::process_exit::ProcessExit;

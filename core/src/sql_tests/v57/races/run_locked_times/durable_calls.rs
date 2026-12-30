@@ -11,19 +11,19 @@ use super::{
     SIGNAL_CONSUMED, STATE_CHANGE, STEP_CHANGE,
 };
 use crate::client::IdClock;
-use crate::durable::database_step::{
+use perennial_core_durable::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
-use crate::durable::inline_step::{InlineStepBodyError, InlineStepConfig};
-use crate::durable::recorded_calls::{
+use perennial_core_durable::durable::inline_step::{InlineStepBodyError, InlineStepConfig};
+use perennial_core_durable::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedReadTarget, RecordedReadWhat, RecordedSend,
 };
-use crate::durable::waits::WaitFirstAnswer;
-use crate::durable::{
+use perennial_core_durable::durable::waits::WaitFirstAnswer;
+use perennial_core_durable::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness,
 };
 use perennial_core_model::core::config::app_databases::AppDatabaseName;

@@ -21,7 +21,6 @@ use uuid::Uuid;
 use super::outcome::{read_attempt_end, ReadEnd};
 use super::scripted::{ok_envelope, task};
 use super::*;
-use crate::durable::inline_step::END_RESEND_FIRST_WAIT;
 use crate::worker::end_write_span::{wait_after, write_held_end, HeldEndWrite};
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{
@@ -31,6 +30,7 @@ use crate::worker::held_ends::{test_held_ends_on, HeldEnds};
 use crate::worker::liveness::LivenessState;
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
 use perennial_core_db::db::{Transience, WorkDeadline};
+use perennial_core_durable::durable::inline_step::END_RESEND_FIRST_WAIT;
 use perennial_core_model::core::config::payload::PayloadPolicy;
 use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::lifecycle::AttemptFence;

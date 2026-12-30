@@ -123,15 +123,6 @@ use super::run_work::{
 };
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
-use crate::host::running_body::end_path::{BlockingLatch, EndPathEntry};
-use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
-use crate::host::running_body::host_seat::{
-    run_on_host_seat, take_host_seat, HostSeatStage, TakenHostSeat,
-};
-use crate::host::running_body::wake_up_host::{
-    BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
-};
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     AttemptOccupant, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause, CancelTarget,
@@ -141,6 +132,15 @@ use crate::worker::executor::protocol::{
     RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
     StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
+use perennial_core_durable::host::running_body::end_path::{BlockingLatch, EndPathEntry};
+use perennial_core_durable::host::running_body::host_seat::HOST_SEAT_START_BOUND;
+use perennial_core_durable::host::running_body::host_seat::{
+    run_on_host_seat, take_host_seat, HostSeatStage, TakenHostSeat,
+};
+use perennial_core_durable::host::running_body::wake_up_host::{
+    BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
+};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::length::micros_of_millis;
 use perennial_core_model::core::reported_work::{BlockedWhere, DispatchNumber};
 use perennial_core_model::core::task::error::{OperationalCode, TaskError};

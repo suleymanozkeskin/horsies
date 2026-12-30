@@ -21,10 +21,10 @@ use super::support::{
     accept_answers, caller_signal, checkout_statement, declared, durable_run_waiting_on,
     end_command, pid_in, signals_fixture, until_hour, APPROVAL, DURABLE, GO, GRAPH,
 };
-use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, request_end,

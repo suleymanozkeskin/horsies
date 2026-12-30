@@ -21,8 +21,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
-use crate::durable::wake_up::reconcile_worker_claimed_wake_ups;
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::wake_up::reconcile_worker_claimed_wake_ups;
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::config::bounded::ClaimLimit;

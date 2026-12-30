@@ -1,21 +1,21 @@
 //! Live PostgreSQL tests of the calls that name a step task run or a hook task run by its id: the reads, the wait and the cancel of a durable function, and the rerun.
 
 use crate::client::operation_tests::wire_sends_test_support::{call, client_on};
-use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
-use crate::durable::frontier::DurableContext;
-use crate::durable::recorded_calls::{
+use perennial_core_durable::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
+use perennial_core_durable::durable::frontier::DurableContext;
+use perennial_core_durable::durable::recorded_calls::{
     RecordedRead, RecordedReadTargetRequest, RecordedReadWhat, RecordedTaskRunCancel, TaskRunTarget,
 };
-use crate::durable::waits::{
+use perennial_core_durable::durable::waits::{
     AfterOfMember, ChangeAnswer, ChangeOfMemberRequest, TaskFactOfMember, WaitFirstAnswer,
     WaitMemberRequest, WaitUntil, WatchedFactRequest,
 };
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     plain_stored, DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
-use crate::durable_test_support::hooks::harness;
-use crate::durable_test_support::hooks_run_by_id::{
+use perennial_core_durable::durable_test_support::hooks::harness;
+use perennial_core_durable::durable_test_support::hooks_run_by_id::{
     ended_runs, failed_hook_run, failure, EndedRuns,
 };
 use perennial_core_model::catalog::RunEndKind;
@@ -117,7 +117,7 @@ async fn a_durable_wait_for_the_end_of_a_step_run_by_its_id_answers_the_result_o
                 .wait_first_at_target(
                     &[end_of_step],
                     WaitUntil::Bound(hour),
-                    crate::durable::waits::OtherMembers::LetRun,
+                    perennial_core_durable::durable::waits::OtherMembers::LetRun,
                 )
                 .await?;
             *answer.lock().expect("the answer") = Some(first);

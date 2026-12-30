@@ -22,17 +22,19 @@ use futures::future::join_all;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable::claim_fence_tests::{database_target, written_by};
-use crate::durable::database_step::{
+use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::claim_fence_tests::{database_target, written_by};
+use perennial_core_durable::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
-use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions};
-use crate::durable::tests::DurableFixture;
-use crate::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
-use crate::durable_test_support::step_attempts::{assert_timeout_recorded, long_wake_up, turn};
-use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::frontier::{run_durable_wake_up, DurableRunOptions};
+use perennial_core_durable::durable::tests::DurableFixture;
+use perennial_core_durable::durable::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
+use perennial_core_durable::durable_test_support::step_attempts::{
+    assert_timeout_recorded, long_wake_up, turn,
+};
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::session_core_pool_for_test_url_with_timeout;

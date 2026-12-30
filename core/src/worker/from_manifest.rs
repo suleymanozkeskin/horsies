@@ -204,7 +204,6 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::durable::wake_up::WakeUpPolicyError;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
 use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
@@ -219,6 +218,7 @@ use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
 use crate::worker::worker::CoordinatorStopped;
 use perennial_core_db::db::CheckoutFailure;
+use perennial_core_durable::durable::wake_up::WakeUpPolicyError;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
 use perennial_core_model::core::served_app::ServedApp;

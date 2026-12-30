@@ -21,7 +21,9 @@ use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::operation_tests::wire_support::{answered, refused, WireFixture};
 use crate::client::ClientCore;
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::client_settings::app_settings::{
     LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
 };

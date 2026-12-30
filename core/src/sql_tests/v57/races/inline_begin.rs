@@ -18,10 +18,10 @@ use std::sync::Arc;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::durable;
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, InlineStepConfig,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
 use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind};

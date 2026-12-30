@@ -1,14 +1,14 @@
 //! Tests of `host::running_body::wake_up_host::tests` that use the layer worker.
 
-use crate::host::running_body::wake_up_report::{
-    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
-};
 use crate::worker::executor::protocol::{
     decode_child_frame, decode_parent_frame, encode_child_frame, encode_parent_frame, ChildFrame,
     ParentFrame, RunLease, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpFrame,
     HEADER_BYTES,
 };
 use chrono::Utc;
+use perennial_core_durable::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+};
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::frame_bounds::RunLeaseMicros;
 use perennial_core_model::core::frame_values::FailureDetail;

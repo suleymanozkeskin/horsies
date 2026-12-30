@@ -21,10 +21,10 @@ use super::{
     relay_app_outbox, relay_outbox, PassLimits, RelayFailure, RelayInputs, RelayPassReport,
     RelayWalk,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use perennial_core_db::db::CorePool;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

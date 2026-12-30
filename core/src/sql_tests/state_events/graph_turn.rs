@@ -14,8 +14,8 @@ use super::run_table::RunAnswer;
 use super::run_world::{
     RunSubject, RunWorld, AWAITED_SIGNAL, A_WHILE, GONE_GENERATION, SIGNAL_LIMIT, WORKFLOW_VERSION,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,

@@ -1,13 +1,17 @@
 //! The tests of `broker::schedules::workflow_target_tests` that use the layer worker.
 
-use crate::durable::frontier::{run_durable_wake_up, DurableContext, DurableRunOptions};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{DurableBodyFuture, GraphTestHarness};
-use crate::durable_test_support::schedules_workflow_target::{
+use chrono::{DateTime, Utc};
+use perennial_core_durable::durable::frontier::{
+    run_durable_wake_up, DurableContext, DurableRunOptions,
+};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness,
+};
+use perennial_core_durable::durable_test_support::schedules_workflow_target::{
     create, every_minute, fixture, make_due, past_fire_time, the_fired_run, whole,
     ContextKeyedCodec, PLAIN_INPUT,
 };
-use chrono::{DateTime, Utc};
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunStateCode};
 use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 use perennial_core_store::broker::core_rows::StatementLog;

@@ -16,11 +16,13 @@ use uuid::Uuid;
 
 use crate::client::client_core::tests::{checked_on, small_config};
 use crate::client::ClientCore;
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};

@@ -24,12 +24,12 @@ use uuid::Uuid;
 
 use super::harness::{finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::support::{caller_signal, checkout_statement, signals_fixture, APPROVAL, DURABLE};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::relay::{
     apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_same_db_commands, AppOutboxRow,
     OutboxApplyOutcome, PassPosition, RelayPassReport,
 };
 use perennial_core_db::db::{CorePool, IsolationLevel};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};

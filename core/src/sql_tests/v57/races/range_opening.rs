@@ -13,9 +13,9 @@
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, signals_fixture, DURABLE};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use crate::worker::relay::{relay_same_db_commands, RelayPassReport};
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::{LOCK_NS_ID_RANGE, RELAY_BATCH};
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};

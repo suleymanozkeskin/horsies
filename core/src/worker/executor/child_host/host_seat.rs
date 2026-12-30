@@ -9,9 +9,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::host::running_body::host_seat::HostSeatReport;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{AttemptOccupant, ChildFrame, HostSeatFrame};
+use perennial_core_durable::host::running_body::host_seat::HostSeatReport;
 
 /// Tells the worker through `writer` how the start of the seat of `occupant`
 /// stands. Blocks the calling thread until the frame is queued.

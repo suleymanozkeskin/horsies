@@ -28,8 +28,6 @@ use super::{
     GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
     RunStopReport, RunWork, SeatRun, SeatRuns,
 };
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, LiveDispatches, StopCause, StopRouting,
 };
@@ -54,6 +52,8 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildSource, LossCause, MailboxBound, ReceptionState, Spawner, SpawnerStopReport,
     CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::reported_work::DispatchNumber;
 

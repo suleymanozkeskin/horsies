@@ -28,7 +28,7 @@ use super::run_world::{
 };
 use super::standing::{Command, RunningSteps, Standing};
 use super::walk::Machine;
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
     DurableRunOptions,
 };

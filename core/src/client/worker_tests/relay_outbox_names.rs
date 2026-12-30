@@ -13,15 +13,19 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
-use crate::durable::operation_tests::sends_workflow_start_fixture::{failed_run, DURABLE};
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use crate::durable_test_support::hooks_run_by_id::{failed_hook_run, hooked_harness};
 use crate::worker::relay::{
     fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
 };
 use perennial_core_db::db::CorePool;
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
+    failed_run, DURABLE,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_durable::durable_test_support::hooks_run_by_id::{
+    failed_hook_run, hooked_harness,
+};
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use perennial_core_model::core::declarations::{
@@ -860,7 +864,9 @@ async fn a_names_form_outbox_workflow_rerun_applies_with_the_one_connection_of_i
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {
@@ -962,7 +968,9 @@ async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {
@@ -1209,7 +1217,9 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {
@@ -1258,7 +1268,9 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {
@@ -1314,7 +1326,9 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {
@@ -1411,7 +1425,9 @@ async fn an_outbox_workflow_rerun_that_names_another_workflow_is_refused_and_its
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
         UNREACHABLE_PERENNIAL,
@@ -1606,7 +1622,9 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found
     if !in_own_process() {
         return;
     }
-    let h = crate::durable::operation_tests::sends_workflow_start_fixture::harness().await;
+    let h =
+        perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::harness()
+            .await;
     let app = AppOutboxFixture::new().await;
     let mut defs = durable_definitions();
     for workflow in &mut defs.workflows {

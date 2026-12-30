@@ -5,7 +5,6 @@
 //! of the refusals of stored options (`error_data.json`) through
 //! `run::refusal_end`.
 
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
 use crate::stored_form_vectors::task_error_of;
@@ -16,6 +15,7 @@ use crate::worker::executor::protocol::{
     encode_child_frame, ChildFrame, NoLeftWork, RefusalReason, ReportedResult, ResultFrame, RunEnd,
     StoredOptionsRefusal,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::codec::user_value::{
     MAX_STORED_INPUT_VALUE_DEPTH, MAX_VALUE_JSON_DEPTH,
 };

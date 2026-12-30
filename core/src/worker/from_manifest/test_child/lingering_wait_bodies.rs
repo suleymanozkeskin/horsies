@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{register_test_durable, succeeded, FLOW_OUTPUT, LEAF_FLOW};
-use crate::host::{
+use perennial_core_durable::host::{
     DurableBody, DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableChildRequest,
     DurableContextHandle, GraphTimerTarget, SignalArrival, SignalMatchKey, WaitFirstAnswer,
     WaitMember, WaitUntil, WorkflowCode,

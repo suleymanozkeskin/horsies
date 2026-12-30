@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use crate::durable_test_support::purge_runs::{
+use perennial_core_durable::durable_test_support::purge_runs::{
     assert_other_paths_go_on, members_of, purge_until_idle, purged_counts, rows_of, BlockedPurge,
     PinnedLeaf,
 };

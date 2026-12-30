@@ -20,13 +20,13 @@ use uuid::Uuid;
 
 use super::harness::{count, in_flight_tables_written, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
-use crate::durable::child_cascade::ChildCommand;
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::child_cascade::ChildCommand;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::{begin_claimed, claim_without_begin};
-use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable_test_support::run_end::{begin_claimed, claim_without_begin};
 use perennial_core_model::catalog::{
     AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
 };

@@ -33,13 +33,13 @@ use super::run::RunLog;
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
 
-use crate::host::running_body::end_path::EndPathEntry;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::end_path::SeatLatch;
-use crate::host::running_body::host_seat::HostSeatReport;
 use crate::worker::executor::protocol::{
     AttemptOccupant, EndProgressFrame, IsolatedEndPathFrame, RunRef, END_PROGRESS_INTERVAL,
 };
+use perennial_core_durable::host::running_body::end_path::EndPathEntry;
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::end_path::SeatLatch;
+use perennial_core_durable::host::running_body::host_seat::HostSeatReport;
 
 /// What a report of progress did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

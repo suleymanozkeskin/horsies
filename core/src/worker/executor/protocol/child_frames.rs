@@ -29,9 +29,9 @@ use perennial_core_model::core::reported_work::{
 use perennial_core_model::core::value_codec::PlainStoredValue;
 use perennial_core_model::events::AttemptStart;
 
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::host_seat::HostSeatReport;
-use crate::host::running_body::wake_up_report::{
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::host_seat::HostSeatReport;
+use perennial_core_durable::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 use perennial_core_model::core::boot_failure::ShortageErrno;

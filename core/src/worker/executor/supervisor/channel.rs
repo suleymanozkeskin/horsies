@@ -32,13 +32,13 @@ use super::relay::{
     Accepted, Admissions, AttemptRoute, ChannelRelay, RelayViolation, ReplyLine, ReplyNotSent,
 };
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
-use crate::host::running_body::end_path::EndWork;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, encode_waited_parent_frame, AttemptReply,
     AttemptReplyFrame, ChildFrame, ChildFrameRefusal, EncodedFrame, FrameEncodeError,
     FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId, RawFrame,
     ReceivedProtocol, RunLease, RunRef, DIRECT_BODY_BYTES,
 };
+use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_operations::operations::wire::frame_bounds::MAX_META_BYTES;

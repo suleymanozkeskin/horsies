@@ -15,15 +15,15 @@ use super::{
     fixture, step_through_the_lock_of, step_through_the_run_lock, turn_under_the_lock, HeldRun,
     HELD, PEER, RETRIED_CODE, STATE_CHANGE,
 };
-use crate::durable::inline_step::InlineStepConfig;
-use crate::durable::wake_up::{
+use perennial_core_durable::durable::inline_step::InlineStepConfig;
+use perennial_core_durable::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
-use crate::durable::{
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableTaskRequest, DurableTurnOutcome,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
 use perennial_core_model::catalog::{EndingTaskPolicy, SeatEndCode};

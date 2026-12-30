@@ -25,20 +25,20 @@ use uuid::Uuid;
 use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task, task_item, whole, workflow_item,
 };
-use crate::durable::hosted_step_tests::{
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
+use perennial_core_durable::durable::hosted_step_tests::{
     app_with, caller_send_request, count_rows, INLINE_TASK, SENT_TASK,
 };
-use crate::durable::tests::DurableFixture;
-use crate::durable::{
+use perennial_core_durable::durable::tests::DurableFixture;
+use perennial_core_durable::durable::{
     run_durable_wake_up, run_hosted_wake_up, DurableBodyError, DurableBodyResult,
     DurableRunOptions, DurableStepOutcome, DurableTurnOutcome, DurableWakeUpReport,
     InlineStepConfig,
 };
-use crate::host::{
+use perennial_core_durable::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
     InlineStepCall,
 };
-use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::PostgresConfig;

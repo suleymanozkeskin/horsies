@@ -31,22 +31,24 @@ use self::Event::{
     Begin, CancelOfTheTaskRun, ChildCommand, Claim, Command, DeadlinePass, End, Later,
     RefusedStart, RepairedStart, Signal, WakeUps, WorkerDies,
 };
-use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::{
+use crate::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
+};
+use perennial_core_durable::durable::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
+};
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
     DurableRunOptions, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::{
+use perennial_core_durable::durable_test_support::run_end::{
     claim_without_begin, durable_spec, send_test_signal, try_begin_wake_up_of,
-};
-use crate::worker::recovery::{
-    reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
 };
 use perennial_core_model::catalog::{
     EndingTaskPolicy, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,

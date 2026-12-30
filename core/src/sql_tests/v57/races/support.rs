@@ -16,12 +16,12 @@ use tokio::sync::oneshot;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{Transaction, TypedStatement, WorkDeadline};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::core_rows::{query_in, StatementLog};
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;

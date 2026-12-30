@@ -24,9 +24,11 @@ use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE, GRAPH};
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::graph_harness::{RunningTestAttempt, TaskHandlerOutcome};
 use perennial_core_db::db::{IsolationLevel, Transaction, WorkDeadline};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    RunningTestAttempt, TaskHandlerOutcome,
+};
 use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_model::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};

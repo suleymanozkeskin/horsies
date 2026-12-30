@@ -20,7 +20,6 @@ use super::{
     own_end_at_exit, slot_occupant, BlockedLoop, CloseReason, KillReason, KillSent, LoopHolder,
     SharedLoss,
 };
-use crate::host::running_body::end_path::EndWork;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
@@ -36,6 +35,7 @@ use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
 use crate::worker::probation::AttemptStuck;
+use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::reported_work::BlockedWhere;
 use perennial_core_model::core::task::execution::ExecutionMode;

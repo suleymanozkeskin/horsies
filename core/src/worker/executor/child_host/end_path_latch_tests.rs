@@ -16,13 +16,13 @@ use super::frame_writer::ProgressSet;
 use super::run::RunLog;
 use super::run_work::{CancelCause, Fire, RunCancelSignal, SignalState};
 use super::seats::{BodyStart, DeadlineFire, GateCancel, GateEnd, RunGate};
-use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
-use crate::host::running_body::end_path::{EndWork, END_WORK_BOUND};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     CancelRunCause, ChildFrame, EndProgressFrame, RunRef, SeatEnd, SharedResultFrame,
     END_PROGRESS_INTERVAL,
 };
+use perennial_core_durable::host::running_body::end_path::{EndPathEntry, EndPathStep};
+use perennial_core_durable::host::running_body::end_path::{EndWork, END_WORK_BOUND};
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::reported_work::DispatchNumber;
 use perennial_core_model::events::AttemptNumber;
@@ -371,7 +371,8 @@ fn seat_result(number: u64) -> ChildFrame {
         end: SeatEnd::TimedOut,
         started_at: perennial_core_model::events::AttemptStart::NotReported,
         rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
-        child: crate::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
+        child:
+            perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
     })
 }
 

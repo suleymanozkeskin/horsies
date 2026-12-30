@@ -737,51 +737,51 @@ core/operations/src/client_calls/give_up.rs	RETRY_PAUSE_INITIAL	Duration	Duratio
 core/operations/src/client_calls/refusal_of/database.rs	STATEMENT_COMPLETION_UNKNOWN	&str	"40003"	no
 core/operations/src/client_calls/refusal_of/database.rs	TRANSACTION_RESOLUTION_UNKNOWN	&str	"08007"	no
 core/src/cluster_gauges/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
-core/src/durable/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/durable/database_step.rs	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
-core/src/durable/database_step.rs	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
-core/src/durable/graph_steps.rs	DEFAULT_WAKE_UP_STARTS	usize	64	no
-core/src/durable/graph_steps/run_steps.rs	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
-core/src/durable/graph_steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
-core/src/durable/graph_steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
-core/src/durable/graph_steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::KeptRunning as i16	no
-core/src/durable/graph_steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
-core/src/durable/graph_steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
-core/src/durable/graph_steps/run_steps.rs	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
-core/src/durable/graph_steps/run_steps.rs	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
-core/src/durable/graph_steps/run_steps.rs	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no
-core/src/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
-core/src/durable/input_change.rs	NAMED_PLACES_MAXIMUM	usize	8	no
-core/src/durable/input_change.rs	PLACE_NAME_MAXIMUM	usize	120	no
-core/src/durable/journal_state.rs	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
-core/src/durable/linger.rs	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
-core/src/durable/observed_definitions.rs	EDGE_KIND_OBSERVED	i16	2	no
-core/src/durable/recorded_calls.rs	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"perennial:0.9:recorded_command_id"	no
-core/src/durable/replay.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"perennial:0.9:durable_input:v1"	no
-core/src/durable/replay.rs	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"perennial:0.9:durable_sleep:v1"	no
-core/src/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Duration::from_secs(1)	no
-core/src/durable/step_definitions.rs	EDGE_KIND_STEP	i16	1	no
-core/src/durable/waits/answers.rs	ENCODE_ANSWER_CALLS	std::cell::Cell<usize>	const { std::cell::Cell::new(0) }	no
-core/src/durable/waits/answers.rs	ROOM_OF_EACH_MEMBER	usize	128	no
-core/src/durable/wake_up.rs	DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS	u64	5_000_000	no
-core/src/durable/wire_context/scalars.rs	FLOAT_TEXT_MAXIMUM	usize	32	no
-core/src/durable_test_support/gated_wake_ups.rs	CRASH_LIMIT	i16	3	no
-core/src/durable_test_support/gated_wake_ups.rs	WAKE_UP	SessionIndex	SessionIndex(0)	no
-core/src/durable_test_support/graph_harness.rs	KEY	u8	0x5A	no
-core/src/durable_test_support/graph_harness.rs	MOST_WAKE_UPS_OF_A_DRIVE	usize	2_000	no
-core/src/durable_test_support/lifecycle.rs	CRASH_LIMIT	i16	3	no
-core/src/durable_test_support/limit_key_locks.rs	LOCKS_OF_A_WAKE_UP	usize	FRONTIER_TARGETS_MAXIMUM + 8	no
-core/src/durable_test_support/outbox_caller_timing.rs	AFTER_THE_CALL	std::time::Duration	std::time::Duration::from_secs(30 * 60)	no
-core/src/durable_test_support/purge_runs.rs	BLOCKED_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
-core/src/durable_test_support/purge_runs.rs	DAY_SECONDS	i64	86_400	no
-core/src/durable_test_support/purge_runs.rs	PASS_LIMIT	usize	20	no
-core/src/durable_test_support/purge_runs.rs	PAST_PERIOD_DAYS	i64	15	no
-core/src/durable_test_support/purge_runs.rs	POLL	Duration	Duration::from_millis(10)	no
-core/src/durable_test_support/run_state_notices.rs	PARENT_PAUSE_COMMAND	i16	8	no
-core/src/durable_test_support/run_state_notices.rs	PARENT_RESUME_COMMAND	i16	7	no
-core/src/durable_test_support/schedules_workflow_target.rs	PLAIN_INPUT	&[u8]	br#"{"n":5}"#	no
-core/src/durable_test_support/step_attempts.rs	WAKE_UP_LIMIT	Duration	Duration::from_secs(120)	no
+core/durable/src/durable/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
+core/durable/src/durable/database_step.rs	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
+core/durable/src/durable/database_step.rs	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/durable/src/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/durable/src/durable/graph_steps.rs	DEFAULT_WAKE_UP_STARTS	usize	64	no
+core/durable/src/durable/graph_steps/run_steps.rs	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::KeptRunning as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
+core/durable/src/durable/graph_steps/run_steps.rs	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no
+core/durable/src/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
+core/durable/src/durable/input_change.rs	NAMED_PLACES_MAXIMUM	usize	8	no
+core/durable/src/durable/input_change.rs	PLACE_NAME_MAXIMUM	usize	120	no
+core/durable/src/durable/journal_state.rs	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
+core/durable/src/durable/linger.rs	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
+core/durable/src/durable/observed_definitions.rs	EDGE_KIND_OBSERVED	i16	2	no
+core/durable/src/durable/recorded_calls.rs	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"perennial:0.9:recorded_command_id"	no
+core/durable/src/durable/replay.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"perennial:0.9:durable_input:v1"	no
+core/durable/src/durable/replay.rs	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"perennial:0.9:durable_sleep:v1"	no
+core/durable/src/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Duration::from_secs(1)	no
+core/durable/src/durable/step_definitions.rs	EDGE_KIND_STEP	i16	1	no
+core/durable/src/durable/waits/answers.rs	ENCODE_ANSWER_CALLS	std::cell::Cell<usize>	const { std::cell::Cell::new(0) }	no
+core/durable/src/durable/waits/answers.rs	ROOM_OF_EACH_MEMBER	usize	128	no
+core/durable/src/durable/wake_up.rs	DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS	u64	5_000_000	no
+core/durable/src/durable/wire_context/scalars.rs	FLOAT_TEXT_MAXIMUM	usize	32	no
+core/durable/src/durable_test_support/gated_wake_ups.rs	CRASH_LIMIT	i16	3	no
+core/durable/src/durable_test_support/gated_wake_ups.rs	WAKE_UP	SessionIndex	SessionIndex(0)	no
+core/durable/src/durable_test_support/graph_harness.rs	KEY	u8	0x5A	no
+core/durable/src/durable_test_support/graph_harness.rs	MOST_WAKE_UPS_OF_A_DRIVE	usize	2_000	no
+core/durable/src/durable_test_support/lifecycle.rs	CRASH_LIMIT	i16	3	no
+core/durable/src/durable_test_support/limit_key_locks.rs	LOCKS_OF_A_WAKE_UP	usize	FRONTIER_TARGETS_MAXIMUM + 8	no
+core/durable/src/durable_test_support/outbox_caller_timing.rs	AFTER_THE_CALL	std::time::Duration	std::time::Duration::from_secs(30 * 60)	no
+core/durable/src/durable_test_support/purge_runs.rs	BLOCKED_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
+core/durable/src/durable_test_support/purge_runs.rs	DAY_SECONDS	i64	86_400	no
+core/durable/src/durable_test_support/purge_runs.rs	PASS_LIMIT	usize	20	no
+core/durable/src/durable_test_support/purge_runs.rs	PAST_PERIOD_DAYS	i64	15	no
+core/durable/src/durable_test_support/purge_runs.rs	POLL	Duration	Duration::from_millis(10)	no
+core/durable/src/durable_test_support/run_state_notices.rs	PARENT_PAUSE_COMMAND	i16	8	no
+core/durable/src/durable_test_support/run_state_notices.rs	PARENT_RESUME_COMMAND	i16	7	no
+core/durable/src/durable_test_support/schedules_workflow_target.rs	PLAIN_INPUT	&[u8]	br#"{"n":5}"#	no
+core/durable/src/durable_test_support/step_attempts.rs	WAKE_UP_LIMIT	Duration	Duration::from_secs(120)	no
 core/store/src/feed/decode.rs	INCIDENT_DATA_BYTES	usize	10	no
 core/store/src/feed/decode.rs	SIGNAL_CONSUMED_DATA_BYTES	usize	28	no
 core/store/src/feed/decode.rs	WAKE_UP_DATA_BYTES	usize	20	no
@@ -854,37 +854,37 @@ core/store/src/history/rerun/operations.rs	OPERATOR_COMMAND_TASK_RERUN	i16	10	no
 core/store/src/history/rerun/operations.rs	RERUN_OPERATOR_DETAIL_VERSION	u8	1	no
 core/store/src/history/rerun/workflow.rs	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
 core/store/src/history/rerun/workflow.rs	RERUN_DETAIL_BYTES	usize	34	no
-core/src/host/callback_bound.rs	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
-core/src/host/running_body/end_path.rs	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
-core/src/host/running_body/end_path.rs	END_WORK_PER_BYTE	u64	16	no
-core/src/host/running_body/host_seat.rs	HOST_SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
-core/src/host/running_body/run_work.rs	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
-core/src/host/running_body/run_work.rs	EXTRA_CANCEL_ROUNDS	u32	2	no
-core/src/host/running_body/run_work.rs	HOST_SEAT_NOT_STARTED	u8	0	no
-core/src/host/running_body/run_work.rs	HOST_SEAT_READY	u8	2	no
-core/src/host/running_body/run_work.rs	HOST_SEAT_STARTING	u8	1	no
-core/src/host/running_body/run_work.rs	MAX_RUN_WORK	usize	10_000	no
-core/src/host/running_body/run_work.rs	NO_POLL_IN_PROGRESS	u64	0	no
-core/src/host/running_body/run_work.rs	SIGNAL_CLAIM_LOST	u64	3	no
-core/src/host/running_body/run_work.rs	SIGNAL_DEADLINE	u64	1	no
-core/src/host/running_body/run_work.rs	SIGNAL_END_PATH	u64	4	no
-core/src/host/running_body/run_work.rs	SIGNAL_NOT_FIRED	u64	0	no
-core/src/host/running_body/run_work.rs	SIGNAL_OPERATOR	u64	2	no
-core/src/host/running_body/run_work.rs	SIGNAL_RUN_CANCEL	u64	9	no
-core/src/host/running_body/run_work.rs	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
-core/src/host/running_body/run_work.rs	SIGNAL_WORKER_DRAINING	u64	6	no
-core/src/host/running_body/run_work.rs	SIGNAL_WORKFLOW_ENDING	u64	7	no
-core/src/host/running_body/run_work.rs	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
-core/src/host/running_body/run_work.rs	STATE_BITS	u32	8	no
-core/src/host/running_body/run_work.rs	STATE_MASK	u64	0xFF	no
-core/src/host/running_body/wake_up_body_scope.rs	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
-core/src/host/running_body/wake_up_host.rs	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
-core/src/host/running_body/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no
-core/src/host/running_body/wake_up_host.rs	PHASE_INLINE_STEP	u8	1	no
-core/src/host/running_body/wake_up_host.rs	PHASE_PERENNIAL_DB_CALL	u8	3	no
-core/src/host/running_body/wake_up_host.rs	PHASE_REPLAY_OR_USER_CODE	u8	0	no
-core/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	6	no
-core/src/host/step_statements.rs	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
+core/durable/src/host/callback_bound.rs	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
+core/durable/src/host/running_body/end_path.rs	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
+core/durable/src/host/running_body/end_path.rs	END_WORK_PER_BYTE	u64	16	no
+core/durable/src/host/running_body/host_seat.rs	HOST_SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
+core/durable/src/host/running_body/run_work.rs	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
+core/durable/src/host/running_body/run_work.rs	EXTRA_CANCEL_ROUNDS	u32	2	no
+core/durable/src/host/running_body/run_work.rs	HOST_SEAT_NOT_STARTED	u8	0	no
+core/durable/src/host/running_body/run_work.rs	HOST_SEAT_READY	u8	2	no
+core/durable/src/host/running_body/run_work.rs	HOST_SEAT_STARTING	u8	1	no
+core/durable/src/host/running_body/run_work.rs	MAX_RUN_WORK	usize	10_000	no
+core/durable/src/host/running_body/run_work.rs	NO_POLL_IN_PROGRESS	u64	0	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_CLAIM_LOST	u64	3	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_DEADLINE	u64	1	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_END_PATH	u64	4	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_NOT_FIRED	u64	0	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_OPERATOR	u64	2	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_RUN_CANCEL	u64	9	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_WORKER_DRAINING	u64	6	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_WORKFLOW_ENDING	u64	7	no
+core/durable/src/host/running_body/run_work.rs	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
+core/durable/src/host/running_body/run_work.rs	STATE_BITS	u32	8	no
+core/durable/src/host/running_body/run_work.rs	STATE_MASK	u64	0xFF	no
+core/durable/src/host/running_body/wake_up_body_scope.rs	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
+core/durable/src/host/running_body/wake_up_host.rs	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
+core/durable/src/host/running_body/wake_up_host.rs	PHASE_FINAL_COMMIT	u8	4	no
+core/durable/src/host/running_body/wake_up_host.rs	PHASE_INLINE_STEP	u8	1	no
+core/durable/src/host/running_body/wake_up_host.rs	PHASE_PERENNIAL_DB_CALL	u8	3	no
+core/durable/src/host/running_body/wake_up_host.rs	PHASE_REPLAY_OR_USER_CODE	u8	0	no
+core/durable/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	6	no
+core/durable/src/host/step_statements.rs	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
 core/src/live_check/call.rs	LIVE_CHECK_BUILDERS_RUN	u32	0	no
 core/src/live_check/findings/samples.rs	OWNERS_PER_LINE	usize	20	no
 core/src/live_check/findings/samples.rs	SCAN_PAGE_ROWS	NonZeroU32	match NonZeroU32::new(50_000) {	no

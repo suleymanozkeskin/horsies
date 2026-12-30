@@ -18,7 +18,7 @@ use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
     LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
+use perennial_core_durable::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use perennial_core_model::core::child_start::ChildStartHook;
 use perennial_core_model::core::config::app_databases::AppDatabases;
 use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
@@ -1601,11 +1601,11 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
 
 #[tokio::test]
 async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
-    use crate::durable::operation_tests::repair::{FaultScript, Step};
+    use perennial_core_durable::durable::operation_tests::repair::{FaultScript, Step};
     let database = perennial_core_store::test_support::installed_database().await;
     let script = FaultScript::new(
         vec![Step::TransientBeforeWrite],
-        crate::durable::operation_tests::repair::record(),
+        perennial_core_durable::durable::operation_tests::repair::record(),
     );
     let client = ClientCore::create_with(
         checked_on(

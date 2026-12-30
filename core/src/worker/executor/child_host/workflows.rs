@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use crate::host::{AppCode, DurableBody, WorkflowCodeKey};
+use perennial_core_durable::host::{AppCode, DurableBody, WorkflowCodeKey};
 use perennial_core_model::core::declarations::AppCodec;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
@@ -99,8 +99,10 @@ pub(super) fn engine_codec_of(code: &AppCode) -> Arc<dyn ValueCodec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable::DurableBodyResult;
-    use crate::host::{AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode};
+    use perennial_core_durable::durable::DurableBodyResult;
+    use perennial_core_durable::host::{
+        AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode,
+    };
     use perennial_core_model::core::child_start::ChildStartHook;
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphBuildContext, GraphBuildUserError,

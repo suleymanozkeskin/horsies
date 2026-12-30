@@ -29,11 +29,11 @@ use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
 use super::support::{install_window_reads, wal_parts, wal_position};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::StatementFailure;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use perennial_core_db::db::StatementFailure;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::workflow_reads::WorkflowStepState;

@@ -63,8 +63,8 @@ pub use registry_conflicts::RegistryConflict;
 pub use schedule_sets::ScheduleSetDifferences;
 
 use crate::check::CheckText;
-use crate::host::{AppCode, StoredValueOwner};
 use perennial_core_db::db::CorePool;
+use perennial_core_durable::host::{AppCode, StoredValueOwner};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::config::AppConfig;
 use perennial_core_model::core::declarations::RunLimitScope;

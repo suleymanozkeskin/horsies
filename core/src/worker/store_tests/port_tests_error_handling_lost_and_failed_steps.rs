@@ -1,8 +1,8 @@
 //! The tests of `workflow_engine::port_tests::error_handling::lost_and_failed_steps` that use the layer worker.
 
-use crate::durable_test_support::error_handling_lost_and_failed_steps::held_task;
-use crate::durable_test_support::held_graph::HeldGraph;
 use crate::worker_test_support::reaped_attempts::lose_by_reaper;
+use perennial_core_durable::durable_test_support::error_handling_lost_and_failed_steps::held_task;
+use perennial_core_durable::durable_test_support::held_graph::HeldGraph;
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_store::broker::workflow_reads::{
     StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState,

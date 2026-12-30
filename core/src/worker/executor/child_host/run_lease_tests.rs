@@ -596,7 +596,7 @@ fn child_host_probe(fast_return: bool) {
         .register(TASK_NAME, task)
         .expect("one task registers");
     let app = ChildApp {
-        code: crate::host::AppCode::of_tasks(registry),
+        code: perennial_core_durable::host::AppCode::of_tasks(registry),
         host: ChildHostFacts {
             hostname: "run-lease-probe".to_owned(),
             log_setup: ChildLogSetup::NoSetup,

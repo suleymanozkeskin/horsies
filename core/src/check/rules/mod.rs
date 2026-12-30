@@ -41,7 +41,7 @@ use crate::check::{
     WakeUpTimeLimit,
 };
 use crate::client::{ClientConfigData, ConnectInputs};
-use crate::host::AppCode;
+use perennial_core_durable::host::AppCode;
 use perennial_core_model::check_words::declared::DeclaredDefinitions;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;

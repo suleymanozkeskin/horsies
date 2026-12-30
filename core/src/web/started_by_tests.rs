@@ -7,8 +7,10 @@ use uuid::Uuid;
 use super::db_tests::send_plain_task;
 use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{task_run_text, workflow_run_text};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
-use crate::durable_test_support::run_end::durable_spec;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::task::TaskRunOrigin;
 use perennial_core_store::broker::core_rows::StatementLog;

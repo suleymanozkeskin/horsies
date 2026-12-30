@@ -17,13 +17,13 @@ use super::seats::{
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildFrame, FrameReader, LoopCulprit, ParentFrame,
     RefusalReason, ReportedError, RunEnd, RunRef, SeatEnd, SharedResultFrame, StoredOptionsRefusal,
     BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
 use perennial_core_model::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
 use perennial_core_model::core::codec::{JsonText, MAX_JSON_DEPTH};
@@ -726,7 +726,9 @@ fn millis_after(epoch: Instant) -> u64 {
 /// leaves the watch when it ends, so a later read reports nothing.
 #[test]
 fn a_blocked_poll_of_a_wake_up_body_is_reported_once_with_its_wake_up() {
-    use crate::host::running_body::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    use perennial_core_durable::host::running_body::wake_up_host::{
+        TimedBodies, WakeUpBodyDecision,
+    };
     const HELD: Duration = Duration::from_millis(600);
     const LIMIT: Duration = Duration::from_millis(100);
     let watch = PollWatch::without_thread(Instant::now());
@@ -856,7 +858,9 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
 /// another workflow run or for a task run with the same id.
 #[test]
 fn a_host_loop_frame_names_the_wake_up_in_flight_of_the_held_workflow_run() {
-    use crate::host::running_body::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    use perennial_core_durable::host::running_body::wake_up_host::{
+        TimedBodies, WakeUpBodyDecision,
+    };
     let watch = PollWatch::without_thread(Instant::now());
     let dispatch = DispatchNumber::new(6).unwrap();
     let workflow_run_id = Uuid::from_u128(6);

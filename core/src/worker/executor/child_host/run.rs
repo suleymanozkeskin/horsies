@@ -21,14 +21,14 @@ use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
-use crate::host::returned_output::{code_of_fault, output_refused_message};
-use crate::host::running_body::end_path::BlockingLatch;
-use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
     TaskInputText,
 };
+use perennial_core_durable::host::returned_output::{code_of_fault, output_refused_message};
+use perennial_core_durable::host::running_body::end_path::BlockingLatch;
+use perennial_core_durable::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
 use perennial_core_model::core::codec::user_value::{
@@ -84,7 +84,7 @@ pub(super) struct HostContext {
     /// task attempts only.
     pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
     /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
-    pub(super) body_hosting: crate::host::running_body::wake_up_host::BodyHosting,
+    pub(super) body_hosting: perennial_core_durable::host::running_body::wake_up_host::BodyHosting,
     /// Who holds the claims of the runs.
     pub(super) claimed_by: ClaimHolder,
 }
@@ -374,7 +374,7 @@ pub(super) fn checked_stop_return(
 /// The body of blocking task `task_name` (defined in `module`) on the
 /// calling thread, inside `span`, with `attempt`, `cancel`, and `latch`.
 /// The body reads the calls of its attempt as `calls`
-/// ([`crate::host::current_attempt`]), and they run on `runtime`, the runtime
+/// ([`perennial_core_durable::host::current_attempt`]), and they run on `runtime`, the runtime
 /// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn perennial_core_model::core::task::fn_trait::BlockingTaskFn>,
@@ -400,7 +400,7 @@ pub(super) fn run_blocking_body(
 }
 
 /// The async body of `task` on `input`, polled inside `span`. The body reads
-/// the calls of its attempt as `calls` ([`crate::host::current_attempt`]).
+/// the calls of its attempt as `calls` ([`perennial_core_durable::host::current_attempt`]).
 ///
 /// Drops `input` immediately after `task.execute(&input)` builds the body
 /// future so the plain input buffer is not retained across `.await` points.

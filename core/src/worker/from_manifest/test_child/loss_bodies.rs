@@ -19,13 +19,17 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::durable::{
+use crate::worker::from_manifest::test_child::register_test_durable;
+use perennial_core_durable::durable::{
     DurableBodyResult, DurableStepOutcome, DurableTaskRequest, InlineStepConfig, StepRetry,
 };
-use crate::host::running_body::run_work::{run_cancel_signal, run_cancel_state, RunCancelState};
-use crate::host::WorkflowCode;
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall};
-use crate::worker::from_manifest::test_child::register_test_durable;
+use perennial_core_durable::host::running_body::run_work::{
+    run_cancel_signal, run_cancel_state, RunCancelState,
+};
+use perennial_core_durable::host::WorkflowCode;
+use perennial_core_durable::host::{
+    DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall,
+};
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};

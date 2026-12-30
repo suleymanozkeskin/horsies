@@ -1,8 +1,10 @@
 //! Tests of `durable::graph_steps::run_steps::tests` that use the layer worker.
 
-use crate::durable::graph_steps::run_steps::StepEnd;
-use crate::durable::graph_steps::test_graphs::{built_run_of, run_step, shape_of, task, test_time};
 use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
+use perennial_core_durable::durable::graph_steps::run_steps::StepEnd;
+use perennial_core_durable::durable::graph_steps::test_graphs::{
+    built_run_of, run_step, shape_of, task, test_time,
+};
 use perennial_core_store::workflow_engine::graph_runtime::GraphEdge;
 use perennial_core_store::workflow_engine::join_tree::GraphJoinTree;
 use std::collections::BTreeSet;

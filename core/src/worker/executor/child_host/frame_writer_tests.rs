@@ -11,14 +11,14 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::frame_writer::ProgressSet;
-use crate::host::running_body::end_path::EndWork;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     encode_child_frame, ChildFrame, EndProgressFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
     ReportedResult, ResultFrame, RunEnd, RunRef, SeatEnd, SharedResultFrame,
     CORE_STOPPED_EXIT_CODE,
 };
+use perennial_core_durable::host::running_body::end_path::EndWork;
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::{BlockedWhere, DispatchNumber, RssReading};
 use perennial_core_model::events::AttemptStart;
 use perennial_core_model::process_exit::{ExitDrain, ProcessExit};

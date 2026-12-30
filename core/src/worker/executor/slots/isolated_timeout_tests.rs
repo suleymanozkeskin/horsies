@@ -32,12 +32,12 @@ use super::scripted::{
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
-use crate::host::running_body::end_path::EndWork;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, IsolatedEndPathFrame, NoLeftWork,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_durable::host::running_body::end_path::EndWork;
 use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
 use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
 use perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;

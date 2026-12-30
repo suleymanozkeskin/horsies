@@ -130,7 +130,7 @@ mod tests;
 #[cfg(test)]
 mod unfit_body_tests;
 
-use crate::host::running_body::{run_work, wake_up_body_scope};
+use perennial_core_durable::host::running_body::{run_work, wake_up_body_scope};
 
 use crate::worker::executor::protocol::RunWorkflow;
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};

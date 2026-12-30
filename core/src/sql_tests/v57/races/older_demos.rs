@@ -13,11 +13,11 @@
 use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::wake_up::{
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::wake_up::{
     begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, YieldWakeUpRequest,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::{
@@ -239,8 +239,8 @@ async fn two_slices_that_start_limited_steps_in_opposite_order_take_the_keys_in_
         assert!(
             !matches!(
                 outcome,
-                crate::durable::graph_steps::GraphWakeUpOutcome::LostClaim
-                    | crate::durable::graph_steps::GraphWakeUpOutcome::RunAbsent
+                perennial_core_durable::durable::graph_steps::GraphWakeUpOutcome::LostClaim
+                    | perennial_core_durable::durable::graph_steps::GraphWakeUpOutcome::RunAbsent
             ),
             "got {outcome:?}"
         );

@@ -36,7 +36,6 @@ use super::dispatch::{AttemptEnd, ClaimedTask, RetryFacts};
 use super::pool::{IsolatedPool, IsolatedPoolConfig, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::RunWorkflow;
@@ -53,6 +52,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildChannel, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::boot_failure::ShortageErrno;
 use perennial_core_model::core::child_command::ChildCommand;

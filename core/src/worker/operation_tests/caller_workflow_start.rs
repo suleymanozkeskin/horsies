@@ -18,13 +18,13 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::durable::operation_tests::sends_workflow_start_fixture::{
+use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     connected, failed_run, harness, lineage, prepared_keyed_start, prepared_start, rerun_key,
     rerun_request, row_count,
 };
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
-use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::TransientCode;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::WorkflowForm;
@@ -614,7 +614,7 @@ async fn a_batch_of_a_thousand_keyed_starts_is_held_as_one_row_and_the_relay_sta
     let items: Vec<WorkflowStartItem> = (0..1000)
         .map(|n| {
             let mut item = WorkflowStartItem::new(
-                crate::durable::operation_tests::sends_workflow_start_fixture::GRAPH,
+                perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::GRAPH,
                 Some(1),
                 h.workflow_class_id,
                 format!("{{\"n\":{n}}}").into_bytes(),
@@ -767,7 +767,7 @@ async fn a_rerun_of_a_run_that_is_not_over_is_refused_before_the_callers_stateme
     let on = connected(&h).await;
     let open = h
         .start_graph(
-            crate::durable::operation_tests::sends_workflow_start_fixture::GRAPH,
+            perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::GRAPH,
             1,
             b"{}",
         )

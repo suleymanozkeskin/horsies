@@ -21,13 +21,13 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::{code_raised, register_test_durable, succeeded, LEAF_FLOW};
-use crate::durable::{DurableBodyResult, InlineStepConfig};
-use crate::host::running_body::run_work::run_task_attempt;
-use crate::host::{
+use perennial_core_db::process_runtime::process_runtime;
+use perennial_core_durable::durable::{DurableBodyResult, InlineStepConfig};
+use perennial_core_durable::host::running_body::run_work::run_task_attempt;
+use perennial_core_durable::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall,
     WorkflowCode,
 };
-use perennial_core_db::process_runtime::process_runtime;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::registry::task::TaskRegistry;
 use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};

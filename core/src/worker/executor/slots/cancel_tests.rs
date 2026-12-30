@@ -29,7 +29,6 @@ use super::seat_runs::{
     RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, ChildKind, InitFrame,
@@ -38,6 +37,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
 use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
 use perennial_core_model::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};

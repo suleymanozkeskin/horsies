@@ -401,7 +401,7 @@ async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_4
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
     use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 
     let h = GraphTestHarness::default_harness().await;
@@ -721,7 +721,7 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
     use perennial_core_store::test_support::sql;
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -821,7 +821,7 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
     use perennial_core_store::history::identity::uuid7::mint_workflow_id;
     use perennial_core_store::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -920,7 +920,7 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    use crate::durable_test_support::graph_harness::GraphTestHarness;
+    use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 
     let h = GraphTestHarness::default_harness().await;
     let handler = handler_on(h.db.url());

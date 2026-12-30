@@ -12,10 +12,6 @@ use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::durable::wake_up::{
-    reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
-    WakeUpPolicy,
-};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::SnapshotClock;
 use crate::worker::claim_pass::{
@@ -55,6 +51,10 @@ use crate::worker::relay::{
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use perennial_core_db::db::{CorePool, WORST_END_AFTER_DEADLINE};
+use perennial_core_durable::durable::wake_up::{
+    reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
+    WakeUpPolicy,
+};
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::defaults::RELAY_BATCH;

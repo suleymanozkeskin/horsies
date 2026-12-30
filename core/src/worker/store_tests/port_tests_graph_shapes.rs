@@ -1,13 +1,13 @@
 //! The tests of `workflow_engine::port_tests::graph_shapes` that use the layer worker.
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::graph_shapes::{
-    completed_run_of, delete_run, harness, shape_of_run, GRAPH, OTHER_GRAPH,
-};
 use crate::worker::recovery::pass_memory::ReaperPassMemory;
 use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassOptions, ReaperRelayInputs,
     TaskEndDeadWorkerReleaser,
+};
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::graph_shapes::{
+    completed_run_of, delete_run, harness, shape_of_run, GRAPH, OTHER_GRAPH,
 };
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url;

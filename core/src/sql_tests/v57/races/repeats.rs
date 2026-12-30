@@ -22,9 +22,11 @@ use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, wait_until_lock_waiters, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, pid_in};
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, HarnessConfig};
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,

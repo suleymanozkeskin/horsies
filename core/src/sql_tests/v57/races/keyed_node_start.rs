@@ -18,12 +18,12 @@ use uuid::Uuid;
 use super::harness::{in_flight_tables_written, wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::entry_state;
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::durable_test_support::run_end::step_of;
-use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable_test_support::run_end::step_of;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };

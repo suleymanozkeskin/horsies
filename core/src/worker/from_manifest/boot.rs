@@ -42,7 +42,6 @@ use super::{
     log_boot_step, BootStep, RegistrationRefused, StoppedDuringBoot, WorkerStart,
     WorkerStartRefused,
 };
-use crate::durable::wake_up::WakeUpPolicy;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
@@ -86,6 +85,7 @@ use crate::worker::runner_beats::{
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
+use perennial_core_durable::durable::wake_up::WakeUpPolicy;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;

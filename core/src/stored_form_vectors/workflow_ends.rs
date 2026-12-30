@@ -103,8 +103,8 @@ fn each_code_that_a_workflow_end_names_is_a_code_of_the_catalog_or_a_step_code_o
         let is_failure_cause = WorkflowFailureCause::from_str_code(code).is_some();
         let is_deadline_cause = DeadlineCause::from_str_code(code).is_some();
         let is_engine_step_code = [
-            crate::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-            crate::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+            perennial_core_durable::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+            perennial_core_durable::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
             perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
             perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
         ]

@@ -51,9 +51,6 @@ use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork};
-use crate::host::running_body::wake_up_report::{
-    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
-};
 use crate::worker::cancel_router::{
     CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey, WakeUpSignal,
 };
@@ -63,6 +60,9 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildExit, ChildLost, FrameWait, LossCause, SendFailure,
 };
 use crate::worker::probation::{ChildExitTrigger, WakeUpStuck};
+use perennial_core_durable::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
+};
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_telemetry::telemetry::labels::ReplaceReason;

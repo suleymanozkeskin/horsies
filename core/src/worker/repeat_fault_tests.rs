@@ -16,10 +16,10 @@
 
 use uuid::Uuid;
 
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::{CheckoutClass, CorePool};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use perennial_core_db::db::{CheckoutClass, CorePool};
 use perennial_core_model::catalog::WorkflowRunState;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_store::broker::core_rows::StatementLog;

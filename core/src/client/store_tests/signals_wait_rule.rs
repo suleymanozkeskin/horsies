@@ -1,20 +1,22 @@
 //! The tests of `workflow_engine::signals::wait_rule_tests` that use the layer core.
 
-use crate::durable::frontier::{DurableContext, DurableTaskRequest};
-use crate::durable::recorded_calls::RecordedSignal;
-use crate::durable::waits::{
+use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
+use perennial_core_durable::durable::frontier::{DurableContext, DurableTaskRequest};
+use perennial_core_durable::durable::recorded_calls::RecordedSignal;
+use perennial_core_durable::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil,
 };
-use crate::durable::{DurableBodyError, DurableBodyResult};
-use crate::durable_test_support::graph_harness::{GraphTestHarness, TaskHandlerOutcome};
-use crate::durable_test_support::signals::{
+use perennial_core_durable::durable::{DurableBodyError, DurableBodyResult};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, TaskHandlerOutcome,
+};
+use perennial_core_durable::durable_test_support::signals::{
     approval, at, count, fixture, turn, until_hour, BodyFuture,
 };
-use crate::durable_test_support::signals_wait_rule::{
+use perennial_core_durable::durable_test_support::signals_wait_rule::{
     early_approval, suspends, told, FIRST_APPROVAL, WAITER,
 };
-use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::identity::uuid7::mint_workflow_id;
 use perennial_core_store::workflow_engine::change_waiters::{

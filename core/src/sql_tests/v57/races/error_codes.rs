@@ -14,10 +14,10 @@ use tokio_postgres::Client;
 
 use super::harness::{wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in, signals_fixture, GRAPH};
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::lookup_engine_error_code_id_in;
-use crate::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::lookup_engine_error_code_id_in;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
 use perennial_core_store::broker::error::BrokerError;

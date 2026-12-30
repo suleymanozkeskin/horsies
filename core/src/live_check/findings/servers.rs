@@ -267,13 +267,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::host::{AppCode, AppCodeParts, WorkflowCode};
     use crate::live_check::findings::DecodeSample;
     use crate::worker::connection_fit::WorkerWorkloadKind;
     use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };
+    use perennial_core_durable::host::{AppCode, AppCodeParts, WorkflowCode};
     use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
     use perennial_core_model::core::child_start::ChildStartHook;
     use perennial_core_model::core::config::bounded::BoundedU32;

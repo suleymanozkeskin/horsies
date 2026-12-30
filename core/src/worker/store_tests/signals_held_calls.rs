@@ -1,17 +1,19 @@
 //! The tests of `workflow_engine::signals::held_calls_tests` that use the layer worker.
 
-use crate::durable_test_support::graph_harness::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
-};
-use crate::durable_test_support::signals::{at, count, durable, request, send, state_of, turn};
-use crate::durable_test_support::signals_calls::{
-    asks_then_ends_with_an_open_step, drive_into_ending,
-};
-use crate::durable_test_support::signals_held_calls::{
-    fixture_with_classes_below, main_database, prepared, signal_not_yet_located, TEST_CHECKOUT,
-};
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands, RelayPassReport};
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+};
+use perennial_core_durable::durable_test_support::signals::{
+    at, count, durable, request, send, state_of, turn,
+};
+use perennial_core_durable::durable_test_support::signals_calls::{
+    asks_then_ends_with_an_open_step, drive_into_ending,
+};
+use perennial_core_durable::durable_test_support::signals_held_calls::{
+    fixture_with_classes_below, main_database, prepared, signal_not_yet_located, TEST_CHECKOUT,
+};
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::declarations::{
@@ -857,7 +859,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
         relay_same_db_commands(&pool, StatementLog::Off, None, None, RELAY_BATCH).await
     });
     assert!(
-        crate::durable_test_support::signals_calls::wait_for_lock_waiter(&h).await,
+        perennial_core_durable::durable_test_support::signals_calls::wait_for_lock_waiter(&h).await,
         "the relay waits for lock X of the key's run"
     );
     let _moved_key = client

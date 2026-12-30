@@ -12,10 +12,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::durable::{DurableBodyResult, DurableSleepRequest};
-use crate::host::WorkflowCode;
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::worker::from_manifest::test_child::register_test_durable;
+use perennial_core_durable::durable::{DurableBodyResult, DurableSleepRequest};
+use perennial_core_durable::host::WorkflowCode;
+use perennial_core_durable::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use perennial_core_model::core::registry::task::TaskRegistry;
 
 use super::FLOW_OUTPUT;

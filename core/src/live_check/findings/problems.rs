@@ -22,7 +22,7 @@ use crate::check::{
     ProblemLocation,
 };
 use crate::client::ConfigSites;
-use crate::host::StoredValueOwner;
+use perennial_core_durable::host::StoredValueOwner;
 use perennial_core_model::check_words::declared::{
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber,
 };

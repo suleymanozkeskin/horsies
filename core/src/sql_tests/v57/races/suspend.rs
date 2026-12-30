@@ -26,15 +26,17 @@ use super::support::{
     caller_signal, checkout_statement, declared, durable_run_waiting_on, pid_in, signals_fixture,
     until_hour, APPROVAL, DURABLE, GO, GRAPH,
 };
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::durable::waits::{WaitFirstAnswer, WaitMember};
-use crate::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
-use crate::durable::{DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome};
-use crate::durable_test_support::graph_harness::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable::waits::{WaitFirstAnswer, WaitMember};
+use perennial_core_durable::durable::wake_up::{suspend_wake_up, SuspendWakeUpRequest};
+use perennial_core_durable::durable::{
+    DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
+};
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
-use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};

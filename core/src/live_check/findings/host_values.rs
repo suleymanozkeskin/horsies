@@ -23,9 +23,9 @@ use super::samples::{
     PENDING_CHILD_RUNS,
 };
 use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader};
-use crate::host::{StoredValueOwner, StoredValueTypeCheck, WorkflowCodeKey};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
+use perennial_core_durable::host::{StoredValueOwner, StoredValueTypeCheck, WorkflowCodeKey};
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::declarations::{
     TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,

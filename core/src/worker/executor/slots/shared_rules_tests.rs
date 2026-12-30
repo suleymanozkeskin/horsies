@@ -13,8 +13,6 @@ use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
 use super::shared_stop::*;
 use super::RetryPlacement;
-use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelGraceMicros, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame,
@@ -24,6 +22,10 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
+use perennial_core_durable::host::running_body::host_seat::{
+    HostSeatReport, HOST_SEAT_START_BOUND,
+};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::child_start::MemoryLimit;
 use perennial_core_model::core::reported_work::{
     BlockedWhere, DispatchNumber, LeftoverName, RssMb, RssReading, StuckWork,

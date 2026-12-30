@@ -10,7 +10,6 @@ use uuid::Uuid;
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
 use super::*;
-use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
@@ -21,6 +20,7 @@ use crate::worker::executor::protocol::{
     TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
+use perennial_core_durable::host::running_body::wake_up_report::ChildAfterFrame;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::reported_work::RssReading;
 use perennial_core_model::core::task::retry::{read_stored_options, StoredOptions};

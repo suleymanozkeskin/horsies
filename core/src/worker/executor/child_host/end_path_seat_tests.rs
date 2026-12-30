@@ -34,11 +34,11 @@ use super::run_work::{
 use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
-use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
     SeatEnd,
 };
+use perennial_core_durable::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use perennial_core_model::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask,
 };

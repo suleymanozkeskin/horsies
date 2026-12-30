@@ -25,7 +25,7 @@ use super::kept_claim_tests::{
     both_end, claim_one_wake_up, durable_workflow, told, two_steps_side_by_side, StripeHolder,
     DURABLE, GRAPH, PASS_BATCH, PAST_THE_LEASE,
 };
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
 use perennial_core_model::core::config::bounded::ClaimLimit;

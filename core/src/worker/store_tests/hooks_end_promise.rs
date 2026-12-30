@@ -1,12 +1,12 @@
 //! The tests of `workflow_engine::hooks::end_promise_tests` that use the layer worker.
 
-use crate::durable_test_support::graph_harness::GraphTestHarness;
-use crate::durable_test_support::hooks::{
-    begin_durable, harness, run_one_task_graph, run_state_and_reason,
-};
-use crate::durable_test_support::hooks_end_promise::{one_id, scalar};
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
+use perennial_core_durable::durable_test_support::hooks::{
+    begin_durable, harness, run_one_task_graph, run_state_and_reason,
+};
+use perennial_core_durable::durable_test_support::hooks_end_promise::{one_id, scalar};
 use perennial_core_store::broker::core_rows::StatementLog;
 
 #[tokio::test]

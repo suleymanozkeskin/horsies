@@ -17,8 +17,8 @@ use chrono::{Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use crate::durable::graph_steps::GraphWakeUpOutcome;
-use crate::durable_test_support::graph_harness::{
+use perennial_core_durable::durable::graph_steps::GraphWakeUpOutcome;
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use perennial_core_model::core::declarations::{

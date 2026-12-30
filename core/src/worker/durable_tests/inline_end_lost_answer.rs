@@ -1,17 +1,17 @@
 //! Tests of `durable::inline_step::cost_proof_tests::proof_3_lost_answer` that use the layer worker.
 
-use crate::durable::inline_step::cost_proof_tests::{
-    begin_one_inline_step_in_db, read_end_row_counts, run_folded_end_on, EndRowCounts,
-    FoldedEndCall, InlineRunLeaves,
-};
-use crate::durable::inline_step::LOCK_RUN_CHECKOUT;
-use crate::durable::tests::DurableFixture;
-use crate::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
 use chrono::{DateTime, Utc};
 use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, WorkDeadline,
 };
 use perennial_core_db::db_test_support::reply_relay::{Passing, ReplyRelay};
+use perennial_core_durable::durable::inline_step::cost_proof_tests::{
+    begin_one_inline_step_in_db, read_end_row_counts, run_folded_end_on, EndRowCounts,
+    FoldedEndCall, InlineRunLeaves,
+};
+use perennial_core_durable::durable::inline_step::LOCK_RUN_CHECKOUT;
+use perennial_core_durable::durable::tests::DurableFixture;
+use perennial_core_durable::durable_test_support::proxy_pools::warm_plaintext_proxy_pool;
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
 use perennial_core_store::broker::core_rows::{
     checkout_batch, query_unnamed_in, roll_back, StatementLog,

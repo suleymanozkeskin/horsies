@@ -1822,7 +1822,9 @@ mod dead_worker_releaser_tests {
 
     #[tokio::test]
     async fn dead_worker_wake_up_reaping_holds_reaped_at_until_released_and_peer_claims_it() {
-        use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+        use perennial_core_durable::durable::wake_up::{
+            begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+        };
         use perennial_core_model::core::declarations::{
             ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
             RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,

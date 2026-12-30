@@ -11,7 +11,7 @@
 )]
 
 use super::boot::BootPlan;
-use crate::durable::wake_up::WakeUpPolicy;
+use perennial_core_durable::durable::wake_up::WakeUpPolicy;
 use perennial_core_model::core::config::worker_profile::{
     IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
 };
