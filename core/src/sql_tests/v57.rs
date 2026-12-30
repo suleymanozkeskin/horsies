@@ -815,8 +815,10 @@ async fn prepare_row_rules_proof_database() -> (TestDatabase, Session) {
         .run_script("search_path=rr", "SET search_path = rr;")
         .await;
     session.run_script("rr 0001_schema.sql", SCHEMA_SQL).await;
+    // The first test of a table calls its refusing function in the schema perennial by name.
+    let row_rules_of_rr = ROW_RULES_SQL.replace("RETURN perennial.", "RETURN rr.");
     session
-        .run_script("rr 0002_row_rules.sql", ROW_RULES_SQL)
+        .run_script("rr 0002_row_rules.sql", &row_rules_of_rr)
         .await;
     (database, session)
 }
