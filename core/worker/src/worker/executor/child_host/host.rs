@@ -36,7 +36,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
-use perennial_core_db::db::{Growth, KeptOpen, NeedRule, OneIn};
+use perennial_core_db::db::{Growth, IntervalShare, KeptOpen, NeedRule};
 use perennial_core_db::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
@@ -52,9 +52,9 @@ use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 use perennial_core_model::core::config::child_sizing::{
-    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_GROWS_ABOVE_ONE_IN,
+    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_GROW_SHARE_PARTS,
     SHARED_ASYNC_POOL_INTERVAL, SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK,
-    SHARED_ASYNC_POOL_SHRINKS_BELOW_ONE_IN,
+    SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS,
 };
 use perennial_core_model::core::config::{PostgresConfig, SessionDatabase};
 use perennial_core_model::core::fault_seam::IdClock;
@@ -561,8 +561,8 @@ fn growth_of(kind: TaskChild, sessions: &ServerSessions) -> Growth {
                 free_size: shared_async_connections_opened_at_once(seats).into(),
                 rule: NeedRule {
                     interval: SHARED_ASYNC_POOL_INTERVAL,
-                    grows_above: OneIn(SHARED_ASYNC_POOL_GROWS_ABOVE_ONE_IN),
-                    shrinks_below: OneIn(SHARED_ASYNC_POOL_SHRINKS_BELOW_ONE_IN),
+                    grows_above: IntervalShare { parts: SHARED_ASYNC_POOL_GROW_SHARE_PARTS },
+                    shrinks_below: IntervalShare { parts: SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS },
                     intervals_before_shrink: SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK,
                 },
             }

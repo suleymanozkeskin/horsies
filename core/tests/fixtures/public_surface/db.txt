@@ -79,6 +79,7 @@ use IdlePing
 use InstallLockHeld
 use InstallLockTry
 use InstallLockTryFailure
+use IntervalShare
 use IsolationLevel
 use KEPT_OPEN_CHECK_INTERVAL
 use KEPT_SESSION_SETUP_SQL
@@ -102,7 +103,6 @@ use MAX_SUBSCRIPTIONS
 use MaskedUrl
 use NeedRule
 use NotSentCause
-use OneIn
 use OversizedEvictions
 use PASSWORD_VARIABLE
 use PERENNIAL_SCHEMA

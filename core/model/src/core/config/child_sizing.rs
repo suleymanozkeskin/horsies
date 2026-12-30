@@ -71,21 +71,23 @@ pub const SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE: u32 = 20;
 /// size.
 pub const SHARED_ASYNC_POOL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The pool of a shared async child grows when wake-ups waited for a connection during more than one
-/// part in this many of an interval. Engine tuning. With 5 connections for each of 8 children, 96 open
-/// runs and the server on the same host, one call or more waited for 0.31 to 0.72 of the time, and two
-/// or more for at most 0.44. With 3.5 ms added to the network, one or more waited for 0.99. A higher
-/// number opens more connections near the server, a lower one lets the calls wait longer.
-pub const SHARED_ASYNC_POOL_GROWS_ABOVE_ONE_IN: NonZeroU32 = NonZeroU32::new(2).expect("above 0");
+/// The pool of a shared async child grows when wake-ups waited for a connection during more than `1 /`
+/// this number of an interval. Engine tuning. With 5 connections for each of 8 children, 96 open runs and
+/// the server on the same host, at least one call waited for 0.31 to 0.72 of the time, and two or more for
+/// at most 0.44. With 3.5 ms added to the network, at least one waited for 0.99. A higher number opens more
+/// connections near the server, a lower one lets the calls wait longer. Correctness: see
+/// [`SHARED_ASYNC_POOL_INTERVAL`].
+pub const SHARED_ASYNC_POOL_GROW_SHARE_PARTS: NonZeroU32 = NonZeroU32::new(2).expect("above 0");
 
 /// An interval counts for a smaller pool of a shared async child when all its connections were in use
-/// during less than one part in this many of it. Engine tuning. The share stays far below the one at which
-/// the pool grows: with one connection less, calls wait for about the time in which all were in use.
-pub const SHARED_ASYNC_POOL_SHRINKS_BELOW_ONE_IN: NonZeroU32 = NonZeroU32::new(8).expect("above 0");
+/// during less than `1 /` this number of it. Engine tuning. The share stays far below the one at which the
+/// pool grows: with one connection less, calls wait for about the time in which all were in use.
+/// Correctness: see [`SHARED_ASYNC_POOL_INTERVAL`].
+pub const SHARED_ASYNC_POOL_SHRINK_SHARE_PARTS: NonZeroU32 = NonZeroU32::new(8).expect("above 0");
 
 /// The pool of a shared async child closes one connection after this many such intervals in a row. Engine
-/// tuning: a lower number gives the connections back sooner after a stall of the server, a higher one
-/// opens and closes fewer when the load goes up and down.
+/// tuning: a larger number holds the sessions longer after the need fell, a smaller one shrinks and grows
+/// again more often. Correctness: see [`SHARED_ASYNC_POOL_INTERVAL`].
 pub const SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK: NonZeroU32 =
     NonZeroU32::new(10).expect("above 0");
 

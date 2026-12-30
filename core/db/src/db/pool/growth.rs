@@ -47,26 +47,29 @@ pub struct NeedRule {
     /// The time over which the pool measures its use. It changes by at most one connection in it.
     pub interval: Duration,
     /// The pool grows when at least one call waited during more than this part of an interval.
-    pub grows_above: OneIn,
+    pub grows_above: IntervalShare,
     /// An interval counts for a smaller pool when every place was held during less than this part.
-    pub shrinks_below: OneIn,
+    pub shrinks_below: IntervalShare,
     /// The pool gets smaller after this many such intervals in a row.
     pub intervals_before_shrink: NonZeroU32,
 }
 
-/// One part in this many of a time: `OneIn(2)` is the half.
+/// A share of an interval, as the fraction `1 / parts`: with two `parts` it is the half.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OneIn(pub NonZeroU32);
+pub struct IntervalShare {
+    /// The equal parts of the interval, of which the share is one.
+    pub parts: NonZeroU32,
+}
 
-impl OneIn {
+impl IntervalShare {
     /// Whether `part` is more than this part of `whole`. Pure.
     fn is_passed_by(self, part: Duration, whole: Duration) -> bool {
-        part.saturating_mul(self.0.get()) > whole
+        part.saturating_mul(self.parts.get()) > whole
     }
 
     /// Whether `part` is less than this part of `whole`. Pure.
     fn is_missed_by(self, part: Duration, whole: Duration) -> bool {
-        part.saturating_mul(self.0.get()) < whole
+        part.saturating_mul(self.parts.get()) < whole
     }
 }
 

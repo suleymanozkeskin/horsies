@@ -118,7 +118,7 @@ use perennial_core_model::own_frame::EntryFuture;
 mod growth;
 mod upkeep;
 
-pub use growth::{Growth, NeedRule, OneIn};
+pub use growth::{Growth, IntervalShare, NeedRule};
 use growth::{NextJudgement, Place, Places, PlacesClosed};
 use upkeep::Upkeep;
 
