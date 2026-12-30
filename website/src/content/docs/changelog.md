@@ -79,7 +79,9 @@ and there is no migration contract between pre-1.0 versions.
 - **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
   slow.** It fails when an event group has waited for 10 seconds or longer. Before,
   it failed only when the same group stayed the oldest for that time, so a
-  sequencer that moved groups more slowly than they were written passed.
+  sequencer that moved groups more slowly than they were written passed. The
+  gauge `perennial.feed.sequencer.stalled_for` follows the same rule: the time
+  that an event group has waited at least.
 - **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
   `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
   `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
