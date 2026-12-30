@@ -140,7 +140,7 @@ Encoders:
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/perennial/src/config/scheduler_manifest.rs`).
 - Core: none. The send checks the text with the strict read rule
-  (`core/src/history/enqueue.rs:198`, `check_json_text` at
+  (`core/store/src/history/enqueue.rs:198`, `check_json_text` at
   `core/model/src/core/codec/strict_read.rs:131`) and stores it as
   written.
 
@@ -150,7 +150,7 @@ Decoders:
   `decode_kwargs` (`clients/python/perennial/core/codec/kwargs.py:496`), in the child at
   `clients/python/perennial/core/worker/child_runner.py:1300-1329`.
 - Core: the child host passes an input without engine members byte for byte
-  (`core/src/worker/execution.rs:192`, `build_task_input`).
+  (`core/worker/src/worker/execution.rs:192`, `build_task_input`).
   It writes an input with engine members from its text: each other member
   and each result envelope keeps its stored text.
 - Rust client: `decode_input` (`clients/rust/perennial/src/task/body.rs:48`);
@@ -170,7 +170,7 @@ A vector holds an `ok` typed value (the notation above) or an `err` task error
 The history storage envelope of a result (`result_envelope_version` 1, codec
 `json-utf8`, a SHA-256 digest) wraps this text byte for byte. Its vectors are
 `task_history/python-v052-codec-vectors.json` (`result_envelopes`), tested by
-`core/src/history/tests.rs`
+`core/store/src/history/tests.rs`
 (`result_vectors_match_python_bytes`).
 
 Encoders:
@@ -184,7 +184,7 @@ Encoders:
   through `task_result_to_json_string`
   (`core/model/src/core/codec/mod.rs:99`). The child host puts the
   text of a task body's ok value in the envelope as it is (`result_end`,
-  `core/src/worker/executor/child_host/run.rs:380`) and writes a
+  `core/worker/src/worker/executor/child_host/run.rs:380`) and writes a
   task error with `error_envelope` (`:325`).
 - Rust client: `encode_output` (`clients/rust/perennial/src/task/body.rs:169`) for an
   ok value; `body_result` (`:152`) and `TaskError::into_stored`
@@ -200,10 +200,10 @@ Decoders:
   (`core/model/src/core/task/error.rs:678`); the `ok` value and the
   error `data` decode from their own text. A result read keeps the
   stored text (`StoredEnvelopeText::parse`,
-  `core/src/broker/result_types.rs:146`). The child host
+  `core/store/src/broker/result_types.rs:146`). The child host
   (`build_task_input`, an `args_from` member and a result of the workflow
   context) and the sub-workflow child build (`merged_child_input`,
-  `core/src/workflow_engine/start_statement.rs:458`) give a
+  `core/store/src/workflow_engine/start_statement.rs:458`) give a
   dependent each envelope as its stored text; the core test passes each
   vector through both.
 - Rust client: `outcome_of_record` (`clients/rust/perennial/src/handle.rs:360`) and
@@ -233,9 +233,9 @@ the vector was made, and the core writer is the only writer.
 
 | Code | `data` keys, in order | Python writer | Core writer |
 |---|---|---|---|
-| `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
-| `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/perennial/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
-| `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/perennial/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
+| `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/worker/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
+| `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/perennial/core/task_decorator.py:2031-2036` | `core/worker/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
+| `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/perennial/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/worker/src/worker/executor/child_host/run.rs` (`refusal_end`) |
 | `RESULT_TOO_LARGE`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/perennial/core/worker/child_runner.py`, `over_bound_result`) | `core/model/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
 The core's tests call `refusal_end`; the generic test pins the encoding of each
@@ -267,7 +267,7 @@ Encoders:
 - Core: `TaskOptions::stored_options_text`
   (`core/model/src/core/task/options.rs`); a send with a deadline,
   `TaskOptions::stored_send_options_text`; `merge_good_until_into_options`
-  for a node (`core/src/workflow_engine/mod.rs`).
+  for a node (`core/store/src/workflow_engine/mod.rs`).
 - Rust client: its send stores `send_options_text`
   (`clients/rust/perennial/src/send/function.rs`), the core's text with the
   deadline in `good_until`, and the deadline also in the row's `good_until`
@@ -279,7 +279,7 @@ Decoders:
 
 - Python: `stored_retry_policy` (`clients/python/perennial/core/codec/task_options.py:85`),
   `stored_max_retries` (`:112`), `stored_execution` (`:147`).
-- Core: `prepare_enqueue_facts` (`core/src/history/enqueue.rs:101`,
+- Core: `prepare_enqueue_facts` (`core/store/src/history/enqueue.rs:101`,
   the execution class), `stored_max_retries`
   (`core/model/src/core/task/retry.rs:481`), `read_stored_options`
   (`:222`, the timeout and the policy at dispatch).

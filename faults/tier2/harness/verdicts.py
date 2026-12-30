@@ -3608,7 +3608,7 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
     Held-end sample window, measured from the pause on the runner's monotonic clock:
     - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
       marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
-      its grace, ``core/src/broker/child_writes.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
+      its grace, ``core/store/src/broker/child_writes.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
       ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
       seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
       bound), the run reports its end, and the parent's read of the end reserves it in the
@@ -5557,7 +5557,7 @@ def _place_outcome_counts(judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49C
 class L49PastSpanSelfStopWindow:
     """0.9.0 ``L49-past-span`` outage window and per-worker self-stop bounds.
 
-    In 0.9.0 the end-write span equals ``self_stop_after`` (``core/src/worker/end_write_span.rs``),
+    In 0.9.0 the end-write span equals ``self_stop_after`` (``core/worker/src/worker/end_write_span.rs``),
     so there is no separate window strictly between the span and self-stop. An outage longer than
     ``self_stop_after`` must stop every worker with exit code ``5`` within its liveness bound.
     """

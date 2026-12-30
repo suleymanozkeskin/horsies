@@ -1,4 +1,4 @@
-// Refusal records for tests, in the form that the core writes (`core/src/operations/wire/refusal_record.rs`). Each one goes
+// Refusal records for tests, in the form that the core writes (`core/operations/src/operations/wire/refusal_record.rs`). Each one goes
 // through the decoder of the client, so a test holds no record that the client cannot get.
 
 import { decodeRefusalRecord } from "../../perennial/src/_catalog/wire_common.ts";

@@ -12,11 +12,11 @@ use super::{
     StatusCode, Verdict, WebHandler, WebHandlerConfig, WebUiConfig, ASSETS_MISSING_DETAIL,
     MAX_REQUEST_BODY_BYTES,
 };
+use crate::client::operation_tests::wire_sends_test_support::{client_giving_up_after, client_on};
 use crate::client::{FaultSeam, GiveUpAfter};
-use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
-use crate::test_support::TestDatabase;
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The module runs in a process of its own: a client call is refused in a process that an in-process child host
 /// test marked as one that runs task bodies.
@@ -433,7 +433,7 @@ async fn a_refused_act_on_the_meta_route_is_not_a_refusal() {
         view: Verdict::Allowed,
         act: Verdict::Refused,
     };
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let handler = handler_on(database.url(), Actions::Enabled);
 
     let refusal = refusal_by_policy(AccessNeed::ViewReportAct, refused_act).await;
@@ -582,7 +582,7 @@ async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers()
     if !OWN_PROCESS.runs_here() {
         return;
     }
-    let database = crate::test_support::installed_database().await;
+    let database = perennial_core_store::test_support::installed_database().await;
     let handler = handler_with_assets(database.url(), MemoryAssets::empty());
 
     let (page_status, page_body) = answer(&handler, get_request("/"), PUBLIC).await;

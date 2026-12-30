@@ -22,43 +22,45 @@ use uuid::Uuid;
 
 use super::harness::{wait_until_blocked_by, wait_until_lock_waiters, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, pid_in};
-use crate::broker::core_rows::{checkout_batch, execute_unnamed_in, StatementLog};
-use crate::broker::enqueue_task::{
-    apply_send_items_on_tx, NoticeDrain, SendItemOutcome, SendMode, SendTaskBatchAnswer,
-};
-use crate::broker::repeat::{
-    repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
-    RepeatStartError, RepeatWrite,
-};
-use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::durable::{DurableBodyResult, DurableTurnOutcome};
-use crate::history::ddl::classes::class_partition_name;
-use crate::history::enqueue::{
-    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
-    TaskSendBatch, TaskSendItem,
-};
-use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::history::rerun::{
-    rerun_task, rerun_workflow_run, RerunKey, TaskRerunAnswer, TaskRerunRequest,
-    WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
-};
-use crate::test_support::failed_run::failed_run_of;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::start::{
-    prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
-    WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartItem,
-};
-use crate::workflow_engine::start_statement::{
-    apply_start_items_on_tx, start_workflow_batch, StartMode, StartWorkflowBatchAnswer,
-    StartWorkflowItemOutcome,
-};
 use perennial_core_db::db::IsolationLevel;
+use perennial_core_durable::durable::{DurableBodyResult, DurableTurnOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::core::declarations::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 use perennial_core_model::core::SendOnce;
+use perennial_core_store::broker::core_rows::{checkout_batch, execute_unnamed_in, StatementLog};
+use perennial_core_store::broker::enqueue_task::{
+    apply_send_items_on_tx, NoticeDrain, SendItemOutcome, SendMode, SendTaskBatchAnswer,
+};
+use perennial_core_store::broker::repeat::{
+    repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
+    RepeatStartError, RepeatWrite,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowAbsenceReason;
+use perennial_core_store::history::ddl::classes::class_partition_name;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
+    TaskSendBatch, TaskSendItem,
+};
+use perennial_core_store::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use perennial_core_store::history::rerun::{
+    rerun_task, rerun_workflow_run, RerunKey, TaskRerunAnswer, TaskRerunRequest,
+    WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
+};
+use perennial_core_store::test_support::failed_run::failed_run_of;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::workflow_engine::start::{
+    prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
+    WorkflowStartBatch, WorkflowStartDeadline, WorkflowStartItem,
+};
+use perennial_core_store::workflow_engine::start_statement::{
+    apply_start_items_on_tx, start_workflow_batch, StartMode, StartWorkflowBatchAnswer,
+    StartWorkflowItemOutcome,
+};
 
 /// The answer of `call`, which runs beside the open transaction of the session
 /// `holder` (the first copy of the call, or retention). `commit` ends that
@@ -94,7 +96,7 @@ async fn repeated_sends(
     batch: &PreparedTaskSendBatch,
     locks: &str,
 ) -> RepeatedSends {
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let log = StatementLog::Off;
     let deadline = fx.core.caller_work_deadline();
     let mut conn = checkout_batch(&fx.core, checkout_statement(), deadline)
@@ -257,7 +259,7 @@ async fn repeated_starts(
     locks: &str,
     seconds: i64,
 ) -> RepeatedStarts {
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let log = StatementLog::Off;
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
@@ -367,7 +369,7 @@ async fn both_copies<A, B>(
     first: impl Future<Output = A>,
     repeat: impl Future<Output = B>,
 ) -> (A, B) {
-    let observer = crate::test_support::connect(url).await;
+    let observer = perennial_core_store::test_support::connect(url).await;
     let gate = Holder::connect(url).await;
     gate.begin().await;
     gate.batch("LOCK TABLE perennial.perennial_operator_commands IN SHARE MODE")
@@ -514,7 +516,7 @@ enum DroppedBy {
 async fn rerun_beside_the_drop_of_its_source(dropped_by: DroppedBy) -> WorkflowAbsenceReason {
     let h = workflows().await;
     let source = failed_limited_run(&h).await;
-    let observer = crate::test_support::connect(h.db.url()).await;
+    let observer = perennial_core_store::test_support::connect(h.db.url()).await;
     let leaf: String = observer
         .query_one(
             "SELECT tableoid::regclass::text FROM perennial.perennial_workflow_runs WHERE id = $1",

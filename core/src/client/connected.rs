@@ -1,4 +1,4 @@
 //! What a dispatched operation runs on. The types are in
-//! [`broker::connected`](crate::broker::connected).
+//! [`broker::connected`](perennial_core_store::broker::connected).
 
-pub use crate::broker::connected::Connected;
+pub use perennial_core_store::broker::connected::Connected;

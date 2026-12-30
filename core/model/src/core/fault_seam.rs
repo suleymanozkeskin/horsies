@@ -3,7 +3,7 @@
 //!
 //! A production client runs [`FaultSeam::Production`]. A test runtime builds the
 //! same client with [`FaultSeam::TestRuntime`]. Every call passes the one
-//! seam in [`dispatch`](perennial_core::operations::dispatch), so every call is lossable
+//! seam in [`dispatch`](perennial_core_operations::operations::dispatch), so every call is lossable
 //! and crashable by construction.
 
 #![deny(

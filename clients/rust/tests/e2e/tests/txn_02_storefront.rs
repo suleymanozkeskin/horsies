@@ -525,7 +525,7 @@ async fn txn_02_storefront_on_its_own_database() {
 const ANSWER_READ_PAUSE: Duration = Duration::from_millis(20);
 
 /// The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
-/// core/src/worker/relay/wake.rs).
+/// core/worker/src/worker/relay/wake.rs).
 const SAFETY_PASS_EVERY: Duration = Duration::from_secs(5);
 
 /// What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
@@ -539,7 +539,7 @@ const PASS_MARGIN: Duration = Duration::from_secs(1);
 const ROUNDS: usize = 3;
 
 /// The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
-/// for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs).
+/// for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs).
 const WORKER_SESSIONS: &str = "e2e_relay_worker";
 
 /// The scenario of a relay wake: the app database with its outbox, and the live workers.

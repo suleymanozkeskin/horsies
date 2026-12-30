@@ -119,7 +119,7 @@ TERMINAL_WAIT_MARGIN_S: Final = 30.0
 ZERO_SECONDS_S: Final = 0.0
 MIN_EXIT_WAIT_S: Final = 1.0
 
-# Public probe text from core/src/worker/probes.rs:124,146.
+# Public probe text from core/worker/src/worker/probes.rs:124,146.
 LIVEZ_STOPPING_BODY: Final = 'live: the worker stops'
 READYZ_STOPPING_BODY: Final = 'not ready: the worker stops'
 

@@ -21,11 +21,11 @@ use super::tests::{
     REPLAY_FLOW_TWO, SLEEP_LENGTH,
 };
 use super::*;
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use crate::live_check::replay_test::{ReplayReport, REPLAY_RUNS_MAXIMUM};
-use crate::test_support::TestDatabase;
+use perennial_core_durable::host::{DurableBody, DurableBodyFuture, DurableContextHandle};
 use perennial_core_model::catalog::{InvalidCallCode, WorkflowRunState};
 use perennial_core_model::refusal::{CallField, RefusalKind};
+use perennial_core_store::test_support::TestDatabase;
 
 /// A hash of every row of the tables that a replay must not touch.
 async fn snapshot(database: &TestDatabase) -> String {

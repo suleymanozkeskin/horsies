@@ -3,20 +3,20 @@
 //! pre-decode UTF-8 byte caps, `TaskListCursor`, `DeferredCallRecord`, and
 //! `TaskRerunCommandPayload`.
 
-use crate::broker::outbox::{
-    decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
-    DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    HeldCallOrigin, Keying, RunDefinition, TaskRerunCommandPayload,
-};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_task_id;
-use crate::history::reads::TaskListCursor;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::id_texts::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,
     TextFormKind,
 };
 use perennial_core_model::core::task::SendOnce;
+use perennial_core_store::broker::outbox::{
+    decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
+    DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    HeldCallOrigin, Keying, RunDefinition, TaskRerunCommandPayload,
+};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::history::reads::TaskListCursor;
 
 #[test]
 fn all_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversize() {

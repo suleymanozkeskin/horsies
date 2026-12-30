@@ -1262,9 +1262,10 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/perennial
           PERENNIAL_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/perennial
         run: |
-          .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --lib -- \
+          .github/scripts/cargo-test.sh -p perennial-core-store -p perennial-core-worker -p perennial-core-durable --features pgbouncer-fixture-tests --lib -- \
             broker::pgbouncer_contract_tests:: \
-            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
+            worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler \
+            durable::store_call_tests::pgbouncer_contract::
           .github/scripts/cargo-test.sh -p perennial-core --features pgbouncer-fixture-tests --test core_integration -- db_statement_layer::
 
       - name: Test the worker crate through the transaction pool

@@ -26,24 +26,6 @@ use super::task_table::{
     Row, Stop, TaskAnswer, TaskAt, TaskEvent, TaskState,
 };
 use super::walk::Machine;
-use crate::broker::claims::{BeginAttemptItem, ClaimRouteInput, SkippedTaskNameIds};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::pools::{core_pool_for_test_url, open_pools_with_held_pump_for_test_url};
-use crate::broker::registries::{
-    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
-};
-use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
-use crate::history::commands::CoverageOptions;
-use crate::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline, TaskSendDue,
-    TaskSendItem,
-};
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::TestDatabase;
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::core::declarations::{
@@ -54,6 +36,28 @@ use perennial_core_model::core::declarations::{
 use perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+use perennial_core_store::broker::claims::{BeginAttemptItem, ClaimRouteInput, SkippedTaskNameIds};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode,
+};
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::pools::{
+    core_pool_for_test_url, open_pools_with_held_pump_for_test_url,
+};
+use perennial_core_store::broker::registries::{
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+};
+use perennial_core_store::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline, TaskSendDue,
+    TaskSendItem,
+};
+use perennial_core_store::history::identity::uuid7::mint_task_id;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::recovery::TaskEndDeadWorkerReleaser;
 
 const QUEUE: &str = "walk";
 const QUEUE_PRIORITY: i16 = 50;
@@ -179,7 +183,7 @@ pub(super) struct TaskWorld {
 
 impl TaskWorld {
     pub(super) async fn new(limit: LimitOfTask) -> Self {
-        let database = crate::test_support::installed_database().await;
+        let database = perennial_core_store::test_support::installed_database().await;
         database
             .client()
             .batch_execute(INSTALL_TEST_CLOCK_SQL)
@@ -386,7 +390,8 @@ fn registration(pid: i32) -> RegistrationRequest {
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
-            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
+            configuration:
+                perennial_core_store::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RETENTION],

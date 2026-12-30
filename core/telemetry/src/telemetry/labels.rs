@@ -821,7 +821,7 @@ closed_label! {
 closed_label! {
     /// The step of a reaper pass that failed (the `step` label of
     /// `perennial.recovery.pass.failures`). One value for each
-    /// [`perennial_core::worker::recovery::RecoveryStep`], with the name of that step.
+    /// [`perennial_core_worker::worker::recovery::RecoveryStep`], with the name of that step.
     PassFailure, 17 {
         DeclareDead => "declare_dead",
         ReapDeadWorkers => "reap_dead_workers",
@@ -840,6 +840,16 @@ closed_label! {
         Relay => "relay",
         ChangeWaiters => "change_waiters",
         Purge => "purge",
+    }
+}
+
+closed_label! {
+    /// The step of a reaper pass that settles runs whose timer passed (the `step` label of
+    /// `perennial.recovery.runs.waiting_for_partition`). Each value has the text of the same
+    /// step in [`PassFailure`].
+    DeadlineStep, 2 {
+        TaskDeadlines => "task_deadlines",
+        WakeUpDeadlines => "wake_up_deadlines",
     }
 }
 
@@ -1234,6 +1244,7 @@ mod tests {
         assert_positions(&RecoveryAction::ALL);
         assert_positions(&PassFailure::ALL);
         assert_positions(&ReaperAction::ALL);
+        assert_positions(&DeadlineStep::ALL);
         assert_positions(&WakeUpUnwrittenCause::ALL);
         assert_positions(&RelaySource::ALL);
         assert_positions(&RelayResult::ALL);

@@ -17,21 +17,21 @@ use super::{
     LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
     SynchronousReplicationGap, TaskReference,
 };
-use crate::broker::ops::health::whole_seconds;
-use crate::broker::ops::refused_calls::RefusedHeldCalls;
-use crate::broker::ops::server_settings::IdleTimeoutFinding;
-use crate::broker::ops::value_compression::PglzCause;
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
     ProblemLocation,
 };
 use crate::client::ConfigSites;
-use crate::client_calls::idle_timeout::idle_timeout_problem;
-use crate::host::StoredValueOwner;
+use perennial_core_durable::host::StoredValueOwner;
 use perennial_core_model::check_words::declared::{
     DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber,
 };
 use perennial_core_model::events::held_call_codes::code_text;
+use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
+use perennial_core_store::broker::ops::health::whole_seconds;
+use perennial_core_store::broker::ops::refused_calls::RefusedHeldCalls;
+use perennial_core_store::broker::ops::server_settings::IdleTimeoutFinding;
+use perennial_core_store::broker::ops::value_compression::PglzCause;
 
 /// The current build's declared definitions and configuration sites, used to
 /// place a live finding at the site of its subject. An absent part is not

@@ -18,9 +18,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::ops::worker_facts as ops;
-use crate::broker::worker_state as stored;
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_store::broker::ops::worker_facts as ops;
+use perennial_core_store::broker::worker_state as stored;
 
 use super::time_text::utc;
 use super::worker_configuration::WorkerStartView;
@@ -326,9 +326,9 @@ pub(crate) fn worker_facts_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::ops::worker_configuration::WorkerStart;
-    use crate::broker::registries::StartedConfiguration;
     use perennial_core_model::core::python_text::pydantic_json_utc;
+    use perennial_core_store::broker::ops::worker_configuration::WorkerStart;
+    use perennial_core_store::broker::registries::StartedConfiguration;
 
     const ROUND_TRIP: Duration = Duration::from_micros(800);
 

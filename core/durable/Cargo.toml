@@ -1,0 +1,52 @@
+[package]
+name = "perennial-core-durable"
+version.workspace = true
+edition = "2021"
+description = "The run of a user body of Perennial: replay, steps, waits and the host contract. Internal to Perennial"
+license = "MIT"
+repository = "https://github.com/suleymanozkeskin/perennial"
+readme = "README.md"
+
+[lib]
+name = "perennial_core_durable"
+
+[features]
+default = []
+# Retain the source lexeme of every JSON number (see the feature of the same name of `perennial-core`).
+arbitrary-precision = ["serde_json/arbitrary_precision", "perennial-core-model/arbitrary-precision", "perennial-core-telemetry/arbitrary-precision", "perennial-core-db/arbitrary-precision", "perennial-core-store/arbitrary-precision", "perennial-core-operations/arbitrary-precision"]
+# Test code only: the counters and the fixtures of this crate that the tests of
+# another crate use. No released build turns it on.
+test-support = ["perennial-core-model/test-support", "perennial-core-telemetry/test-support", "perennial-core-db/test-support", "perennial-core-store/test-support", "perennial-core-operations/test-support", "tokio/test-util"]
+pgbouncer-fixture-tests = ["perennial-core-store/pgbouncer-fixture-tests"]
+
+[dependencies]
+perennial-core-model = { version = "0.9.0", path = "../model" }
+perennial-core-telemetry = { version = "0.9.0", path = "../telemetry" }
+perennial-core-db = { version = "0.9.0", path = "../db" }
+perennial-core-store = { version = "0.9.0", path = "../store" }
+perennial-core-operations = { version = "0.9.0", path = "../operations" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal", "macros", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order", "float_roundtrip"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+thiserror = "2"
+tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+sha2 = "0.10"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures = "0.3"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+libc = "0.2"
+perennial-core-operations = { version = "0.9.0", path = "../operations", features = ["test-support"] }
+perennial-core-store = { version = "0.9.0", path = "../store", features = ["test-support"] }
+perennial-core-db = { version = "0.9.0", path = "../db", features = ["test-support"] }
+perennial-core-telemetry = { version = "0.9.0", path = "../telemetry", features = ["test-support"] }
+perennial-core-model = { version = "0.9.0", path = "../model", features = ["test-support"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
+serial_test = "3"

@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use super::found::Found;
 use super::parse_task::checked_task;
-use crate::broker::registries::MAX_PERMIT_STRIPES;
 use crate::check::{CheckProblemCode, DefinitionSite};
 use perennial_core_model::check_words::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules,
@@ -47,6 +46,7 @@ use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::workflow::definition::{
     MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION,
 };
+use perennial_core_store::broker::registries::MAX_PERMIT_STRIPES;
 
 /// The bound of a workflow version number: 1 to 32,767.
 const VERSION_BOUND: (i64, i64) = (MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64);

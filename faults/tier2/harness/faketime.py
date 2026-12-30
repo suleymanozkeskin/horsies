@@ -354,7 +354,7 @@ _SCHEDULE_SLOT_STATUS_BY_OUTCOME: Final = {1: 'COMPLETED', 2: 'FAILED', 3: 'CANC
 def schedule_slot_task_id(schedule_name: str, fire_time: datetime) -> str:
     """Deterministic schedule fire UUIDv7 for ``(schedule_name, fire_time)``. Pure.
 
-    Mirrors ``try_mint_schedule_fire_id`` in ``core/src/history/identity/uuid7.rs``.
+    Mirrors ``try_mint_schedule_fire_id`` in ``core/store/src/history/identity/uuid7.rs``.
     """
     timestamp_ms = int(fire_time.timestamp() * 1000)
     ts_bytes = struct.pack('>q', timestamp_ms)

@@ -8,13 +8,13 @@ use serde_json::json;
 use super::db_tests::{get, send_plain_task};
 use super::read_count_tests::CountedWeb;
 use super::StatusCode;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::schedules::{
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::schedules::{
     create_data_schedule, fire_schedule_slot, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     ScheduleTarget,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 const SINCE: &str = "since=2020-01-01T00:00:00Z";
 
@@ -28,7 +28,7 @@ const STATEMENTS_PER_LEAF: u64 = 3;
 /// the two run families, and the one leaf of each class kept forever. Their
 /// number follows the calendar.
 async fn run_leaves(fx: &TaskSendFixture) -> u64 {
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let leaves: i64 = client
         .query_one(
             "SELECT (SELECT count(*) FROM perennial.perennial_partition_ranges p \

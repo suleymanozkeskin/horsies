@@ -38,7 +38,7 @@ const LATEST_RETURN: Duration =
     Duration::from_secs(SHORT_BOUND.as_secs() + CLAIM_AND_REPLAY.as_secs());
 
 /// The longest time between two claim passes of a worker that nothing wakes (`CLAIM_POLL_INTERVAL` of
-/// `core/src/worker/config.rs`). A time that comes sends no notice.
+/// `core/worker/src/worker/config.rs`). A time that comes sends no notice.
 const CLAIM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// A run deadline after `LATEST_RETURN`: the desk is in its second wait by then, whose own bound is far away, so only the

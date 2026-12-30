@@ -1063,7 +1063,7 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
 }
 
 /// The time between two reads of a `wait_change_after` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
-/// core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice.
+/// core/store/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice.
 const REPOLL_SLICE: Duration = Duration::from_secs(1);
 
 /// Engine tuning: the pause between the call of `wait_change_after` and the signal, so that the wait has read the run at

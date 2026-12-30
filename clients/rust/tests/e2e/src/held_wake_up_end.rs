@@ -1,7 +1,7 @@
 //! A hold on the end of a wake-up: a test transaction locks a row that the end needs, so the end stands still before it
 //! writes.
 //!
-//! `perennial_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It
+//! `perennial_release_wake_up` (core/store/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It
 //! locks the row of the run, then takes the lock of the run, then locks the queue entry of the wake-up. The end of a
 //! task run that is a step takes the lock of the run as a shared lock before it writes. So the row that a test holds
 //! decides the order of a step end and the end of the wake-up:
@@ -11,7 +11,7 @@
 //!
 //! [`waiting_statement`] names the end of the wake-up by the function that its statement calls. [`waiting_step_end`]
 //! names the end of a step by the lock that it asks for: the statement that takes this lock has no text of its own,
-//! because the pass over passed deadlines sends the same one (core/src/broker/terminalization.rs and
+//! because the pass over passed deadlines sends the same one (core/store/src/broker/terminalization.rs and
 //! expiry_and_orphans.rs). Nothing here changes a row.
 
 use std::time::Duration;
@@ -25,7 +25,7 @@ use crate::ledger;
 /// The SQL function that ends a wake-up whose run goes on.
 pub const WAKE_UP_END: &str = "perennial_release_wake_up";
 
-/// The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/baseline/0001_schema.sql).
+/// The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/store/baseline/0001_schema.sql).
 const ENTRY_CLAIMED: i16 = 2;
 
 /// The row that the test transaction locks.

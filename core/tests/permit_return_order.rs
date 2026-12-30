@@ -11,7 +11,7 @@
 //!    in ascending order, and two calls do not.
 //!
 //! The scan of this order reads the text of each function in
-//! `core/baseline/*.sql`. It follows a return to the `RETURN` that ends its
+//! `core/store/baseline/*.sql`. It follows a return to the `RETURN` that ends its
 //! branch, by the indentation of the lines. The lines of an `ELSE` after a return
 //! count as lines after it. The functions that return a permit are computed from
 //! the text: `perennial_return_permits_now`, and each function that calls one of

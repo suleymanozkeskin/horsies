@@ -1,7 +1,7 @@
 //! The calls of an app from their wire form or from their typed request, and the calls
 //! in the transaction of the caller: the entries that a client library uses.
 //!
-//! The steps of a call are in [`run`](crate::operations::wire::run).
+//! The steps of a call are in [`run`](perennial_core_operations::operations::wire::run).
 
 #![deny(
     clippy::too_many_lines,
@@ -14,20 +14,20 @@
 
 use crate::client::app_code::{self, AppCodeCall};
 use crate::client::{CallForm, CallGiveUp, CallerTransaction, ClientCore};
-use crate::operations::call_list::{caller_operation_of, AppOperation};
-use crate::operations::caller::failure::lift_refusal;
-use crate::operations::wire::families::caller;
-use crate::operations::wire::operation::{WireCallerOperation, WireOperation};
-use crate::operations::wire::run::{
-    build_caller_operation, parse_meta, raise_shape, read_back, reply_of,
-    reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, RequestOfCall,
-    WireHost, WireRequest,
-};
-use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{PerennialDefect, Refusal};
 use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_operations::operations::call_list::{caller_operation_of, AppOperation};
+use perennial_core_operations::operations::caller::failure::lift_refusal;
+use perennial_core_operations::operations::wire::families::caller;
+use perennial_core_operations::operations::wire::operation::{WireCallerOperation, WireOperation};
+use perennial_core_operations::operations::wire::run::{
+    build_caller_operation, parse_meta, raise_shape, read_back, reply_of,
+    reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, RequestOfCall,
+    WireHost, WireRequest,
+};
+use perennial_core_operations::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 
 impl ClientCore {
     /// Runs the operation `O` of a typed request as a call of the app: the
@@ -144,7 +144,7 @@ impl ClientCore {
             }
         };
         #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(
+        perennial_core_operations::operations_test_support::code_sets::refusal_must_be_in_the_model(
             meta.op_args_and_give_up().0,
             &result,
         );
@@ -190,7 +190,9 @@ impl ClientCore {
         let result = result.map_err(lift_refusal);
         self.close_failed_call(&result, caller).await;
         #[cfg(test)]
-        crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
+        perennial_core_operations::operations_test_support::code_sets::refusal_must_be_in_the_model(
+            op, &result,
+        );
         reply_of(result, self.family())
     }
 }

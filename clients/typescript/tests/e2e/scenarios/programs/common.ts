@@ -92,7 +92,7 @@ export const WAKE_UP_CRASH_LIMIT = 3;
 
 // The liveness of every scenario worker: short, so that a killed worker is recovered soon after.
 // The core's death span is self_stop_after + beat_interval + child_kill_wait + liveness_margin
-// (core/src/worker/liveness.rs WorkerLivenessTiming::death_span). The profile sets self_stop_after 3 s,
+// (core/worker/src/worker/liveness.rs WorkerLivenessTiming::death_span). The profile sets self_stop_after 3 s,
 // beat_interval 1 s and liveness_margin 1 s; the core's CHILD_KILL_WAIT is 5 s. The death span is 10 s
 // from the last beat to the declaration.
 export const CLAIM_LEASE_SECONDS = 3;

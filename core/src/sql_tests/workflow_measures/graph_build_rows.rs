@@ -29,18 +29,18 @@ use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
 use super::support::{install_window_reads, wal_parts, wal_position};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowStepState;
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::graph_runtime::{
+use perennial_core_db::db::StatementFailure;
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::workflow_reads::WorkflowStepState;
+use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
-};
-use perennial_core_db::db::StatementFailure;
 
 const GRAPH: &str = "wf.build_rows";
 /// The child workflow of the child root (a graph of the default harness).
@@ -113,7 +113,9 @@ fn blueprint(past: DateTime<Utc>) -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: SIGNAL.to_owned(),
         match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
-        match_key: crate::workflow_engine::signals::WaitMatchKey::Given { digest: MATCH_KEY },
+        match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::Given {
+            digest: MATCH_KEY,
+        },
         until: GraphTimerTarget::after_duration(WAIT),
         publish_as: None,
     };

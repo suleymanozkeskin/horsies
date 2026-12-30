@@ -12,14 +12,16 @@
 )]
 
 use super::{LiveFinding, SynchronousReplicationGap};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::ops::server_settings::{read_server_settings, ServerSettings};
-use crate::broker::ops::server_settings::{DefaultIsolation, SynchronousCommit};
-use crate::broker::ops::server_settings::{IdleTimeoutFinding, StatementLimit};
-use crate::broker::ops::value_compression::{read_value_compression, ValueCompression};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::ops::server_settings::{read_server_settings, ServerSettings};
+use perennial_core_store::broker::ops::server_settings::{DefaultIsolation, SynchronousCommit};
+use perennial_core_store::broker::ops::server_settings::{IdleTimeoutFinding, StatementLimit};
+use perennial_core_store::broker::ops::value_compression::{
+    read_value_compression, ValueCompression,
+};
 
 /// Why a commit does not wait for a synchronous standby, or none when it
 /// does. Pure.

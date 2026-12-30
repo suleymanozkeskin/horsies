@@ -21,21 +21,21 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url;
-use crate::feed::position::FeedPosition;
-use crate::feed::reader::{
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::session_core_pool_for_test_url;
+use perennial_core_store::feed::position::FeedPosition;
+use perennial_core_store::feed::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
     FeedReadRequest, FeedReaderName, FeedStart,
 };
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::feed::support::{
+use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
+use perennial_core_store::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, send_plain, sequenced_groups,
     write_group,
 };
-use crate::test_support::partitions::covered_feed_leaf;
-use crate::test_support::TestDatabase;
-use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::test_support::partitions::covered_feed_leaf;
+use perennial_core_store::test_support::TestDatabase;
 
 /// How long the unrelated transaction of D1 stays open.
 const D1_OPEN_SECONDS: u64 = 10;
@@ -63,7 +63,7 @@ async fn read_after(
         name: reader,
         after: FeedPosition::end_of_group(after).expect("a position"),
         max_wait: Duration::ZERO,
-        good_reads: crate::broker::good_reads::GoodReads::default(),
+        good_reads: perennial_core_store::broker::good_reads::GoodReads::default(),
     };
     match read_feed(&context, &request).await.expect("read") {
         FeedRead::Window { events, .. } => {
@@ -104,7 +104,7 @@ async fn demo_d1_an_open_transaction_with_an_xid_in_another_database_stalls_no_r
         .batch_execute("CREATE TABLE unrelated (x int); BEGIN; INSERT INTO unrelated VALUES (1)")
         .await
         .expect("open a transaction with an xid in another database");
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let reader = register(&fx.core, "d1").await;
     let opened = Instant::now();
     let mut read_total = 0;
@@ -150,8 +150,8 @@ async fn demo_d2_commits_out_of_order_get_positions_in_commit_order_and_no_event
 ) {
     let fx = feed_fixture().await;
     let reader = register(&fx.core, "d2").await;
-    let mut first_writer = crate::test_support::connect(fx.pool.url()).await;
-    let second_writer = crate::test_support::connect(fx.pool.url()).await;
+    let mut first_writer = perennial_core_store::test_support::connect(fx.pool.url()).await;
+    let second_writer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let w1 = Uuid::new_v4();
     let w2 = Uuid::new_v4();
     let tx = first_writer.transaction().await.expect("W1 begins first");
@@ -178,7 +178,7 @@ async fn demo_d2_commits_out_of_order_get_positions_in_commit_order_and_no_event
         vec![2],
         "W1 got a position above the one the reader read"
     );
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let owners: Vec<(i64, Vec<u8>)> = observer
         .query(
             "SELECT position, events FROM perennial.perennial_feed_events ORDER BY position",
@@ -202,7 +202,7 @@ async fn demo_d2_commits_out_of_order_get_positions_in_commit_order_and_no_event
 #[tokio::test]
 async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for _ in 0..3 {
         write_group(
             &observer,
@@ -214,7 +214,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
         )
         .await;
     }
-    let failing = crate::test_support::connect(fx.pool.url()).await;
+    let failing = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let error = failing
         .batch_execute(
             "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000); SELECT 1 / 0; COMMIT",
@@ -234,7 +234,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     ));
 
     // The fixture database holds a leaf of the design width; the missing leaf needs its own database.
-    let own = crate::test_support::installed_database().await;
+    let own = perennial_core_store::test_support::installed_database().await;
     let core = session_core_pool_for_test_url(own.url(), 4);
     let _leaf = covered_feed_leaf(&core, 1, 5).await;
     let writer = own.connect().await;
@@ -263,7 +263,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
 #[tokio::test]
 async fn demo_d4_a_second_sequencer_finds_the_lock_held_and_no_writer_waits_for_the_first() {
     let fx = feed_fixture().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for _ in 0..3 {
         write_group(
             &observer,
@@ -275,7 +275,7 @@ async fn demo_d4_a_second_sequencer_finds_the_lock_held_and_no_writer_waits_for_
         )
         .await;
     }
-    let first = crate::test_support::connect(fx.pool.url()).await;
+    let first = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let held = tokio::spawn(async move {
         first
             .batch_execute(&format!(

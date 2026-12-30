@@ -43,7 +43,7 @@ pub type ChildStartFuture = Pin<Box<dyn Future<Output = Result<(), ChildHookFail
 /// connected its pool, before it reports ready, one after the other in
 /// registration order, each with the child's [`ChildStartFacts`] and for at
 /// most the start hook time limit of the init frame of a task child
-/// ([`CHILD_START_HOOK_BOUND`](perennial_core::host::CHILD_START_HOOK_BOUND) in a handler child). A hook that returns an error, panics or
+/// ([`CHILD_START_HOOK_BOUND`](perennial_core_durable::host::CHILD_START_HOOK_BOUND) in a handler child). A hook that returns an error, panics or
 /// runs longer ends the child with exit code 173 and runs no later hook,
 /// and the worker stops with `ChildHookFailed`. The child logs the hook and
 /// its cause and reports them to the worker. Work that a hook starts and
@@ -56,7 +56,7 @@ pub enum ChildStartHook {
 
 /// One start hook of a child and the name that its failure cause gives
 /// (Python logs the hook's `__qualname__`). The hook is `Sync` because the
-/// child shares its [`ChildApp`](perennial_core::host::ChildApp) between threads; the child takes it out
+/// child shares its [`ChildApp`](perennial_core_durable::host::ChildApp) between threads; the child takes it out
 /// and calls it once, with the facts of the child ([`ChildStartFacts`]).
 pub struct NamedChildStartHook {
     pub name: String,

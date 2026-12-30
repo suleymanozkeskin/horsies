@@ -32,7 +32,7 @@ types = { run_id = "TaskRunId", form = "RunForm.TASK", state = "TaskRunState" }
 [record.WorkflowRunSummary]
 fields = ["run_id", "form", "name", "workflow_version", "state", "sent_at"]
 types = { run_id = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunState" }
-decision = "A listed workflow row carries the same WorkflowRunState as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
+decision = "A listed workflow row carries the same WorkflowRunState as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/operations/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
 
 [union.TaskRunState]
 variants = [{ name = "TaskRunOpen", kind = "OPEN", text = "OPEN {code}" }, { name = "RunEnded", kind = "ENDED", text = "ENDED {end}" }]
