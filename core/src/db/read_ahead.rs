@@ -34,7 +34,9 @@ use super::failure::StatementFailure;
 use super::sized_value::SizedValue;
 use super::statement::{BoundStatement, CountedRows, ParameterType};
 
-/// The length that stands for a null among the encoded values, as in the Bind message.
+/// The length that stands for a null among the encoded values. Source: the Bind message of the
+/// PostgreSQL frontend/backend protocol 3.0, which gives each parameter value an Int32 length
+/// and defines -1 as the null, with no value bytes behind it.
 const NULL_LENGTH: i32 = -1;
 
 /// Where a connection holds the prepared form of a read.
