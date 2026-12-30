@@ -1187,6 +1187,7 @@ function perennial_feed_pending_row_rules(event_count smallint, events bytea) ->
 function perennial_feed_readers_refuse_row(max_lag interval, name text) -> boolean
 function perennial_feed_readers_row_rules(max_lag interval, name text) -> boolean
 function perennial_feed_sequence(p_batch integer, p_bytes bigint, p_whole_table boolean, OUT moved integer, OUT groups_left smallint) -> record
+function perennial_feed_summarise_pages() -> boolean
 function perennial_feed_waiting(p_count_cap integer, p_whole_look_seconds integer, OUT groups bigint, OUT oldest_xact_id bigint, OUT next_xact_id bigint, OUT open_xact_ids bigint[], OUT whole_look_due boolean) -> record
 function perennial_feed_workflow_event_data(p_data bytea, p_step_seq integer, p_state_after smallint) -> bytea
 function perennial_give_back_unbegun_wake_up(p_workflow_run_id uuid, p_worker_id integer, p_claim_generation bigint, p_due_after interval) -> text
