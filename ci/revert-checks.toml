@@ -3282,3 +3282,13 @@ replace = "(c.origin = 4 AND c.final_outcome = 3) THEN NULL"
 command = 'cargo test -p perennial-core --features web,metrics-endpoint --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-signal-or-start-does-not-check-the-age-of-its-id"
+file = "core/store/src/workflow_engine/signals/signal_or_start.rs"
+find = "        (read, StartMode::Repeat),"
+replace = "        (read, prepared.start_mode),"
+command = 'cargo test -p perennial-core-worker --lib -- worker::operation_tests::sends_signals_signal_or_start::a_repeat_starts_its_run_with_an_id_that_a_first_copy_is_refused_for --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { PERENNIAL_TEST_DATABASE_PREFIX = "perennial_test_sosoldid_" }
