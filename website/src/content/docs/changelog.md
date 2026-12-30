@@ -32,6 +32,13 @@ and there is no migration contract between pre-1.0 versions.
 - `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
   `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
 
+### Fixed
+- **The statement log reaches the child processes of a worker.** With
+  `Database(log_statements=True)` (TypeScript `logStatements`, Rust
+  `.log_statements(true)`), a worker logged its own statements only. The
+  statements of a durable function and of its steps are on `perennial.sql`
+  now too.
+
 ## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in

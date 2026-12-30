@@ -173,6 +173,12 @@ impl ChildWakeUpCore {
         &self.pool
     }
 
+    /// Whether the wake-ups log each statement.
+    #[cfg(test)]
+    pub(super) fn statement_log(&self) -> StatementLog {
+        self.log
+    }
+
     /// The pool of the database steps.
     #[cfg(test)]
     pub(super) fn step_pool(&self) -> &StepPool {

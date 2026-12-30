@@ -79,7 +79,7 @@ A record goes to the logger of its component. The loggers are `perennial.app`, `
 
 - In Python, a level set on `perennial` applies to all of them. A level set on one of them applies to its records.
 - `perennial.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
-- `perennial.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
+- `perennial.sql` logs one INFO record per statement with its name and SQL text, never its bound values. A worker logs its own statements and those of its child processes. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
 
 ## The Fields of a Record
 

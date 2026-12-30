@@ -775,7 +775,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"server_sessions":{"kind":"kept"},"statement_log":"off"}},"#,
                 r#""process_name":"perennial-handlers","#,
                 r#""child_kind":{"kind":"handler"},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}"#,
