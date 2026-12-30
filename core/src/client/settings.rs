@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::check::problem::DefinitionSite;
 use crate::client::defaults::CLIENT_DEFAULTS;
+use crate::core::config::idle_close::IdleClose;
 use crate::manifest::DatabaseUrl;
 use crate::worker_manifest::MetricsEndpoint;
 
@@ -138,6 +139,9 @@ pub struct DatabaseSettings {
     /// The age after which a connection is replaced at its next checkout:
     /// whole microseconds.
     pub recycle_after: Duration,
+    /// When a pool closes a connection that no call takes: whole
+    /// microseconds.
+    pub close_idle_after: IdleClose,
     /// How long sent data may stay unacknowledged before the kernel closes
     /// the connection: whole microseconds.
     pub tcp_user_timeout: Duration,
@@ -157,6 +161,7 @@ impl DatabaseSettings {
             pool_size: defaults.pool_size,
             acquire_timeout: defaults.acquire_timeout,
             recycle_after: defaults.recycle_after,
+            close_idle_after: IdleClose::After(defaults.close_idle_after),
             tcp_user_timeout: defaults.tcp_user_timeout,
             log_statements: false,
         }

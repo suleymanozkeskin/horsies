@@ -32,7 +32,8 @@ use crate::broker::registries::{
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodecError,
+    decode_stored_bytes, decode_stored_bytes_borrowed, value_tree_root, CodecContext, CodecRole,
+    ValueCodecError,
 };
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
@@ -194,7 +195,7 @@ pub(super) async fn codec_findings(
     for batch in batches(&found.chosen) {
         for sampled in read_batch(pool, log, table, batch).await? {
             let value = StoredOutput::of_row(&sampled.row, table)?;
-            match decode_stored_bytes(inputs.codec, &value.stored, &value.context) {
+            match decode_stored_bytes_borrowed(inputs.codec, &value.stored, &value.context) {
                 Ok(_plain) => {}
                 Err(ValueCodecError::Erased(_)) => {}
                 Err(cause) => findings.push(LiveFinding::ValueCodecCannotDecode {
@@ -416,7 +417,7 @@ fn mismatch_finding(
     sample: &TypedSample,
     value: &StoredOutput,
 ) -> Option<LiveFinding> {
-    let plain = decode_stored_bytes(inputs.codec, &value.stored, &value.context).ok()?;
+    let plain = decode_stored_bytes_borrowed(inputs.codec, &value.stored, &value.context).ok()?;
     let mismatch = sample.check.check(&plain).err()?;
     Some(LiveFinding::StoredOutcomeTypeChanged {
         owner: sample.owner.clone(),
@@ -510,12 +511,12 @@ async fn schedule_input_findings(
         let Some(check) = inputs.host.value_type_check(&owner) else {
             continue;
         };
-        let stored: Vec<u8> = column(row, &DATA_SCHEDULE_INPUTS, "input")?;
+        let stored: &[u8] = column(row, &DATA_SCHEDULE_INPUTS, "input")?;
         let context = CodecContext::new(
             CodecRole::StoredScheduleInput,
             schedule_codec_root(&schedule),
         );
-        let Ok(plain) = decode_stored_bytes(inputs.codec, &stored, &context) else {
+        let Ok(plain) = decode_stored_bytes_borrowed(inputs.codec, stored, &context) else {
             continue;
         };
         if let Err(mismatch) = check.check(&plain) {

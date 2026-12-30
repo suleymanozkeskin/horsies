@@ -471,7 +471,8 @@ pub async fn check_live(
     let of_the_host = host_values::host_findings(pool, log, inputs, bounds).await?;
     findings.extend(of_the_host.findings);
     short_samples.extend(of_the_host.short_samples);
-    findings.extend(servers::database_findings(pool, log, inputs).await?);
+    let worker_facts = crate::broker::ops::worker_facts::read_worker_facts(pool, log).await?;
+    findings.extend(servers::database_findings(pool, log, inputs, &worker_facts).await?);
     findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
     findings.extend(
         workers::registration_findings(
@@ -485,7 +486,7 @@ pub async fn check_live(
     findings.extend(
         schedule_sets::schedule_set_finding(pool, log, &inputs.declared.code_schedules).await?,
     );
-    findings.extend(workers::snapshot_findings(pool, log).await?);
+    findings.extend(workers::snapshot_findings_of(&worker_facts));
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
     findings.extend(refused_call_finding(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);

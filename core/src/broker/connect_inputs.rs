@@ -17,14 +17,17 @@ use crate::client::settings::{DatabaseSettings, SessionConnection};
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
-use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
-use crate::manifest::{PoolRecycle, WholeMicroseconds};
+use crate::db::{
+    parse_connection_url, ConnectionEnvironment, IdleClose, PoolRole, PoolSizingError, UrlError,
+};
+use crate::manifest::{PoolIdleClose, PoolRecycle, WholeMicroseconds};
 
 /// A length of time of [`DatabaseSettings`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseDurationField {
     AcquireTimeout,
     RecycleAfter,
+    CloseIdleAfter,
     TcpUserTimeout,
 }
 
@@ -34,6 +37,7 @@ impl DatabaseDurationField {
         match self {
             Self::AcquireTimeout => "acquire_timeout",
             Self::RecycleAfter => "recycle_after",
+            Self::CloseIdleAfter => "close_idle_after",
             Self::TcpUserTimeout => "tcp_user_timeout",
         }
     }
@@ -123,6 +127,13 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
         settings.recycle_after,
         DatabaseDurationField::RecycleAfter,
     )?);
+    config.pool_idle_close = match settings.close_idle_after {
+        IdleClose::Never => PoolIdleClose::Never,
+        IdleClose::After(wait) => PoolIdleClose::after_micros(whole_micros_u64(
+            wait,
+            DatabaseDurationField::CloseIdleAfter,
+        )?),
+    };
     config.tcp_user_timeout = TcpUserTimeoutConfig::After {
         microseconds: whole_micros_u64(
             settings.tcp_user_timeout,

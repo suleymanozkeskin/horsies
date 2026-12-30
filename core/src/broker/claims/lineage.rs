@@ -7,7 +7,7 @@
 //! rerun epoch and the origin of every run, and the root origin of a run that
 //! is its own top (including a rerun, which starts a new tree) or whose owner
 //! is the root of its workflow tree. A run whose top is another workflow run
-//! reads that row once per distinct top ([`RootOrigins`]).
+//! gets it from one read of all such tops of its leaf ([`RootOrigins`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -18,18 +18,18 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::HashMap;
 
 use uuid::Uuid;
 
 use super::{decode_unnamed_col, is_undefined_table};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
-use crate::db::{ParameterType, PooledConnection, Row, WorkDeadline};
+use crate::db::{ParameterType, PooledConnection, Row, StatementFailure, WorkDeadline};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::durable::{HookSubject, OriginFacts, RunLineage, WorkflowRunOrigin};
 
@@ -313,57 +313,83 @@ fn attempt_origin_of(origin: WorkflowRunOrigin) -> AttemptOrigin {
     }
 }
 
-/// The origins of the root runs that the rows of one leaf left open, each
-/// distinct root read once.
+/// The origins of the root runs that the rows of one leaf left open, read with
+/// one statement.
 ///
 /// `workflow_runs` is the leaf of the workflow runs that own the task runs. The
 /// root of their tree is in it too: every run of a tree has the birth time and
 /// the retention class of the root, and the retention keeps a tree whole while
 /// one run or task run of it is open.
-pub(super) struct RootOrigins<'a> {
-    workflow_runs: &'a str,
-    retention_class_id: i16,
+pub(super) struct RootOrigins {
     read: HashMap<Uuid, AttemptOrigin>,
 }
 
-impl<'a> RootOrigins<'a> {
-    pub(super) fn of_leaf(workflow_runs: &'a str, retention_class_id: i16) -> Self {
-        Self {
-            workflow_runs,
-            retention_class_id,
-            read: HashMap::new(),
-        }
-    }
-
-    /// The lineage of one row. Reads its root run when the row does not give the
-    /// root origin and no row before it had the same root.
+impl RootOrigins {
+    /// Reads the origin of each distinct root that `reads` left open. Sends no
+    /// statement when the rows gave every root.
     ///
     /// Errors: a failed read; a root whose row or whose leaf is missing, which
     /// breaks the rule of the type ([`BrokerError::ReadContract`], which names
     /// the root).
-    pub(super) async fn lineage_of(
-        &mut self,
+    pub(super) async fn of_open_roots(
         conn: &mut PooledConnection,
         log: StatementLog,
-        read: ReadLineage,
+        (workflow_runs, retention_class_id): (&str, i16),
+        reads: impl Iterator<Item = &ReadLineage>,
         deadline: WorkDeadline,
-    ) -> Result<AttemptLineage, BrokerError> {
+    ) -> Result<Self, BrokerError> {
+        let mut open: Vec<Uuid> = reads
+            .filter_map(|read| match &read.root {
+                PendingRoot::Known(_) => None,
+                PendingRoot::WorkflowRoot { root } => Some(*root),
+            })
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        let Some(first) = open.first() else {
+            return Ok(Self {
+                read: HashMap::new(),
+            });
+        };
+        let leaf = (workflow_runs, retention_class_id);
+        let rows = match query_roots(conn, log, leaf, &open, deadline).await {
+            Ok(rows) => rows,
+            Err(failure) if is_undefined_table(&failure) => {
+                let root = root_run_text(*first);
+                return Err(ContractBreach::partition_missing(root, workflow_runs).into());
+            }
+            Err(failure) => return Err(BrokerError::from(failure)),
+        };
+        let mut read = HashMap::with_capacity(open.len());
+        for row in &rows {
+            let (root, origin) = decode_root_row(row)?;
+            let _first_row_of_the_key = read.insert(root, origin);
+        }
+        match open.iter().find(|root| !read.contains_key(*root)) {
+            None => Ok(Self { read }),
+            Some(missing) => {
+                let place = format!("the partition {workflow_runs} of the task runs of its tree");
+                Err(ContractBreach::row_missing(root_run_text(*missing), place).into())
+            }
+        }
+    }
+
+    /// The lineage of one of the rows that [`Self::of_open_roots`] was given. Pure.
+    ///
+    /// # Panics
+    ///
+    /// For a row that it was not given and whose root it did not read: a defect
+    /// of the caller.
+    pub(super) fn lineage_of(&self, read: ReadLineage) -> AttemptLineage {
         let root_origin = match read.root {
             PendingRoot::Known(known) => known,
-            PendingRoot::WorkflowRoot { root } => match self.read.entry(root) {
-                Entry::Occupied(known) => known.get().clone(),
-                Entry::Vacant(open) => {
-                    let target = (self.workflow_runs, root, self.retention_class_id);
-                    let origin = workflow_root_origin(conn, log, target, deadline).await?;
-                    open.insert(origin).clone()
-                }
-            },
+            PendingRoot::WorkflowRoot { root } => self
+                .read
+                .get(&root)
+                .expect("the root of each given row was read")
+                .clone(),
         };
-        Ok(AttemptLineage::new(
-            read.rerun_epoch,
-            read.origin,
-            root_origin,
-        ))
+        AttemptLineage::new(read.rerun_epoch, read.origin, root_origin)
     }
 }
 
@@ -374,47 +400,41 @@ fn root_run_text(root: Uuid) -> String {
 
 const READ_WORKFLOW_ROOT: &str = "claims_read_workflow_root_origin";
 
-/// The origin of the root workflow run `root` of class `class` in the leaf
-/// `leaf`.
-///
-/// Errors: a failed read; no row or no leaf of the root; a root row that breaks
-/// its CHECKs.
-async fn workflow_root_origin(
+/// The rows of the workflow runs `roots` in the leaf `leaf` of the class `class`.
+async fn query_roots(
     conn: &mut PooledConnection,
     log: StatementLog,
-    (leaf, root, class): (&str, Uuid, i16),
+    (leaf, class): (&str, i16),
+    roots: &[Uuid],
     deadline: WorkDeadline,
-) -> Result<AttemptOrigin, BrokerError> {
+) -> Result<Vec<Row>, StatementFailure> {
     let sql = format!(
-        "SELECT r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
+        "SELECT r.id, r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
                 r.started_by_workflow_run_id, r.started_by_step_seq, \
                 r.rerun_of_workflow_run_id, r.hook_of_workflow_run_id, r.hook_of_step_seq, \
                 (SELECT sn.name FROM perennial.perennial_schedule_names sn \
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM perennial.{leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
+         FROM perennial.{leaf} r WHERE r.id = ANY($1) AND r.retention_class_id = $2"
     );
-    let result = query_unnamed_on(
+    query_unnamed_on(
         conn,
         log,
         READ_WORKFLOW_ROOT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&root, &class],
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&roots, &class],
         deadline,
     )
-    .await;
-    let rows = match result {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            return Err(ContractBreach::partition_missing(root_run_text(root), leaf).into());
-        }
-        Err(failure) => return Err(BrokerError::from(failure)),
-    };
-    let Some(row) = first_row(rows) else {
-        let place = format!("the partition {leaf} of the task runs of its tree");
-        return Err(ContractBreach::row_missing(root_run_text(root), place).into());
-    };
-    let code: i16 = decode_named(&row, READ_WORKFLOW_ROOT, "origin")?;
+    .await
+}
+
+/// The id of a root run and the origin that its row holds. Pure.
+///
+/// Errors: a column that does not decode, an origin outside its set, or an
+/// origin that lacks one of its facts.
+fn decode_root_row(row: &Row) -> Result<(Uuid, AttemptOrigin), BrokerError> {
+    let root: Uuid = decode_named(row, READ_WORKFLOW_ROOT, "id")?;
+    let code: i16 = decode_named(row, READ_WORKFLOW_ROOT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(code) else {
         return Err(ContractBreach::outside_its_set(
             format!("workflow run {root}"),
@@ -423,34 +443,34 @@ async fn workflow_root_origin(
         )
         .into());
     };
-    let schedule: Option<String> = decode_named(&row, READ_WORKFLOW_ROOT, "schedule_name")?;
+    let schedule: Option<&str> = decode_named(row, READ_WORKFLOW_ROOT, "schedule_name")?;
     let facts = OriginFacts {
         run: root,
         origin,
-        schedule_name: schedule.as_deref(),
-        parent_workflow_run_id: decode_named(&row, READ_WORKFLOW_ROOT, "parent_workflow_run_id")?,
+        schedule_name: schedule,
+        parent_workflow_run_id: decode_named(row, READ_WORKFLOW_ROOT, "parent_workflow_run_id")?,
         lineage: RunLineage {
-            parent_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "parent_step_seq")?,
+            parent_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "parent_step_seq")?,
             started_by_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "started_by_workflow_run_id",
             )?,
-            started_by_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "started_by_step_seq")?,
+            started_by_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "started_by_step_seq")?,
             rerun_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "rerun_of_workflow_run_id",
             )?,
             hook_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "hook_of_workflow_run_id",
             )?,
-            hook_of_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
+            hook_of_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
         },
     };
-    Ok(attempt_origin_of(facts.origin()?))
+    Ok((root, attempt_origin_of(facts.origin()?)))
 }
 
 fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
