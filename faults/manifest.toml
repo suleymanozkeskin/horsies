@@ -109,7 +109,37 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+
+[[entry]]
+cell = "P13/lost-end-living-worker"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L55-worker-lives"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "The replication to an asynchronous standby is cut, four attempts end on the old primary and a fifth one runs, and then the standby is promoted. The same worker process lives on. It ends the four attempts whose end was lost with ATTEMPT_LOST_NOT_HELD_BY_WORKER: a policy with PROCESS_LOSS_CODES does not run the body again, a policy that names the code does, the queue with a cap of 1 goes on, and the workflow gets the end of its step. An inline step whose record was lost ends with the same code, and its body does not run again. The attempt that still runs ends once, with its own result"
+
+[[entry]]
+cell = "P13/lost-end-at-the-stop"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L55-worker-stops"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "The same loss, and the worker gets SIGTERM while the attempts are begun on the new primary: they end at its stop, its row says that it stopped, and the next worker does not wait for a death span"
+
+[[entry]]
+cell = "P13/no-loss-no-lost-end"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L55-nothing-lost"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Known good of the L55 rows: the promoted standby has every end, and no attempt is ended as lost"
 
 [[entry]]
 cell = "L4/refuse"
@@ -446,7 +476,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "R6/check-text"
@@ -967,7 +997,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "C19/values"
@@ -2370,7 +2400,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "S6/concurrent"
@@ -3125,7 +3155,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "RR1/db-restart"
@@ -3239,7 +3269,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "RR1/scale"
@@ -3732,7 +3762,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost (the row stops its worker before the failover; L55 keeps it alive), a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "L4/regain"

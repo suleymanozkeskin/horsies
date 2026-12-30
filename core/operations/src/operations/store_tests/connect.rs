@@ -14,7 +14,8 @@ use perennial_core_store::broker::connect::{
 use perennial_core_store::broker::connect_inputs::ConnectInputs;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::migrations::{
-    NewestAboveBuild, SchemaContent, SchemaInstallError, SchemaRefusal, BASELINE_MIGRATION_VERSION,
+    expected_schema_version, NewestAboveBuild, SchemaContent, SchemaInstallError, SchemaRefusal,
+    BASELINE_MIGRATION_VERSION,
 };
 use perennial_core_store::broker::pools::PoolProfile;
 use perennial_core_store::test_support::TestDatabase;
@@ -404,7 +405,7 @@ async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_cha
 #[tokio::test]
 async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
     let database = perennial_core_store::test_support::installed_database().await;
-    let newer = BASELINE_MIGRATION_VERSION + 1;
+    let newer = expected_schema_version() + 1;
     database
         .client()
         .execute(
@@ -428,7 +429,7 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
             &refused,
             ProcessConnectError::SchemaNewer { stored, own, minimum }
                 if *stored == newer
-                    && *own == BASELINE_MIGRATION_VERSION
+                    && *own == expected_schema_version()
                     && *minimum == newer
         ),
         "{refused:?}"
@@ -502,7 +503,7 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
             &refused,
             ProcessConnectError::SchemaNotOwnChain {
                 content: SchemaContent::OtherVersions { versions }
-            } if versions.lowest == [0] && versions.above_build == NewestAboveBuild::NoVersion
+            } if versions.lowest == [0, 2] && versions.above_build == NewestAboveBuild::NoVersion
         ),
         "{refused:?}"
     );
@@ -513,27 +514,16 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
     database.drop().await;
 }
 
-/// The admission of an app against a test chain of two versions, on a
-/// database that holds only the first: the chain is older, so the connect
-/// error is `DATABASE_SCHEMA_OLDER_THAN_CLIENT`. This build ships one
-/// version, so only a test chain reaches the state.
+/// The admission of an app against a chain that has one version more than the
+/// database: the chain is older, so the connect error is
+/// `DATABASE_SCHEMA_OLDER_THAN_CLIENT`.
 #[tokio::test]
 async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_older() {
-    use perennial_core_store::broker::migrations::chain::{ShippedChain, ShippedMigration};
+    use perennial_core_store::broker::migrations::{chain::ShippedMigration, shipped_chain};
     let database = perennial_core_store::test_support::installed_database().await;
-    let stored: Vec<u8> = database
-        .client()
-        .query_one("SELECT checksum FROM perennial.perennial_migrations", &[])
-        .await
-        .expect("read the checksum of the baseline row")
-        .get(0);
-    let shipped = ShippedChain::single(ShippedMigration {
-        version: BASELINE_MIGRATION_VERSION,
-        checksum: stored,
-        min_compatible_version: 1,
-    })
-    .then(ShippedMigration {
-        version: BASELINE_MIGRATION_VERSION + 1,
+    let own_version = expected_schema_version();
+    let shipped = shipped_chain().then(ShippedMigration {
+        version: own_version + 1,
         checksum: vec![2],
         min_compatible_version: 1,
     });
@@ -545,13 +535,13 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
     let refused = admit_family_on(open.main(), ClientFamily::Rust, &shipped, StatementLog::Off)
         .await
         .map_err(family_error)
-        .expect_err("the database lacks the second version");
+        .expect_err("the database lacks the last version");
 
     assert!(
         matches!(
             &refused,
             ProcessConnectError::SchemaOlder { stored, own }
-                if *stored == BASELINE_MIGRATION_VERSION && *own == BASELINE_MIGRATION_VERSION + 1
+                if *stored == own_version && *own == own_version + 1
         ),
         "{refused:?}"
     );

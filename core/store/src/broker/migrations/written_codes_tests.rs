@@ -51,28 +51,50 @@ fn stored_code_sizes() -> Vec<EnumSize> {
 
 /// The pin: for each highest `min_compatible_version` of the chain, ascending,
 /// the sizes of the stored-code enums that the builds of that minimum write.
-const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
-    1,
-    &[
-        // The three DEADLINE_PASSED_* codes are deadline causes only; their texts are still written, as
-        // `perennial_error_codes` stores the text. The first chain version is unreleased, so an added or a
-        // removed code needs no migration.
-        ("BuiltInCode", 41),
-        ("QuarantineReason", 24),
-        ("RunEndKind", 4),
-        ("AttemptEndedBy", 10),
-        ("SeatEndCode", 30),
-        ("ChildProcessExitKind", 5),
-        ("WorkflowRunState", 10),
-        ("PauseReason", 3),
-        ("WorkflowOrigin", 7),
-        ("WakeUpQueueState", 4),
-        ("GraphBuildStage", 2),
-        ("EndingTaskPolicy", 2),
-        ("WorkflowEventKind", 11),
-        ("WorkflowStateChangeCause", 25),
-    ],
-)];
+const PINNED_SIZES: &[(i64, &[EnumSize])] = &[
+    (
+        1,
+        &[
+            // The three DEADLINE_PASSED_* codes are deadline causes only; their texts are still written, as
+            // `perennial_error_codes` stores the text.
+            ("BuiltInCode", 41),
+            ("QuarantineReason", 24),
+            ("RunEndKind", 4),
+            ("AttemptEndedBy", 10),
+            ("SeatEndCode", 30),
+            ("ChildProcessExitKind", 5),
+            ("WorkflowRunState", 10),
+            ("PauseReason", 3),
+            ("WorkflowOrigin", 7),
+            ("WakeUpQueueState", 4),
+            ("GraphBuildStage", 2),
+            ("EndingTaskPolicy", 2),
+            ("WorkflowEventKind", 11),
+            ("WorkflowStateChangeCause", 25),
+        ],
+    ),
+    (
+        2,
+        &[
+            // ATTEMPT_LOST_NOT_HELD_BY_WORKER
+            ("BuiltInCode", 42),
+            ("QuarantineReason", 24),
+            ("RunEndKind", 4),
+            ("AttemptEndedBy", 10),
+            // NOT_HELD_BY_WORKER
+            ("SeatEndCode", 31),
+            ("ChildProcessExitKind", 5),
+            ("WorkflowRunState", 10),
+            ("PauseReason", 3),
+            ("WorkflowOrigin", 7),
+            ("WakeUpQueueState", 4),
+            ("GraphBuildStage", 2),
+            ("EndingTaskPolicy", 2),
+            ("WorkflowEventKind", 11),
+            ("WorkflowStateChangeCause", 25),
+        ],
+    ),
+];
 
 /// What differs between the sizes of a build and the pinned sizes, in
 /// words; `None` when they are the same. Pure.
@@ -125,7 +147,7 @@ fn the_stored_code_enums_match_the_pin_of_the_chains_minimum() {
 
 #[test]
 fn a_grown_enum_is_a_mismatch_and_a_new_enum_has_no_pin() {
-    let pinned = PINNED_SIZES[0].1;
+    let (_minimum, pinned) = *PINNED_SIZES.last().expect("the pin has entries");
     let pinned_built_in_codes = pinned[0].1;
     let mut grown = stored_code_sizes();
     grown[0].1 += 1;
@@ -186,8 +208,5 @@ fn the_chains_highest_minimum_is_the_one_of_its_last_raise() {
         min_compatible_version: 2,
     });
     assert_eq!(chain.highest_minimum(), 2);
-    assert_eq!(
-        shipped_chain().highest_minimum(),
-        BASELINE_MIN_COMPATIBLE_VERSION
-    );
+    assert_eq!(shipped_chain().highest_minimum(), 2);
 }

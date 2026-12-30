@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
@@ -222,6 +223,22 @@ pub enum RegistrationFinding {
         live_max_open: i32,
         seed_max_open: i32,
     },
+}
+
+/// The row of a worker process as its registration wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkerRow {
+    pub(crate) worker_id: i32,
+    /// When the worker registered. With `worker_id` it names one registration,
+    /// also when a failover lost a registration and its number was given again.
+    pub(crate) booted_at: DateTime<Utc>,
+}
+
+/// What a registration gives the process that registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredWorker {
+    pub booted_at: DateTime<Utc>,
+    pub ids: RegisteredIds,
 }
 
 /// Database IDs resolved or created during [`register_worker`].
@@ -543,7 +560,7 @@ pub async fn register_worker(
     client: &mut Client,
     req: &RegistrationRequest,
 ) -> Result<RegisteredIds, RegistrationError> {
-    register_worker_with_codec(client, req, None).await
+    Ok(register_worker_with_codec(client, req, None).await?.ids)
 }
 
 /// Atomically registers a worker and all of its declared registries in a single
@@ -552,7 +569,7 @@ pub async fn register_worker_with_codec(
     client: &mut Client,
     req: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
-) -> Result<RegisteredIds, RegistrationError> {
+) -> Result<RegisteredWorker, RegistrationError> {
     validate_registration_request(req)?;
 
     // After its wait for the registry lock the registration reads what the writer before it
@@ -563,9 +580,9 @@ pub async fn register_worker_with_codec(
         .start()
         .await?;
     match register_worker_in_tx(&tx, req, codec).await {
-        Ok(ids) => {
+        Ok(registered) => {
             tx.commit().await?;
-            Ok(ids)
+            Ok(registered)
         }
         Err(err) => {
             let _ = tx.rollback().await;
@@ -1716,15 +1733,18 @@ async fn register_worker_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
-) -> Result<RegisteredIds, RegistrationError> {
+) -> Result<RegisteredWorker, RegistrationError> {
     lock_registry_in_tx(tx).await?;
     lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
     seed_registry_singletons_in_tx(tx).await?;
-    let worker_id = insert_worker_row_in_tx(tx, &req.worker).await?;
+    let WorkerRow {
+        worker_id,
+        booted_at,
+    } = insert_worker_row_in_tx(tx, &req.worker).await?;
     let schedules = SchedulesOfDeclaration::WithTheRest { codec };
     let mut ids = write_declaration_in_tx(tx, req, worker_id, schedules).await?;
     read_attempt_routes_of_queues_in_tx(tx, &mut ids).await?;
-    Ok(ids)
+    Ok(RegisteredWorker { booted_at, ids })
 }
 
 /// Adds every attempt route of the queues of `ids` to `ids`. A task run keeps
@@ -1806,11 +1826,11 @@ async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), Regi
     Ok(())
 }
 
-/// Inserts the row of the worker process and gives its id.
+/// Inserts the row of the worker process and gives its id and start time.
 pub(crate) async fn insert_worker_row_in_tx(
     tx: &Transaction<'_>,
     worker: &WorkerIdentity,
-) -> Result<i32, RegistrationError> {
+) -> Result<WorkerRow, RegistrationError> {
     // 4. Allocate worker_id and insert the worker process row. The row records the schema version of
     // this build: an installer refuses a migration that this version cannot serve while the worker lives.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
@@ -1830,7 +1850,7 @@ pub(crate) async fn insert_worker_row_in_tx(
         &settle_span_micros,
     ];
     values.extend(configuration.values());
-    let worker_id: i32 = tx
+    let row = tx
         .query_one(
             "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
@@ -1854,12 +1874,14 @@ pub(crate) async fn insert_worker_row_in_tx(
                  $13::bigint * interval '1 microsecond', $14::bigint * interval '1 microsecond', \
                  $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31 \
              ) \
-             RETURNING worker_id",
+             RETURNING worker_id, booted_at",
             &values,
         )
-        .await?
-        .get(0);
-    Ok(worker_id)
+        .await?;
+    Ok(WorkerRow {
+        worker_id: row.try_get("worker_id")?,
+        booted_at: row.try_get("booted_at")?,
+    })
 }
 
 /// Writes the whole declaration of `req` as the worker `worker_id`, whose row

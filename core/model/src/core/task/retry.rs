@@ -851,6 +851,7 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::CrashedAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
+        | SeatEndCode::NotHeldByWorker
         | SeatEndCode::LostWithSharedChildProcess
         | SeatEndCode::KilledAsNeighbourOfBlockedLoop
         | SeatEndCode::BlockedSharedEventLoop

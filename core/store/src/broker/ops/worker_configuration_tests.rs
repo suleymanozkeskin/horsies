@@ -63,11 +63,11 @@ async fn register(fx: &TaskSendFixture, configuration: StartedConfiguration) -> 
         claim_lease: Duration::from_secs(60),
         configuration,
     };
-    let worker_id = insert_worker_row_in_tx(&tx, &worker)
+    let row = insert_worker_row_in_tx(&tx, &worker)
         .await
         .expect("insert the worker row");
     tx.commit().await.expect("commit");
-    worker_id
+    row.worker_id
 }
 
 #[tokio::test]
