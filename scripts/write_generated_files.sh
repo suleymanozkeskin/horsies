@@ -88,4 +88,6 @@ part "the errors page of the TypeScript client" python3 -I website/scripts/error
 for page in changelog metric-reference outbox-ddl; do
   part "the page $page" in_folder website bun "scripts/$page.mjs"
 done
+# The page index reads the title and the summary of every page, the generated pages above too.
+part "the page index llms.txt" in_folder website bun scripts/llms-txt.mjs
 echo "every program ran"
