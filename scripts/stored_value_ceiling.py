@@ -72,8 +72,6 @@ PLACES: tuple[tuple[str, str, str, int], ...] = (
     ('website/src/content/docs/internals/database-schema.md', r'published value\): schema ceiling \| ', 'commas', 1),
     ('website/src/content/docs/internals/database-schema.md', r'published value\): schema ceiling \| [0-9,]+ bytes \(', 'mib', 1),
     ('website/src/content/docs/internals/database-schema.md', r'by default \(1 KiB to ', 'mib', 1),
-    ('website/src/content/docs/internals/serialization.md', r'`STORED_SCHEDULE_INPUT` \| ', 'commas', 1),
-    ('website/src/content/docs/internals/serialization.md', r'`REPLY` \| ', 'commas_wrapper', 1),
     ('website/src/content/docs/internals/serialization.md', r'At most `n` bytes, 1,024 to ', 'commas', 1),
     ('website/src/content/docs/internals/serialization.md', r'that Perennial can store: ', 'mib', 1),
     ('core/model/src/core/config/payload.rs', r'\n/// (?=[0-9]+ MiB\)\.)', 'mib', 1),
@@ -89,6 +87,9 @@ PLACES: tuple[tuple[str, str, str, int], ...] = (
     ('clients/python/tests/e2e/scenarios/programs/records.py', r'The setting allows 1 KiB to ', 'mib', 1),
     ('clients/typescript/tests/e2e/scenarios/programs/records.ts', r'The setting allows 1 KiB to ', 'mib', 1),
     ('clients/typescript/tests/integration/durable_end_over_stored_value_bound.test.ts', r'\n// (?=[0-9]+ MiB\)\. Needs Postgres)', 'mib', 1),
+    ('website/src/content/docs/internals/serialization.md', r'`STORED_SCHEDULE_INPUT` \| ', 'commas', 1),
+    ('website/src/content/docs/internals/serialization.md', r'`ERROR_DATA`, `REPLY` \| ', 'wrapper_commas', 1),
+    ('website/src/content/docs/internals/serialization.md', r'when the JSON text is above ', 'commas', 1),
     ('website/src/content/docs/operations/app-outbox-ddl.md', r'octet_length\(payload\) BETWEEN 1 AND ', 'wrapper', 1),
 )
 
@@ -105,7 +106,7 @@ def main() -> None:
     if value % MIB:
         sys.exit(f'STORED_VALUE_MAXIMUM is {value}, and the texts state whole MiB')
     wrapper = value + constant('core/model/src/core/value_codec.rs', 'STORED_VALUE_WRAPPER_MARGIN')
-    forms = {'value': str(value), 'wrapper': str(wrapper), 'rust': f'{value:_}', 'commas': f'{value:,}', 'commas_wrapper': f'{wrapper:,}', 'mib': str(value // MIB)}
+    forms = {'value': str(value), 'wrapper': str(wrapper), 'rust': f'{value:_}', 'commas': f'{value:,}', 'wrapper_commas': f'{wrapper:,}', 'mib': str(value // MIB)}
     texts: dict[str, str] = {}
     for file, before, form, times in PLACES:
         text = texts.get(file) or (ROOT / file).read_text(encoding='utf-8')
