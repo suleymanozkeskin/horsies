@@ -122,6 +122,10 @@ Rules of a graph:
 
 A durable function is a normal `async def` or `def` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The check reads the body, and a plain function that gets `ctx`. It reads no other helper.
+Give a helper the value from `ctx`: `make_invoice(order, await ctx.now())`, not `datetime.now()` inside `make_invoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops.replay_test(max_runs=...)` finds such open runs before a deploy.
 `perennial check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 
 ```python
