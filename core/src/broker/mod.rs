@@ -9,6 +9,7 @@ mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
 pub mod connect;
+pub(crate) mod connect_inputs;
 pub(crate) mod connected;
 pub mod contract_breach;
 pub mod core_rows;
