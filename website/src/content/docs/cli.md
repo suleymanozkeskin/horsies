@@ -196,7 +196,7 @@ Problems and findings share one closed set of codes, `CheckProblemCode`. Example
 perennial installation reset app:app --current <installation-id>
 ```
 
-The installation id names one Perennial database. Two databases that were restored from one dump share the id. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
+The installation id names one Perennial database. Two databases that were restored from one dump share the id. A database made with `CREATE DATABASE ... TEMPLATE` from a Perennial database also shares the id, because PostgreSQL copies every row. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
 
 Read the stored id with SQL:
 

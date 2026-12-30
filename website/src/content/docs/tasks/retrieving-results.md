@@ -232,6 +232,15 @@ The answer of a task run is one of these:
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/perennial/tasks/error-handling/).
 
+### The End Time of a Run
+
+The end time stands in these places:
+
+- The `ended_at` of each ended attempt in `app.attempts(run)`: `AttemptCompleted`, `AttemptFailed`, `AttemptEndedByEngine` and `AttemptCancelled`.
+- The `ended_at` of the reason of a wait that ends `NotCompleted`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled` and `DeadlinePassed`.
+
+`Completed(value)` and a declared error carry no end time: read the `ended_at` of the last attempt. `TaskRunFacts` of `app.state(run)` has no end time in 0.9.0: [issue #3121](https://github.com/suleymanozkeskin/perennial/issues/3121) tracks it.
+
 ## State
 
 `app.state(run)` reads the state of a run once. `Found(TaskRunFacts)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the start bound `start_by`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
@@ -281,6 +290,41 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.request_end`, `ctx.request_end`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.move_to_version`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerun_keyed`, and in a caller transaction `tx.now.rerun` / `tx.after_commit.rerun_keyed` (in an app outbox both are in `tx.after_commit`, and the relay locates the run by id and keeps the workflow form from the ref's type)
+
+A wait by `TaskRunRef.of_id(id)` leaves the stored values encoded, because no definition gives their types. `Completed` holds an `EncodedValue`: `text` is the JSON text of the value and `size_bytes` its size. A declared error comes as an `EncodedError`: `code` is its code, and `data` is an `EncodedValue`, `None` when the error has no data, or `ErrorDataErased` when its codec key was destroyed.
+
+```python
+import json
+from datetime import timedelta
+
+from perennial import (
+    AsyncPerennial,
+    Completed,
+    EncodedError,
+    EncodedValue,
+    NotCompleted,
+    NotRead,
+    StillOpen,
+    TaskRunId,
+    TaskRunRef,
+)
+
+
+async def end_by_id(app: AsyncPerennial, task_id: TaskRunId) -> str:
+    match await app.wait(TaskRunRef.of_id(task_id), max_wait=timedelta(seconds=10)):
+        case Completed(EncodedValue(text=text)):
+            return f"completed: {json.loads(text)}"
+        case EncodedError(code=code, data=EncodedValue(text=text)):
+            return f"declared error {code}: {json.loads(text)}"
+        case EncodedError(code=code):
+            return f"declared error {code} with no data"
+        case NotCompleted(reason):
+            return f"not completed: {reason.code}"
+        case StillOpen(state):
+            return f"still {state}"
+        case NotRead(reason):
+            return f"not read: {reason.code}"
+```
 
 When you do not know the form of a workflow run, `await app.workflow_run(id)` reads it: `Found` with a `DurableRunRef` or a `GraphRunRef`, or `NotRead(reason)`.
 

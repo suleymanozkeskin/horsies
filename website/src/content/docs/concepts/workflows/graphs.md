@@ -408,6 +408,17 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 
 The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run.
 
+### What the Check Sees in a Builder
+
+A builder must not read a database, a file, the network or other outside state. The builder can run again later for the same run, so such a read can give another graph.
+
+`perennial check` runs the builder on each check input in its own process, with no Perennial database. It does not see a read of outside state:
+
+- When the outside state is reachable from the process of the check, the read works and the check passes with no finding.
+- When it is not reachable, the builder raises, and the check gives `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
+
+The check finds only a call of one of these clock functions in the builder, with `GRAPH_BUILDER_READS_CLOCK`: `time.time`, `time.time_ns`, `time.monotonic`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns`, `datetime.datetime.now`, `datetime.datetime.utcnow`, `datetime.datetime.today` and `datetime.date.today`. It does not find randomness or a read of the environment. Give such values to the graph as fields of its input.
+
 ### Node Targets
 
 A run of a graph starts only the tasks and workflows that its version lists. The list holds:
@@ -456,6 +467,12 @@ The input of a node can hold the result of an earlier node. The builder writes t
 - `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. A node that reads `value()` must have a `waits_for` that requires the source to complete, such as an `AllOf` with the source. Otherwise the graph is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`: read `outcome()` instead.
 - `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the join held before this member ended (`AnyOf`, `QuorumOf`). Each kind of node has it. The outcome of a sleep or a join that completes is `Completed(None)`.
 - `values_of(nodes)` and `outcomes_of(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomes_of` is the way to fan in a list whose members can fail.
+
+A stand-in is the whole value of one top-level field of the input of a node. A `node.value()` can also be the whole input. One field can hold a stand-in in one node and a static value in another node, for example `ArchiveInput(summary=summary.value())` in one node and `ArchiveInput(summary="none")` in another. These uses of a stand-in are refused with `NODE_VALUE_USED_OUTSIDE_INPUT`:
+
+- a stand-in inside a list, a mapping or a nested record, such as `ArchiveInput(parts=[summary.value()])`;
+- a stand-in that the builder reads, such as `approval.value().by`, `bool(...)`, `len(...)` or an index;
+- `node.outcome()`, `values_of` or `outcomes_of` as the whole input of a node.
 
 A node that reads the value or the outcome of another node must wait for it. To read an outcome, the source must be a member of the `waits_for` of the node itself. To read a value, the source can also be behind a `g.join` node, and the joins must need it to complete. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
 
