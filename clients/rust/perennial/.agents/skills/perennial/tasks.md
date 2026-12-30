@@ -208,6 +208,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[perennial::task]` denies `unused_must_use` on the task body `run`, and `#[perennial::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- `AttemptLostNotHeldByWorker` is not in `PROCESS_LOSS_CODES`: the body has normally run to its end, and a failover of the database lost only the record of it. Name the code with `.on_built_in(..)` only when a second run of finished work is right.
 - `attempt.operation_key()` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
 - `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
 

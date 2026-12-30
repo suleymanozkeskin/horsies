@@ -1,12 +1,12 @@
 ---
 title: Database Schema
 section: shared
-summary: The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
+summary: The PostgreSQL schema of Perennial - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
 related: [performance, operational-indexes, serialization, ../concepts/architecture]
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
+The schema of 0.10.0 is one baseline. It has no migration from an older release. All objects live in the PostgreSQL schema `perennial`.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -14,7 +14,7 @@ Code values are `smallint` codes. A CHECK constraint fixes each closed set. The 
 
 ## Schema Creation
 
-A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/store/baseline/` in name order, the bookkeeping row of version 1 and the client family row.
+A worker installs the schema when it connects. A producer (an app handle with no worker) installs nothing: it admits the client family and the chain of the database. The install is one transaction. It applies the files of `core/store/baseline/` in name order, the bookkeeping row of version 2 and the client family row.
 
 | File | Holds |
 |------|-------|
@@ -72,7 +72,7 @@ A restored copy of a database has the installation id of the original. `perennia
 
 - Two columns have a default: `perennial_run_limits.scope` (`1`) and `perennial_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `perennial_task_run_ends`.
-- Each table of `0001_schema.sql` that has a CHECK constraint (58 tables) holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. It gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
+- Each table of `0001_schema.sql` that has a CHECK constraint holds its CHECK constraints as the rules of two functions, `<table>_row_rules` and `<table>_refuse_row`. The three bookkeeping tables of `0000_bookkeeping.sql` keep their CHECK constraints as they are. PostgreSQL reads the stored text of every CHECK of a table again in each statement that writes the table, and it keeps the planned expressions of a function for the session. Such a table has one CHECK, `<table>_row_rules`, which calls the first function with the columns that a rule reads. That function tests all rules at once. It gives a row that breaks a rule to `<table>_refuse_row`, so a session that writes only valid rows does not load the texts of the refusals. The second function refuses the row with SQLSTATE `23514` and the name of the constraint of that rule in `0001_schema.sql`; where a row breaks more than one rule, it names the first in the byte order of the names, as PostgreSQL does for the CHECKs of a table. The table reference counts these rules as the CHECK constraints of the table.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - Each function binds `search_path` to `perennial, pg_temp`. A function that the planner inlines names its objects with the schema. A `<table>_row_rules` function names only its `<table>_refuse_row`, with the schema, and a `<table>_refuse_row` function names no object of the schema. Both bind no search path.

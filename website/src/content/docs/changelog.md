@@ -118,7 +118,7 @@ and there is no migration contract between pre-1.0 versions.
   | `perennial_core::broker` | `perennial_core_store::broker` |
   | `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
   | `perennial_core::db` | `perennial_core_db::db` |
-  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker`, `perennial_core_db::db` and `perennial_core_model::core` |
   | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
   | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
   | `perennial_core::web` | `perennial_core::web`, no change |

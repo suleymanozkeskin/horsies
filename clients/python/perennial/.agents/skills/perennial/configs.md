@@ -62,6 +62,7 @@ def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
 - `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, close_idle_after=IdleClose.after(10 min), tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
+  The live check reads two settings of such a pooler and reports a finding for each that is wrong: `STATEMENT_TIMEOUT_OFF` (set `statement_timeout` for the role of Perennial, or nothing ends a statement whose caller waits no more) and `POOLED_SESSION_LACKS_PLANNER_SETTINGS` (a claim can be slower; the detail has the `connect_query` for `pgbouncer.ini`).
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
 - `perennial.Perennial.create(...)` is the blocking twin with the same arguments (`with app:`, `app.serve()`).
@@ -106,13 +107,14 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
+- Give the process supervisor (systemd, Docker, Kubernetes) a stop time of at least the one that the worker logs at its start: 562 s with the default times. A supervisor that kills the worker earlier loses its running attempts.
 - `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported Perennial once; each child imports the app itself.
   `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
   `NO_PRELOAD` starts each child as a new process.
 - `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit.at_most_bytes(n)`, or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
+- `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit` (8 MiB; `StoredValueLimit.at_most_bytes(n)` with `n` from 1,024 to 267,386,880 (255 MiB), or `StoredValueLimit.LARGEST_STORABLE` for no limit of your own), `repeat_records` 1 day, `worker_snapshots` 7 days,
   `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `perennial worker module:attr`.
