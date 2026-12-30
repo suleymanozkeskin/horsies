@@ -100,7 +100,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python_unit == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,7 +155,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python_unit == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -250,6 +250,7 @@ jobs:
           .github/scripts/test_release_job_graph.py
           .github/scripts/test_retry_release.py
           .github/scripts/test_landing_plan.py
+          .github/scripts/test_pull_request_plan.py
           .github/scripts/test_core_crates.py
           .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
@@ -610,22 +611,25 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-  # A PR into program/0.8.0 runs only the Rust, Python and generated-files
-  # jobs that its paths need. A PR into any branch runs the TypeScript jobs
-  # only when its paths need them. Other events run every job.
+  # A pull request that changes only the website runs the jobs that read it, and
+  # every other one runs the TypeScript jobs only when its paths need them. Other
+  # events run every job. The rules are in .github/scripts/pull_request_plan.py.
   scope:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: write
     outputs:
-      run_rust: ${{ steps.landing.outputs.run_rust || steps.decide.outputs.run_rust }}
-      run_python: ${{ steps.decide.outputs.run_python }}
-      run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
+      run_rust: ${{ steps.landing.outputs.run_rust || steps.plan.outputs.run_rust }}
+      run_outside_crates: ${{ steps.plan.outputs.run_outside_crates }}
+      run_python: ${{ steps.plan.outputs.run_python }}
+      run_python_unit: ${{ steps.plan.outputs.run_python_unit }}
+      run_generated: ${{ steps.landing.outputs.run_generated || steps.plan.outputs.run_generated }}
       # Outside a landing run the page job starts with the Python jobs and looks at the changed paths itself.
-      run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
+      run_webui: ${{ steps.landing.outputs.run_webui || steps.plan.outputs.run_python }}
       run_fault_harness: ${{ steps.landing.outputs.run_fault_harness }}
-      run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
+      run_typescript: ${{ steps.plan.outputs.run_typescript }}
+      run_typescript_unit: ${{ steps.plan.outputs.run_typescript_unit }}
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
       core_tests: ${{ steps.landing.outputs.core_tests }}
@@ -664,66 +668,14 @@ jobs:
         shell: bash
         run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The TypeScript client loads an addon that is built from the core. This
-      # file holds the TypeScript jobs and their runtime versions. Their type
-      # check covers two programs outside the client's folder
-      # (clients/typescript/tests/outside-programs).
-      - name: Decide the TypeScript jobs
-        id: decide_typescript
+      - name: Plan the jobs of this event
+        id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ crossclient/cross_language/ faults/tier1/clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
-            echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Decide the Rust, Python and generated-files jobs
-        id: decide
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ] || [ "$BASE_REF" != "program/0.8.0" ]; then
-            echo 'run_rust=true' >> "$GITHUB_OUTPUT"
-            echo 'run_python=true' >> "$GITHUB_OUTPUT"
-            echo 'run_generated=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$(git merge-base "$BASE_SHA" HEAD)"
-          # The jobs rust-lint and rust check and test every crate of the workspace.
-          # The Rust pages of the docs site hold the code blocks that
-          # perennial-docs-check builds.
-          if git diff --quiet "$base" HEAD -- core/ clients/rust/ clients/python/bridge/ clients/python/codegen/ website/src/content/docs/rust/ Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml; then
-            echo 'run_rust=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_rust=true' >> "$GITHUB_OUTPUT"
-          fi
-          # The generator renders the catalogs and the stubs from perennial-core
-          # (which derives its catalogs with perennial-core-derive). A change to
-          # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/perennial/_catalog/ clients/python/perennial/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/perennial/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
-            echo 'run_generated=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_generated=true' >> "$GITHUB_OUTPUT"
-          fi
-          # perennial._core is built from clients/python/bridge, core and
-          # core/derive with the root Cargo and toolchain files, so a change
-          # there can change a Python result. A PR that changes only the Rust
-          # client (clients/rust/), the generator, or the format and lint
-          # settings cannot: the Python jobs are skipped for it.
-          if git diff --quiet "$base" HEAD -- . ':(exclude)clients/rust/' ':(exclude)clients/python/codegen/' ':(exclude)rustfmt.toml' ':(exclude)clippy.toml'; then
-            echo 'run_python=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'run_python=true' >> "$GITHUB_OUTPUT"
-          fi
+        # `bash` sets pipefail, so a refused plan ends the run.
+        shell: bash
+        run: python3 -I .github/scripts/pull_request_plan.py --event "$EVENT_NAME" --base "$BASE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1197,7 +1149,7 @@ jobs:
   # red. The script takes the list of crates from the repository.
   outside-crates:
     needs: scope
-    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_outside_crates == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -2015,7 +1967,7 @@ jobs:
   # typescript-addon.
   typescript:
     needs: [scope, typescript-addon]
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -2063,7 +2015,7 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
