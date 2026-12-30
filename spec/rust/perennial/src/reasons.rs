@@ -115,6 +115,7 @@ pub enum DeployCode {
     /// `ReasonTarget::SchemaVersions`.
     SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
+    DatabaseSchemaHasNoUpgradePath,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
     DatabaseReadOnly,

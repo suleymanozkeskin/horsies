@@ -76,6 +76,9 @@ impl ResetInstallationError {
                 | ProcessConnectError::SchemaNotOwnChain { .. } => {
                     Some(DeployCode::DatabaseSchemaNotOwnChain.as_str())
                 }
+                ProcessConnectError::SchemaHasNoUpgradePath { .. } => {
+                    Some(DeployCode::DatabaseSchemaHasNoUpgradePath.as_str())
+                }
                 ProcessConnectError::SchemaMissing => {
                     Some(DeployCode::DatabaseSchemaObjectMissing.as_str())
                 }

@@ -219,6 +219,7 @@ export type DeployCode =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
   | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_READ_ONLY"
@@ -528,7 +529,8 @@ export interface NamedTarget {
 }
 
 /** The schema versions of a schema reason (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
- * `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the schema states none. */
+ * `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). `oldestServed`: absent when the
+ * schema states none. */
 export interface SchemaVersions {
   readonly kind: "SCHEMA_VERSIONS";
   readonly found: number;
@@ -4807,7 +4809,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
 /** Settings of the whole database, given once in `Definitions`. Defaults:
- * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 256 MiB).
+ * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 255 MiB).
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
  * - `incidentRecords`: 30 days, retention window for child-process crash incident records (whole days, 1 to 1,825).

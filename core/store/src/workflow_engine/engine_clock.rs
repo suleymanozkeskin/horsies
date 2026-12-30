@@ -183,7 +183,7 @@ mod tests {
         ));
         assert!(matches!(
             stored_value_limit_bytes("read", maximum),
-            Ok(268_435_456)
+            Ok(267_386_880)
         ));
     }
 
