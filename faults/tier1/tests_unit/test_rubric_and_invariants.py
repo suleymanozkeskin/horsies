@@ -5199,8 +5199,11 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     grace_rs = (repo_root / 'core/worker/src/worker/from_manifest/stop_grace.rs').read_text(encoding='utf-8')
     default_worker = replace(cfg.DEFAULT_BOUNDS_TIMING, running_stale_threshold_ms=240_000)
     assert f'Duration::from_secs({default_worker.worker_stop_bound_s:g})' in grace_rs
-    assert cfg.FAST_TIMING.worker_stop_bound_s == 114.0
-    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 587.0
+    pool_rs = (repo_root / 'core/worker/src/worker/executor/slots/pool.rs').read_text(encoding='utf-8')
+    assert 'POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);' in pool_rs
+    assert 'AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;' in pool_rs
+    assert cfg.FAST_TIMING.worker_stop_bound_s == 119.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 592.0
 
 
 def _sample_l20_base() -> Any:
@@ -5980,7 +5983,6 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
     assert f'DRAIN_DEADLINE: Duration = Duration::from_secs({CHILD_DRAIN_DEADLINE_MS // 1000})' in channel_rs
 
 
-
 @pytest.mark.asyncio
 async def test_l6_wait_children_replaced_returns_on_timeout_and_tracks_final_scrape() -> None:
     from types import SimpleNamespace
@@ -6380,243 +6382,7 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     assert 'perennial_recovery_rows_total' in catalog_text
 
 
-def _sample_l1_lock_ok() -> Any:
-    from faults.tier1.harness.verdicts import L1LockObservation
-
-    return L1LockObservation(
-        held_span_s=95.0,
-        min_lock_held_s=120.0,
-        span_duration_lower_bound_s=94.5,
-        span_duration_upper_bound_s=108.0,
-        held_1_to_0_lower_bound_s=93.5,
-        held_1_to_0_upper_bound_s=109.0,
-        recovery_upper_bound_s=375.0,
-        lock_granted_initial=True,
-        lock_still_held_before_unlock=True,
-        end_write_blocked_on_lock_seen=True,
-        end_write_blocked_after_lock_start=True,
-        end_write_blocked_statement='perennial_complete_tasks_fused',
-        mode_proven=True,
-        marker_id_matches_sent=True,
-        returning_marker_matches_sent=True,
-        started_before_lock_proven=True,
-        metrics_scrape_ok_count=450,
-        metrics_scrape_failed_count=0,
-        held_ends_seen_during_lock=True,
-        held_ends_after_span_ended=0,
-        held_1_to_0_duration_s=95.3,
-        span_ended_metric_delta=1,
-        span_ended_event_seen=True,
-        span_ended_event_last_send='ROW_UNCHANGED',
-        span_ended_event_record_duration_s=95.2,
-        span_ended_event_during_lock=True,
-        lock_held_s=120.4,
-        worker_running_throughout=True,
-        worker_running_after=True,
-        worker_exit_code=None,
-        worker_restart_count=0,
-        worker_livez_head_attempts=120,
-        worker_livez_head_ok=120,
-        worker_livez_head_before_event=105,
-        worker_livez_head_after_event=15,
-        min_worker_livez_head_samples=60,
-        min_worker_livez_before_event=47,
-        min_worker_livez_after_event=2,
-        worker_livez_tail_attempts=180,
-        worker_livez_tail_ok=180,
-        min_worker_livez_tail_samples=90,
-        worker_livez_ok_after=True,
-        reaper_running_after=True,
-        reaper_restart_count=0,
-        recovered=True,
-        recovered_status='FAILED',
-        recovered_error_code='WORKER_CRASHED',
-        attempts_count=1,
-        recorded_by='recovery',
-        recovery_after_unlock_s=182.5,
-        worker_recovery_running_failed_delta=0,
-        reaper_recovery_running_failed_delta=1,
-        recovery_metrics_scraped=True,
-        followup_task_succeeded=True,
-    )
-
-
-@pytest.mark.parametrize(
-    ('case_id', 'patch', 'expected'),
-    [
-        ('green_reaper_writer', {}, Verdict.GREEN),
-        (
-            'green_worker_recovery_writer',
-            {
-                'worker_recovery_running_failed_delta': 1,
-                'reaper_recovery_running_failed_delta': 0,
-            },
-            Verdict.GREEN,
-        ),
-        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
-        ('post_fault_error', {'post_fault_error': 'RuntimeError: pg'}, Verdict.INCONCLUSIVE),
-        (
-            'external_sigkill_137_during_lock',
-            {'worker_running_throughout': False, 'worker_exit_code': 137},
-            Verdict.INCONCLUSIVE,
-        ),
-        (
-            'external_sigkill_137_after_lock',
-            {'worker_running_after': False, 'worker_exit_code': 137},
-            Verdict.INCONCLUSIVE,
-        ),
-        ('lock_not_granted', {'lock_granted_initial': False}, Verdict.INCONCLUSIVE),
-        ('lock_dropped_early', {'lock_still_held_before_unlock': False}, Verdict.INCONCLUSIVE),
-        ('end_write_not_blocked', {'end_write_blocked_on_lock_seen': False}, Verdict.INCONCLUSIVE),
-        (
-            'end_write_blocked_before_lock_start',
-            {'end_write_blocked_after_lock_start': False},
-            Verdict.INCONCLUSIVE,
-        ),
-        ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
-        ('marker_mismatch', {'marker_id_matches_sent': False}, Verdict.INCONCLUSIVE),
-        ('returning_mismatch', {'returning_marker_matches_sent': False}, Verdict.INCONCLUSIVE),
-        ('started_before_unproven', {'started_before_lock_proven': False}, Verdict.INCONCLUSIVE),
-        ('zero_metrics_scrapes', {'metrics_scrape_ok_count': 0}, Verdict.INCONCLUSIVE),
-        ('held_ends_not_seen', {'held_ends_seen_during_lock': False}, Verdict.INCONCLUSIVE),
-        ('reaper_down', {'reaper_running_after': False}, Verdict.INCONCLUSIVE),
-        ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
-        (
-            'inconclusive_before_red_premature_exit_79_unseen_held_ends',
-            {
-                'worker_running_throughout': False,
-                'worker_exit_code': 79,
-                'held_ends_seen_during_lock': False,
-                'lock_still_held_before_unlock': False,
-            },
-            Verdict.INCONCLUSIVE,
-        ),
-        (
-            'inconclusive_before_red_premature_exit_without_end_write_block',
-            {
-                'worker_running_throughout': False,
-                'worker_exit_code': 79,
-                'end_write_blocked_on_lock_seen': False,
-            },
-            Verdict.INCONCLUSIVE,
-        ),
-        ('lock_held_below_floor', {'lock_held_s': 105.2}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_total', {'worker_livez_head_attempts': 10}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_before_event', {'worker_livez_head_before_event': 5}, Verdict.INCONCLUSIVE),
-        ('head_livez_too_few_after_event', {'worker_livez_head_after_event': 1}, Verdict.INCONCLUSIVE),
-        ('tail_livez_too_few', {'worker_livez_tail_attempts': 5}, Verdict.INCONCLUSIVE),
-        ('recovery_metrics_not_scraped', {'recovery_metrics_scraped': False}, Verdict.INCONCLUSIVE),
-        (
-            'premature_exit_77_after_proven_fault',
-            {'worker_running_throughout': False, 'worker_exit_code': 77},
-            Verdict.RED,
-        ),
-        (
-            'premature_exit_79_after_proven_fault',
-            {'worker_running_throughout': False, 'worker_exit_code': 79, 'lock_held_s': 60.0},
-            Verdict.RED,
-        ),
-        ('worker_exited_after', {'worker_running_after': False, 'worker_exit_code': 1}, Verdict.RED),
-        ('worker_restarted', {'worker_restart_count': 1}, Verdict.RED),
-        ('head_livez_failed_sample', {'worker_livez_head_ok': 119}, Verdict.RED),
-        ('tail_livez_failed_sample', {'worker_livez_tail_ok': 179}, Verdict.RED),
-        ('worker_livez_unhealthy_after', {'worker_livez_ok_after': False}, Verdict.RED),
-        ('span_ended_metric_zero', {'span_ended_metric_delta': 0}, Verdict.RED),
-        ('held_ends_not_cleared', {'held_ends_after_span_ended': 1}, Verdict.RED),
-        ('held_1_to_0_too_fast', {'held_1_to_0_duration_s': 80.0}, Verdict.RED),
-        ('held_1_to_0_too_slow', {'held_1_to_0_duration_s': 120.0}, Verdict.RED),
-        ('held_1_to_0_missing', {'held_1_to_0_duration_s': None}, Verdict.RED),
-        (
-            'span_ended_event_missing_still_red_when_after_event_samples_zero',
-            {'span_ended_event_seen': False, 'worker_livez_head_after_event': 0},
-            Verdict.RED,
-        ),
-        ('span_ended_commit_unknown', {'span_ended_event_last_send': 'COMMIT_UNKNOWN'}, Verdict.RED),
-        ('span_duration_below_lower', {'span_ended_event_record_duration_s': 80.0}, Verdict.RED),
-        ('span_duration_above_upper', {'span_ended_event_record_duration_s': 130.0}, Verdict.RED),
-        ('span_ended_event_outside_lock', {'span_ended_event_during_lock': False}, Verdict.RED),
-        ('not_recovered', {'recovered': False}, Verdict.RED),
-        ('wrong_status_completed', {'recovered_status': 'COMPLETED'}, Verdict.RED),
-        ('wrong_error_code', {'recovered_error_code': 'TASK_TIMEOUT'}, Verdict.RED),
-        ('two_attempts', {'attempts_count': 2}, Verdict.RED),
-        ('recorded_by_worker', {'recorded_by': 'worker'}, Verdict.RED),
-        ('recovered_before_unlock_zero_skew', {'recovery_after_unlock_s': -0.05}, Verdict.RED),
-        ('recovery_exceeded_upper_bound', {'recovery_after_unlock_s': 400.0}, Verdict.RED),
-        ('recovery_timestamp_missing', {'recovery_after_unlock_s': None}, Verdict.RED),
-        (
-            'recovery_counter_zero_on_both',
-            {
-                'worker_recovery_running_failed_delta': 0,
-                'reaper_recovery_running_failed_delta': 0,
-            },
-            Verdict.RED,
-        ),
-        ('followup_failed', {'followup_task_succeeded': False}, Verdict.RED),
-    ],
-    ids=lambda val: val if isinstance(val, str) else '',
-)
-def test_decide_l01_lock_verdict_all_paths(
-    case_id: str,
-    patch: dict[str, Any],
-    expected: Verdict,
-) -> None:
-    from faults.tier1.harness.verdicts import decide_l01_lock_verdict
-
-    dec = decide_l01_lock_verdict(replace(_sample_l1_lock_ok(), **patch))
-    assert dec.verdict is expected, f'{case_id}: got {dec}'
-    if expected in (Verdict.GREEN, Verdict.RED):
-        assert dec.fault_proof is not None
-        assert dec.fault_proof.startswith('db_lock_past_span:')
-
-
-def test_l1_lock_waiter_classifier_and_sql_statement_pins() -> None:
-    from faults.tier1.harness.db import TableLockWaiter
-    from faults.tier1.tests.test_l01_db_outage_at_finalize import (
-        L1_LOCK_END_WRITE_SQL_FRAGMENTS,
-        L1_LOCK_MARKER_WRITE_SQL_FRAGMENT,
-        _classify_l1_lock_waiters,
-        _parse_iso_epoch,
-    )
-
-    # Lock waiter classifier ignores claim/beat queries and extracts exact end-write statement.
-    claim_waiter = TableLockWaiter(
-        pid=10,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1000.0,
-        xact_start_epoch=1000.0,
-        pg_clock_epoch=1001.0,
-        query='SELECT * FROM perennial_claim($1, $2)',
-    )
-    marker_waiter = TableLockWaiter(
-        pid=11,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1002.0,
-        xact_start_epoch=1002.0,
-        pg_clock_epoch=1003.0,
-        query='SELECT outcome FROM perennial_mark_finalizing($1, $2, $3)',
-    )
-    end_waiter = TableLockWaiter(
-        pid=12,
-        application_name='fault_worker',
-        mode='RowExclusiveLock',
-        query_start_epoch=1012.5,
-        xact_start_epoch=1012.5,
-        pg_clock_epoch=1013.0,
-        query='SELECT * FROM perennial_complete_tasks_fused($1, $2, $3, $4, TRUE, $5, $6)',
-    )
-    assert _classify_l1_lock_waiters([claim_waiter]) == (None, None, False)
-    assert _classify_l1_lock_waiters([claim_waiter, marker_waiter]) == (None, None, True)
-    assert _classify_l1_lock_waiters([claim_waiter, marker_waiter, end_waiter]) == (
-        'perennial_complete_tasks_fused',
-        1012.5,
-        True,
-    )
-    assert _parse_iso_epoch('2026-12-01T15:00:00Z') is not None
-    assert _parse_iso_epoch('not-a-timestamp') is None
-
-    # Pin the current L1-lock target tables against the baseline schema.
+def test_the_tables_that_l1_lock_locks_are_in_the_baseline_schema() -> None:
     schema_sql = (REPO_ROOT / 'core' / 'store' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
     assert 'CREATE TABLE perennial_attempt_queue (' in schema_sql
     assert 'CREATE TABLE perennial_task_run_ends (' in schema_sql

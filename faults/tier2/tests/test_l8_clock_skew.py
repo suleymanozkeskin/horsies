@@ -200,21 +200,6 @@ def _live_workers(db_url: str, *, hostname: str, booted_after: datetime) -> list
             return [(int(r[0]), int(r[1]), bool(r[2])) for r in cur.fetchall()]
 
 
-def _lease_span(db_url: str, task_id: str) -> tuple[int, float] | None:
-    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'SELECT state, EXTRACT(EPOCH FROM lease_until)::double precision, '
-                'EXTRACT(EPOCH FROM claimed_at)::double precision '
-                'FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid',
-                (task_id,),
-            )
-            row = cur.fetchone()
-    if row is None or row[1] is None or row[2] is None:
-        return None
-    return int(row[0]), float(row[1]) - float(row[2])
-
-
 def _deadline_delta_s(db_url: str, task_id: str) -> float | None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
@@ -225,54 +210,6 @@ def _deadline_delta_s(db_url: str, task_id: str) -> float | None:
             )
             row = cur.fetchone()
     return float(row[0]) if row is not None and row[0] is not None else None
-
-
-def _attempt_times(db_url: str, task_id: str) -> list[tuple[int, float | None, float | None]]:
-    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'SELECT final_attempt, '
-                'EXTRACT(EPOCH FROM claimed_at)::double precision, '
-                'EXTRACT(EPOCH FROM ended_at)::double precision '
-                'FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
-                (task_id,),
-            )
-            rows = cur.fetchall()
-    if not rows:
-        return []
-    return [(int(rows[0][0]), float(rows[0][1]) if rows[0][1] is not None else None, float(rows[0][2]) if rows[0][2] is not None else None)]
-
-
-def _attempt_bounds(db_url: str, task_id: str) -> tuple[float | None, float | None]:
-    detail = None
-    with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                'SELECT final_attempt FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
-                (task_id,),
-            )
-            row = cur.fetchone()
-            if row is None or row[0] is None or int(row[0]) < 2:
-                return None, None
-            cur.execute(
-                'SELECT EXTRACT(EPOCH FROM claimed_at), EXTRACT(EPOCH FROM ended_at) '
-                'FROM perennial.perennial_task_run_superseded_attempts '
-                'WHERE task_run_id = %s::uuid AND attempt = 1',
-                (task_id,),
-            )
-            first = cur.fetchone()
-            cur.execute(
-                'SELECT EXTRACT(EPOCH FROM claimed_at) FROM perennial.perennial_attempt_queue '
-                'WHERE task_run_id = %s::uuid',
-                (task_id,),
-            )
-            open_row = cur.fetchone()
-    if first is None or open_row is None:
-        return None, None
-    return (
-        float(first[1]) if first[1] is not None else None,
-        float(open_row[0]) if open_row[0] is not None else None,
-    )
 
 
 def _superseded_first_end(db_url: str, task_id: str) -> tuple[float | None, float | None]:

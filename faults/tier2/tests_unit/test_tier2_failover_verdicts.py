@@ -42,7 +42,6 @@ from faults.tier2.harness.replication import (
     liveness_by_worker_id,
     parse_active_query_count,
     parse_pg_lsn,
-    parse_plpgsql_function_calls_result,
     parse_replica_status_rows,
     parse_timeline_from_walfile,
     parse_worker_liveness_rows,
@@ -352,10 +351,6 @@ def test_walfile_timeline_lsn_and_sync_async_readiness_rules() -> None:
     assert not is_async_primary_ready(ready)
     assert not is_async_primary_ready(replace(async_ready, synchronous_standby_names=REQUIRED_SYNC_STANDBY_NAMES))
 
-    assert parse_plpgsql_function_calls_result(('pl',), (3,)) == (True, 3)
-    assert parse_plpgsql_function_calls_result(('all',), (None,)) == (True, 0)
-    assert parse_plpgsql_function_calls_result(('none',), (5,)) == (False, 5)
-    assert parse_plpgsql_function_calls_result(None, None) == (False, 0)
 
     assert liveness_by_worker_id(parse_worker_liveness_rows([('w1', 1, True), ('w2', 2, False)])) == {
         'w1': WorkerLivenessRow('w1', 1, True),
