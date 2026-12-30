@@ -345,5 +345,8 @@ pub(crate) use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTi
 // The worker entry of a process. A client starts its worker with
 // `ClientCore::serve`, which builds the `WorkerStart`.
 pub(crate) use crate::worker::from_manifest::run_worker;
-// The baseline SQL texts, for the schema guard suites of `tests/`.
-pub use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+// The baseline SQL texts, for the schema guard suites of `tests/`, and the
+// texts of the whole install chain, for the contract check of `tools/`.
+pub use crate::broker::migrations::{
+    install_chain_sql_texts, InstallChainText, BASELINE_SQL_FILE_TEXTS,
+};

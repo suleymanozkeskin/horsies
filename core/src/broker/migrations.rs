@@ -329,6 +329,36 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .collect()
 }
 
+/// One SQL text of the install chain of this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallChainText {
+    /// The migration that the text belongs to.
+    pub version: i64,
+    /// The file name of a baseline text, the description of a later migration.
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// Every SQL text that an install of this build runs in an empty database, in
+/// the order of the install: the files of the baseline, then each later
+/// migration. The install also writes the bookkeeping rows, which are not in
+/// these texts. A text names its objects by the search path `perennial`.
+pub fn install_chain_sql_texts() -> impl Iterator<Item = InstallChainText> {
+    let baseline = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(name, sql)| InstallChainText {
+            version: BASELINE_MIGRATION_VERSION,
+            name,
+            sql,
+        });
+    let later = LATER_MIGRATIONS.iter().map(|migration| InstallChainText {
+        version: migration.version,
+        name: migration.description,
+        sql: migration.sql,
+    });
+    baseline.chain(later)
+}
+
 /// Highest embedded migration version of this build: the version of its
 /// last migration.
 pub fn expected_schema_version() -> i64 {

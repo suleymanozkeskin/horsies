@@ -14,8 +14,8 @@
 //! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
 //! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
 //! triggers and the cross-build protocol ([`protocol_items`]).
-//! [`compute_snapshot`] installs the schema in an empty database and reads the
-//! catalog.
+//! [`compute_snapshot`] runs the whole install chain of this build in an empty
+//! database, the baseline and each later migration, and reads the catalog.
 //!
 //! [`check_contract`] applies the two rules of the CI job `contract-check`
 //! (the binary `perennial-contract-snapshot`):
@@ -870,8 +870,8 @@ pub enum ComputeSnapshotError {
     Connect { cause: String },
     #[error("the database is not empty: its schema holds {objects} tables, views, sequences or functions; the chain must apply to an empty database")]
     DatabaseNotEmpty { objects: i64 },
-    #[error("installing the schema failed: {cause}")]
-    Migrate { cause: String },
+    #[error("installing the schema failed at the text {text:?}: {cause}")]
+    Migrate { text: &'static str, cause: String },
     #[error("reading the catalog failed ({subject}): {cause}")]
     Catalog {
         subject: &'static str,
@@ -1292,18 +1292,24 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
 pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotError> {
     let client = open_catalog_client(url).await?;
     require_empty_schema(&client).await?;
-    let mut baseline = String::from(
-        "CREATE SCHEMA IF NOT EXISTS perennial;\nSET search_path TO perennial, pg_temp;\n",
-    );
-    for (_, text) in perennial_core::BASELINE_SQL_FILE_TEXTS {
-        baseline.push_str(text);
-    }
     client
-        .batch_execute(&baseline)
+        .batch_execute(
+            "CREATE SCHEMA IF NOT EXISTS perennial;\nSET search_path TO perennial, pg_temp;\n",
+        )
         .await
         .map_err(|cause| ComputeSnapshotError::Migrate {
+            text: "the schema",
             cause: cause.to_string(),
         })?;
+    for text in perennial_core::install_chain_sql_texts() {
+        client
+            .batch_execute(text.sql)
+            .await
+            .map_err(|cause| ComputeSnapshotError::Migrate {
+                text: text.name,
+                cause: cause.to_string(),
+            })?;
+    }
     let mut items = read_catalog_items(&client).await?;
     items.extend(protocol_items());
     Snapshot::new(items).map_err(|cause| ComputeSnapshotError::Snapshot { cause })

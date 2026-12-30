@@ -32,6 +32,26 @@ fn the_chain_of_this_build_is_the_baseline_and_migration_2() {
     assert_eq!(expected_schema_version(), 2);
 }
 
+/// A tool that runs the texts of the install chain gets each file of the
+/// baseline and each later migration, so it sees the schema of this build.
+#[test]
+fn the_install_chain_texts_are_the_baseline_files_and_every_later_migration() {
+    let texts: Vec<InstallChainText> = install_chain_sql_texts().collect();
+    let baseline: String = texts
+        .iter()
+        .filter(|text| text.version == BASELINE_MIGRATION_VERSION)
+        .map(|text| text.sql)
+        .collect();
+    assert_eq!(baseline, BASELINE_SQL);
+    let mut versions: Vec<i64> = texts.iter().map(|text| text.version).collect();
+    versions.dedup();
+    let shipped: Vec<i64> = shipped_chain()
+        .migrations()
+        .map(|migration| migration.version)
+        .collect();
+    assert_eq!(versions, shipped);
+}
+
 /// A function of the schema raises an own SQLSTATE (one with the letter `H`)
 /// for a cause that its caller reads as a typed error. A code that is not in
 /// this list would reach the caller as a refused statement with no meaning.
