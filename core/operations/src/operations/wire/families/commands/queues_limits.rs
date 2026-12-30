@@ -33,6 +33,7 @@ use crate::operations::wire::operation::{
 };
 use crate::operations::wire::shared::count_text;
 use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::codec::is_number_map;
 use perennial_core_model::core::declarations::RunLimitWhenFull;
 use perennial_core_model::core::defaults::{PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
 use perennial_core_model::core::id_texts::FeedPositionText;
@@ -304,11 +305,18 @@ impl<'de> serde::de::Visitor<'de> for LimitKeyVisitor {
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut decoded = DecodedLimitKey::Other;
+        if let Some(first_key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if is_number_map(&first_key) {
+                decoded = DecodedLimitKey::NumberOutOfRange;
+            }
+            map.next_value::<serde::de::IgnoredAny>()?;
+        }
         while map
             .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
             .is_some()
         {}
-        Ok(DecodedLimitKey::Other)
+        Ok(decoded)
     }
 }
 

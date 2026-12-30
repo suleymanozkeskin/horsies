@@ -1324,4 +1324,7 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p perennial-core-model --lib --features arbitrary-precision -- core::codec core::config
+
+      - name: Test the read of a limit key with the flag on
+        run: .github/scripts/cargo-test.sh -p perennial-core-operations --lib --features arbitrary-precision -- queues_limits

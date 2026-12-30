@@ -133,6 +133,13 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **Rust: a decimal number in a schedule `input` of a JSON config stays a number.**
+  When a crate of the build turned on `arbitrary_precision` of `serde_json`, `1.5`
+  was stored as `{"$serde_json::private::Number":"1.5"}`; an integer outside 64 bits
+  had the same fault. 0.9.0 has this fault. A TOML config and a build without the
+  feature do not. In such a build, a limit key that is a decimal number or an integer
+  outside 64 bits is now refused with `COUNT_OUT_OF_RANGE`, as in every other build,
+  and not with `INPUT_REFUSED`.
 - **Python: `perennial check` reads a decorated durable body like a plain one.** Under
   a decorator with `functools.wraps`, the check looked up the names of the body in
   the module of the decorator. So a clock read through an alias (`import time as t`,
