@@ -15,6 +15,13 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Added
+- **The metric `perennial.recovery.runs.waiting_for_partition`.** A gauge of the
+  runs whose timer passed and that a recovery pass could not settle, because a
+  partition of the run is missing. Its label `step` is `task_deadlines` or
+  `wake_up_deadlines`. It goes back to 0 at the first pass after the partition is
+  there. Each worker counts the same runs, so take the maximum over the workers.
+
 ### Changed
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
