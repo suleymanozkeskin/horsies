@@ -21,21 +21,18 @@ struct Sent {
     /// a statement that the client waited for. No [`PING_SQL`] counts: the pool
     /// sends one on a connection that was idle for more than 1 s, which depends on
     /// the speed of the host. The probes of a new connection have the same text.
-    /// No [`ReadOnlyProof`] counts: only a test build sends it.
+    /// No [`ReadOnlyProof`] counts: its two texts are a check of the test build, around
+    /// each read that runs alone, and a release never sends them.
     exchanges: usize,
     transactions: usize,
 }
 
 fn sent(messages: &[WireMessage]) -> Sent {
     let count_of = |wanted: &WireMessage| messages.iter().filter(|seen| *seen == wanted).count();
-    let left_out: usize = [
-        PING_SQL,
-        ReadOnlyProof::On.sql(),
-        ReadOnlyProof::Off.sql(),
-    ]
-    .into_iter()
-    .map(|text| count_of(&WireMessage::SimpleQuery(text.to_owned())))
-    .sum();
+    let left_out: usize = [PING_SQL, ReadOnlyProof::On.sql(), ReadOnlyProof::Off.sql()]
+        .into_iter()
+        .map(|text| count_of(&WireMessage::SimpleQuery(text.to_owned())))
+        .sum();
     let exchanges = count_of(&WireMessage::ReadyForQuery) - left_out;
     let transactions = messages
         .iter()
