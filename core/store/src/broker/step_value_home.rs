@@ -139,7 +139,8 @@ pub enum StepValueRead<'row> {
     /// The step has this value.
     Stored(StoredStepValue<'row>),
     /// The step has no value: it has not ended, or it ended with none (a
-    /// cancelled step, a sleep, a step that never ran).
+    /// cancelled task step, a sleep, a step that never ran). A child step that was
+    /// cancelled with its parent has one: the error of the child.
     NoneStored,
     /// The step succeeded or failed, and the end row that holds its value is not
     /// there. Retention removed it when the row of the task run is gone too;
