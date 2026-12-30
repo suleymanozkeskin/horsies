@@ -1843,9 +1843,13 @@ CREATE TABLE perennial_workflow_runs (
     workflow_version_id integer NOT NULL,
     shape_id integer NULL,                -- graph, once built
     parent_step_seq integer NULL,
-    open_steps integer NOT NULL,          -- steps not ended (released child steps count as ended)
+    open_steps integer NOT NULL,          -- steps not ended that have no live inline attempt (released child steps
+                                          -- count as ended). A reader adds the last step when its inline attempt is
+                                          -- live: the begin of an inline step does not write this row
     failed_steps integer NOT NULL,
-    next_ended_rank integer NOT NULL,     -- the rank the next ended step gets
+    next_ended_rank integer NOT NULL,     -- a lower bound of the rank that the next ended step gets: the end of an inline
+                                          -- step that succeeds does not write this row. The rank is the greatest of
+                                          -- this value and the ended rank plus 1 of each of the last two steps
     segment integer NULL,                 -- durable: the current segment
     segment_first_seq integer NULL,       -- durable: the first step_seq of the current segment
     wake_up_worker_id integer NULL,       -- set exactly while a wake-up runs

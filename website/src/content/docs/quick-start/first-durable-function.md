@@ -119,7 +119,7 @@ DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signu
 - `class SignupExpired(perennial.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
 - `ctx.run_step(task, input)` runs a task as a step and waits for its end. It returns `Completed(value)`, a declared error of the task, or a `NotCompleted`. The function returns a `NotCompleted` as it is. The run then ends as failed, and the step is the cause.
 - `ctx.wait(EmailConfirmed.arrival(match_key=...), until=CONFIRM_WINDOW)` waits for the first of two events: a signal with the match key, or two days. It returns `SignalReceived()` or `TimeReached()`.
-- Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `perennial check` scans the body for direct reads.
+- Every call on the context is recorded and replayed. The body and every helper that it calls read no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `perennial check` scans the body for direct reads.
 
 ## 2. Build the App
 

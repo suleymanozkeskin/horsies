@@ -166,6 +166,10 @@ Rules of a graph:
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input)` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The compile-time scan reads the body of `run` only, and no helper.
+Give a helper the value from `ctx`: `make_invoice(&order, ctx.now().await)`, not `Utc::now()` inside `make_invoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops().replay_test(max_runs)` finds such open runs before a deploy.
 The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. A `HashSet` or a `HashMap` gives its entries in another order at each replay, so the replay quarantines the run with `STEP_INPUT_CHANGED`. The same holds for the value of a child, a send, a start, a signal, a publish and a reply.
 A keyed call compares the JSON text too: use ordered collections in the input of a keyed send or start, and in the payload of a signal with a dedup key. A task output and a value of `ctx.record` are not compared.
 `#[perennial::workflow]` scans the body at compile time and gives one compile error per finding (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others).
