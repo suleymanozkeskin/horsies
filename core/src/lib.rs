@@ -71,6 +71,7 @@ pub mod host {
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreState;
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreStop;
     pub use perennial_core_worker::worker::executor::child_host::host_core::HostCoreWatch;
+    pub use perennial_core_worker::worker::executor::child_host::run_lease::LeaseEndLog;
     pub use perennial_core_worker::worker::executor::protocol::run_workflow::RunWorkflow;
     pub use perennial_core_worker::worker::otlp::OtlpBodySpans;
     pub use perennial_core_worker::worker::otlp::OtlpEndedSpanMaker;
