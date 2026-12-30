@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::task::ExecutionMode;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -406,6 +407,7 @@ pub async fn settle_wake_up_exit_share(
 
 /// Settles `exit` for every occupant and reads each end write as a
 /// settlement.
+#[compiled_once]
 async fn settle_exit(
     coordinator: &WorkerCoordinator,
     dispatched: &Dispatched,

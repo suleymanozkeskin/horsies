@@ -23,6 +23,7 @@ use crate::workflow_engine::hooks::start::{
 };
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 
 static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
@@ -74,6 +75,7 @@ impl StepHookPlan {
 
     /// Reads the targets of `lists` (step number to its hook list; steps with
     /// no hook are not in it). Reads only.
+    #[compiled_once]
     pub async fn read_in(
         tx: &mut Transaction<'_>,
         log: StatementLog,
@@ -145,6 +147,7 @@ impl StepHookPlan {
 
     /// As [`Self::start_for_ended_in`], for a transaction that can refuse the start
     /// of a step: the hook runs of such a step store its end.
+    #[compiled_once]
     pub async fn start_for_ended_and_refused_in(
         &self,
         tx: &mut Transaction<'_>,

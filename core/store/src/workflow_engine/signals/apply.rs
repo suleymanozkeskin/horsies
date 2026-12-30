@@ -41,6 +41,7 @@ use perennial_core_db::db::{
     ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 use perennial_core_model::core::defaults::MATCH_KEY_STORED_MAXIMUM;
 use perennial_core_model::core::value_codec::{
@@ -176,6 +177,7 @@ pub(crate) struct LockedSignalTarget<'a> {
 /// Applies one prepared signal. The caller holds the target's lock X and owns
 /// the transaction: it commits a [`SignalApplyOutcome::Written`] and rolls back
 /// every other outcome (this function wrote nothing for them).
+#[compiled_once]
 pub async fn apply_signal_locked_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -199,6 +201,7 @@ pub async fn apply_signal_locked_in_tx(
 /// caller already read under X(R) in the same transaction. Uses
 /// `target.location` instead of `prepared.target` so callers need not clone
 /// `prepared` to retarget a signal.
+#[compiled_once]
 pub(crate) async fn apply_signal_with_target_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
