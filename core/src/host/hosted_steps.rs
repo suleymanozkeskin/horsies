@@ -241,7 +241,6 @@ pub(crate) async fn run_hosted_inline_step(
             log: context.statement_log(),
         },
         context.value_codec(),
-        0,
     ));
     let task_name = step.task_name.clone();
     let body = move |facts: InlineAttemptFacts, input: Vec<u8>| {

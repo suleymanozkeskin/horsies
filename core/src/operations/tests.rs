@@ -52,7 +52,6 @@ fn connected() -> Connected {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     )
 }
 
