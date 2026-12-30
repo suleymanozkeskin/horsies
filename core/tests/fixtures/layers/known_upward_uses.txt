@@ -42,16 +42,12 @@ durable host -> worker worker::executor::protocol::run_workflow::RunWorkflow
 durable host -> worker worker::executor::supervisor::spawner::ChildCommand
 durable workflow_engine::durable::frontier::deferred_call -> worker worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY
 durable workflow_engine::steps::drain -> worker worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY
-model catalog -> store broker::result_types::DatabaseErrorCode
-model catalog::closed_codes -> durable workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH
-model catalog::closed_codes -> durable workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD
 model check::report -> worker worker::liveness::LostWorkerTimes
 model check::report -> worker worker::liveness::RECOVERY_TURNS_OF_A_LOST_WORKER
 model client::faults -> operations operations::operation::OperationFuture
 model client::faults -> operations operations::operation::sealed
 model client::faults -> operations operations::operation::sealed::Sealed
 model core::lifecycle::attempt -> db db::Row
-model events -> store events::from_feed::notice_of
 model events::feed_values -> worker worker::probation::MAX_IDS_PER_INCIDENT_GROUP
 model events::feed_values -> worker worker::probation::MAX_INCIDENT_SUSPECTS
 model refusal -> operations refusal::convert::RefusalOf

@@ -61,7 +61,7 @@ async fn begun_attempt() -> BegunAttempt {
     .expect("the attempt begins");
     let fence = AttemptFence::new(task_run.uuid(), generation, fixture.fx.ids.worker_id, 1)
         .expect("a valid fence");
-    let connected = Arc::new(Connected::for_test_url(fixture.fx.pool.url(), 4).await);
+    let connected = Arc::new(Connected::for_test_url(fixture.fx.pool.url()).await);
     let handle = AttemptHandle::direct(
         CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::clone(&connected),

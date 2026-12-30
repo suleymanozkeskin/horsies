@@ -17,10 +17,7 @@ use std::sync::Arc;
 
 use crate::catalog::TransientCode;
 use crate::client::checked_settings::CheckedSettings;
-use crate::client::connect_stage::{
-    connected_for, name_capacity_of, value_codec_of, ClientShared, ConnectWait, NotConnected,
-    StageCell,
-};
+use crate::client::connect_stage::{connected_for, ClientShared, ConnectWait, NotConnected};
 use crate::client::connected::{Connected, SchemaCheckRefused};
 use crate::client::give_up::RepairCounts;
 use crate::client::guarded_call::{admitted_subject, check_open, raise_defect};
@@ -67,10 +64,7 @@ impl ClientCalls {
     /// fault seam `faults` and the id clock `ids`. Does no I/O.
     pub(crate) fn new(settings: CheckedSettings, faults: FaultSeam, ids: IdClock) -> Self {
         Self {
-            shared: Arc::new(ClientShared {
-                settings,
-                stage: Arc::new(StageCell::new()),
-            }),
+            shared: Arc::new(ClientShared::of(settings)),
             faults,
             ids,
             repairs: RepairCounts::default(),
@@ -92,7 +86,7 @@ impl ClientCalls {
     ) -> Result<O::Answer, Refusal> {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
         let connected = if op.is_outbox_call() {
-            Arc::new(self.detached_connected())
+            self.detached_connected()
         } else {
             self.connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
                 .await
@@ -168,12 +162,10 @@ impl ClientCalls {
         admitted_subject(self.settings().config().sends_and_starts(), call, target)
     }
 
-    /// A connected value with the app codec and no Perennial connection: an
-    /// outbox call uses the caller's connection only.
-    pub(crate) fn detached_connected(&self) -> Connected {
-        let codec = value_codec_of(&self.settings().config().codec);
-        let capacity = name_capacity_of(self.settings().definitions());
-        Connected::detached(codec, capacity)
+    /// The one connected value of the outbox calls of this client
+    /// ([`ClientShared::detached`]).
+    pub(crate) fn detached_connected(&self) -> Arc<Connected> {
+        self.shared.detached()
     }
 
     /// The connected client for the call `call`.

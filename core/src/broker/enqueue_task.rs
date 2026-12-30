@@ -967,6 +967,279 @@ pub async fn send_task_batch_with_lineage(
     send_items_in_tx_with_lineage(pool, log, drain, &batch.items, lineages.as_deref(), mode).await
 }
 
+/// Borrowed column arrays for [`INSERT_TASK_RUNS_AND_FEED`] and
+/// [`INSERT_ATTEMPT_QUEUE_BATCH`].
+///
+/// The payload, trace carrier, and key text columns borrow directly from the
+/// prepared items with zero byte copies, and the ten columns shared with
+/// `perennial_attempt_queue` are reused by reference without duplicating them.
+struct TaskInsertColumns<'a> {
+    ids: Vec<Uuid>,
+    limit_keys: Vec<Option<Uuid>>,
+    req_digests: Vec<Option<Uuid>>,
+    key_digests: Vec<Option<Uuid>>,
+    trace_ids: Vec<Option<Uuid>>,
+    sent_ats: Vec<DateTime<Utc>>,
+    due_ats: Vec<DateTime<Utc>>,
+    deadlines: Vec<Option<DateTime<Utc>>>,
+    task_name_ids: Vec<i32>,
+    route_ids: Vec<i32>,
+    options_ids: Vec<i32>,
+    run_limit_ids: Vec<Option<i32>>,
+    priorities: Vec<i16>,
+    max_attempts: Vec<i16>,
+    classes: Vec<i16>,
+    deadline_scopes: Vec<Option<i16>>,
+    inputs: Vec<&'a [u8]>,
+    trace_carriers: Vec<Option<&'a str>>,
+    key_texts: Vec<Option<&'a [u8]>>,
+    origins: Vec<i16>,
+    rerun_ofs: Vec<Option<Uuid>>,
+    rerun_roots: Vec<Option<Uuid>>,
+    schedule_name_ids: Vec<Option<i32>>,
+    fired_bys: Vec<Option<i16>>,
+    fire_command_ids: Vec<Option<Uuid>>,
+    skipped_befores: Vec<Option<i32>>,
+    sent_by_runs: Vec<Option<Uuid>>,
+    sent_by_steps: Vec<Option<i32>>,
+    fire_times: Vec<Option<DateTime<Utc>>>,
+    answer_due_ats: Vec<DateTime<Utc>>,
+    answer_limit_kinds: Vec<i16>,
+    answer_limit_wait_seqs: Vec<i64>,
+    answer_limit_arrives_ats: Vec<DateTime<Utc>>,
+    aq_arrives_ats: Vec<Option<DateTime<Utc>>>,
+    aq_parked_ats: Vec<Option<DateTime<Utc>>>,
+    aq_wait_seqs: Vec<Option<i64>>,
+    aq_states: Vec<i16>,
+}
+
+/// Distinct task names of `items` in ascending order, borrowing directly from
+/// `items` without cloning any `String`.
+fn unique_task_names(items: &[PreparedTaskSend]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| item.task_name.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Distinct queue overrides of `items` in ascending order, borrowing directly
+/// from `items` without cloning any `String`.
+fn unique_override_queues(items: &[PreparedTaskSend]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| item.queue_override.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+impl<'a> TaskInsertColumns<'a> {
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            ids: Vec::with_capacity(n),
+            limit_keys: Vec::with_capacity(n),
+            req_digests: Vec::with_capacity(n),
+            key_digests: Vec::with_capacity(n),
+            trace_ids: Vec::with_capacity(n),
+            sent_ats: Vec::with_capacity(n),
+            due_ats: Vec::with_capacity(n),
+            deadlines: Vec::with_capacity(n),
+            task_name_ids: Vec::with_capacity(n),
+            route_ids: Vec::with_capacity(n),
+            options_ids: Vec::with_capacity(n),
+            run_limit_ids: Vec::with_capacity(n),
+            priorities: Vec::with_capacity(n),
+            max_attempts: Vec::with_capacity(n),
+            classes: Vec::with_capacity(n),
+            deadline_scopes: Vec::with_capacity(n),
+            inputs: Vec::with_capacity(n),
+            trace_carriers: Vec::with_capacity(n),
+            key_texts: Vec::with_capacity(n),
+            origins: Vec::with_capacity(n),
+            rerun_ofs: Vec::with_capacity(n),
+            rerun_roots: Vec::with_capacity(n),
+            schedule_name_ids: Vec::with_capacity(n),
+            fired_bys: Vec::with_capacity(n),
+            fire_command_ids: Vec::with_capacity(n),
+            skipped_befores: Vec::with_capacity(n),
+            sent_by_runs: Vec::with_capacity(n),
+            sent_by_steps: Vec::with_capacity(n),
+            fire_times: Vec::with_capacity(n),
+            answer_due_ats: Vec::with_capacity(n),
+            answer_limit_kinds: Vec::with_capacity(n),
+            answer_limit_wait_seqs: Vec::with_capacity(n),
+            answer_limit_arrives_ats: Vec::with_capacity(n),
+            aq_arrives_ats: Vec::with_capacity(n),
+            aq_parked_ats: Vec::with_capacity(n),
+            aq_wait_seqs: Vec::with_capacity(n),
+            aq_states: Vec::with_capacity(n),
+        }
+    }
+
+    fn of(
+        items: &'a [PreparedTaskSend],
+        resolved: &[ResolvedItem],
+        to_insert: &[PreparedInsertRow],
+        lineages: Option<&[Option<SendTaskLineage>]>,
+        outcomes: &mut [Option<SendItemOutcome>],
+    ) -> Self {
+        let mut cols = Self::with_capacity(to_insert.len());
+        for row in to_insert {
+            let item = &items[row.item_index];
+            let meta = &resolved[row.item_index];
+            let lineage = lineages
+                .and_then(|slice| slice.get(row.item_index))
+                .copied()
+                .flatten();
+            cols.push_item(item, meta, row, lineage);
+            outcomes[row.item_index] = Some(SendItemOutcome::Sent {
+                task_run_id: item.task_run_id,
+                due_at: row.entry_due_at,
+                deadline: meta.deadline,
+                route_id: meta.route_id,
+                limit: row.disposition,
+            });
+        }
+        cols
+    }
+
+    fn push_item(
+        &mut self,
+        item: &'a PreparedTaskSend,
+        meta: &ResolvedItem,
+        row: &PreparedInsertRow,
+        lineage: Option<SendTaskLineage>,
+    ) {
+        let (
+            origin_code,
+            rerun_of,
+            rerun_root,
+            schedule_name_id,
+            fired_by,
+            fire_command_id,
+            skipped_before,
+        ) = match lineage {
+            None => (1_i16, None, None, None, None, None, None),
+            Some(SendTaskLineage::Rerun(r)) => (
+                3_i16,
+                Some(r.rerun_of_task_run_id),
+                Some(r.rerun_root_task_run_id),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Some(SendTaskLineage::RerunByDurableRun { rerun, .. }) => (
+                3_i16,
+                Some(rerun.rerun_of_task_run_id),
+                Some(rerun.rerun_root_task_run_id),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Some(SendTaskLineage::ScheduleFire(sf)) => (
+                2_i16,
+                None,
+                None,
+                Some(sf.schedule_name_id),
+                Some(sf.fired_by),
+                sf.fire_command_id,
+                Some(sf.skipped_before),
+            ),
+            Some(SendTaskLineage::SentByDurableRun(_)) => {
+                (7_i16, None, None, None, None, None, None)
+            }
+            Some(SendTaskLineage::SentByTaskRun { .. }) => {
+                (8_i16, None, None, None, None, None, None)
+            }
+        };
+        let (sent_by_run, sent_by_step) = match lineage {
+            Some(
+                SendTaskLineage::SentByDurableRun(sent_by)
+                | SendTaskLineage::RerunByDurableRun { sent_by, .. },
+            ) => (
+                Some(sent_by.sent_by_workflow_run_id),
+                Some(sent_by.sent_by_step_seq),
+            ),
+            Some(SendTaskLineage::SentByTaskRun { task_run_id }) => (Some(task_run_id), None),
+            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
+                (None, None)
+            }
+        };
+        let (answer_kind, answer_wait_seq, answer_arrives_at) = match row.disposition {
+            SendLimitDisposition::Unlimited => (1_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
+            SendLimitDisposition::HoldsPlace { .. } => (2_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
+            SendLimitDisposition::WaitingForPlace { wait_seq, .. } => {
+                (3_i16, wait_seq, DateTime::<Utc>::UNIX_EPOCH)
+            }
+            SendLimitDisposition::ArrivesWhenDue { arrives_at, .. } => (4_i16, 0_i64, arrives_at),
+        };
+        self.sent_by_runs.push(sent_by_run);
+        self.sent_by_steps.push(sent_by_step);
+        self.answer_due_ats.push(row.entry_due_at);
+        self.answer_limit_kinds.push(answer_kind);
+        self.answer_limit_wait_seqs.push(answer_wait_seq);
+        self.answer_limit_arrives_ats.push(answer_arrives_at);
+        self.ids.push(item.task_run_id);
+        self.limit_keys.push(meta.limit_key_digest);
+        // Origin 7 (a durable run's recorded send) keeps its request digest on
+        // its key row only: the run row holds it for origins 1, 2, 3 and 8.
+        self.req_digests.push(match lineage {
+            Some(SendTaskLineage::SentByDurableRun(_)) => None,
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::RerunByDurableRun { .. }
+                | SendTaskLineage::ScheduleFire(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => Some(item.request_digest),
+        });
+        self.key_digests
+            .push(item.once.as_ref().map(|k| k.key_digest));
+        self.trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
+        self.sent_ats.push(item.sent_at);
+        self.due_ats.push(meta.due_at);
+        self.deadlines.push(meta.deadline);
+        self.task_name_ids.push(meta.task_name_id);
+        self.route_ids.push(meta.route_id);
+        self.options_ids.push(meta.options_id);
+        self.run_limit_ids.push(meta.run_limit_id);
+        self.priorities.push(item.priority);
+        self.max_attempts.push(item.max_attempts);
+        self.classes.push(item.retention_class_id);
+        self.deadline_scopes.push(meta.deadline_scope);
+        self.inputs.push(item.encoded_input.as_slice());
+        self.trace_carriers
+            .push(item.trace.as_ref().map(|t| t.trace_carrier.as_str()));
+        self.key_texts
+            .push(item.once.as_ref().map(|k| k.encoded_key_text.as_slice()));
+        self.origins.push(origin_code);
+        self.rerun_ofs.push(rerun_of);
+        self.rerun_roots.push(rerun_root);
+        self.schedule_name_ids.push(schedule_name_id);
+        self.fired_bys.push(fired_by);
+        self.fire_command_ids.push(fire_command_id);
+        self.skipped_befores.push(skipped_before);
+        self.fire_times.push(match lineage {
+            Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::RerunByDurableRun { .. }
+                | SendTaskLineage::SentByDurableRun(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => None,
+        });
+        self.aq_arrives_ats.push(row.arrives_at);
+        self.aq_parked_ats.push(row.parked_at);
+        self.aq_wait_seqs.push(row.limit_wait_seq);
+        self.aq_states.push(row.state);
+    }
+}
+
 struct PreparedInsertRow {
     item_index: usize,
     entry_due_at: DateTime<Utc>,
@@ -1153,12 +1426,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     validate_route_priority_batch(items)?;
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_on(
         &mut conn,
         log,
@@ -1171,12 +1439,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     .await
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let queue_by_name = if unique_override_queues.is_empty() {
         HashMap::new()
     } else {
@@ -1236,12 +1499,7 @@ pub(crate) async fn ensure_route_priorities_in_tx(
     deadline: WorkDeadline,
 ) -> Result<Vec<(i32, i16)>, SendTaskError> {
     validate_route_priority_batch(items)?;
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_in(
         tx,
         log,
@@ -1254,12 +1512,7 @@ pub(crate) async fn ensure_route_priorities_in_tx(
     .await
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let queue_by_name = if unique_override_queues.is_empty() {
         HashMap::new()
     } else {
@@ -1696,12 +1949,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 3. Read task registrations, queue overrides, and attempt claim routes.
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_task_names = unique_task_names(items);
     let task_rows = query_in(
         tx,
         log,
@@ -1715,12 +1963,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     .map_err(BrokerError::from)?;
     let task_map = decode_task_registrations(&task_rows)?;
 
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_override_queues = unique_override_queues(items);
     let mut queue_by_name: HashMap<String, i16> = HashMap::new();
     if !unique_override_queues.is_empty() {
         let queue_rows = query_in(
@@ -1829,7 +2072,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
     }
 
-    let mut replayed_outcomes: HashMap<usize, SendItemOutcome> = HashMap::new();
+    let mut outcomes: Vec<Option<SendItemOutcome>> = vec![None; items.len()];
+    let mut replayed_count: usize = 0;
     if !keyed_by_digest.is_empty() {
         let mut ins_digests = Vec::with_capacity(keyed_by_digest.len());
         let mut ins_subjects = Vec::with_capacity(keyed_by_digest.len());
@@ -1933,20 +2177,22 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                         if same_call {
                             let own =
                                 own_replayed_send_outcome_in_tx(tx, log, item, deadline).await?;
-                            replayed_outcomes.insert(idx, own);
+                            if outcomes[idx].replace(own).is_none() {
+                                replayed_count += 1;
+                            }
                         } else {
                             let replayed_end = ReplayedRunEnd::decode_row(
                                 LOCK_CONFLICTING_KEYS.name(),
                                 if key_state == 2 { end_kind } else { None },
                             )?;
-                            replayed_outcomes.insert(
-                                idx,
-                                SendItemOutcome::Replayed {
-                                    task_run_id: existing_subject,
-                                    end_kind: replayed_end,
-                                    kept_until: if key_state == 2 { expires_at } else { None },
-                                },
-                            );
+                            let replayed = SendItemOutcome::Replayed {
+                                task_run_id: existing_subject,
+                                end_kind: replayed_end,
+                                kept_until: if key_state == 2 { expires_at } else { None },
+                            };
+                            if outcomes[idx].replace(replayed).is_none() {
+                                replayed_count += 1;
+                            }
                         }
                     } else {
                         let existing_end_kind = ReplayedRunEnd::decode_row(
@@ -1991,7 +2237,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 7. Pure replay shortcut: wait for synchronous replication before answering.
-    if replayed_outcomes.len() == items.len() {
+    if replayed_count == items.len() {
         let _ = query_in(
             tx,
             log,
@@ -2000,12 +2246,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         )
         .await
         .map_err(BrokerError::from)?;
-        let mut ordered = Vec::with_capacity(items.len());
-        for idx in 0..items.len() {
-            if let Some(outcome) = replayed_outcomes.remove(&idx) {
-                ordered.push(outcome);
-            }
-        }
+        let ordered: Vec<SendItemOutcome> = outcomes.into_iter().flatten().collect();
         return Ok(AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: ordered },
             all_replayed: true,
@@ -2019,7 +2260,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     //    then every non-replayed item in batch order.
     let arriving: Vec<NewRun> = resolved
         .iter()
-        .filter(|r| !replayed_outcomes.contains_key(&r.index) && !r.is_delayed)
+        .filter(|r| outcomes[r.index].is_none() && !r.is_delayed)
         .filter_map(|r| {
             let (run_limit_id, limit_key_digest) = r.run_limit_id.zip(r.limit_key_digest)?;
             let item = &items[r.index];
@@ -2040,11 +2281,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     let arrivals = arrive_new_runs(tx, log, NewRunKind::TaskRuns, &arriving, deadline).await?;
 
     let mut to_insert: Vec<PreparedInsertRow> =
-        Vec::with_capacity(items.len().saturating_sub(replayed_outcomes.len()));
+        Vec::with_capacity(items.len().saturating_sub(replayed_count));
     let mut routes_with_state1: BTreeSet<i32> = BTreeSet::new();
 
     for r in &resolved {
-        if replayed_outcomes.contains_key(&r.index) {
+        if outcomes[r.index].is_some() {
             continue;
         }
         let item = &items[r.index];
@@ -2140,250 +2381,46 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 9. Batch-insert perennial_task_runs + packed feed event kind 1 in ONE statement.
-    let n = to_insert.len();
-    let mut tr_ids = Vec::with_capacity(n);
-    let mut tr_limit_keys = Vec::with_capacity(n);
-    let mut tr_req_digests = Vec::with_capacity(n);
-    let mut tr_key_digests = Vec::with_capacity(n);
-    let mut tr_trace_ids = Vec::with_capacity(n);
-    let mut tr_sent_ats = Vec::with_capacity(n);
-    let mut tr_due_ats = Vec::with_capacity(n);
-    let mut tr_deadlines = Vec::with_capacity(n);
-    let mut tr_task_name_ids = Vec::with_capacity(n);
-    let mut tr_route_ids = Vec::with_capacity(n);
-    let mut tr_options_ids = Vec::with_capacity(n);
-    let mut tr_run_limit_ids = Vec::with_capacity(n);
-    let mut tr_priorities = Vec::with_capacity(n);
-    let mut tr_max_attempts = Vec::with_capacity(n);
-    let mut tr_classes = Vec::with_capacity(n);
-    let mut tr_deadline_scopes = Vec::with_capacity(n);
-    let mut tr_inputs = Vec::with_capacity(n);
-    let mut tr_trace_carriers = Vec::with_capacity(n);
-    let mut tr_key_texts = Vec::with_capacity(n);
-    let mut tr_origins = Vec::with_capacity(n);
-    let mut tr_rerun_ofs = Vec::with_capacity(n);
-    let mut tr_rerun_roots = Vec::with_capacity(n);
-    let mut tr_schedule_name_ids = Vec::with_capacity(n);
-    let mut tr_fired_bys = Vec::with_capacity(n);
-    let mut tr_fire_command_ids = Vec::with_capacity(n);
-    let mut tr_skipped_befores = Vec::with_capacity(n);
-    let mut tr_sent_by_runs = Vec::with_capacity(n);
-    let mut tr_sent_by_steps = Vec::with_capacity(n);
-    let mut tr_answer_due_ats: Vec<DateTime<Utc>> = Vec::with_capacity(n);
-    let mut tr_answer_limit_kinds: Vec<i16> = Vec::with_capacity(n);
-    let mut tr_answer_limit_wait_seqs: Vec<i64> = Vec::with_capacity(n);
-    let mut tr_answer_limit_arrives_ats: Vec<DateTime<Utc>> = Vec::with_capacity(n);
-    let mut tr_fire_times: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(n);
-
-    let mut aq_ids = Vec::with_capacity(n);
-    let mut aq_limit_keys = Vec::with_capacity(n);
-    let mut aq_due_ats = Vec::with_capacity(n);
-    let mut aq_arrives_ats = Vec::with_capacity(n);
-    let mut aq_parked_ats = Vec::with_capacity(n);
-    let mut aq_wait_seqs = Vec::with_capacity(n);
-    let mut aq_deadlines = Vec::with_capacity(n);
-    let mut aq_route_ids = Vec::with_capacity(n);
-    let mut aq_task_name_ids = Vec::with_capacity(n);
-    let mut aq_run_limit_ids = Vec::with_capacity(n);
-    let mut aq_priorities = Vec::with_capacity(n);
-    let mut aq_states = Vec::with_capacity(n);
-    let mut aq_classes = Vec::with_capacity(n);
-    let mut aq_origins = Vec::with_capacity(n);
-
-    let mut sent_outcomes: HashMap<usize, SendItemOutcome> = HashMap::with_capacity(n);
-
-    for row in &to_insert {
-        let item = &items[row.item_index];
-        let meta = &resolved[row.item_index];
-        let lineage = lineages
-            .and_then(|slice| slice.get(row.item_index))
-            .copied()
-            .flatten();
-        let (
-            origin_code,
-            rerun_of,
-            rerun_root,
-            schedule_name_id,
-            fired_by,
-            fire_command_id,
-            skipped_before,
-        ) = match lineage {
-            None => (1_i16, None, None, None, None, None, None),
-            Some(SendTaskLineage::Rerun(r)) => (
-                3_i16,
-                Some(r.rerun_of_task_run_id),
-                Some(r.rerun_root_task_run_id),
-                None,
-                None,
-                None,
-                None,
-            ),
-            Some(SendTaskLineage::RerunByDurableRun { rerun, .. }) => (
-                3_i16,
-                Some(rerun.rerun_of_task_run_id),
-                Some(rerun.rerun_root_task_run_id),
-                None,
-                None,
-                None,
-                None,
-            ),
-            Some(SendTaskLineage::ScheduleFire(sf)) => (
-                2_i16,
-                None,
-                None,
-                Some(sf.schedule_name_id),
-                Some(sf.fired_by),
-                sf.fire_command_id,
-                Some(sf.skipped_before),
-            ),
-            Some(SendTaskLineage::SentByDurableRun(_)) => {
-                (7_i16, None, None, None, None, None, None)
-            }
-            Some(SendTaskLineage::SentByTaskRun { .. }) => {
-                (8_i16, None, None, None, None, None, None)
-            }
-        };
-        let (sent_by_run, sent_by_step) = match lineage {
-            Some(
-                SendTaskLineage::SentByDurableRun(sent_by)
-                | SendTaskLineage::RerunByDurableRun { sent_by, .. },
-            ) => (
-                Some(sent_by.sent_by_workflow_run_id),
-                Some(sent_by.sent_by_step_seq),
-            ),
-            Some(SendTaskLineage::SentByTaskRun { task_run_id }) => (Some(task_run_id), None),
-            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
-                (None, None)
-            }
-        };
-        tr_sent_by_runs.push(sent_by_run);
-        tr_sent_by_steps.push(sent_by_step);
-        let (answer_kind, answer_wait_seq, answer_arrives_at) = match row.disposition {
-            SendLimitDisposition::Unlimited => (1_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
-            SendLimitDisposition::HoldsPlace { .. } => (2_i16, 0_i64, DateTime::<Utc>::UNIX_EPOCH),
-            SendLimitDisposition::WaitingForPlace { wait_seq, .. } => {
-                (3_i16, wait_seq, DateTime::<Utc>::UNIX_EPOCH)
-            }
-            SendLimitDisposition::ArrivesWhenDue { arrives_at, .. } => (4_i16, 0_i64, arrives_at),
-        };
-        tr_answer_due_ats.push(row.entry_due_at);
-        tr_answer_limit_kinds.push(answer_kind);
-        tr_answer_limit_wait_seqs.push(answer_wait_seq);
-        tr_answer_limit_arrives_ats.push(answer_arrives_at);
-
-        tr_ids.push(item.task_run_id);
-        tr_limit_keys.push(meta.limit_key_digest);
-        // Origin 7 (a durable run's recorded send) keeps its request digest on
-        // its key row only: the run row holds it for origins 1, 2, 3 and 8.
-        tr_req_digests.push(match lineage {
-            Some(SendTaskLineage::SentByDurableRun(_)) => None,
-            Some(
-                SendTaskLineage::Rerun(_)
-                | SendTaskLineage::RerunByDurableRun { .. }
-                | SendTaskLineage::ScheduleFire(_)
-                | SendTaskLineage::SentByTaskRun { .. },
-            )
-            | None => Some(item.request_digest),
-        });
-        tr_key_digests.push(item.once.as_ref().map(|k| k.key_digest));
-        tr_trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
-        tr_sent_ats.push(item.sent_at);
-        tr_due_ats.push(meta.due_at);
-        tr_deadlines.push(meta.deadline);
-        tr_task_name_ids.push(meta.task_name_id);
-        tr_route_ids.push(meta.route_id);
-        tr_options_ids.push(meta.options_id);
-        tr_run_limit_ids.push(meta.run_limit_id);
-        tr_priorities.push(item.priority);
-        tr_max_attempts.push(item.max_attempts);
-        tr_classes.push(item.retention_class_id);
-        tr_deadline_scopes.push(meta.deadline_scope);
-        tr_inputs.push(item.encoded_input.clone());
-        tr_trace_carriers.push(item.trace.as_ref().map(|t| t.trace_carrier.clone()));
-        tr_key_texts.push(item.once.as_ref().map(|k| k.encoded_key_text.clone()));
-        tr_origins.push(origin_code);
-        tr_rerun_ofs.push(rerun_of);
-        tr_rerun_roots.push(rerun_root);
-        tr_schedule_name_ids.push(schedule_name_id);
-        tr_fired_bys.push(fired_by);
-        tr_fire_command_ids.push(fire_command_id);
-        tr_skipped_befores.push(skipped_before);
-        tr_fire_times.push(match lineage {
-            Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
-            Some(
-                SendTaskLineage::Rerun(_)
-                | SendTaskLineage::RerunByDurableRun { .. }
-                | SendTaskLineage::SentByDurableRun(_)
-                | SendTaskLineage::SentByTaskRun { .. },
-            )
-            | None => None,
-        });
-
-        aq_ids.push(item.task_run_id);
-        aq_limit_keys.push(meta.limit_key_digest);
-        aq_due_ats.push(row.entry_due_at);
-        aq_arrives_ats.push(row.arrives_at);
-        aq_parked_ats.push(row.parked_at);
-        aq_wait_seqs.push(row.limit_wait_seq);
-        aq_deadlines.push(meta.deadline);
-        aq_route_ids.push(meta.route_id);
-        aq_task_name_ids.push(meta.task_name_id);
-        aq_run_limit_ids.push(meta.run_limit_id);
-        aq_priorities.push(item.priority);
-        aq_states.push(row.state);
-        aq_classes.push(item.retention_class_id);
-        aq_origins.push(origin_code);
-
-        sent_outcomes.insert(
-            row.item_index,
-            SendItemOutcome::Sent {
-                task_run_id: item.task_run_id,
-                due_at: row.entry_due_at,
-                deadline: meta.deadline,
-                route_id: meta.route_id,
-                limit: row.disposition,
-            },
-        );
-    }
+    let cols = TaskInsertColumns::of(items, &resolved, &to_insert, lineages, &mut outcomes);
 
     let insert_runs_res = execute_in(
         tx,
         log,
         &INSERT_TASK_RUNS_AND_FEED
             .bind()
-            .value(&tr_ids)
-            .value(&tr_limit_keys)
-            .value(&tr_req_digests)
-            .value(&tr_key_digests)
-            .value(&tr_trace_ids)
-            .value(&tr_sent_ats)
-            .value(&tr_due_ats)
-            .value(&tr_deadlines)
-            .value(&tr_task_name_ids)
-            .value(&tr_route_ids)
-            .value(&tr_options_ids)
-            .value(&tr_run_limit_ids)
-            .value(&tr_priorities)
-            .value(&tr_max_attempts)
-            .value(&tr_classes)
-            .value(&tr_deadline_scopes)
-            .value(&tr_inputs)
-            .value(&tr_trace_carriers)
-            .value(&tr_key_texts)
-            .value(&tr_origins)
-            .value(&tr_rerun_ofs)
-            .value(&tr_rerun_roots)
-            .value(&tr_schedule_name_ids)
-            .value(&tr_fired_bys)
-            .value(&tr_fire_command_ids)
-            .value(&tr_skipped_befores)
-            .value(&tr_sent_by_runs)
-            .value(&tr_sent_by_steps)
-            .value(&tr_fire_times)
-            .value(&tr_answer_due_ats)
-            .value(&tr_answer_limit_kinds)
-            .value(&tr_answer_limit_wait_seqs)
-            .value(&tr_answer_limit_arrives_ats)
+            .value(&cols.ids)
+            .value(&cols.limit_keys)
+            .value(&cols.req_digests)
+            .value(&cols.key_digests)
+            .value(&cols.trace_ids)
+            .value(&cols.sent_ats)
+            .value(&cols.due_ats)
+            .value(&cols.deadlines)
+            .value(&cols.task_name_ids)
+            .value(&cols.route_ids)
+            .value(&cols.options_ids)
+            .value(&cols.run_limit_ids)
+            .value(&cols.priorities)
+            .value(&cols.max_attempts)
+            .value(&cols.classes)
+            .value(&cols.deadline_scopes)
+            .value(&cols.inputs)
+            .value(&cols.trace_carriers)
+            .value(&cols.key_texts)
+            .value(&cols.origins)
+            .value(&cols.rerun_ofs)
+            .value(&cols.rerun_roots)
+            .value(&cols.schedule_name_ids)
+            .value(&cols.fired_bys)
+            .value(&cols.fire_command_ids)
+            .value(&cols.skipped_befores)
+            .value(&cols.sent_by_runs)
+            .value(&cols.sent_by_steps)
+            .value(&cols.fire_times)
+            .value(&cols.answer_due_ats)
+            .value(&cols.answer_limit_kinds)
+            .value(&cols.answer_limit_wait_seqs)
+            .value(&cols.answer_limit_arrives_ats)
             .finish(),
         deadline,
     )
@@ -2391,7 +2428,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
     if let Err(failure) = insert_runs_res {
         if is_unique_violation(&failure) {
-            let first_id = tr_ids.first().copied().unwrap_or_else(Uuid::nil);
+            let first_id = cols.ids.first().copied().unwrap_or_else(Uuid::nil);
             return Err(SendTaskError::TaskRunIdConflict {
                 task_run_id: first_id,
             });
@@ -2404,20 +2441,20 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         log,
         &INSERT_ATTEMPT_QUEUE_BATCH
             .bind()
-            .value(&aq_ids)
-            .value(&aq_limit_keys)
-            .value(&aq_due_ats)
-            .value(&aq_arrives_ats)
-            .value(&aq_parked_ats)
-            .value(&aq_wait_seqs)
-            .value(&aq_deadlines)
-            .value(&aq_route_ids)
-            .value(&aq_task_name_ids)
-            .value(&aq_run_limit_ids)
-            .value(&aq_priorities)
-            .value(&aq_states)
-            .value(&aq_classes)
-            .value(&aq_origins)
+            .value(&cols.ids)
+            .value(&cols.limit_keys)
+            .value(&cols.answer_due_ats)
+            .value(&cols.aq_arrives_ats)
+            .value(&cols.aq_parked_ats)
+            .value(&cols.aq_wait_seqs)
+            .value(&cols.deadlines)
+            .value(&cols.route_ids)
+            .value(&cols.task_name_ids)
+            .value(&cols.run_limit_ids)
+            .value(&cols.priorities)
+            .value(&cols.aq_states)
+            .value(&cols.classes)
+            .value(&cols.origins)
             .finish(),
         deadline,
     )
@@ -2425,7 +2462,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
 
     if let Err(failure) = insert_queue_res {
         if is_unique_violation(&failure) {
-            let first_id = aq_ids.first().copied().unwrap_or_else(Uuid::nil);
+            let first_id = cols.ids.first().copied().unwrap_or_else(Uuid::nil);
             return Err(SendTaskError::TaskRunIdConflict {
                 task_run_id: first_id,
             });
@@ -2459,16 +2496,13 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     let mut ordered = Vec::with_capacity(items.len());
-    for idx in 0..items.len() {
-        let outcome = replayed_outcomes
-            .remove(&idx)
-            .or_else(|| sent_outcomes.remove(&idx))
-            .ok_or_else(|| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: "send_task_batch",
-                    reason: format!("missing outcome for batch item {idx}"),
-                })
-            })?;
+    for (idx, outcome) in outcomes.into_iter().enumerate() {
+        let outcome = outcome.ok_or_else(|| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "send_task_batch",
+                reason: format!("missing outcome for batch item {idx}"),
+            })
+        })?;
         ordered.push(outcome);
     }
 
@@ -3739,5 +3773,203 @@ mod linear_batch_tests {
             ],
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod borrowed_insert_tests {
+    use super::*;
+    use crate::core::history::enqueue::{
+        prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+        TaskSendTrace,
+    };
+    use crate::core::SendOnce;
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    #[test]
+    fn task_insert_columns_borrows_payload_key_and_trace_without_copying() {
+        let now = Utc::now();
+        let mut items = Vec::with_capacity(10);
+        let mut resolved = Vec::with_capacity(10);
+        let mut rows = Vec::with_capacity(10);
+        for index in 0..10 {
+            let mut raw = vec![b'"'];
+            raw.resize(64 * 1024 + 1, b'x');
+            raw.push(b'"');
+            let mut item = TaskSendItem::new("plain_task", 1, raw);
+            item.once = Some(SendOnce::new(format!("key-{index}"), 60).expect("valid send key"));
+            item.trace = Some(TaskSendTrace {
+                trace_id: Uuid::new_v4(),
+                trace_carrier: format!(r#"{{"traceparent":"00-abc-{index:04}-01"}}"#),
+            });
+            let prepared =
+                prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared send");
+            items.push(prepared);
+            resolved.push(ResolvedItem {
+                index,
+                due_at: now,
+                is_delayed: false,
+                deadline: None,
+                deadline_scope: None,
+                task_name_id: 1,
+                options_id: 2,
+                route_id: 3,
+                run_limit_id: None,
+                run_limit_name: None,
+                limit_key_digest: None,
+            });
+            rows.push(PreparedInsertRow {
+                item_index: index,
+                entry_due_at: now,
+                arrives_at: None,
+                parked_at: None,
+                limit_wait_seq: None,
+                state: 1,
+                disposition: SendLimitDisposition::Unlimited,
+            });
+        }
+
+        let mut outcomes = vec![None; items.len()];
+        let cols = TaskInsertColumns::of(&items, &resolved, &rows, None, &mut outcomes);
+        assert_eq!(outcomes.iter().filter(|o| o.is_some()).count(), 10);
+        assert_eq!(cols.inputs.len(), 10);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(cols.inputs[i].as_ptr(), item.encoded_input.as_ptr());
+            assert_eq!(cols.inputs[i].len(), item.encoded_input.len());
+            let expected_key = &item.once.as_ref().expect("send key").encoded_key_text;
+            let bound_key = cols.key_texts[i].expect("bound key text");
+            assert_eq!(bound_key.as_ptr(), expected_key.as_ptr());
+            assert_eq!(bound_key.len(), expected_key.len());
+            let expected_carrier = &item.trace.as_ref().expect("trace").trace_carrier;
+            let bound_carrier = cols.trace_carriers[i].expect("bound trace carrier");
+            assert_eq!(bound_carrier.as_ptr(), expected_carrier.as_ptr());
+            assert_eq!(bound_carrier.len(), expected_carrier.len());
+        }
+    }
+
+    #[test]
+    fn unique_task_names_and_override_queues_borrow_directly_without_cloning() {
+        let mut raw_items = Vec::with_capacity(500);
+        for index in 0..500_usize {
+            let mut item = TaskSendItem::new(format!("task_{}", index % 5), 1, b"{}".to_vec());
+            if index % 2 == 0 {
+                item.queue_override = Some(format!("queue_{}", index % 3));
+            }
+            raw_items.push(item);
+        }
+        let batch = prepare_task_send_batch(
+            &TaskSendBatch::new(raw_items),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepared 500-item batch");
+
+        let names = unique_task_names(&batch.items);
+        assert_eq!(names, ["task_0", "task_1", "task_2", "task_3", "task_4"]);
+        for name in &names {
+            assert!(
+                batch
+                    .items
+                    .iter()
+                    .any(|item| std::ptr::eq(name.as_ptr(), item.task_name.as_ptr())),
+                "unique task name {name:?} must borrow directly from items"
+            );
+        }
+
+        let queues = unique_override_queues(&batch.items);
+        assert_eq!(queues, ["queue_0", "queue_1", "queue_2"]);
+        for queue in &queues {
+            assert!(
+                batch.items.iter().any(|item| item
+                    .queue_override
+                    .as_deref()
+                    .is_some_and(|q| std::ptr::eq(queue.as_ptr(), q.as_ptr()))),
+                "unique override queue {queue:?} must borrow directly from items"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn transactional_send_batch_writes_borrowed_payload_key_and_trace() {
+        let fx = TaskSendFixture::new().await;
+        let mut raw_items = Vec::with_capacity(3);
+        let mut expected_payloads = Vec::with_capacity(3);
+        for index in 0..3 {
+            let mut payload = vec![b'"'];
+            payload.resize(16 * 1024 + 1, b'a' + (index as u8));
+            payload.push(b'"');
+            let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, payload);
+            item.once = Some(SendOnce::new(format!("borrowed-batch-{index}"), 60).expect("key"));
+            item.trace = Some(TaskSendTrace {
+                trace_id: Uuid::new_v4(),
+                trace_carrier: format!(r#"{{"traceparent":"00-borrowed-{index:04}-01"}}"#),
+            });
+            raw_items.push(item);
+        }
+        let batch = prepare_task_send_batch(
+            &TaskSendBatch::new(raw_items),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepared batch");
+        for item in &batch.items {
+            expected_payloads.push(item.encoded_input.clone());
+        }
+
+        let answer = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("transactional batch send commits");
+        assert_eq!(answer.items.len(), 3);
+        let stmt = crate::db::TypedStatement::new(
+            "test_read_borrowed_task_run",
+            "SELECT input, trace_carrier, key_text FROM perennial.perennial_task_runs WHERE id = $1",
+            &[ParameterType::Uuid],
+        );
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        for (index, outcome) in answer.items.iter().enumerate() {
+            let SendItemOutcome::Sent { task_run_id, .. } = outcome else {
+                panic!("expected Sent for item {index}, got {outcome:?}");
+            };
+            let rows = conn
+                .query(&stmt.bind().value(task_run_id).finish(), deadline)
+                .await
+                .expect("query task run");
+            assert_eq!(rows.len(), 1);
+            let input: &[u8] = rows[0].get(0);
+            let trace_carrier: Option<&str> = rows[0].get(1);
+            let key_text: Option<&[u8]> = rows[0].get(2);
+            assert_eq!(input, expected_payloads[index].as_slice());
+            assert_eq!(
+                trace_carrier,
+                Some(
+                    batch.items[index]
+                        .trace
+                        .as_ref()
+                        .expect("trace")
+                        .trace_carrier
+                        .as_str()
+                )
+            );
+            assert_eq!(
+                key_text,
+                Some(
+                    batch.items[index]
+                        .once
+                        .as_ref()
+                        .expect("key")
+                        .encoded_key_text
+                        .as_slice()
+                )
+            );
+        }
     }
 }

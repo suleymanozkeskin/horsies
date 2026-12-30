@@ -37,9 +37,9 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{
-    encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
+    encode_workflow_rerun_payload, hold_starts_owned_in_caller, write_outbox_row_owned_in_caller,
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
-    HeldWrite, HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
+    HeldWriteError, HeldWriteOwned, Keying, RunDefinition, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -165,9 +165,14 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {
             let payload =
                 encode_workflow_rerun_payload(command, origin).map_err(HeldWriteError::from)?;
-            let held = held_write_of(command, definition, &payload);
+            let held = HeldWriteOwned {
+                command_id: command.start.workflow_run_id,
+                verb: verb_of(command),
+                payload,
+                definition: definition.clone(),
+            };
             let call =
-                write_outbox_row_in_caller(run, outbox, &held, command.run_entries()).await?;
+                write_outbox_row_owned_in_caller(run, outbox, held, command.run_entries()).await?;
             Ok(CallerCommit::new(
                 CallerWorkflowRerunOutcome::Deferred { call },
                 OwedAtCommit::Nothing,
@@ -184,19 +189,6 @@ fn verb_of(command: &WorkflowRerunCommand) -> DeferredVerb {
     )
 }
 
-fn held_write_of<'a>(
-    command: &WorkflowRerunCommand,
-    definition: &RunDefinition,
-    payload: &'a [u8],
-) -> HeldWrite<'a> {
-    HeldWrite {
-        command_id: command.start.workflow_run_id,
-        verb: verb_of(command),
-        payload,
-        definition: definition.clone(),
-    }
-}
-
 /// Holds a keyed rerun: one caller command row of kind 8 and its relay notice.
 async fn hold_rerun<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
@@ -206,16 +198,18 @@ async fn hold_rerun<T: CallerTransaction>(
     origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, HeldWriteError> {
     let payload = encode_workflow_rerun_payload(command, origin)?;
-    let held = held_write_of(command, definition, &payload);
+    let command_id = command.start.workflow_run_id;
+    let verb = verb_of(command);
     let items = std::slice::from_ref(&command.start);
-    let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
+    let caller_transaction =
+        hold_starts_owned_in_caller(run, command_id, verb, payload, items).await?;
     Ok(CallerCommit::new(
         CallerWorkflowRerunOutcome::Held {
             call: DeferredCallRecord {
                 app_database,
                 storage: DeferredCallStorage::SameDbHeld,
-                verb: verb_of(command),
-                command_id: held.command_id,
+                verb,
+                command_id,
                 caller_transaction: Some(caller_transaction),
                 run_entries: command.run_entries(),
                 definition: definition.clone(),

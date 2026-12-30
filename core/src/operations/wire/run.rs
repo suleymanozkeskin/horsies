@@ -517,7 +517,7 @@ pub(crate) async fn build_caller_operation<O: WireCallerOperation>(
         .await?
     } else {
         let _subject = core.guarded_subject(O::CALL, target.clone(), form)?;
-        std::sync::Arc::new(core.detached_connected())
+        core.detached_connected()
     };
     let context = core.build_context(&connected);
     O::build(request, &context)
