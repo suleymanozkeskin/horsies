@@ -3258,3 +3258,27 @@ replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::Worker
 command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-step-whose-end-was-removed-gives-no-cause"
+file = "core/store/src/broker/workflow_reads.rs"
+find = '''        Some(CancelledStepWork::TaskRunEndRemoved(end)) => {
+            Ok(WorkflowStepOutcomeRead::CauseRemoved(*end))
+        }
+'''
+replace = '''        Some(CancelledStepWork::TaskRunEndRemoved(_)) => Ok(WorkflowStepOutcomeRead::Cancelled {
+            cause: CancelCause::CancelledByWorkflowEnding,
+        }),
+'''
+command = 'cargo test -p perennial-core-durable --lib -- durable::purge_tests::cancelled_steps::a_cancelled_step_whose_task_run_the_purge_removed_names_the_retention --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-child-step-reads-the-cause-of-its-own-row"
+file = "core/store/src/broker/workflow_reads.rs"
+find = "            (None, Some(_)) => resolved[idx] = Some(CancelledStepWork::ChildRun),"
+replace = "            (None, Some(_)) => {}"
+command = 'cargo test -p perennial-core-durable --lib -- durable::purge_tests::cancelled_steps::a_cancelled_child_step_keeps_its_cause_when_the_purge_removed_the_child --exact'
+expect = "fail"
+timeout_minutes = 45

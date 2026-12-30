@@ -100,7 +100,7 @@ pub(crate) async fn reset_session_timeouts_on(
     // One command for both: a boot runs this after each of its partition statements.
     let with_the_session = match connection.session_setup() {
         SessionSetup::Ran(script) => Some(format!("{}; {script}", RESET_SESSION_TIMEOUTS.sql())),
-        SessionSetup::SharedSession => None,
+        SessionSetup::SharedSession(_) => None,
     };
     let reset = match with_the_session {
         Some(text) => {

@@ -62,6 +62,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/#isolation-level). |
 | `VALUE_COMPRESSION_WITHOUT_LZ4` | FINDING | Long stored values are compressed with pglz and not with lz4. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `STATEMENT_TIMEOUT_OFF` | FINDING | The client goes through a transaction pooler, and `statement_timeout` is 0. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
+| `POOLED_SESSION_LACKS_PLANNER_SETTINGS` | FINDING | The client goes through a transaction pooler, and its sessions lack a planner setting of Perennial. See [PgBouncer Troubleshooting](/perennial/troubleshooting/pgbouncer/#the-entry-of-perennial). |
 | `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
