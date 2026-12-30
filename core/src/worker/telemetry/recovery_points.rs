@@ -3,7 +3,7 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::reaper_pass`] | `perennial.recovery.rows{action}`, `perennial.recovery.pass.failures{step}` |
+//! | [`WorkerTelemetry::reaper_pass`] | `perennial.recovery.rows{action}`, `perennial.recovery.pass.failures{step}`, `perennial.recovery.runs.waiting_for_partition{step}` |
 
 #![deny(
     clippy::too_many_lines,
@@ -18,7 +18,9 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::history::purge::PurgePassReport;
 use crate::worker::recovery::{ReaperPassReport, RecoveryStep};
 use perennial_core_model::core::width::u64_of_usize;
-use perennial_core_telemetry::telemetry::labels::{PassFailure, ReaperAction, RelaySource};
+use perennial_core_telemetry::telemetry::labels::{
+    DeadlineStep, PassFailure, ReaperAction, RelaySource,
+};
 
 /// The metric label of a failed step. Pure.
 pub(crate) fn failed_step_of(step: RecoveryStep) -> PassFailure {
@@ -147,6 +149,24 @@ fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
     rows
 }
 
+/// How many runs each deadline step of `report` left waiting for a missing partition, for
+/// the steps that ran to their end. Pure.
+fn runs_waiting_for_partition_of(report: &ReaperPassReport) -> [Option<(DeadlineStep, usize)>; 2] {
+    let tasks = report.deadline_pass.done().map(|pass| {
+        (
+            DeadlineStep::TaskDeadlines,
+            pass.not_ended_partition_missing,
+        )
+    });
+    let wake_ups = report.wake_up_deadline_pass.done().map(|pass| {
+        (
+            DeadlineStep::WakeUpDeadlines,
+            pass.not_ended_partition_missing + pass.paused_queue.not_entered_partition_missing,
+        )
+    });
+    [tasks, wake_ups]
+}
+
 /// The rows of the arrival passes of `report`. Pure.
 fn arrival_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
     let mut rows = Vec::new();
@@ -187,7 +207,8 @@ fn count(rows: usize) -> u64 {
 
 impl WorkerTelemetry {
     /// A reaper pass of this worker ended with `report`: one count of each
-    /// action that changed a row.
+    /// action that changed a row, and the runs that wait for a partition. A
+    /// deadline step that did not run to its end leaves its last value.
     pub(crate) fn reaper_pass(&self, report: &ReaperPassReport) {
         match self {
             Self::Off => {}
@@ -206,6 +227,12 @@ impl TelemetryOn {
         }
         for (action, changed) in recovery_rows_of(report) {
             let _recorded = self.metrics.recovery_rows.add((action,), changed);
+        }
+        for (step, runs) in runs_waiting_for_partition_of(report).into_iter().flatten() {
+            let _recorded = self
+                .metrics
+                .runs_waiting_for_partition
+                .set((step,), runs as f64);
         }
         if let Some(relay) = report.relay.done() {
             self.relay_pass(RelaySource::PerennialDatabase, relay);

@@ -43,6 +43,7 @@ ALERT_NAMES = (
     'PerennialHeldCallRefused',
     'PerennialHeldEndsRefused',
     'PerennialReaperPassFailing',
+    'PerennialRunsWaitForPartition',
     'PerennialFeedSequencerStalled',
     'PerennialSeriesDropped',
     'PerennialWorkerBeatsFailing',
