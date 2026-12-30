@@ -304,12 +304,10 @@ def _pattern(glob: str) -> re.Pattern[str]:
 _SAMPLES = 'The paths are samples of a test or of a text about the form.'
 _REMOVED = 'A comment names the file that a number of the harness came from. The core has no such file any more.'
 FILES_WITH_A_REASON = {
-    '.github/scripts/group_verify.py': 'The folder of the migrations before 0.9.0: its check of a stale migration has nothing to read.',
     '.github/scripts/test_core_layout.py': _SAMPLES,
     '.github/scripts/test_group_verify.py': _SAMPLES,
     '.github/scripts/test_landing_plan.py': _SAMPLES,
     '.github/scripts/test_move_core_module.py': _SAMPLES,
-    'ci/README.md': _SAMPLES,
     'clients/typescript/bridge/src/logging/js_sink.rs': _SAMPLES,
     'clients/typescript/tests/lint/stub-guard.test.ts': _SAMPLES,
     'faults/tests_unit/test_evidence.py': _SAMPLES,
