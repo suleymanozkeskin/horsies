@@ -37,7 +37,7 @@ use super::take_sql::{
 use super::{
     commit_or_error, duration_to_micros_i64, release_attempt_without_drain, ClaimAttemptsOutcome,
     ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsOutcome, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
+    ClaimedAttempt, ClaimedPlacement, ClaimedWakeUp, SentAlone, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, query_on, read_on, roll_back, StatementLog,
@@ -431,6 +431,17 @@ impl ClaimKind for AttemptsPass<'_> {
                 claims: column(row, statement, "claims")?,
                 origin: column(row, statement, "origin")?,
                 suspect_count: column(row, statement, "suspect_count")?,
+                sent_alone: SentAlone::from_db_code(column(row, statement, "sent_alone")?)
+                    .ok_or_else(|| RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!(
+                            "claimed task run {task_run_id} has unknown sent_alone code"
+                        ),
+                    })?,
+                placement: match column(row, statement, "task_runs_alone")? {
+                    true => ClaimedPlacement::RunsAlone,
+                    false => ClaimedPlacement::SharesProcess,
+                },
                 retention_class_id: column(row, statement, "retention_class_id")?,
                 queue_stripe: column(row, statement, "queue_stripe")?,
                 cluster_stripe: column(row, statement, "cluster_stripe")?,

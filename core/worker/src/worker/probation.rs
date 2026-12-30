@@ -42,6 +42,7 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::{
     MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS,
 };
+use perennial_core_store::broker::claims::SentAlone;
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, one_row, query_on, StatementLog,
 };
@@ -92,7 +93,7 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
              ) \
          FROM inc i \
      ) \
-     SELECT incident_id, at FROM inc",
+     SELECT incident_id, at, perennial.perennial_suspect_tasks($7) AS suspected FROM inc",
     &[
         ParameterType::Int4,
         ParameterType::Int4,
@@ -100,6 +101,7 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Bytea,
+        ParameterType::Int4Array,
     ],
 );
 
@@ -261,18 +263,24 @@ impl From<RowDecodeError> for ProbationError {
 /// process (`occupants_done == 0`):
 /// - True when the attempt is a fresh-process confirmation following code 16
 ///   (on any route: the end that wrote it put it on the `ISOLATED` route), OR
+/// - True when a claim sent the attempt alone because of its task (`sent_alone`):
+///   a crash names its author only in a process that ran nothing before, OR
 /// - True when the attempt is on its last try (`attempt == max_attempts`) of a
 ///   task with retries and its route is the `ISOLATED` route of its queue
 ///   (`route_mode`). The last try of an attempt on a shared route runs on
 ///   any child of its route. Pure.
 pub const fn needs_fresh_isolated_process(
     is_fresh_confirmation: bool,
+    sent_alone: SentAlone,
     attempt: i16,
     max_attempts: i16,
     route_mode: ExecutionMode,
 ) -> bool {
     let last_try_of_retries = max_attempts > 1 && attempt >= max_attempts;
-    match (is_fresh_confirmation, route_mode) {
+    match (
+        is_fresh_confirmation || sent_alone.needs_fresh_process(),
+        route_mode,
+    ) {
         (true, _) => true,
         (false, ExecutionMode::Isolated) => last_try_of_retries,
         (false, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => false,
@@ -666,7 +674,8 @@ pub fn encode_incident_suspects(
 }
 
 /// Persists a shared child process incident into `perennial_child_process_incidents`
-/// paired atomically with a kind-9 packed feed event in `perennial_feed_pending`.
+/// paired atomically with a kind-9 packed feed event in `perennial_feed_pending`, and
+/// with the tests that the suspected tasks owe (`perennial_suspect_tasks`).
 pub async fn record_child_process_incident(
     pool: &CorePool,
     log: StatementLog,
@@ -699,6 +708,12 @@ pub async fn record_child_process_incident(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &RECORD_CHILD_PROCESS_INCIDENT, deadline).await?;
     let encoded_slice = encoded.as_slice();
+    let task_name_ids: Vec<i32> = draft
+        .payload
+        .groups
+        .iter()
+        .map(|group| group.task_name_id)
+        .collect();
     let stmt = RECORD_CHILD_PROCESS_INCIDENT
         .bind()
         .value(&worker_id)
@@ -707,6 +722,7 @@ pub async fn record_child_process_incident(
         .value(&exit_kind_code)
         .value(&draft.suspect_count)
         .value(&encoded_slice)
+        .value(&task_name_ids)
         .finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &RECORD_CHILD_PROCESS_INCIDENT)?;

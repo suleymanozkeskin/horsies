@@ -80,12 +80,12 @@ use perennial_core_store::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use perennial_core_store::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
     read_replaced_wake_ups, read_task_run_inputs, release_attempt,
-    release_attempt_to_isolated_route, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
-    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, FailedBeginCause,
-    FailedBeginOutcome, FailedRead, LeftInRoutes, RefusedForItsRow, ReleaseAttemptOutcome,
-    ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts,
-    TaskRunInputKey, TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification,
-    UnbegunClassificationFailure,
+    release_attempt_to_isolated_route, send_attempt_alone, BeginAttemptItem, BeginAttemptOutcome,
+    BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedPlacement,
+    ClaimedWakeUp, FailedBeginCause, FailedBeginOutcome, FailedRead, LeftInRoutes,
+    RefusedForItsRow, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey,
+    ReplacedWakeUpRead, SendAloneOutcome, SentAlone, StopRequestFacts, TaskRunInputKey,
+    TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
 };
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -138,6 +138,18 @@ pub(crate) fn due_after_a_failure(waited: Duration) -> ReleaseDue {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegisteredTaskBodies {
     by_id: HashMap<i32, ExecutionMode>,
+}
+
+/// Whether `claimed` waits on a shared route and its task wants its attempts
+/// alone. Pure.
+const fn wants_to_leave(claimed: &ClaimedAttempt) -> bool {
+    match (claimed.placement, claimed.execution_mode) {
+        (ClaimedPlacement::SharesProcess, _)
+        | (ClaimedPlacement::RunsAlone, ExecutionMode::Isolated) => false,
+        (ClaimedPlacement::RunsAlone, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => {
+            true
+        }
+    }
 }
 
 /// Where the attempts of a task that wait on one route run on a worker.
@@ -231,6 +243,8 @@ pub struct PreparedBegunAttempt {
     pub priority: i16,
     pub claims: i16,
     pub suspect_count: i16,
+    /// Whether a claim sent this attempt alone because of its task.
+    pub sent_alone: SentAlone,
     /// When the attempt was due: the start of its queue wait, which ends at
     /// `claimed_at` (both on the database clock).
     pub due_at: DateTime<Utc>,
@@ -278,12 +292,13 @@ impl PreparedBegunAttempt {
     /// fresh-process confirmation of an attempt lost in a reused child
     /// (seat end 16, read from the stored superseded attempt rows behind
     /// the worker losses, so any worker keeps the rule, also after a
-    /// restart of the worker that saw the loss), or the last try of a task
-    /// with retries on the `ISOLATED` route of its queue (its route's mode,
-    /// `execution_mode`). Pure.
+    /// restart of the worker that saw the loss), an attempt that a claim sent
+    /// alone because of its task, or the last try of a task with retries on the
+    /// `ISOLATED` route of its queue (its route's mode, `execution_mode`). Pure.
     pub fn needs_fresh_isolated_child(&self) -> bool {
         needs_fresh_isolated_process(
             self.replaced_attempt.needs_fresh_process_confirmation(),
+            self.sent_alone,
             self.attempt,
             self.max_attempts,
             self.execution_mode,
@@ -845,7 +860,10 @@ impl ClaimPass<'_> {
                 .registered_bodies
                 .hosting(task_name_id, route_mode, plan)
             {
-                Hosting::SeatsOfTheRoute => hosted.push(claim),
+                Hosting::SeatsOfTheRoute => match wants_to_leave(&claim.claimed) {
+                    true => hosted.extend(self.send_alone(claim, outcome).await),
+                    false => hosted.push(claim),
+                },
                 Hosting::IsolatedSeat { declared } => {
                     self.release_to_isolated_route(claim, declared, outcome)
                         .await;
@@ -865,6 +883,38 @@ impl ClaimPass<'_> {
             }
         }
         hosted
+    }
+
+    /// Sends `claim`, whose task wants its attempts alone, to the `ISOLATED`
+    /// route of its queue. Gives the claim back when the task owes no test any
+    /// more: it begins on its shared seat then. A send that failed is handled as
+    /// in [`Self::settle_release`].
+    async fn send_alone(
+        &self,
+        claim: ClaimInPass,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Option<ClaimInPass> {
+        let sent = Instant::now();
+        let answer = send_attempt_alone(
+            self.pool,
+            self.log,
+            claim.claimed.task_run_id,
+            self.worker_id,
+            claim.claimed.claim_generation,
+            self.drain,
+        )
+        .await;
+        let released = match answer {
+            Ok(SendAloneOutcome::Shares) => return Some(claim),
+            Ok(SendAloneOutcome::Ended(released)) => Ok(released),
+            Err(error) => Err(error),
+        };
+        if matches!(released, Ok(ReleaseAttemptOutcome::Released)) {
+            outcome.moved_to_isolated_route += 1;
+        }
+        let reason = ClaimReleaseReason::MovedToIsolatedRoute;
+        Self::settle_release(claim, reason, (released, sent.elapsed()), outcome);
+        None
     }
 
     /// Releases `claim`, whose task this build declares `declared`, to the
@@ -2239,6 +2289,7 @@ fn build_prepared(worker_id: i32, read: ReadAttempt, begin: BeginFacts) -> Prepa
         priority: claimed.priority,
         claims: claimed.claims,
         suspect_count: claimed.suspect_count,
+        sent_alone: claimed.sent_alone,
         due_at: claimed.due_at,
         claimed_at: claimed.claimed_at,
         begun_at,

@@ -313,6 +313,16 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_SEND_ATTEMPT_ALONE: TypedStatement = TypedStatement::new(
+    "claims_send_attempt_alone",
+    "SELECT perennial.perennial_send_attempt_alone($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
     "claims_release_attempt_to_isolated_route",
     "SELECT perennial.perennial_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
@@ -462,6 +472,52 @@ pub struct ClaimAttemptsRequest {
     pub runs_held_by_worker: Vec<Uuid>,
 }
 
+/// Why a claim moved an attempt to the `ISOLATED` route
+/// (`perennial_attempt_queue.sent_alone`, written by `perennial_send_attempt_alone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAlone {
+    /// It did not: the attempt is on the route that its send, its retry or its
+    /// declaration gave it.
+    NotSent,
+    /// Its task was on test, and this attempt is one of the tests.
+    Test,
+    /// Its task runs alone, and this attempt counts toward the end of that.
+    Counted,
+}
+
+impl SentAlone {
+    /// The value of the stored code; `None` for a code that the schema does not
+    /// hold. Pure.
+    pub const fn from_db_code(code: Option<i16>) -> Option<Self> {
+        match code {
+            None => Some(Self::NotSent),
+            Some(1) => Some(Self::Test),
+            Some(2) => Some(Self::Counted),
+            Some(_) => None,
+        }
+    }
+
+    /// Whether the attempt must run in a child process that ran nothing before:
+    /// only there a crash names its author with certainty. Pure.
+    pub const fn needs_fresh_process(self) -> bool {
+        match self {
+            Self::NotSent => false,
+            Self::Test | Self::Counted => true,
+        }
+    }
+}
+
+/// Where the task of a claimed attempt wants its attempts, as the claim read it
+/// from the row of the task name (`perennial_task_names.placement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimedPlacement {
+    /// On the seats of its declared mode.
+    SharesProcess,
+    /// Alone in a child process: the task runs alone, or it owes a test. An
+    /// attempt on a shared route goes to [`send_attempt_alone`].
+    RunsAlone,
+}
+
 /// One claimed attempt row returned by [`claim_attempts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedAttempt {
@@ -484,6 +540,8 @@ pub struct ClaimedAttempt {
     pub claims: i16,
     pub origin: i16,
     pub suspect_count: i16,
+    pub sent_alone: SentAlone,
+    pub placement: ClaimedPlacement,
     pub retention_class_id: i16,
     pub queue_stripe: Option<i16>,
     pub cluster_stripe: Option<i16>,
@@ -1050,6 +1108,16 @@ pub enum ReleaseAttemptOutcome {
     SourceStateConflict,
     LostClaim,
     TaskAbsent,
+}
+
+/// Outcome of [`send_attempt_alone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendAloneOutcome {
+    /// The task owes no test any more and shares a process: nothing changed, and
+    /// the worker still holds the claim.
+    Shares,
+    /// The claim ended, as this release says.
+    Ended(ReleaseAttemptOutcome),
 }
 
 /// Outcome of [`release_begun_attempt`].
@@ -2804,7 +2872,15 @@ fn release_attempt_outcome_of(
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
     let row = one_row(rows, statement)?;
     let status: String = column(&row, statement, "outcome")?;
-    match status.as_str() {
+    release_attempt_outcome_named(statement, &status)
+}
+
+/// The release outcome that the stored word `status` names.
+fn release_attempt_outcome_named(
+    statement: &'static TypedStatement,
+    status: &str,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    match status {
         "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
         "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
         "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
@@ -2851,6 +2927,47 @@ pub async fn release_attempt_to_isolated_route(
         drain.after_commit();
     }
     Ok(outcome)
+}
+
+/// Sends a claimed-not-begun (`state = 2`) attempt of a task that wants its
+/// attempts alone ([`ClaimedPlacement::RunsAlone`]) to the `ISOLATED` route of
+/// its queue, via `perennial_send_attempt_alone`. The database decides again under
+/// a lock: another claim can have taken the last test. The attempt number, the
+/// due time and the priority stay; the body has not begun.
+///
+/// Errors: as [`release_attempt_to_isolated_route`]. After a lost reply the
+/// statement may have committed, and the same call sent again answers
+/// `Ended(LostClaim)` then.
+pub async fn send_attempt_alone(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<SendAloneOutcome, BrokerError> {
+    let statement = &CALL_SEND_ATTEMPT_ALONE;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let row = one_row(rows, statement)?;
+    let status: String = column(&row, statement, "outcome")?;
+    match status.as_str() {
+        "SHARES" => Ok(SendAloneOutcome::Shares),
+        released => {
+            let outcome = release_attempt_outcome_named(statement, released)?;
+            if outcome == ReleaseAttemptOutcome::Released {
+                drain.after_commit();
+            }
+            Ok(SendAloneOutcome::Ended(outcome))
+        }
+    }
 }
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
