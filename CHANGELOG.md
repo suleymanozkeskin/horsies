@@ -48,6 +48,12 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
+  each table are now in two functions, and a session loads the second,
+  `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8
+  child processes and 96 open runs, a session of a child process has 9.0 MB of
+  its own in place of 9.3 MB. A refused row has the same error as before. Its
+  `CONTEXT` in the PostgreSQL log has one more line, for the second function.
 - **An inline step that succeeds at its first attempt makes two row updates
   less.** Its begin and its end no longer update the row of its run. A reader
   computes the open steps of the run and the rank of the next end from the last

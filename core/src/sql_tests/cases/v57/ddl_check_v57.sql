@@ -171,7 +171,7 @@ BEGIN
 END $$;
 
 -- Every rule of the schema with the name of its constraint and its text: a CHECK of a table, and a rule that lives
--- in the row rule function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
+-- in the refusing function of a table (0002_row_rules.sql), read from the refusal of that rule in the function. So a
 -- case that reads the text of a rule finds it in each form of the schema.
 CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) LANGUAGE sql STABLE AS $$
     SELECT c.conname::text, pg_get_constraintdef(c.oid)
@@ -183,7 +183,7 @@ CREATE FUNCTION ddl_check_rules() RETURNS TABLE (conname text, definition text) 
     CROSS JOIN LATERAL regexp_matches(p.prosrc,
         'IF NOT \((.*?)\) THEN\n\s+RAISE EXCEPTION USING ERRCODE = ''check_violation''[^\n]*\n\s+CONSTRAINT = ''([a-z0-9_]+)''',
         'g') m
-    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_row_rules$'
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.proname ~ '_refuse_row$'
 $$;
 
 -- A workflow run with the given state columns; every other column fixed (a durable function, class 3).
@@ -705,8 +705,10 @@ SELECT ddl_case('E', 'wake-up: a refused statement (28)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 28, NULL, 3, perennial_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, perennial_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (31)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+SELECT ddl_case('E', 'wake-up: seat end code 31 (the living worker does not hold the wake-up)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 31, NULL, 3, perennial_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (32)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 32, NULL, 3, perennial_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's

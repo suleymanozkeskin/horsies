@@ -1,6 +1,6 @@
 //! The rules of a table of the schema `perennial`, wherever the schema keeps
 //! them: as a constraint of the table (a CHECK or a foreign key), or as a
-//! rule of the row rule function of the table
+//! rule of the row rule functions of the table
 //! (`core/store/baseline/0002_row_rules.sql`, which `tools/row-rules/generate.py`
 //! writes). A test names a rule by the name of its constraint in
 //! `core/store/baseline/0001_schema.sql`.
@@ -12,7 +12,7 @@ use tokio_postgres::Client;
 enum RulePlace {
     /// A constraint of the table.
     Constraint,
-    /// A rule of the row rule function of the table.
+    /// A rule of the row rule functions of the table.
     RowRule,
 }
 
@@ -26,7 +26,7 @@ async fn rule_place(client: &Client, table: &str, rule: &str) -> RulePlace {
                               AND c.conname = $2::text), \
                     EXISTS (SELECT 1 FROM pg_proc p \
                             JOIN pg_namespace n ON n.oid = p.pronamespace \
-                            WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules' \
+                            WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_refuse_row' \
                               AND strpos(p.prosrc, 'CONSTRAINT = ' || quote_literal($2::text)) > 0)",
             &[&table, &rule],
         )
@@ -37,29 +37,31 @@ async fn rule_place(client: &Client, table: &str, rule: &str) -> RulePlace {
         (false, true) => RulePlace::RowRule,
         (false, false) => panic!("perennial.{table} has no rule {rule}"),
         (true, true) => panic!(
-            "perennial.{table} has the rule {rule} as a constraint and in its row rule function"
+            "perennial.{table} has the rule {rule} as a constraint and in its row rule functions"
         ),
     }
 }
 
-/// The definition of the row rule function of `perennial.<table>`, as
-/// `pg_get_functiondef` gives it: one `CREATE OR REPLACE FUNCTION` statement.
-async fn row_rule_function(client: &Client, table: &str) -> String {
+/// The definitions of the row rule functions of `perennial.<table>`, as
+/// `pg_get_functiondef` gives them: a `CREATE OR REPLACE FUNCTION` statement for
+/// `<table>_refuse_row`, then one for `<table>_row_rules`.
+async fn row_rule_functions(client: &Client, table: &str) -> String {
     client
         .query_one(
-            "SELECT pg_get_functiondef(p.oid) FROM pg_proc p \
+            "SELECT string_agg(pg_get_functiondef(p.oid), E';\\n' ORDER BY p.proname) FROM pg_proc p \
              JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules'",
+             WHERE n.nspname = 'perennial' \
+               AND p.proname IN ($1::text || '_refuse_row', $1::text || '_row_rules')",
             &[&table],
         )
         .await
         .unwrap_or_else(|cause| {
-            panic!("read the row rule function of perennial.{table}: {cause:?}")
+            panic!("read the row rule functions of perennial.{table}: {cause:?}")
         })
         .get(0)
 }
 
-/// The text of the rule `rule` in the definition of a row rule function: the
+/// The text of the rule `rule` in the definitions of the row rule functions: the
 /// expression of its refusal, which stands two lines above the constraint
 /// name. Panics when the definition has no such refusal. Pure.
 fn row_rule_text<'a>(definition: &'a str, rule: &str) -> &'a str {
@@ -78,13 +80,13 @@ fn row_rule_text<'a>(definition: &'a str, rule: &str) -> &'a str {
         })
 }
 
-/// What a line of a row rule function is for one rule text.
+/// What a line of the row rule functions is for one rule text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RuleLine {
-    /// The rule in the first test of the function, which passes a row that
+    /// The rule in the test of `<table>_row_rules`, which passes a row that
     /// breaks no rule.
     FirstTest,
-    /// The test of the refusal of the rule.
+    /// The test of the refusal of the rule in `<table>_refuse_row`.
     Refusal,
     /// A line of another rule, or no rule.
     Other,
@@ -107,7 +109,7 @@ fn rule_line(line: &str, text: &str) -> RuleLine {
 /// The text that stands in the place of a lifted rule.
 const LIFTED: &str = "true";
 
-/// The definition of a row rule function with the rule `rule` lifted:
+/// The definitions of the row rule functions with the rule `rule` lifted:
 /// [`LIFTED`] stands in the place of its text in the first test and in its
 /// refusal, so every other rule holds as before. A rule that is lifted
 /// already leaves the definition as it is. Panics when the rule is not once
@@ -163,21 +165,21 @@ pub async fn rule_expression(client: &Client, table: &str, rule: &str) -> String
             .unwrap_or_else(|cause| panic!("perennial.{table} has no CHECK {rule}: {cause:?}"))
             .get(0),
         RulePlace::RowRule => {
-            row_rule_text(&row_rule_function(client, table).await, rule).to_owned()
+            row_rule_text(&row_rule_functions(client, table).await, rule).to_owned()
         }
     }
 }
 
 /// The statement that lifts the rule `rule` of `perennial.<table>`. For a
 /// constraint it is the `ALTER TABLE` that drops it (a partitioned table
-/// drops it from its partitions too). For a rule of the row rule function it
-/// is the definition of the function without the rule: the other rules of
+/// drops it from its partitions too). For a rule of the row rule functions it
+/// is the definitions of both functions without the rule: the other rules of
 /// the table stay, and a rule that is lifted already stays lifted. A
 /// transaction that runs the statement and rolls back restores the rule.
 pub async fn lift_statement(client: &Client, table: &str, rule: &str) -> String {
     match rule_place(client, table, rule).await {
         RulePlace::Constraint => format!("ALTER TABLE perennial.{table} DROP CONSTRAINT {rule}"),
-        RulePlace::RowRule => without_row_rule(&row_rule_function(client, table).await, rule),
+        RulePlace::RowRule => without_row_rule(&row_rule_functions(client, table).await, rule),
     }
 }
 
@@ -195,19 +197,14 @@ pub(crate) async fn lift_rule(client: &Client, table: &str, rule: &str) {
 mod tests {
     use super::{row_rule_text, without_row_rule};
 
-    /// A row rule function with two rules, in the form of the build tool.
+    /// The row rule functions of a table with two rules, in the form of the build tool.
     const DEFINITION: &str =
-        "CREATE OR REPLACE FUNCTION perennial.a_row_rules(state smallint, kind smallint)
+        "CREATE OR REPLACE FUNCTION perennial.a_refuse_row(state smallint, kind smallint)
  RETURNS boolean
  LANGUAGE plpgsql
  IMMUTABLE PARALLEL SAFE
 AS $function$
 BEGIN
-    IF (kind IN (1, 2)) IS NOT FALSE
-       AND (state IN (1, 2)) IS NOT FALSE
-    THEN
-        RETURN true;
-    END IF;
     IF NOT (kind IN (1, 2)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'a',
             CONSTRAINT = 'a_kind_known',
@@ -220,6 +217,21 @@ BEGIN
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
         MESSAGE = 'a_row_rules refused a row that breaks no rule of its list';
+END
+$function$
+;
+CREATE OR REPLACE FUNCTION perennial.a_row_rules(state smallint, kind smallint)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ IMMUTABLE PARALLEL SAFE
+AS $function$
+BEGIN
+    IF (kind IN (1, 2)) IS NOT FALSE
+       AND (state IN (1, 2)) IS NOT FALSE
+    THEN
+        RETURN true;
+    END IF;
+    RETURN perennial.a_refuse_row(state, kind);
 END
 $function$";
 
