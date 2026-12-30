@@ -65,7 +65,6 @@ mod end_path;
 mod ended_spans;
 mod event_loop;
 mod frame_writer;
-mod handle_setup;
 mod handler_host;
 mod handlers;
 mod host;
@@ -144,7 +143,6 @@ pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, HandlerSpanS
 pub use event_loop::{
     EventLoopWatch, HostLoop, HostLoopProgram, LoopSpanDefect, HOST_LOOP_TURN_TICK,
 };
-pub use handle_setup::{child_handle_setup, ChildHandleRefused, ChildHandleSetup};
 pub use handlers::{
     EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError, HANDLER_DRAIN,
     HANDLER_ERROR_LOG_EVERY, HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS,
