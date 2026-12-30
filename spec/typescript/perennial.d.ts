@@ -411,8 +411,8 @@ export type BuiltInCode =
   | "VALUE_TOO_LARGE_TO_RECORD"
   | "VALUE_TOO_LARGE_TO_PUBLISH";
 
-/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
- * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
+/** The codes of an attempt that was lost with its process and that did not cause the loss. A retry policy names them
+ * with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export declare const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[];
 
 /** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not

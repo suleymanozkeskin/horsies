@@ -68,7 +68,7 @@ The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migrat
 
 A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The attempt ends with one of the codes of a lost child process above.
 
-`PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/perennial/typescript/tasks/retry-policy/).
+`PROCESS_LOSS_CODES` holds the 10 codes of an attempt that was lost with its process and that did not cause the loss: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, `ATTEMPT_LOST_SEAT_START_FAILED`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`. `ATTEMPT_LOST_NOT_HELD_BY_WORKER` is not in it: a retry policy names such a code itself. See [Retry Policy](/perennial/typescript/tasks/retry-policy/).
 
 ### Workflow Failure Causes (`WorkflowFailureCause`)
 
@@ -148,7 +148,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
-| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signalOrStart or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
 | `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | No call can tell whether the call committed. From `app.repeat` and `app.heldAnswer`: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): the reply of the `COMMIT` was lost. Reconcile by `runIds`. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
@@ -192,7 +192,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `StepNotInGraph` | `STEP_NOT_IN_GRAPH` | `NEVER` | The built graph of the run has no node with this id. |
 | `StepNotRecordedYet` | `STEP_NOT_RECORDED_YET` | `AFTER_TARGET_STATE_CHANGE` | The durable function has not recorded a step with this number yet. |
 | `GraphNotBuiltYet` | `GRAPH_NOT_BUILT_YET` | `AFTER_TARGET_STATE_CHANGE` | The graph waits for its first wake-up to build its nodes. |
-| `FeedGap` | `FEED_GAP` | `NEVER` | feed.acknowledgeAndRead: retention dropped unread events; resume from lowest_position. |
+| `FeedGap` | `FEED_GAP` | `NEVER` | feed.acknowledgeAndRead: retention dropped unread events; resume from lowestPosition. |
 | `FeedReaderNotRegistered` | `FEED_READER_NOT_REGISTERED` | `AFTER_TARGET_STATE_CHANGE` | No feed reader has this name. |
 | `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.acknowledgeAndRead: acknowledgeTo is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
