@@ -2231,16 +2231,30 @@ pub enum TaskState {
     },
 }
 
-/// What changed where the attempts of a task run ([`FeedEvent::TaskPlacementChanged`]).
+/// Where the attempts of a task run since a [`FeedEvent::TaskPlacementChanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TaskPlacementCode {
+    /// Each attempt runs alone.
+    RunsAlone,
+    /// The attempts share a process again.
+    SharesProcess,
+}
+
+/// Why the placement of a task changed ([`FeedEvent::TaskPlacementChanged`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum TaskPlacementChange {
-    /// Each attempt runs alone now.
-    RunsAlone { cause: RunsAloneCause },
-    /// The attempts share a process again: 100 of them in sequence ran alone and ended without a crash.
+pub enum TaskPlacementCause {
+    /// This run was alone in a new child process, and the process died.
+    CrashedAlone { run: TaskRunId },
+    /// This run held the event loop of its child process.
+    BlockedEventLoop { run: TaskRunId },
+    /// The body of this run did not stop.
+    Stuck { run: TaskRunId },
+    /// An operator decided it, with this reason.
+    SetByOperator { reason: String },
+    /// 100 attempts of the task in sequence ran alone and ended without a crash.
     RanWithoutCrash,
-    /// The attempts share a process again, by an operator with this reason.
-    SharedAgainByOperator { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2902,7 +2916,8 @@ pub enum FeedEvent {
     /// `ChildProcessIncident` before it names the suspects.
     TaskPlacementChanged {
         task: String,
-        change: TaskPlacementChange,
+        placement: TaskPlacementCode,
+        cause: TaskPlacementCause,
     },
 }
 

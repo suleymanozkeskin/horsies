@@ -22,8 +22,8 @@ use crate::runs::{
     AttemptFailureCode, ChildProcessIncidentId, DeclaredErrorCode, EndHookNotStartedCause,
     EndRequestReason, EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused,
     HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun, InboxItemKind,
-    IncidentSuspects, Origin, QuarantineId, RunsAloneCause, StateChangeCause, StepKind,
-    StepStateCode, SuspectGroup, TaskPlacementChange, TaskRunEndCause, TaskRunEvent, TaskRunId,
+    IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind, StepStateCode,
+    SuspectGroup, TaskPlacementCause, TaskPlacementCode, TaskRunEndCause, TaskRunEvent, TaskRunId,
     WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
@@ -96,37 +96,44 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
             task,
             change,
             changed_at: _,
-        } => FeedEvent::TaskPlacementChanged {
-            task: task.as_str().to_owned(),
-            change: task_placement_change_of(change),
-        },
+        } => {
+            let (placement, cause) = task_placement_of(change);
+            FeedEvent::TaskPlacementChanged {
+                task: task.as_str().to_owned(),
+                placement,
+                cause,
+            }
+        }
     }
 }
 
-fn task_placement_change_of(change: &TaskPlacementChangeNotice) -> TaskPlacementChange {
-    let alone = |cause: RunsAloneCause| TaskPlacementChange::RunsAlone { cause };
+/// The new placement of the task of `change`, and why it changed. Pure.
+fn task_placement_of(
+    change: &TaskPlacementChangeNotice,
+) -> (TaskPlacementCode, TaskPlacementCause) {
+    let run_of = |run| TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(run));
+    let alone = |cause| (TaskPlacementCode::RunsAlone, cause);
+    let shares = |cause| (TaskPlacementCode::SharesProcess, cause);
     match change {
-        TaskPlacementChangeNotice::CrashedAlone { run } => alone(RunsAloneCause::CrashedAlone {
-            run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
-        }),
+        TaskPlacementChangeNotice::CrashedAlone { run } => {
+            alone(TaskPlacementCause::CrashedAlone { run: run_of(*run) })
+        }
         TaskPlacementChangeNotice::BlockedEventLoop { run } => {
-            alone(RunsAloneCause::BlockedEventLoop {
-                run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
-            })
+            alone(TaskPlacementCause::BlockedEventLoop { run: run_of(*run) })
         }
-        TaskPlacementChangeNotice::Stuck { run } => alone(RunsAloneCause::Stuck {
-            run: TaskRunId::of_core(perennial_core::refusal::TaskRunId::new(*run)),
-        }),
+        TaskPlacementChangeNotice::Stuck { run } => {
+            alone(TaskPlacementCause::Stuck { run: run_of(*run) })
+        }
         TaskPlacementChangeNotice::SetAloneByOperator { reason } => {
-            alone(RunsAloneCause::SetByOperator {
+            alone(TaskPlacementCause::SetByOperator {
                 reason: reason.as_str().to_owned(),
             })
         }
-        TaskPlacementChangeNotice::RanWithoutCrash => TaskPlacementChange::RanWithoutCrash,
+        TaskPlacementChangeNotice::RanWithoutCrash => shares(TaskPlacementCause::RanWithoutCrash),
         TaskPlacementChangeNotice::SharedAgainByOperator { reason } => {
-            TaskPlacementChange::SharedAgainByOperator {
+            shares(TaskPlacementCause::SetByOperator {
                 reason: reason.as_str().to_owned(),
-            }
+            })
         }
     }
 }
