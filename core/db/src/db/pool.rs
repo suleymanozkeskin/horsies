@@ -245,6 +245,25 @@ pub use runs_at_read_committed;
 
 pub const PING_SQL: &str = "SELECT 1";
 
+/// Tests only: the two settings of a session around a read that runs alone. PostgreSQL then
+/// refuses the read when it writes. No release sends them.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyProof {
+    On,
+    Off,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ReadOnlyProof {
+    pub const fn sql(self) -> &'static str {
+        match self {
+            Self::On => "SET default_transaction_read_only = on",
+            Self::Off => "SET default_transaction_read_only = off",
+        }
+    }
+}
+
 /// The setting that a schema change in a transaction runs first: no
 /// statement timeout for the rest of the transaction. A role or database
 /// default `statement_timeout` would otherwise cancel a migration.
@@ -1970,12 +1989,12 @@ impl PooledConnection {
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
         #[cfg(any(test, feature = "test-support"))]
-        self.set_read_only_proof("on").await;
+        self.set_read_only_proof(ReadOnlyProof::On).await;
         let answer = self
             .query_showing(statement, CommitOfRun::ShowsNothing, deadline)
             .await;
         #[cfg(any(test, feature = "test-support"))]
-        self.set_read_only_proof("off").await;
+        self.set_read_only_proof(ReadOnlyProof::Off).await;
         answer
     }
 
@@ -2198,16 +2217,15 @@ impl PooledConnection {
         }
     }
 
-    /// Tests only: turns the read-only default of the session `on` before a read
-    /// that runs alone, and `off` after it. A pool for a transaction pooler has no
+    /// Tests only: turns the read-only default of the session on before a read
+    /// that runs alone, and off after it. A pool for a transaction pooler has no
     /// session of its own, and proves nothing. A failed setting has no answer here:
     /// the next run on the connection meets its cause.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn set_read_only_proof(&self, turned: &'static str) {
+    pub async fn set_read_only_proof(&self, proof: ReadOnlyProof) {
         match (self.protocol, self.disposition) {
             (StatementProtocol::PreparedPerConnection, Disposition::Reusable) => {
-                let set = format!("SET default_transaction_read_only = {turned}");
-                let _set = run_command(&self.pooled().client, &set).await;
+                let _set = run_command(&self.pooled().client, proof.sql()).await;
             }
             (StatementProtocol::PreparedPerConnection | StatementProtocol::UnnamedOnly, _) => {}
         }

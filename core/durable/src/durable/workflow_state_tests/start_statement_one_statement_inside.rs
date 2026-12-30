@@ -551,6 +551,7 @@ async fn a_start_whose_doorbell_is_refused_still_starts_its_run() {
             statement: "wf_ring_doorbell_of_one_run".to_owned(),
         },
     );
+    watch.count_from_now();
 
     let answer = by_statement(&h.pool, &start, StartLineage::Caller).await;
 
@@ -690,8 +691,9 @@ async fn runs(h: &GraphTestHarness) -> i64 {
         .get(0)
 }
 
-/// A start that the server does not write takes one round trip and leaves no run. The
-/// transaction then gives the answer or the refusal of the start.
+/// A start that the server does not write takes one round trip and leaves no run, on a
+/// connection that rang the doorbell of a start before. The transaction then gives the
+/// answer or the refusal of the start.
 #[tokio::test]
 async fn a_start_that_the_server_does_not_write_leaves_no_run_and_the_transaction_answers() {
     let started = started().await;
@@ -715,6 +717,9 @@ async fn a_start_that_the_server_does_not_write_leaves_no_run_and_the_transactio
     else {
         panic!("the first start of the key is new: {first:?}");
     };
+    // The first pair of a connection runs in sequence. This start is that pair.
+    let warm = by_statement(&h.pool, &prepared(&plain(GRAPH, 1)), StartLineage::Caller).await;
+    assert!(matches!(warm, OneStatementStart::Started(_)), "{warm:?}");
     let same_call = WorkflowStartItem {
         once: Some(key()),
         ..plain(GRAPH, 1)
