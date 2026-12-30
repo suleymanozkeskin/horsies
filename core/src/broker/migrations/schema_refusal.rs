@@ -1,13 +1,8 @@
 //! Schema refusal reasons returned when a database is incompatible with this build.
 
-use super::BASELINE_MIGRATION_VERSION;
+use super::shipped_chain;
 use crate::catalog::DeployCode;
 use crate::refusal::SchemaVersions;
-
-/// The versions of this build's chain, in order.
-fn shipped_versions() -> Vec<i64> {
-    vec![BASELINE_MIGRATION_VERSION]
-}
 
 /// The versions of a stored chain, as one build reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +64,7 @@ impl std::fmt::Display for SchemaContent {
             Self::OtherVersions { versions } => write!(
                 f,
                 "perennial_migrations holds {versions}; this build ships {}",
-                listed(&shipped_versions())
+                listed(&shipped_chain().versions())
             ),
             Self::NoClientFamily => write!(
                 f,

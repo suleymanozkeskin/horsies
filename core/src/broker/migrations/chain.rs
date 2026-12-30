@@ -112,6 +112,13 @@ impl ShippedChain {
             .unwrap_or(self.first.min_compatible_version)
     }
 
+    /// The versions of the migrations, ascending.
+    pub(crate) fn versions(&self) -> Vec<i64> {
+        self.migrations()
+            .map(|migration| migration.version)
+            .collect()
+    }
+
     /// The number of migrations.
     fn len(&self) -> usize {
         1 + self.later.len()

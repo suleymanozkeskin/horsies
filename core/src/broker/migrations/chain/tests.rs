@@ -223,6 +223,12 @@ fn a_chain_with_more_rows_than_the_build_ships_up_to_its_version_is_not_its_chai
 }
 
 #[test]
+fn a_shipped_chain_names_the_versions_of_all_its_migrations() {
+    assert_eq!(versions_up_to(1).versions(), vec![1]);
+    assert_eq!(versions_up_to(3).versions(), vec![1, 2, 3]);
+}
+
+#[test]
 fn the_newest_shipped_migration_is_the_last_of_the_chain() {
     assert_eq!(two_versions().newest().version, 2);
     assert_eq!(ShippedChain::single(shipped(1, 10)).newest().version, 1);
