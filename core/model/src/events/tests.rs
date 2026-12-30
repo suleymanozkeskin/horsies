@@ -649,6 +649,24 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
+            "task_placement_changed",
+            notice(FeedEventNotice::TaskPlacementChanged {
+                task: text("images.resize"),
+                change: TaskPlacementChangeNotice::CrashedAlone { run: vector_run() },
+                changed_at: time(VECTOR_AT),
+            }),
+        ),
+        (
+            "task_placement_changed_by_operator",
+            notice(FeedEventNotice::TaskPlacementChanged {
+                task: text("images.resize"),
+                change: TaskPlacementChangeNotice::SharedAgainByOperator {
+                    reason: text("fixed in build 214"),
+                },
+                changed_at: time(VECTOR_AT),
+            }),
+        ),
+        (
             "held_batch_refused",
             notice(FeedEventNotice::HeldCallRefused {
                 call: vector_run(),

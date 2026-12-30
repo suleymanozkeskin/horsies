@@ -124,9 +124,20 @@ pub enum RelayWake {
     Poll(Duration),
 }
 
+/// What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+/// the known cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SuspectedTasks {
+    /// The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts
+    /// in sequence end without a crash, or until `tasks().share_again`.
+    TestAlone,
+    /// Only the retry of a suspected run runs alone. A new run of the same task shares a process.
+    KeepShared,
+}
+
 /// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
-/// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
+/// `lock_entries_for_other_apps` 1,000; `suspected_tasks` `SuspectedTasks::TestAlone`; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
 /// 255 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
 pub struct Cluster {
@@ -153,6 +164,9 @@ impl Cluster {
         unimplemented!("API design crate")
     }
     pub fn lock_entries_for_other_apps(self, count: u32) -> Cluster {
+        unimplemented!("API design crate")
+    }
+    pub fn suspected_tasks(self, tasks: SuspectedTasks) -> Cluster {
         unimplemented!("API design crate")
     }
     pub fn cluster_cap(self, cap: Cap) -> Cluster {

@@ -208,6 +208,8 @@ pub(super) async fn registration_findings(
                 batches_at_once: column(row, &CLUSTER_REGISTRATION, "batches_at_once")?,
                 lock_entries_for_other_apps:
                     perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                suspected_tasks:
+                    perennial_core_model::core::declarations::SuspectedTasks::TestAlone,
             },
             registered_by: column(row, &CLUSTER_REGISTRATION, "registered_by")?,
         };

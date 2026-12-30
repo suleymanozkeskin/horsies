@@ -2062,12 +2062,23 @@ class ScheduleSet:
         self._site = caller_site()
 
 
+class SuspectedTasks(Enum):
+    """What becomes of a task that stood in an incident of a shared child process: the process died, and no task of it was
+    the known cause."""
+
+    TEST_ALONE = 'TEST_ALONE'
+    """The next attempts of each suspected task run alone. A task that crashes there runs alone until 100 of its attempts in
+    sequence end without a crash, or until `app.tasks.share_again`."""
+    KEEP_SHARED = 'KEEP_SHARED'
+    """Only the retry of a suspected run runs alone. A new run of the same task shares a process."""
+
+
 @final
 class Cluster:
     """Settings of the whole database, given once in `Definitions` (all optional with defaults).
     Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
     `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 255 MiB; `repeat_records`, `worker_snapshots`
+    `suspected_tasks` `SuspectedTasks.TEST_ALONE`; `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 255 MiB; `repeat_records`, `worker_snapshots`
     and `incident_records` are whole days, 1 to 1,825 (`perennial check` refuses a part of a day); `batches_at_once` 0 to 10,000.
     """
 
@@ -2078,6 +2089,7 @@ class Cluster:
         '_incident_records',
         '_batches_at_once',
         '_lock_entries_for_other_apps',
+        '_suspected_tasks',
         '_cluster_cap',
         '_site',
     )
@@ -2087,6 +2099,7 @@ class Cluster:
     _incident_records: timedelta
     _batches_at_once: int
     _lock_entries_for_other_apps: int
+    _suspected_tasks: SuspectedTasks
     _cluster_cap: Cap
     _site: SourceSite | None
 
@@ -2099,6 +2112,7 @@ class Cluster:
         incident_records: timedelta = _defaults.CLUSTER_INCIDENT_RECORDS,
         batches_at_once: int = _defaults.CLUSTER_BATCHES_AT_ONCE,
         lock_entries_for_other_apps: int = _defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS,
+        suspected_tasks: SuspectedTasks = SuspectedTasks.TEST_ALONE,
         cluster_cap: Cap = Cap.UNLIMITED,
     ) -> None:
         self._stored_value_limit_bytes = stored_value_limit_bytes
@@ -2107,6 +2121,7 @@ class Cluster:
         self._incident_records = incident_records
         self._batches_at_once = batches_at_once
         self._lock_entries_for_other_apps = lock_entries_for_other_apps
+        self._suspected_tasks = suspected_tasks
         self._cluster_cap = cluster_cap
         self._site = caller_site()
 

@@ -51,10 +51,10 @@ pub use feed_values::{
     OptionalCount, OptionalExitKind, OptionalItem, OptionalReason, OptionalStep, OriginNotice,
     ReasonText, RunRefNotice, SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber,
     StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
-    TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_DECLARED_CODE_CHARS,
-    MAX_EVENT_HOOK, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS,
-    MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS,
-    MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
+    TaskPlacementChangeNotice, TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
+    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_HOOK, MAX_EVENT_MOVE_DETAIL_CHARS,
+    MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS, MAX_EVENT_SUSPECT_GROUPS,
+    MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
 pub use records::FeedNotice;
 pub use schema::{
@@ -125,6 +125,7 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <HeldCallDefinitionNotice as EventNamedValue>::NAMED,
     <HeldCallReasonNotice as EventNamedValue>::NAMED,
     <HeldCallRefusalNotice as EventNamedValue>::NAMED,
+    <TaskPlacementChangeNotice as EventNamedValue>::NAMED,
     <FeedEventNotice as EventNamedValue>::NAMED,
 ];
 

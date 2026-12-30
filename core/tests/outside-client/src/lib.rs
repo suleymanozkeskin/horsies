@@ -409,6 +409,7 @@ fn app_cluster_settings() -> DeclaredClusterSettings {
         incident_record_days: 30.into(),
         request_record_days: 7.into(),
         batches_at_once: 4.into(),
+        suspected_tasks: perennial_core::definitions::SuspectedTasks::TestAlone,
         lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
         site: perennial_core::check::DefinitionSite::NotCaptured,
     }

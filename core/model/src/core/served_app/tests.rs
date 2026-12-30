@@ -38,6 +38,7 @@ fn definitions() -> AppDefinitions {
             request_record_days: 7,
             batches_at_once: 4,
             lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            suspected_tasks: crate::core::declarations::SuspectedTasks::TestAlone,
         },
     }
 }

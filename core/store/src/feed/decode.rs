@@ -32,7 +32,8 @@ use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     EndRequestReason, FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode,
     IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup,
-    TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    TaskPlacementChange, TaskPlacementChanged, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts,
+    WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::held_call_refused::{decode_held_call_refused, needed_name, NeededName};
 use crate::feed::incident_suspects::{
@@ -186,6 +187,9 @@ pub fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEvent>) -
             }
             FeedEventKind::ChildProcessIncident => {
                 needs.incidents.insert(event.number);
+            }
+            FeedEventKind::TaskPlacementChanged => {
+                needs.task_names.extend(id32(event.number));
             }
             FeedEventKind::HeldCallRefused => match needed_name(event) {
                 Some(NeededName::TaskName(id)) => needs.task_names.extend([id]),
@@ -539,7 +543,42 @@ pub fn decode_event(
         FeedEventKind::ChildProcessIncident => decode_incident(event, facts),
         FeedEventKind::ScheduleFireRefused => decode_fire_refused(event, facts),
         FeedEventKind::HeldCallRefused => decode_held_call_refused(event, facts),
+        FeedEventKind::TaskPlacementChanged => decode_task_placement(event, facts),
     }
+}
+
+/// The change of a task's placement: `code` is the placement after it, and `detail`
+/// its cause (the list at `perennial_feed_pending` in `0001_schema.sql`).
+fn decode_task_placement(
+    event: &PackedEvent,
+    facts: &DecodeFacts,
+) -> Result<FeedEvent, EventDecodeError> {
+    let unknown = || EventDecodeError::CodeNotInCatalog {
+        kind: event.kind,
+        field: "placement cause",
+        code: i64::from(event.detail),
+    };
+    let reason = || event.reason.clone().ok_or_else(unknown);
+    let change = match (event.code, event.detail) {
+        (3, 1) => TaskPlacementChange::CrashedAlone {
+            task_run_id: subject(event)?,
+        },
+        (3, 2) => TaskPlacementChange::BlockedEventLoop {
+            task_run_id: subject(event)?,
+        },
+        (3, 3) => TaskPlacementChange::Stuck {
+            task_run_id: subject(event)?,
+        },
+        (4, 4) => TaskPlacementChange::SetAloneByOperator { reason: reason()? },
+        (1, 5) => TaskPlacementChange::RanWithoutCrash,
+        (1, 6) => TaskPlacementChange::SharedAgainByOperator { reason: reason()? },
+        (_, _) => return Err(unknown()),
+    };
+    Ok(FeedEvent::TaskPlacementChanged(TaskPlacementChanged {
+        task: name_of(&facts.task_names, "task name", event.number)?,
+        change,
+        changed_at: event.at,
+    }))
 }
 
 pub(super) fn subject(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {

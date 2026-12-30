@@ -53,8 +53,8 @@ use perennial_core_model::core::declarations::{
     EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, QueueDeclaration,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
+    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, SuspectedTasks, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
     WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
     WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM,
     MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY,
@@ -1253,6 +1253,31 @@ async fn lookup_run_limit_id(
         )));
     };
     Ok(row.get(0))
+}
+
+/// With [`SuspectedTasks::KeepShared`], the tasks on test and the tasks that the
+/// engine found share a process again. A task that an operator set alone stays.
+/// Nothing with [`SuspectedTasks::TestAlone`].
+async fn forget_suspicions(
+    tx: &Transaction<'_>,
+    suspected_tasks: SuspectedTasks,
+) -> Result<(), RegistrationError> {
+    match suspected_tasks {
+        SuspectedTasks::TestAlone => Ok(()),
+        SuspectedTasks::KeepShared => {
+            let _forgotten = tx
+                .execute(
+                    "UPDATE perennial.perennial_task_names \
+                     SET placement = 1, tests_owed = 0, incident_streak = 0, \
+                         runs_without_crash = 0, found_by = NULL, \
+                         found_in_task_run_id = NULL, placed_at = NULL \
+                     WHERE placement IN (2, 3) OR (placement = 1 AND incident_streak > 0)",
+                    &[],
+                )
+                .await?;
+            Ok(())
+        }
+    }
 }
 
 /// Refuses a binding whose scope differs from the scope of its limit.
@@ -2517,9 +2542,10 @@ async fn write_workflows_and_schedules_in_tx(
     tx.execute(
         "INSERT INTO perennial.perennial_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
-             worker_snapshot_days, incident_record_days, request_record_days, batches_at_once \
+             worker_snapshot_days, incident_record_days, request_record_days, batches_at_once, \
+             suspected_tasks \
          ) VALUES ( \
-             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7 \
+             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7, $8 \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \
@@ -2529,7 +2555,8 @@ async fn write_workflows_and_schedules_in_tx(
              worker_snapshot_days = EXCLUDED.worker_snapshot_days, \
              incident_record_days = EXCLUDED.incident_record_days, \
              request_record_days = EXCLUDED.request_record_days, \
-             batches_at_once = EXCLUDED.batches_at_once",
+             batches_at_once = EXCLUDED.batches_at_once, \
+             suspected_tasks = EXCLUDED.suspected_tasks",
         &[
             &req.cluster_settings.stored_value_limit,
             &worker_id,
@@ -2538,9 +2565,11 @@ async fn write_workflows_and_schedules_in_tx(
             &req.cluster_settings.incident_record_days,
             &req.cluster_settings.request_record_days,
             &req.cluster_settings.batches_at_once,
+            &req.cluster_settings.suspected_tasks.to_db_code(),
         ],
     )
     .await?;
+    forget_suspicions(tx, req.cluster_settings.suspected_tasks).await?;
 
     // 17. The permit pools of the queues and of the cluster, last: the claims and the ends of a
     //     changed pool wait for the commit, and a new pool counts the entries that run now.

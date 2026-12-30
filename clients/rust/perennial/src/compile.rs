@@ -1787,6 +1787,14 @@ fn declared_cluster_settings(cluster: &Cluster) -> DeclaredClusterSettings {
         request_record_days: declared_days(cluster.repeat_records),
         batches_at_once: DeclaredNumber::from(cluster.batches_at_once),
         lock_entries_for_other_apps: DeclaredNumber::from(cluster.lock_entries_for_other_apps),
+        suspected_tasks: match cluster.suspected_tasks {
+            crate::client::SuspectedTasks::TestAlone => {
+                perennial_core::definitions::SuspectedTasks::TestAlone
+            }
+            crate::client::SuspectedTasks::KeepShared => {
+                perennial_core::definitions::SuspectedTasks::KeepShared
+            }
+        },
         site: DefinitionSite::NotCaptured,
     }
 }

@@ -5282,6 +5282,11 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_DATABASE_URL" }
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
+/** What becomes of a task that stood in an incident of a shared child process (the process died, and no task of it was the
+ * known cause). `TEST_ALONE`: the next attempts of each suspected task run alone; a task that crashes there runs alone until
+ * 100 of its attempts in sequence end without a crash, or until `app.tasks.shareAgain`. `KEEP_SHARED`: only the retry of a
+ * suspected run runs alone; a new run of the same task shares a process. */
+export type SuspectedTasks = "TEST_ALONE" | "KEEP_SHARED";
 /** Settings of the whole database, given once in `Definitions`. Defaults:
  * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 255 MiB).
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
@@ -5290,6 +5295,7 @@ export type RelayWake =
  *   `perennial check` refuses a part of a day in a retention window.
  * - `batchesAtOnce`: 4 (0 to 10,000), expected concurrent large batches used to size PostgreSQL lock-table live checks.
  * - `lockEntriesForOtherApps`: 1,000, lock-table headroom reserved for non-perennial queries in live checks.
+ * - `suspectedTasks`: `"TEST_ALONE"`.
  * - `clusterCap`: `Cap.UNLIMITED` (default; no cluster-wide cap on concurrently claimed/running task attempts). */
 export interface Cluster {
   readonly storedValueLimitBytes?: number | undefined;
@@ -5298,6 +5304,7 @@ export interface Cluster {
   readonly incidentRecords?: Duration | undefined;
   readonly batchesAtOnce?: number | undefined;
   readonly lockEntriesForOtherApps?: number | undefined;
+  readonly suspectedTasks?: SuspectedTasks | undefined;
   readonly clusterCap?: Cap | undefined;
 }
 /** Workflow execution policy of a worker running workflows:

@@ -556,6 +556,7 @@ export type {
   WakeUpEndedEvent,
   WebUi,
   Weekday,
+  SuspectedTasks,
   WhenFull,
   WorkNode,
   Worker,

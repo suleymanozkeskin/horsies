@@ -41,7 +41,7 @@ use perennial_core::check::{
 };
 use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
-    RunLimitWhenFull, WaitTarget, WorkflowForm,
+    RunLimitWhenFull, SuspectedTasks, WaitTarget, WorkflowForm,
 };
 use perennial_core::host::MatchKeyRule;
 use perennial_core::refusal::{
@@ -1043,6 +1043,12 @@ fn parse_schedule_target(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredScheduleT
     }
 }
 
+fn parse_suspected_tasks(dict: &Bound<'_, PyDict>) -> PyResult<SuspectedTasks> {
+    let text: String = req_item(dict, "suspected_tasks")?.extract()?;
+    SuspectedTasks::from_text(&text)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown suspected_tasks {text:?}")))
+}
+
 fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterSettings> {
     let cluster_cap = match opt_dict(dict, "cluster_cap")? {
         None => DeclaredClusterCap::Unlimited,
@@ -1058,6 +1064,7 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
         incident_record_days: req_duration(dict, "incident_record_days")?,
         request_record_days: req_duration(dict, "request_record_days")?,
         batches_at_once: req_number(dict, "batches_at_once")?,
+        suspected_tasks: parse_suspected_tasks(dict)?,
         lock_entries_for_other_apps: req_number(dict, "lock_entries_for_other_apps")?,
         site: parse_optional_site(dict, "site")?,
     })

@@ -915,6 +915,7 @@ pub(crate) fn checked_cluster_settings(
         incident_record_days: incident?,
         request_record_days: request?,
         batches_at_once: batches?,
+        suspected_tasks: cluster.suspected_tasks,
         lock_entries_for_other_apps: entries?,
     })
 }

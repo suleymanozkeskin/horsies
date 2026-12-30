@@ -55,6 +55,7 @@ impl HistoryEventView {
             }
             FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
+            | FeedEventNotice::TaskPlacementChanged { .. }
             | FeedEventNotice::ScheduleFireRefused { .. }
             | FeedEventNotice::HeldCallRefused { .. } => {
                 return Err(refused(&"the event is not of a workflow run"))
