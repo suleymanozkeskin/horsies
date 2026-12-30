@@ -57,7 +57,7 @@ The npm package ships one skill folder named `perennial`.
 - App Outbox SQL -- The exact DDL of the perennial_app_outbox table, its queue index and its owner table in a separate app database, generated from the install statements of the core. -> /perennial/operations/app-outbox-ddl/
 - PgBouncer Troubleshooting -- Run Perennial behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /perennial/troubleshooting/pgbouncer/
 ### Internals
-- Database Schema -- The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /perennial/internals/database-schema/
+- Database Schema -- The PostgreSQL schema of Perennial - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /perennial/internals/database-schema/
 - Performance -- The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed. -> /perennial/internals/performance/
 - Serialization -- The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored. -> /perennial/internals/serialization/
 - Operational Indexes -- Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own. -> /perennial/internals/operational-indexes/
