@@ -2,7 +2,7 @@
 
 - ``L50-signals`` (``P13/signals``): each signal whose call answered ``Signaled`` before the kill of the
   synchronous primary is taken once by its run on the promoted standby.
-- ``L50-signals-async`` (``async-failover-loss-bounded/signals``): the control. Replication is asynchronous and cut before
+- ``L50-signals-async`` (``P13/async-signals``): the control. Replication is asynchronous and cut before
   the signals; the same calls answer ``Signaled``, and after the promotion every run still waits.
 - ``L51-two-primaries`` (``P13/two-primaries``): the standby is promoted while the old primary lives,
   takes writes and still serves a worker. The worker acknowledges no end there and stops itself, and each run ends once on

@@ -853,10 +853,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
         const erEnd = await rt.app.wait(erStarted.run, { maxWait: Duration.seconds(5) });
-        assert.equal(erEnd.kind, "NOT_COMPLETED");
+        assert.equal(erEnd.kind, "NOT_COMPLETED", JSON.stringify(erEnd));
 
-        if (erEnd.kind === "NOT_COMPLETED" && erEnd.reason.kind === "CANCELLED") {
-          assert.equal(erEnd.reason.code, "END_REQUEST_ACCEPTED_BY_CODE");
+        if (erEnd.kind === "NOT_COMPLETED") {
+          assert.equal(erEnd.reason.kind, "CANCELLED", JSON.stringify(erEnd));
+          assert.equal(erEnd.reason.kind === "CANCELLED" ? erEnd.reason.code : undefined, "END_REQUEST_ACCEPTED_BY_CODE");
         }
       } finally {
         await rt.close();
