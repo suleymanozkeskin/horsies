@@ -118,8 +118,8 @@ use perennial_core_model::own_frame::EntryFuture;
 mod growth;
 mod upkeep;
 
-pub use growth::{Growth, StayingLine};
-use growth::{Place, Places, PlacesClosed};
+pub use growth::{Growth, NeedRule, OneIn};
+use growth::{NextJudgement, Place, Places, PlacesClosed};
 use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
@@ -1411,7 +1411,6 @@ impl CorePool {
             Ok(object) => object,
             Err(error) => {
                 drop(place);
-                self.places.settle(self.pool.status().size);
                 return Err(self.checkout_failure(error, started));
             }
         };

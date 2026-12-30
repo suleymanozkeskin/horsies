@@ -174,16 +174,18 @@ async fn assert_no_free_place(pool: &CorePool) {
 /// answer the place is free again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_commit_holds_its_place_in_a_pool_that_grows_by_need() {
-    let line = StayingLine {
-        target: Duration::from_millis(5),
+    let rule = NeedRule {
         interval: Duration::from_millis(400),
+        grows_above: OneIn(NonZeroU32::new(2).expect("above 0")),
+        shrinks_below: OneIn(NonZeroU32::new(8).expect("above 0")),
+        intervals_before_shrink: NonZeroU32::MAX,
     };
     let held = HeldCommits::new().await;
     let sizing = PoolSizing::new(3, Reserve::NoReserve)
         .expect("a valid size")
         .growing(Growth::ByNeed {
             free_size: NonZeroU32::new(1).expect("one connection"),
-            line,
+            rule,
         });
     let pool = held.pool_of(sizing);
     let mut connection = pool
@@ -197,8 +199,8 @@ async fn a_waiting_commit_holds_its_place_in_a_pool_that_grows_by_need() {
     let second = pool
         .checkout(CheckoutClass::Reserved)
         .await
-        .expect("the pool grows for the line that stays");
-    assert!(asked.elapsed() >= line.interval, "{:?}", asked.elapsed());
+        .expect("the pool grows for the call that waits");
+    assert!(asked.elapsed() >= rule.interval, "{:?}", asked.elapsed());
     assert_eq!(pool.status().open, 2);
 
     held.release().await;

@@ -2,8 +2,10 @@
 //!
 //! - It opens the connections that the pool keeps open ([`KeptOpen`]).
 //! - It closes the connections that waited in the pool longer than its bound
-//!   ([`IdleClose`]), and leaves the pool at least the kept ones. A pool that grew by need then
-//!   waits again before it grows ([`super::Growth`]).
+//!   ([`IdleClose`]), and leaves the pool at least the kept ones.
+//! - It judges the use of a pool that grows by need ([`super::NeedRule`]) after each interval, and
+//!   closes the connection of a place that the pool lost. It sleeps while such a pool has its least
+//!   places and no call waits.
 //!
 //! A close pass and a checkout take the same lock of the pool for a connection: the pass
 //! takes it out, or the checkout does, never both. A checked-out connection is not in the pool,
@@ -20,7 +22,7 @@ use tokio::time::Instant;
 
 use super::{
     checkout_timeouts, ConnectionHome, ConnectionState, CoreConnection, CoreManager, KeptOpen,
-    Places, PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
+    NextJudgement, Places, PoolPlan, PoolRole, KEPT_OPEN_CHECK_INTERVAL, LOG_TARGET,
 };
 use crate::db::failure::ConnectError;
 use crate::process_runtime::spawn_on_process_runtime;
@@ -34,7 +36,7 @@ const CLOSE_PASS_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The upkeep task of a pool. Its drop ends the task.
 pub(super) enum Upkeep {
-    /// The pool keeps no connection open and closes none, or its task did not start.
+    /// The pool keeps no connection open, closes none and grows at once, or its task did not start.
     NoTask,
     Runs(AbortHandle),
 }
@@ -56,13 +58,16 @@ impl Upkeep {
         home: ConnectionHome,
     ) -> Self {
         let kept_open = plan.sizing.kept_open();
-        match (kept_open, plan.idle_close, home) {
-            (KeptOpen::NoConnections, IdleClose::Never, _) => return Self::NoTask,
-            (_, _, ConnectionHome::ProcessRuntime) => {}
-            (kept_open, idle_close, ConnectionHome::CheckoutRuntime) => panic!(
-                "the {} pool has upkeep ({kept_open:?}, idle close {idle_close:?}) on the runtime \
-                 of its checkouts, which does not run when the pool is built",
+        match (kept_open, plan.idle_close, &**places, home) {
+            (KeptOpen::NoConnections, IdleClose::Never, Places::NotCounted, _) => {
+                return Self::NoTask;
+            }
+            (_, _, _, ConnectionHome::ProcessRuntime) => {}
+            (kept_open, idle_close, _, ConnectionHome::CheckoutRuntime) => panic!(
+                "the {} pool has upkeep ({kept_open:?}, idle close {idle_close:?}, {:?}) on the \
+                 runtime of its checkouts, which does not run when the pool is built",
                 plan.role,
+                plan.sizing.growth(),
             ),
         }
         let work = UpkeepWork {
@@ -128,20 +133,42 @@ impl UpkeepWork {
                 let now = Instant::now();
                 if due <= now {
                     let pass = close_idle(&strong, self.kept_open, bound, now);
-                    self.places.settle(strong.status().size);
-                    self.log(&pass);
+                    self.log(pass.closed, "idle connections");
                     close_pass_at = Some(now + pass.next_after.max(CLOSE_PASS_INTERVAL));
                 }
             }
+            let next = self.places.judge(Instant::now());
+            let closed = close_without_a_place(&strong, &self.places);
+            self.log(closed, "connections that its calls do not need");
             drop(strong);
-            match (self.kept_open, close_pass_at) {
-                (KeptOpen::Connections(_), _) => {
-                    tokio::time::sleep(KEPT_OPEN_CHECK_INTERVAL).await;
-                }
-                (KeptOpen::NoConnections, Some(due)) => tokio::time::sleep_until(due).await,
-                (KeptOpen::NoConnections, None) => return,
+            if self.sleep(close_pass_at, next).await == Rest::NothingLeftToDo {
+                return;
             }
         }
+    }
+
+    /// Sleeps until the next work of the upkeep: the check of the kept connections, a close pass, the
+    /// end of an interval, or a call that begins one.
+    async fn sleep(&self, close_pass_at: Option<Instant>, next: NextJudgement) -> Rest {
+        let kept_check_at = match self.kept_open {
+            KeptOpen::NoConnections => None,
+            KeptOpen::Connections(_) => Some(Instant::now() + KEPT_OPEN_CHECK_INTERVAL),
+        };
+        let timed = [kept_check_at, close_pass_at].into_iter().flatten().min();
+        match (timed, next) {
+            (None, NextJudgement::Never) => return Rest::NothingLeftToDo,
+            (Some(at), NextJudgement::Never) => tokio::time::sleep_until(at).await,
+            (None, NextJudgement::AfterALineBegan) => self.places.line_began().await,
+            (Some(at), NextJudgement::AfterALineBegan) => {
+                // Either end is only a wake: the loop looks at everything again.
+                let _woken_by = tokio::time::timeout_at(at, self.places.line_began()).await;
+            }
+            (timed, NextJudgement::At(judged_at)) => {
+                let at = timed.map_or(judged_at, |timed| timed.min(judged_at));
+                tokio::time::sleep_until(at).await;
+            }
+        }
+        Rest::WorkIsDue
     }
 
     /// Opens the missing ones of the `kept` connections. A connection that fails to open is
@@ -162,18 +189,25 @@ impl UpkeepWork {
         }
     }
 
-    fn log(&self, pass: &ClosePass) {
-        if pass.closed > 0 {
+    fn log(&self, closed: usize, what: &'static str) {
+        if closed > 0 {
             tracing::debug!(
                 target: LOG_TARGET,
                 role = %self.role,
-                closed = pass.closed,
-                "the {} pool closed {} idle connections",
+                closed,
+                "the {} pool closed {closed} {what}",
                 self.role,
-                pass.closed,
             );
         }
     }
+}
+
+/// Why a sleep of the upkeep ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    WorkIsDue,
+    /// The pool keeps nothing open, closes nothing and grows at once.
+    NothingLeftToDo,
 }
 
 /// Whether the pool still serves checkouts.
@@ -223,12 +257,35 @@ pub(super) fn close_idle(
         closable -= 1;
         false
     });
-    let closed = pass.removed.len();
-    for connection in pass.removed {
+    ClosePass {
+        closed: end_all(pass.removed),
+        next_after,
+    }
+}
+
+/// Closes the waiting connections of `pool` that have no place in `places`, the longest wait first,
+/// and gives their count. One that is on its way back to the pool now is closed by a later pass.
+pub(super) fn close_without_a_place(pool: &Pool<CoreManager>, places: &Places) -> usize {
+    let mut closable = places.without_a_place(pool.status().size);
+    if closable == 0 {
+        return 0;
+    }
+    let pass = pool.retain(|_connection, _metrics| {
+        let stays = closable == 0;
+        closable = closable.saturating_sub(1);
+        stays
+    });
+    end_all(pass.removed)
+}
+
+/// Ends connections that left their pool, and gives their count.
+fn end_all(removed: Vec<CoreConnection>) -> usize {
+    let closed = removed.len();
+    for connection in removed {
         connection.driver.abort();
         drop(connection);
     }
-    ClosePass { closed, next_after }
+    closed
 }
 
 /// When the wait of a pooled connection began. Pure.

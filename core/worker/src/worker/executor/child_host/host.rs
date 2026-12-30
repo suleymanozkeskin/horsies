@@ -36,7 +36,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::MailboxBound;
 use crate::worker::otlp::OtlpTraceError;
-use perennial_core_db::db::{Growth, KeptOpen, StayingLine};
+use perennial_core_db::db::{Growth, KeptOpen, NeedRule, OneIn};
 use perennial_core_db::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
@@ -52,8 +52,9 @@ use perennial_core_model::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 use perennial_core_model::core::config::child_sizing::{
-    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_LINE_INTERVAL,
-    SHARED_ASYNC_POOL_LINE_TARGET,
+    shared_async_connections_opened_at_once, SHARED_ASYNC_POOL_GROWS_ABOVE_ONE_IN,
+    SHARED_ASYNC_POOL_INTERVAL, SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK,
+    SHARED_ASYNC_POOL_SHRINKS_BELOW_ONE_IN,
 };
 use perennial_core_model::core::config::{PostgresConfig, SessionDatabase};
 use perennial_core_model::core::fault_seam::IdClock;
@@ -538,20 +539,28 @@ fn task_pool_of(kind: TaskChild) -> ChildPool {
 }
 
 /// How the wake-up pool of a task child grows to its size: by need in a shared async child, whose
-/// many seats can ask at one moment, and at once in the other kinds. Pure.
-fn growth_of(kind: TaskChild) -> Growth {
-    match kind {
-        TaskChild::Isolated(_) | TaskChild::SharedThread(_) => Growth::AtOnce,
-        TaskChild::SharedAsync(child) => {
+/// many seats can ask at one moment, and at once in the other kinds.
+///
+/// Behind a pooler in transaction mode every kind grows at once: a connection to the pooler is no
+/// session of the server, so a call that waits for one saves nothing. Pure.
+fn growth_of(kind: TaskChild, sessions: &ServerSessions) -> Growth {
+    match (kind, sessions) {
+        (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _)
+        | (TaskChild::SharedAsync(_), ServerSessions::PgBouncerTransactionMode { .. }) => {
+            Growth::AtOnce
+        }
+        (TaskChild::SharedAsync(child), ServerSessions::Kept) => {
             let seats = u32::try_from(child.seats.get())
                 .ok()
                 .and_then(NonZeroU32::new)
                 .expect("a shared async child has 1 to MAX_SEATS_PER_SHARED_ASYNC_CHILD seats");
             Growth::ByNeed {
                 free_size: shared_async_connections_opened_at_once(seats).into(),
-                line: StayingLine {
-                    target: SHARED_ASYNC_POOL_LINE_TARGET,
-                    interval: SHARED_ASYNC_POOL_LINE_INTERVAL,
+                rule: NeedRule {
+                    interval: SHARED_ASYNC_POOL_INTERVAL,
+                    grows_above: OneIn(SHARED_ASYNC_POOL_GROWS_ABOVE_ONE_IN),
+                    shrinks_below: OneIn(SHARED_ASYNC_POOL_SHRINKS_BELOW_ONE_IN),
+                    intervals_before_shrink: SHARED_ASYNC_POOL_INTERVALS_BEFORE_SHRINK,
                 },
             }
         }
@@ -708,7 +717,7 @@ fn wake_up_database_of(
     open_wake_up_database(
         &config,
         kept_open_of(pool),
-        growth_of(kind),
+        growth_of(kind, &database.connection.server_sessions),
         pool.check,
         init.notice_forwarding,
         step_connections_of(kind),
@@ -2125,6 +2134,30 @@ mod tests {
             }
         );
         assert!(config.validate().is_ok());
+    }
+
+    /// A connection to a pooler is no session of the server, so nothing is saved by a wait for it.
+    #[test]
+    fn only_a_shared_async_child_with_kept_sessions_grows_by_need() {
+        let shared_async = TaskChild::SharedAsync(SharedAsyncChild {
+            seats: AsyncSeats::new(100).expect("100 async seats"),
+            pool: child_pool(10, false),
+            executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+                .expect("15 s is a drain time"),
+            database_step_connections:
+                crate::worker::executor::protocol::DatabaseStepConnections::new(0)
+                    .expect("0 is a database step pool size"),
+        });
+        let pooled = ServerSessions::PgBouncerTransactionMode {
+            session_database_url: DatabaseUrl::new(SESSION_URL.to_owned()),
+        };
+        assert_eq!(growth_of(shared_async, &pooled), Growth::AtOnce);
+        let Growth::ByNeed { free_size, .. } = growth_of(shared_async, &ServerSessions::Kept)
+        else {
+            panic!("a shared async child with kept sessions grows by need");
+        };
+        assert_eq!(free_size.get(), 5);
     }
 
     // ----- The first frame of a parent, and the boot report of a child -----
