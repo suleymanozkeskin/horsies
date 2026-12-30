@@ -74,11 +74,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
-use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
+pub use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::logged_step::LoggedStep;
@@ -118,13 +118,6 @@ mod refused_begin_tests;
 
 #[cfg(test)]
 mod refused_wake_up_tests;
-
-/// Delay applied when releasing an attempt whose task body is absent, whose
-/// value codec temporarily refused decoding before `begin`, or whose claim pass
-/// a failure ended: the cause may still hold at the next claim, so the attempt
-/// is not due at once.
-pub const UNHOSTED_OR_CODEC_RELEASE_DELAY: Duration =
-    Duration::from_secs(NO_BODY_RELEASE_DELAY_SECS);
 
 /// When an attempt is due after its release whose read or begin failed after
 /// `waited`: after the release delay, or after `waited` when that is longer. So

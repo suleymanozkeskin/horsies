@@ -1,6 +1,8 @@
 //! The served queues of a worker manifest, their registration form, and
 //! the bounds of the claim loop's wake-ups.
 
+use std::time::Duration;
+
 use super::*;
 use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
 use crate::worker_manifest::QueueConcurrencyLimit;
