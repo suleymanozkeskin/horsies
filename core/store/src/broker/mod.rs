@@ -63,6 +63,7 @@ pub mod send_in_one_statement;
 mod session_url_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod task_contract_tests;
+pub mod task_placements;
 pub mod task_run_cancel;
 pub mod task_waits;
 pub mod terminalization;

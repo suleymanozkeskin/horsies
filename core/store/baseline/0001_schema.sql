@@ -2740,7 +2740,10 @@ CREATE FUNCTION perennial_feed_workflow_event_data(p_data bytea, p_step_seq inte
 --     fire time); 11 held call refused (subject the call, the command_id; other the run that the call would have made or
 --     the receiving run of a signal, none for a batch; code the kind of the caller command; detail the refusal tag of its
 --     answer; number the refused item of a batch, -1 for the whole call; data the definition of the call, then the text
---     of its code; at applied_at).
+--     of its code; at applied_at); 12 task placement changed (subject the task run that proved the culprit, for the
+--     causes 1 to 3; code the placement after the change: 1 shares a process, 3 runs alone, found, 4 runs alone, by an
+--     operator; detail the cause: 1 crashed alone, 2 blocked the event loop, 3 stuck, 4 run_alone of an operator, 5 100
+--     attempts alone without a crash, 6 share_again of an operator; number the task name id; reason the operator reason).
 CREATE TABLE perennial_feed_pending (
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
     seq bigint NOT NULL,                  -- from perennial_feed_pending_seq: the place of the row in its transaction
@@ -2866,14 +2869,15 @@ CREATE TABLE perennial_operator_commands (
     applied_at timestamptz NOT NULL,
     subject_number integer NULL,          -- kinds 13 to 16: the worker id (13) or the schedule name id (14 to 16);
                                           -- the queue id (17, 18), the run limit id (19), the schedule name id (20,
-                                          -- 7, 8)
+                                          -- 7, 8), the task name id (21, 22)
     issued_by_step_seq integer NULL,      -- a recorded command: its step (step kind 7) in the issuing run
     kind smallint NOT NULL,               -- 1 pause, 2 resume, 3 unblock, 4 fail, 5 workflow run cancel, 6 version
                                           -- move, 7 schedule change, 8 schedule remove, 9 task run cancel, 10 rerun
                                           -- of a task run, 11 end request, 12 rerun of a workflow run, 13 worker
                                           -- drain request, 14 schedule pause, 15 schedule resume, 16 schedule
                                           -- fire_slot; 17 queue pause, 18 queue resume, 19 run limit change of
-                                          -- max_open, 20 schedule create. no gap (the cleanup)
+                                          -- max_open, 20 schedule create, 21 a task runs alone, 22 a task shares a
+                                          -- process again. no gap (the cleanup)
     answer smallint NOT NULL,             -- the closed answer, by kind: 1 applied (the compare-and-swap changed the
                                           -- state; a task run cancel of a waiting, claimed or parked task run; a end
                                           -- request recorded), 2 stop requested (a task run cancel of a running task
@@ -2886,7 +2890,7 @@ CREATE TABLE perennial_operator_commands (
         (kind BETWEEN 1 AND 5 AND answer = 1)
         OR (kind = 9 AND answer IN (1, 2))
         OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL)
-        OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)
+        OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)
     ),
     -- a step only with an issuing run; a command from a run names a run subject (a task run cancel, a workflow run
     -- command), never a worker, a schedule, a queue or a limit
@@ -2894,11 +2898,11 @@ CREATE TABLE perennial_operator_commands (
         (issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL)
         AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))
     ),
-    -- a worker or a schedule is named by its integer id; every other subject by its uuid; a queue, a run limit and a
-    -- schedule of kinds 17 to 20, 7 and 8 by their integer ids
+    -- a worker or a schedule is named by its integer id; every other subject by its uuid; a queue, a run limit, a
+    -- schedule and a task name of kinds 17 to 22, 7 and 8 by their integer ids
     CONSTRAINT perennial_operator_commands_subject_by_kind CHECK (
-        (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL)
-        AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)
+        (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL)
+        AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)
     ),
     CONSTRAINT perennial_operator_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
     CONSTRAINT perennial_operator_commands_reason_length CHECK (octet_length(operator_reason) BETWEEN 1 AND 1024)

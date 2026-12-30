@@ -1,0 +1,135 @@
+//! Source scan: exactly one statement of the product deletes entries of
+//! `perennial_attempt_queue`, the one of `perennial_end_task_run_batch`.
+//!
+//! A claim can mark an entry as sent alone because of its task
+//! (`perennial_attempt_queue.sent_alone`), and the row of the task name counts the marked
+//! entries that live (`perennial_task_names.tests_open`). The end batch settles the mark in the
+//! transaction that deletes the entry. A second statement that deletes entries would lose the
+//! mark: the task would wait for ever for a test that no run can pass any more, or it would
+//! run alone with no end.
+//!
+//! What it does not see: a text that is put together from pieces, when only the whole names
+//! the table beside the word that deletes.
+
+use std::collections::BTreeSet;
+
+use perennial_core::BASELINE_SQL_FILE_TEXTS;
+use proc_macro2::{TokenStream, TokenTree};
+
+use crate::core_crates::production_sources_of_the_core;
+
+/// The table of the live attempts.
+const QUEUE: &str = "perennial_attempt_queue";
+
+/// The one function that deletes entries.
+const END_BATCH: &str = "perennial_end_task_run_batch";
+
+/// The words before the name of a table that take rows out of it.
+const DELETING_WORDS: [&str; 6] = [
+    "delete from",
+    "delete from only",
+    "merge into",
+    "truncate",
+    "truncate table",
+    "drop table",
+];
+
+/// The reason, for the message of each test.
+const REASON: &str = "a queue entry can carry the mark of a test (sent_alone), and only \
+                      perennial_end_task_run_batch settles the mark. End the run through that \
+                      function, or settle the mark in the same transaction and change this test";
+
+/// The words of `text` in lower case, with no comment of SQL and no quotation mark. Pure.
+fn words(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split("--").next().unwrap_or(line))
+        .flat_map(|line| line.split(|ch: char| !(ch.is_alphanumeric() || "_.".contains(ch))))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// How many statements of `text` take rows out of the queue. Pure.
+fn deletes(text: &str) -> usize {
+    let words = words(text);
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.trim_start_matches("perennial.") == QUEUE)
+        .filter(|(at, _)| {
+            DELETING_WORDS.iter().any(|deleting| {
+                let before: Vec<&str> = deleting.split(' ').collect();
+                at.checked_sub(before.len())
+                    .is_some_and(|start| words[start..*at] == before[..])
+            })
+        })
+        .count()
+}
+
+/// Whether a string literal of `stream` takes rows out of the queue.
+fn a_literal_deletes(stream: TokenStream) -> bool {
+    stream.into_iter().any(|token| match token {
+        TokenTree::Group(group) => a_literal_deletes(group.stream()),
+        TokenTree::Literal(literal) => deletes(&literal.to_string().replace("\\n", "\n")) > 0,
+        TokenTree::Ident(_) | TokenTree::Punct(_) => false,
+    })
+}
+
+/// The name and the count of deletes of each function of the baseline that has one.
+fn deleting_functions() -> Vec<(String, usize)> {
+    BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .flat_map(|(_, text)| text.split("\nCREATE FUNCTION ").skip(1))
+        .map(|function| {
+            let name = function.split('(').next().unwrap_or(function);
+            (name.trim().to_owned(), deletes(function))
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+#[test]
+fn one_statement_of_the_schema_deletes_queue_entries() {
+    assert_eq!(
+        deleting_functions(),
+        [(END_BATCH.to_owned(), 1)],
+        "{REASON}"
+    );
+    let in_the_files: usize = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(_, text)| deletes(text))
+        .sum();
+    assert_eq!(in_the_files, 1, "a statement outside a function: {REASON}");
+}
+
+#[test]
+fn no_statement_of_the_core_deletes_queue_entries() {
+    let deleting: BTreeSet<String> = production_sources_of_the_core()
+        .into_iter()
+        .filter(|source| a_literal_deletes(source.tokens.clone()))
+        .map(|source| source.relative)
+        .collect();
+    assert_eq!(deleting, BTreeSet::new(), "{REASON}");
+}
+
+#[test]
+fn the_scan_finds_each_form_of_a_delete_and_no_other_statement() {
+    for deleting in [
+        "DELETE FROM perennial_attempt_queue q USING inp",
+        "delete\n  from perennial.perennial_attempt_queue",
+        "DELETE FROM ONLY perennial_attempt_queue",
+        "TRUNCATE perennial_attempt_queue",
+        "MERGE INTO perennial.perennial_attempt_queue q USING s ON true WHEN MATCHED THEN DELETE",
+    ] {
+        assert_eq!(deletes(deleting), 1, "{deleting}");
+    }
+    for other in [
+        "SELECT 1 FROM perennial_attempt_queue",
+        "UPDATE perennial_attempt_queue SET state = 1",
+        "DELETE FROM perennial_attempt_queue_history",
+        "-- DELETE FROM perennial_attempt_queue",
+        "DELETE FROM perennial_wake_up_queue",
+    ] {
+        assert_eq!(deletes(other), 0, "{other}");
+    }
+}

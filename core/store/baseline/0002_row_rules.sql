@@ -4162,7 +4162,7 @@ CREATE FUNCTION perennial_operator_commands_refuse_row(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) THEN
+    IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_answer_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_answer_by_kind"';
@@ -4182,7 +4182,7 @@ BEGIN
             CONSTRAINT = 'perennial_operator_commands_reason_length',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_reason_length"';
     END IF;
-    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) THEN
+    IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
             CONSTRAINT = 'perennial_operator_commands_subject_by_kind',
             MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_subject_by_kind"';
@@ -4204,11 +4204,11 @@ CREATE FUNCTION perennial_operator_commands_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) IS NOT FALSE
+    IF ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22) AND answer = 1)) IS NOT FALSE
        AND (octet_length(answer_detail) <= 1024) IS NOT FALSE
        AND ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))) IS NOT FALSE
        AND (octet_length(operator_reason) BETWEEN 1 AND 1024) IS NOT FALSE
-       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) IS NOT FALSE
+       AND ((kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 22) = (subject_id IS NULL)) IS NOT FALSE
     THEN
         RETURN true;
     END IF;

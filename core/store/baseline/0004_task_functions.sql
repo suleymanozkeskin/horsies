@@ -3122,6 +3122,27 @@ $perennial$;
 -- Tasks that crash shared child processes
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Writes the feed event of a changed placement of a task (feed event kind 12), in the transaction of the change.
+CREATE FUNCTION perennial_feed_task_placement(
+    p_task_name_id integer,
+    p_task_run_id uuid,
+    p_placement smallint,
+    p_cause smallint,
+    p_at timestamptz,
+    p_reason text
+) RETURNS void
+LANGUAGE sql
+SET search_path = perennial, pg_temp
+AS $perennial$
+    INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
+    VALUES (
+        pg_current_xact_id()::text::bigint,
+        nextval('perennial_feed_pending_seq'),
+        1,
+        perennial_feed_event(12::smallint, p_task_run_id, NULL, p_placement, p_cause, p_task_name_id, p_at, NULL, p_reason)
+    );
+$perennial$;
+
 -- Puts the shared tasks that stood in a child process incident on test, in the transaction that writes the incident. A
 -- task that stood in the last k incidents owes 2^(k-1) attempts alone, at most 32: the culprit stands in each incident,
 -- and an innocent task leaves the sequence at the first incident without it. A task on test that did not stand in this
@@ -3243,6 +3264,9 @@ AS $perennial$
 DECLARE
     v_end record;
     v_found_by smallint;
+    v_now timestamptz := perennial_now();
+    v_was smallint;
+    v_is smallint;
 BEGIN
     FOR v_end IN
         SELECT u.task_name_id, u.task_run_id, u.sent_alone, u.ended_how, u.error_code
@@ -3258,7 +3282,8 @@ BEGIN
 
         UPDATE perennial_task_names tn
         SET tests_open = CASE WHEN v_end.sent_alone IS NULL THEN tn.tests_open ELSE greatest(tn.tests_open - 1, 0) END
-        WHERE tn.task_name_id = v_end.task_name_id;
+        WHERE tn.task_name_id = v_end.task_name_id
+        RETURNING tn.placement INTO v_was;
 
         CASE
             WHEN v_found_by IS NOT NULL THEN
@@ -3269,7 +3294,7 @@ BEGIN
                     runs_without_crash = 0,
                     found_by = v_found_by,
                     found_in_task_run_id = v_end.task_run_id,
-                    placed_at = CASE WHEN tn.placement = 3 THEN tn.placed_at ELSE perennial_now() END
+                    placed_at = CASE WHEN tn.placement = 3 THEN tn.placed_at ELSE v_now END
                 WHERE tn.task_name_id = v_end.task_name_id
                   AND tn.placement <> 4
                   AND tn.execution_mode IN (2, 3)
@@ -3298,7 +3323,105 @@ BEGIN
                   AND tn.placement = 2
                   AND v_end.sent_alone = 1;
         END CASE;
+
+        SELECT tn.placement INTO v_is FROM perennial_task_names tn WHERE tn.task_name_id = v_end.task_name_id;
+        IF v_was <> 3 AND v_is = 3 THEN
+            PERFORM perennial_feed_task_placement(v_end.task_name_id, v_end.task_run_id, 3::smallint, v_found_by, v_now, NULL);
+        ELSIF v_was = 3 AND v_is = 1 THEN
+            PERFORM perennial_feed_task_placement(v_end.task_name_id, NULL, 1::smallint, 5::smallint, v_now, NULL);
+        END IF;
     END LOOP;
+END;
+$perennial$;
+
+-- An operator's placement of a queued task: p_kind 21, its attempts run alone until the command 22; 22, they share a
+-- process again and nothing is known against the task. Writes the placement, the command record and the feed event
+-- together, under the lock of the row of the task name. An attempt that runs goes on where it is.
+-- One row, by outcome:
+--   APPLIED: at is the time of the change;
+--   ALREADY_APPLIED: this command id is recorded for the same command; at is its time;
+--   ALREADY_IN_TARGET_STATE: nothing was written; at is the time now;
+--   TASK_NOT_REGISTERED: no queued task has this name;
+--   COMMAND_ID_REUSED: the id is recorded for another command or task (stored_kind, stored_subject);
+--   RECORD_LOST: the record of the id can be gone (its time is below the sweep mark, deleted_below).
+-- A repeat waits, like the first call, until its commit is replicated (perennial_commit_waits_for_replication).
+CREATE FUNCTION perennial_place_task(
+    p_command_id uuid,
+    p_task_name text,
+    p_kind smallint,
+    p_reason text,
+    p_clock_skew interval
+) RETURNS TABLE (outcome text, at timestamptz, stored_kind smallint, stored_subject integer, deleted_below timestamptz)
+LANGUAGE plpgsql
+SET search_path = perennial, pg_temp
+AS $perennial$
+#variable_conflict use_column
+DECLARE
+    v_task_name_id integer;
+    v_placement smallint;
+    v_now timestamptz := perennial_now();
+    v_command perennial_operator_commands%ROWTYPE;
+    v_deleted_below timestamptz;
+BEGIN
+    IF p_kind NOT IN (21, 22) THEN
+        RAISE EXCEPTION 'perennial_place_task: unknown command kind %', p_kind;
+    END IF;
+
+    SELECT tn.task_name_id, tn.placement INTO v_task_name_id, v_placement
+    FROM perennial_task_names tn
+    WHERE tn.name = p_task_name
+      AND tn.kind = 1
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'TASK_NOT_REGISTERED', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
+        RETURN;
+    END IF;
+
+    SELECT * INTO v_command FROM perennial_operator_commands c WHERE c.command_id = p_command_id;
+    IF FOUND THEN
+        IF v_command.kind = p_kind AND v_command.subject_number = v_task_name_id THEN
+            PERFORM perennial_commit_waits_for_replication();
+            RETURN QUERY SELECT 'ALREADY_APPLIED', v_command.applied_at, NULL::smallint, NULL::integer, NULL::timestamptz;
+        ELSE
+            RETURN QUERY SELECT 'COMMAND_ID_REUSED', v_command.applied_at, v_command.kind, v_command.subject_number, NULL::timestamptz;
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT m.deleted_below INTO v_deleted_below FROM perennial_sweep_marks m WHERE m.record_kind = 2;
+    IF perennial_uuid_time(p_command_id) - p_clock_skew < v_deleted_below THEN
+        RETURN QUERY SELECT 'RECORD_LOST', v_now, NULL::smallint, NULL::integer, v_deleted_below;
+        RETURN;
+    END IF;
+
+    IF (p_kind = 21 AND v_placement = 4) OR (p_kind = 22 AND v_placement = 1) THEN
+        RETURN QUERY SELECT 'ALREADY_IN_TARGET_STATE', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
+        RETURN;
+    END IF;
+
+    UPDATE perennial_task_names tn
+    SET placement = CASE WHEN p_kind = 21 THEN 4 ELSE 1 END,
+        tests_owed = 0,
+        incident_streak = 0,
+        runs_without_crash = 0,
+        found_by = NULL,
+        found_in_task_run_id = NULL,
+        placed_at = CASE WHEN p_kind = 21 THEN v_now END,
+        placed_reason = CASE WHEN p_kind = 21 THEN p_reason END
+    WHERE tn.task_name_id = v_task_name_id;
+
+    INSERT INTO perennial_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
+    VALUES (p_command_id, v_now, v_task_name_id, p_kind, 1, p_reason);
+
+    PERFORM perennial_feed_task_placement(
+        v_task_name_id,
+        NULL,
+        CASE WHEN p_kind = 21 THEN 4::smallint ELSE 1::smallint END,
+        CASE WHEN p_kind = 21 THEN 4::smallint ELSE 6::smallint END,
+        v_now,
+        p_reason
+    );
+    RETURN QUERY SELECT 'APPLIED', v_now, NULL::smallint, NULL::integer, NULL::timestamptz;
 END;
 $perennial$;
 
