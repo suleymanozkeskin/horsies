@@ -435,13 +435,13 @@ timeout_minutes = 45
 
 [[check]]
 id = "metrics-closed-label-counter-series-start-at-zero"
-file = "core/src/telemetry/registry.rs"
+file = "core/telemetry/src/telemetry/registry.rs"
 find = '''
                         family.make_every_series_at_zero();
 '''
 replace = '''
 '''
-command = '''cargo test -p perennial-core --features web,metrics-endpoint --lib -- telemetry::registry_tests'''
+command = '''cargo test -p perennial-core-telemetry --features metrics-endpoint --lib -- telemetry::registry_tests'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -465,7 +465,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "logs-write-task-run-ids-in-the-api-text-form"
-file = "core/src/telemetry/logs.rs"
+file = "core/telemetry/src/telemetry/logs.rs"
 find = '''
 impl ApiText for TaskRunIdText {
     fn api_text(self) -> String {
@@ -484,7 +484,7 @@ impl ApiText for TaskRunIdText {
     }
 }
 '''
-command = '''cargo test -p perennial-core --lib -- telemetry::logs_tests::a_line_shows_each_run_id_and_the_worker_id_in_the_text_form_of_the_api --exact'''
+command = '''cargo test -p perennial-core-telemetry --lib -- telemetry::logs_tests::a_line_shows_each_run_id_and_the_worker_id_in_the_text_form_of_the_api --exact'''
 expect = "fail"
 timeout_minutes = 45
 

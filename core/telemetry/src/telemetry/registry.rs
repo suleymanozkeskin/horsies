@@ -20,7 +20,7 @@
 //! type-check:
 //!
 //! ```
-//! use perennial_core::telemetry::registry::{Counter, Recorded};
+//! use crate::telemetry::registry::{Counter, Recorded};
 //! use perennial_core::definitions::ExecutionMode;
 //!
 //! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
@@ -29,7 +29,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use perennial_core::telemetry::registry::{Counter, Recorded};
+//! use crate::telemetry::registry::{Counter, Recorded};
 //! use perennial_core::definitions::ExecutionMode;
 //!
 //! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {

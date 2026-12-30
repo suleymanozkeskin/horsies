@@ -282,8 +282,8 @@ fn a_loss_after_the_stop_of_a_lost_claim_is_a_lost_claim_end() {
 #[test]
 fn a_child_that_ends_itself_is_replaced_by_its_exit_code() {
     use super::own_end_reason;
-    use crate::telemetry::labels::ReplaceReason;
     use crate::worker::executor::protocol::{CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE};
+    use perennial_core_telemetry::telemetry::labels::ReplaceReason;
     for (exit, reason) in [
         (
             ChildExit::Reaped(ReapedExit::ExitedWith(CORE_STOPPED_EXIT_CODE)),
@@ -310,7 +310,7 @@ fn a_child_that_ends_itself_is_replaced_by_its_exit_code() {
 #[test]
 fn a_kill_at_the_grace_of_a_lost_claim_is_replaced_for_the_lost_claim() {
     use super::CancelBound;
-    use crate::telemetry::labels::ReplaceReason;
+    use perennial_core_telemetry::telemetry::labels::ReplaceReason;
     let now = tokio::time::Instant::now();
     let lost = StopCause::ClaimLost;
     for (bound, cause, reason) in [

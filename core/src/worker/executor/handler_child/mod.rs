@@ -33,9 +33,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::{EventDropCause, MemoryProcess};
-use crate::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{InitFrame, MAX_EVENTS_PER_FRAME};
 use crate::worker::executor::supervisor::boot::SLOT_DOWN_MAX_DELAY;
@@ -45,6 +42,9 @@ use crate::worker::executor::supervisor::{
 use crate::worker::telemetry::{EventQueue, EVENT_QUEUE_CAPACITY};
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::labels::{EventDropCause, MemoryProcess};
+use perennial_core_telemetry::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
 
 mod forward;
 mod serve;

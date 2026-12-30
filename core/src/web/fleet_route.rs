@@ -35,7 +35,7 @@ use crate::cluster_gauges::fleet::{
     failed_queries, read_fleet, render_fleet, FleetErrors, FleetReading, FLEET_READ_INTERVAL,
 };
 use crate::db::CorePool;
-use crate::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
+use perennial_core_telemetry::telemetry::exposition::PROMETHEUS_TEXT_CONTENT_TYPE;
 
 use super::app::WebState;
 use super::common::{ApiCode, ApiError};

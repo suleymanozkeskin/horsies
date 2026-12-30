@@ -1118,7 +1118,9 @@ fn boot_and_serve_tasks(
         }
     };
     if let WorkerEndedSpans::MakeSpans { endpoint } = &init.ended_spans {
-        crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+        perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
+            endpoint.as_str().to_owned(),
+        );
     }
     let wake_ups = match wake_up_database_of(runtime, init, kind) {
         Ok(database) => database,
@@ -1192,7 +1194,7 @@ fn boot_and_serve_tasks(
         }
     });
     scope_at_stop.finish();
-    crate::telemetry::hierarchy::flush();
+    perennial_core_telemetry::telemetry::hierarchy::flush();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
     exit_of_serve(end)

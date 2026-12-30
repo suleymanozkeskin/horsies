@@ -168,7 +168,7 @@ pub async fn bind_endpoint(address: &ListenAddress) -> Result<BoundEndpoint, End
 
 /// A listener on a free port of `127.0.0.1`, for the tests of a router.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn bind_loopback_free_port() -> BoundEndpoint {
+pub async fn bind_loopback_free_port() -> BoundEndpoint {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("a free loopback port binds");
@@ -180,7 +180,7 @@ pub(crate) async fn bind_loopback_free_port() -> BoundEndpoint {
 
 /// Serve `router` on `endpoint` under [`EndpointBounds::PROVISIONAL`] until
 /// `stop` resolves: [`serve_endpoint_with`].
-pub(crate) async fn serve_endpoint<S>(endpoint: BoundEndpoint, router: Router, stop: S)
+pub async fn serve_endpoint<S>(endpoint: BoundEndpoint, router: Router, stop: S)
 where
     S: Future<Output = ()> + Send + 'static,
 {
@@ -358,7 +358,7 @@ async fn stop_connections(
 
 /// The answer of `GET /metrics`: `text` with the content type of the
 /// Prometheus text format.
-pub(crate) fn metrics_response(text: String) -> Response {
+pub fn metrics_response(text: String) -> Response {
     ([(CONTENT_TYPE, PROMETHEUS_TEXT_CONTENT_TYPE)], text).into_response()
 }
 

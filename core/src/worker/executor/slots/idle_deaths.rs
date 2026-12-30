@@ -18,8 +18,8 @@
 use super::board::PoolBoard;
 use super::booting::{after_failed_boot, AfterFailedBoot};
 use super::replacement::ChildLeave;
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::supervisor::{BootCounts, BootFailure, BootFailureCause, ChildExit};
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 /// The deaths in a row of one slot. It lives as long as the slot task.
 #[derive(Debug, Default)]

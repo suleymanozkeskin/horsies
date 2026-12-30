@@ -1,17 +1,17 @@
 //! The telemetry of a worker under test: a worker registry, the series of
 //! one metric, and a worker telemetry value whose events a test reads.
 
-use crate::telemetry::series_in_tests::series_of;
+use perennial_core_telemetry::telemetry::series_in_tests::series_of;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-use crate::telemetry::registry::{
-    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
-};
 use crate::worker::telemetry::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
 use perennial_core_model::events::AnyEvent;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+use perennial_core_telemetry::telemetry::registry::{
+    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
+};
 
 /// The most events that a test reads at once.
 const MOST_TEST_EVENTS: NonZeroUsize = match NonZeroUsize::new(4_096) {

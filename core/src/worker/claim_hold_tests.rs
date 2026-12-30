@@ -44,9 +44,6 @@ use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_u
 use crate::broker::terminalization::EndBatchOptions;
 use crate::db::{CheckoutClass, CorePool};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::ClaimReleaseReason;
-use crate::telemetry::registry::SampleValue;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -80,6 +77,9 @@ use perennial_core_model::core::config::ByteSize;
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::AttemptLineage;
 use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The state codes of the attempt queue that these tests read.
 const WAITING: i16 = 1;

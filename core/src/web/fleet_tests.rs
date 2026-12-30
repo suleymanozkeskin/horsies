@@ -543,9 +543,9 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     use crate::cluster_gauges::fleet::{ClassKey, ClusterCap, SeatedWork};
-    use crate::telemetry::labels::LiveTaskStatus;
     use crate::test_support::sql;
     use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_telemetry::telemetry::labels::LiveTaskStatus;
 
     let fx = TaskSendFixture::new().await;
     for _ in 0..3 {
@@ -1286,12 +1286,12 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
 
 #[tokio::test]
 async fn workflows_count_open_active_and_paused_rows_only() {
-    use crate::telemetry::labels::LiveWorkflowStatus;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
     };
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_telemetry::telemetry::labels::LiveWorkflowStatus;
 
     let mut h = GraphTestHarness::default_harness().await;
     h.register_builder("wf.main", 1, |_| {
@@ -1349,7 +1349,6 @@ async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
     use std::time::Duration;
 
     use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
-    use crate::telemetry::labels::OpenWaitKind;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
     };
@@ -1357,6 +1356,7 @@ async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
     use crate::workflow_engine::port_tests::support::{
         DurableBodyFuture, GraphTestHarness, HarnessConfig,
     };
+    use perennial_core_telemetry::telemetry::labels::OpenWaitKind;
 
     const HOUR: Duration = Duration::from_secs(3_600);
 

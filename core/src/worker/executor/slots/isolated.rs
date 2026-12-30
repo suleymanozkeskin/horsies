@@ -104,7 +104,6 @@ use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
@@ -123,6 +122,7 @@ use perennial_core_model::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
 use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::task::OutputLimit;
 use perennial_core_model::events::{AttemptStart, LostClaimEnd};
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 pub(super) mod in_process;
 

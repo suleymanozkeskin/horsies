@@ -215,11 +215,11 @@ enum ResendCause {
 
 impl ResendCause {
     /// The label of this cause. Pure.
-    const fn label(&self) -> crate::telemetry::labels::ResendCause {
+    const fn label(&self) -> perennial_core_telemetry::telemetry::labels::ResendCause {
         match self {
-            Self::Failed(_) => crate::telemetry::labels::ResendCause::SendFailed,
-            Self::LockHeld => crate::telemetry::labels::ResendCause::LockHeld,
-            Self::QueueFull => crate::telemetry::labels::ResendCause::QueueFull,
+            Self::Failed(_) => perennial_core_telemetry::telemetry::labels::ResendCause::SendFailed,
+            Self::LockHeld => perennial_core_telemetry::telemetry::labels::ResendCause::LockHeld,
+            Self::QueueFull => perennial_core_telemetry::telemetry::labels::ResendCause::QueueFull,
         }
     }
 

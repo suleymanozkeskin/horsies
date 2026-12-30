@@ -32,8 +32,10 @@ use crate::cluster_gauges::fleet::{
     CapUse, CapsRead, ClassKey, ClusterCap, DueWork, FleetReading, QueryOutcome, QueueTasksRead,
     WaitingCount, FLEET_COUNT_LIMIT,
 };
-use crate::telemetry::labels::{LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind};
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::{
+    LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind,
+};
 
 /// What one part of the reading gave. A part that fails fails alone; its cause
 /// is in the log of the server.

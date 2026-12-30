@@ -41,7 +41,7 @@ pub const SPAN_QUEUE_CAPACITY: usize = 1_024;
 
 /// How long a child waits for the export of its last spans when it stops. The
 /// wait is bounded because an unreachable collector must not hold a child.
-pub(crate) const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
+pub const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// The longest a flush waits for queued spans to leave: the stop flush bound of the attempt span exporters.
 const SPAN_FLUSH_BOUND: Duration = STOP_FLUSH_BOUND;
@@ -50,7 +50,7 @@ const SPAN_FLUSH_BOUND: Duration = STOP_FLUSH_BOUND;
 /// the id (`wr_...`, `tr_...`, `wk_...`), made as the field of a log line is
 /// made, so a span and a log line never differ. A value that is no id of
 /// `field` keeps its own text, as it does on a line.
-pub(crate) fn id_attribute(key: &'static str, field: IdField, id: &FieldForm) -> KeyValue {
+pub fn id_attribute(key: &'static str, field: IdField, id: &FieldForm) -> KeyValue {
     let text = field.api_text(id).unwrap_or_else(|| id.text());
     KeyValue::new(key, text)
 }

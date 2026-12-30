@@ -41,14 +41,14 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
 
 use crate::client_calls::config::OtlpEndpointText;
-use crate::telemetry::hierarchy::{id_attribute, STOP_FLUSH_BOUND};
-use crate::telemetry::logs::{FieldForm, IdField};
 use crate::worker::executor::child_host::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
 };
 use crate::worker::executor::protocol::RunWorkflow;
 use perennial_core_model::core::logged_step::LoggedStep;
 use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_telemetry::telemetry::hierarchy::{id_attribute, STOP_FLUSH_BOUND};
+use perennial_core_telemetry::telemetry::logs::{FieldForm, IdField};
 
 /// Default OpenTelemetry service name for exported worker-ended spans.
 const SERVICE_NAME: &str = "perennial";
@@ -544,11 +544,11 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::telemetry::logs::{LogFormat, LogSubscriber};
     use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
     use perennial_core_model::core::task::error::{OperationalCode, TaskErrorCode};
     use perennial_core_model::core::task::ExecutionMode;
     use perennial_core_model::events::{AttemptNumber, StepNumber};
+    use perennial_core_telemetry::telemetry::logs::{LogFormat, LogSubscriber};
 
     /// The API text of a workflow run id, as a span attribute and a log line show it.
     fn run_text(run_id: uuid::Uuid) -> String {

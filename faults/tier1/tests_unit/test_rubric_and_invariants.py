@@ -6063,7 +6063,7 @@ def test_parse_children_replaced_and_catalog_pin() -> None:
     assert parse_children_replaced(sample, execution='SHARED_ASYNC') == 4
     assert parse_children_replaced(sample, execution='SHARED_THREAD') == 0
 
-    catalog_path = REPO_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
+    catalog_path = REPO_ROOT / 'core/telemetry/src/telemetry/catalog_snapshot.txt'
     assert catalog_path.is_file()
     assert 'perennial_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
 
@@ -6402,7 +6402,7 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     assert parse_recovery_tasks(sample, action='running_retried') == 5
     assert parse_recovery_tasks(sample, action='claim_requeued') == 0
 
-    catalog_path = REPO_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
+    catalog_path = REPO_ROOT / 'core/telemetry/src/telemetry/catalog_snapshot.txt'
     assert catalog_path.is_file()
     catalog_text = catalog_path.read_text(encoding='utf-8')
     assert 'perennial_end_path_span_ended_total' in catalog_text

@@ -47,8 +47,8 @@ use super::{
     end_generation, note_finished, serve_step, ChildService, Flow, Generation, GenerationExit,
     GenerationRole, KillSent,
 };
-use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::ProcessId;
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 /// A generation whose child drains: it is closed to new occupants, no kill
 /// was sent, and it holds an occupant; its drain clock runs from its first

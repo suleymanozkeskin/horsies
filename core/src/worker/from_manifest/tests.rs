@@ -564,8 +564,11 @@ mod span_sink_tests {
         if !OWN_PROCESS.runs_here() {
             return;
         }
-        let _captured = crate::telemetry::hierarchy::capture_into();
-        assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
+        let _captured = perennial_core_telemetry::telemetry::hierarchy::capture_into();
+        assert_eq!(
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint(),
+            None
+        );
         let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
         let mut manifest =
             worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
@@ -600,7 +603,7 @@ mod span_sink_tests {
             WorkerStartRefused::DatabaseStart(DatabaseStartFailed::RetriesUsed { .. })
         ));
         assert_eq!(
-            crate::telemetry::hierarchy::installed_endpoint().as_deref(),
+            perennial_core_telemetry::telemetry::hierarchy::installed_endpoint().as_deref(),
             Some(endpoint.as_str())
         );
     }

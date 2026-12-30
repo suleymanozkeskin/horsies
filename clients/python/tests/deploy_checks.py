@@ -1,4 +1,4 @@
-"""The checks of the files in `deploy/` against the metric catalog (`core/src/telemetry/catalog_snapshot.txt`).
+"""The checks of the files in `deploy/` against the metric catalog (`core/telemetry/src/telemetry/catalog_snapshot.txt`).
 
 A query is a PromQL text. A check names every series, every label and every label value of a query that the catalog
 does not hold. A check reads text only: it does not run a query.
@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final
 
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
-CATALOG_SNAPSHOT: Final[Path] = REPOSITORY_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
+CATALOG_SNAPSHOT: Final[Path] = REPOSITORY_ROOT / 'core/telemetry/src/telemetry/catalog_snapshot.txt'
 DEPLOY_ROOT: Final[Path] = REPOSITORY_ROOT / 'deploy'
 SCRAPE_LABELS: Final[frozenset[str]] = frozenset({'job', 'instance'})
 _HISTOGRAM_SUFFIXES: Final[tuple[str, ...]] = ('_bucket', '_sum', '_count')

@@ -776,7 +776,9 @@ pub(super) async fn boot_worker(
     if let perennial_core_model::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
     {
-        crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
+        perennial_core_telemetry::telemetry::hierarchy::install_otlp_sink(
+            endpoint.as_str().to_owned(),
+        );
     }
     let plan = plan_of(&start.manifest, &start.definitions, &start.served_app)?;
     log_boot_step(BootStep::MemoryFit);
