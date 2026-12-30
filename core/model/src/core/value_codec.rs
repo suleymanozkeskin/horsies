@@ -34,7 +34,7 @@ pub const CODEC_HEADER_PLAIN: u8 = 0x00;
 /// Leading header byte for bytes encoded by a custom [`ValueCodec`].
 pub const CODEC_HEADER_CUSTOM: u8 = 0x01;
 
-/// Maximum stored byte length for a raw user value column (256 MiB).
+/// Maximum stored byte length for a raw user value column (255 MiB).
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Extra byte margin for engine wrapper columns around a stored user value (1 MiB).

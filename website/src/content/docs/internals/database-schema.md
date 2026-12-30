@@ -43,6 +43,7 @@ The refusals are:
 | `DATABASE_SCHEMA_OBJECT_MISSING` | A process that installs nothing (a producer) meets a database with no schema, or with a missing schema object |
 | `DATABASE_SCHEMA_OLDER_THAN_CLIENT` | A process that installs nothing (a producer) meets a database whose schema is older than the build |
 | `DATABASE_SCHEMA_NOT_OWN_CHAIN` | The schema exists and holds no chain of this build: no chain table, other versions, or no client family row |
+| `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH` | An older release installed the schema, and this build has no migration from its version. Use a new database. Or stop every process of the old release and drop the schema with `DROP SCHEMA perennial CASCADE`, which deletes every run, result and schedule in it. Then start a worker of this release |
 | `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The checksum of a stored row differs from the text of the build |
 | `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS` | A migration needs a newer schema version than a live worker has. Stop the named workers, then install again |
 | `DATABASE_OF_OTHER_CLIENT_FAMILY` | The database was installed by another client family |
@@ -59,7 +60,7 @@ SELECT version, description, min_compatible_version FROM perennial.perennial_mig
 ```text
  version |   description   | min_compatible_version 
 ---------+-----------------+------------------------
-       1 | baseline schema |                      1
+       2 | baseline schema |                      2
 (1 row)
 ```
 
@@ -85,8 +86,8 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 
 | Bound | Value |
 |-------|-------|
-| Stored value (input, output, signal payload, published value): schema ceiling | 268,435,456 bytes (256 MiB) |
-| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 256 MiB). A writer refuses a larger value |
+| Stored value (input, output, signal payload, published value): schema ceiling | 267,386,880 bytes (255 MiB) |
+| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 255 MiB). A writer refuses a larger value |
 | Engine wrapper columns (error data, envelopes, caller command payloads) | The value bound plus 1,048,576 bytes |
 | Idempotency key text, plain / stored | 255 / 1,024 bytes |
 | Signal match key text, plain / stored | 255 / 1,024 bytes |
@@ -1174,7 +1175,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 | `task_name_id` | `integer` | no | the task of the task run (from its entry or its step) |
 | `final_attempt` | `smallint` | yes | the attempt that ended the task run; NULL when another path ended it |
 | `claims` | `smallint` | yes | the claims of the final attempt (more than 1: a lease expired or a release) |
-| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
+| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27, 31 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
@@ -1241,7 +1242,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 7.
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
 | `attempt` | `smallint` | no |  |
 | `claims` | `smallint` | no | the claims of this attempt |
-| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27 (20 ends the task run, so it is never superseded; 23 is never retried) |
+| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27, 31 (20 ends the task run, so it is never superseded; 23 is never retried) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of perennial_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt) |
 | `retention_class_id` | `smallint` | no |  |
@@ -1307,9 +1308,9 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 37.
 | `workflow_version_id` | `integer` | no |  |
 | `shape_id` | `integer` | yes | graph, once built |
 | `parent_step_seq` | `integer` | yes |  |
-| `open_steps` | `integer` | no | steps not ended (released child steps count as ended) |
+| `open_steps` | `integer` | no | steps not ended that have no live inline attempt (released child steps count as ended). A reader adds the last step when its inline attempt is live |
 | `failed_steps` | `integer` | no |  |
-| `next_ended_rank` | `integer` | no | the rank the next ended step gets |
+| `next_ended_rank` | `integer` | no | a lower bound of the rank that the next ended step gets: the end of an inline step that succeeds does not store it. The rank is the greatest of this value and the ended rank plus 1 of each of the last two steps |
 | `segment` | `integer` | yes | durable: the current segment |
 | `segment_first_seq` | `integer` | yes | durable: the first step_seq of the current segment |
 | `wake_up_worker_id` | `integer` | yes | set exactly while a wake-up runs |

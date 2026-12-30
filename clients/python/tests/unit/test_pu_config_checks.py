@@ -203,7 +203,7 @@ def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_one_problem_of_th
 @pytest.mark.parametrize(
     ('setting', 'accepted', 'refused', 'bound'),
     [
-        pytest.param('stored_value_limit_bytes', (1024, 256 * 1024 * 1024), (1023, 256 * 1024 * 1024 + 1), '1024..=268435456', id='stored_value_limit'),
+        pytest.param('stored_value_limit_bytes', (1024, 255 * 1024 * 1024), (1023, 255 * 1024 * 1024 + 1), '1024..=267386880', id='stored_value_limit'),
         pytest.param('batches_at_once', (0, 10_000), (10_001,), '0..=10000', id='batches_at_once'),
     ],
 )

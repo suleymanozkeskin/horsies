@@ -472,7 +472,7 @@ core/model/src/core/defaults.rs	RELAY_BATCH	usize	64	no
 core/model/src/core/defaults.rs	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
 core/model/src/core/defaults.rs	SIGNAL_OR_START_TRIES	u32	8	no
 core/model/src/core/defaults.rs	STOP_STEPS_MAXIMUM	usize	1_000	no
-core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	268_435_456	no
+core/model/src/core/defaults.rs	STORED_VALUE_MAXIMUM	usize	267_386_880	no
 core/model/src/core/defaults.rs	STORED_VALUE_WRAPPER_MARGIN	u64	1_048_576	no
 core/model/src/core/defaults.rs	TARGETS_CONFIRMED_AT_ONCE	usize	1_000	no
 core/model/src/core/defaults.rs	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
@@ -740,8 +740,8 @@ core/store/src/broker/enqueue_task/caller_tx.rs	ORIGIN_SENT_BY_RUN	i16	7	no
 core/store/src/broker/history_reads.rs	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_FAILED	i16	2	no
 core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_SUCCEEDED	i16	1	no
-core/store/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	1	no
-core/store/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
+core/store/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	2	no
+core/store/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	2	no
 core/store/src/broker/migrations.rs	CHECKSUM_BYTES	usize	48	yes
 core/store/src/broker/migrations.rs	INSTALL_LOCK_POLL	Duration	Duration::from_millis(25)	yes
 core/store/src/broker/migrations.rs	INSTALL_LOCK_WAIT	Duration	Duration::from_secs(300)	yes
@@ -856,6 +856,7 @@ core/store/src/broker/registries/permit_pools.rs	QUEUE_KIND	i16	PermitPoolKind::
 core/store/src/broker/registries/refresh.rs	REGISTRY_HANDOVER_TIME	Duration	REGISTRY_REFRESH_INTERVAL.saturating_mul(2)	no
 core/store/src/broker/repeat.rs	FILLED_PRIORITY_BIT	u8	0b01	no
 core/store/src/broker/repeat.rs	FILLED_RETENTION_BIT	u8	0b10	no
+core/store/src/broker/run_counters.rs	LAST_STEPS_READ	usize	2	no
 core/store/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
 core/store/src/broker/run_limits.rs	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
 core/store/src/broker/schedules.rs	DEFAULT_SCHEDULE_FIRE_BATCH	usize	32	no

@@ -301,9 +301,10 @@ async fn drain_locked_run_in(
     steps: &[RecordedStepRow],
 ) -> Result<DrainLock, BrokerError> {
     let EndingRun {
-        mut run,
+        run,
         result_or_error,
     } = loaded;
+    let mut run = run.with_the_counters_of_now(steps);
     let (log, deadline) = (wake_up.log, wake_up.deadline);
     let location = wake_up.run();
     let steps_leaf = &wake_up.leaves.steps_leaf;

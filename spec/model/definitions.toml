@@ -192,7 +192,7 @@ inputs = [{ name = "name", type = "text", bound = "[a-z][a-z0-9_]{0,62}" }, { na
 [config.cluster]
 capability = ["CFG-4"]
 inputs = [
-  { name = "stored_value_limit_bytes", type = "count", default = "8 MiB", bound = "1 KiB..256 MiB" },
+  { name = "stored_value_limit_bytes", type = "count", default = "8 MiB", bound = "1 KiB..255 MiB" },
   { name = "repeat_records", type = "duration", default = "1 day", bound = "whole days 1..1,825" },
   { name = "worker_snapshots", type = "duration", default = "7 days" }, { name = "incident_records", type = "duration", default = "30 days" },
   { name = "batches_at_once", type = "count", default = "4", bound = "0..10,000" },

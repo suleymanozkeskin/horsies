@@ -239,6 +239,7 @@ mod step_batch_rows;
 mod step_task;
 mod task_stops;
 
+use perennial_core_store::broker::run_counters::{CountersNow, StoredCounters, LAST_STEPS_READ};
 use refused_input::{RefusedInput, RefusedTarget};
 use segment_input::{CheckedEnd, SegmentCall};
 use task_stops::{BegunAttempts, StartedTaskStep, StopBound, StopRest, TaskStop, TaskStopper};
@@ -1219,6 +1220,21 @@ pub struct DurableRunRow {
 }
 
 impl DurableRunRow {
+    /// This row with the counters of now. `steps` are the steps of the active segment in their
+    /// order; the start of a segment stores exact counters, so the steps before it add nothing.
+    /// Pure.
+    pub(super) fn with_the_counters_of_now(mut self, steps: &[RecordedStepRow]) -> Self {
+        let stored = StoredCounters {
+            open_steps: self.open_steps,
+            next_ended_rank: self.next_ended_rank,
+        };
+        let last_steps = steps.iter().rev().take(LAST_STEPS_READ);
+        let now = CountersNow::of(stored, last_steps.map(RecordedStepRow::for_counters));
+        self.open_steps = now.open_steps;
+        self.next_ended_rank = now.next_ended_rank;
+        self
+    }
+
     /// Whether the run's wake-up is the claimed and begun wake-up `begun`:
     /// the fence of every write of a wake-up. Pure.
     pub(super) fn is_claimed_by(&self, begun: &BegunWakeUp) -> bool {
@@ -1257,7 +1273,11 @@ impl DurableRunRow {
 pub(super) struct DurableRunFenceRow {
     pub id: Uuid,
     pub state: i16,
+    /// The stored count: the wake-up that locks the row has no live attempt then, so it is
+    /// the count of all open steps.
     pub open_steps: i32,
+    /// The stored lower bound ([`perennial_core_store::broker::run_counters`]). A fence of a call gives the
+    /// exact rank ([`Self::with_the_rank_of_the_wake_up`]).
     pub next_ended_rank: i32,
     pub(super) wake_up_state: i16,
     pub wake_up_worker_id: Option<i32>,
@@ -1265,6 +1285,15 @@ pub(super) struct DurableRunFenceRow {
 }
 
 impl DurableRunFenceRow {
+    /// This row with the exact rank of the next ended step. `next_ended_rank` is the one of the
+    /// wake-up that holds the run: the row does not have the ends of its inline steps. Pure.
+    pub(super) fn with_the_rank_of_the_wake_up(self, next_ended_rank: i32) -> Self {
+        Self {
+            next_ended_rank: self.next_ended_rank.max(next_ended_rank),
+            ..self
+        }
+    }
+
     /// Whether the run's wake-up is the claimed and begun wake-up `begun`:
     /// the fence of every write of a wake-up. Pure.
     pub(super) fn is_claimed_by(&self, begun: &BegunWakeUp) -> bool {
@@ -2116,7 +2145,8 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1, \
+                     next_ended_rank = greatest(next_ended_rank, $3) \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2125,10 +2155,15 @@ impl DurableContext {
                 self.log,
                 "durable_task_bump_open_steps",
                 &bump_sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                ],
                 &[
                     &self.wake_up.workflow_run_id(),
                     &self.wake_up.retention_class_id(),
+                    &self.next_ended_rank,
                 ],
                 deadline,
             )
@@ -2799,7 +2834,8 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1, \
+                     next_ended_rank = greatest(next_ended_rank, $3) \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2808,10 +2844,15 @@ impl DurableContext {
                 self.log,
                 "durable_child_bump_open_steps",
                 &bump_sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                ],
                 &[
                     &self.wake_up.workflow_run_id(),
                     &self.wake_up.retention_class_id(),
+                    &self.next_ended_rank,
                 ],
                 deadline,
             )
@@ -3070,7 +3111,7 @@ impl DurableContext {
                 )
                 .await?;
                 let upd_sql = format!(
-                    "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
+                    "UPDATE perennial.{} SET next_ended_rank = greatest(next_ended_rank, $3) + 1 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -3079,10 +3120,11 @@ impl DurableContext {
                     self.log,
                     "durable_sleep_bump_rank",
                     &upd_sql,
-                    &[ParameterType::Uuid, ParameterType::Int2],
+                    &[ParameterType::Uuid, ParameterType::Int2, ParameterType::Int4],
                     &[
                         &self.wake_up.workflow_run_id(),
                         &self.wake_up.retention_class_id(),
+                        &self.next_ended_rank,
                     ],
                     deadline,
                 )
@@ -3174,7 +3216,8 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1, \
+                     next_ended_rank = greatest(next_ended_rank, $3) \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -3183,10 +3226,11 @@ impl DurableContext {
                 self.log,
                 "durable_sleep_bump_open_steps",
                 &bump_sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
+                &[ParameterType::Uuid, ParameterType::Int2, ParameterType::Int4],
                 &[
                     &self.wake_up.workflow_run_id(),
                     &self.wake_up.retention_class_id(),
+                    &self.next_ended_rank,
                 ],
                 deadline,
             )
@@ -4129,7 +4173,7 @@ impl DurableContext {
                 ));
             };
             let upd_sql = format!(
-                "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
+                "UPDATE perennial.{} SET next_ended_rank = greatest(next_ended_rank, $3) + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -4138,10 +4182,15 @@ impl DurableContext {
                 self.log,
                 "durable_publish_update_run",
                 &upd_sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                ],
                 &[
                     &self.wake_up.workflow_run_id(),
                     &self.wake_up.retention_class_id(),
+                    &self.next_ended_rank,
                 ],
                 deadline,
             )
@@ -4303,6 +4352,7 @@ impl DurableContext {
             wake_up_claimed_at: claim.claimed_at,
             segment: self.cursor.segment(),
             step_seq,
+            next_ended_rank: self.next_ended_rank,
             task_name: task_name.to_owned(),
             task,
             plain_input,
@@ -4633,6 +4683,7 @@ impl DurableContext {
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             end_hooks,
+            next_ended_rank: self.next_ended_rank,
         };
 
         // The step holds its connection for its whole time, and the pool of a
@@ -5333,7 +5384,9 @@ impl DurableContext {
             deadline,
         );
         let run = match load.await? {
-            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(Some(run)) => {
+                run.with_the_rank_of_the_wake_up(self.next_ended_rank)
+            }
             LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
                 return Err(DurableBodyError::RunAbsent)
             }
@@ -5543,7 +5596,8 @@ impl DurableContext {
         .await?;
 
         let upd_run_sql = format!(
-            "UPDATE perennial.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
+            "UPDATE perennial.{} SET failed_steps = failed_steps + 1, \
+                 next_ended_rank = greatest(next_ended_rank, $3) + 1 \
              WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
@@ -5552,10 +5606,15 @@ impl DurableContext {
             self.log,
             "durable_failed_step_update_run",
             &upd_run_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int4,
+            ],
             &[
                 &self.wake_up.workflow_run_id(),
                 &self.wake_up.retention_class_id(),
+                &self.next_ended_rank,
             ],
             deadline,
         )
@@ -5900,7 +5959,7 @@ impl DurableContext {
                     .await?;
 
                     let upd_run_sql = format!(
-                        "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
+                        "UPDATE perennial.{} SET next_ended_rank = greatest(next_ended_rank, $3) + 1 \
                          WHERE id = $1 AND retention_class_id = $2",
                         self.leaves.run_leaf
                     );
@@ -5909,10 +5968,11 @@ impl DurableContext {
                         self.log,
                         "durable_recorded_value_bump_rank",
                         &upd_run_sql,
-                        &[ParameterType::Uuid, ParameterType::Int2],
+                        &[ParameterType::Uuid, ParameterType::Int2, ParameterType::Int4],
                         &[
                             &self.wake_up.workflow_run_id(),
                             &self.wake_up.retention_class_id(),
+                            &self.next_ended_rank,
                         ],
                         deadline,
                     )
@@ -7193,6 +7253,7 @@ async fn run_and_write_end(
                         claim_generation: begun.claim_generation,
                         current_segment: ctx.cursor.segment(),
                         last_step_seq: ctx.cursor.last_recorded_seq(),
+                        next_ended_rank: ctx.next_ended_rank,
                         steps_recorded: total_steps_recorded,
                         stored_input: segment_input.of_a_new_segment(),
                         target_version,

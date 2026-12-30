@@ -59,7 +59,7 @@ interface ClusterBound {
 }
 
 const CLUSTER_BOUNDS: readonly ClusterBound[] = [
-  { field: "cluster.storedValueLimitBytes", make: (v) => ({ storedValueLimitBytes: v }), accepted: [1024, 268_435_456], refused: [1023, 268_435_457] },
+  { field: "cluster.storedValueLimitBytes", make: (v) => ({ storedValueLimitBytes: v }), accepted: [1024, 267_386_880], refused: [1023, 268_435_457] },
   { field: "cluster.repeatRecords days", make: (v) => ({ repeatRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
   { field: "cluster.workerSnapshots days", make: (v) => ({ workerSnapshots: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
   { field: "cluster.incidentRecords days", make: (v) => ({ incidentRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },

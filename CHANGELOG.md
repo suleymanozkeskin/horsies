@@ -9,14 +9,17 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 ### Upgrade
-- **Breaking: stop every 0.9.0 worker and every 0.9.0 app before a 0.10.0
-  process starts.** 0.10.0 raises the oldest version that the database serves,
-  and a 0.9.0 process does not work on it. An install with a live 0.9.0 worker
-  is refused. The page
+- **Breaking: 0.10.0 needs a new database.** It does not upgrade a database that
+  0.9.0 installed. A 0.10.0 worker or app on such a database is refused with
+  `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`, and nothing changes in the database. The
+  page
   [Migrating to 0.10.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-10-0/)
   has the steps.
 
 ### Added
+- **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
+  TypeScript and Rust clients: an older release installed the database, and this
+  release cannot upgrade it.
 - **The error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`**, in the Python,
   TypeScript and Rust clients. The database shows the attempt begun, and its
   worker lives and does not hold it. The body has normally run to its end and
@@ -41,12 +44,21 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **An inline step that succeeds at its first attempt makes two row updates
+  less.** Its begin and its end no longer update the row of its run. A reader
+  computes the open steps of the run and the rank of the next end from the last
+  two steps. The answers do not change.
 - **Breaking: an inline step in this state ends with
   `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
   0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
+  highest `stored_value_limit_bytes` of the cluster settings; the default stays
+  8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
+  as hex. A run whose input and result both had 256 MiB made a database that
+  `pg_dump` refused.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in

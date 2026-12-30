@@ -135,6 +135,10 @@ Rules of a graph:
 
 A durable function is a normal `async` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+**This holds for every helper that the body calls, at every depth.** The check reads the text of the body only, and no helper.
+Give a helper the value from `ctx`: `makeInvoice(order, await ctx.now())`, not `new Date()` inside `makeInvoice`. A helper does no I/O.
+A helper that breaks this rule makes another value on each replay. The run is then quarantined: `STEP_INPUT_CHANGED` for another step input, `JOURNAL_MISMATCH` for another call. I/O in a helper happens again on each replay, and nothing reports it.
+`app.ops.replayTest({ maxRuns })` finds such open runs before a deploy.
 `perennial check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
 Use no `Promise.all`, `Promise.race` or timer in the body (`DURABLE_BODY_CONCURRENCY_PRIMITIVE`). Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 Do not catch and ignore what a `ctx` call throws: a swallowed suspend quarantines the run (`DURABLE_SUSPEND_SWALLOWED`).
