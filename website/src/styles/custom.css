@@ -389,6 +389,14 @@ h6,
 	padding: 0.5rem 1rem;
 }
 
+/* A table with 8 or more columns gets half the side padding in each cell, so that the table needs less width. A table
+   with fewer columns keeps the padding above. Both values are layout tuning: a lower count of columns gives the tight
+   cells to more tables, and a smaller padding brings the text of two cells closer together. A browser with no
+   `:has()` keeps the padding above. */
+.sl-markdown-content table:has(th:nth-child(8)) :is(th, td) {
+	padding-inline: 0.5rem;
+}
+
 .sl-markdown-content th {
 	background: rgba(218, 165, 32, 0.1);
 	color: var(--horsie-gold);
@@ -396,6 +404,34 @@ h6,
 
 .sl-markdown-content td {
 	border-color: rgba(0, 255, 170, 0.2);
+}
+
+/* ============================================
+   Content Width on Wide Screens
+   ============================================ */
+
+:root {
+	/* The width of a block of text: the default content width of Starlight. */
+	--reading-width: 45rem;
+	/* The most that the content column takes on a wide screen. The widest table of the benchmarks page needs 77rem to
+	   show without a scroll bar, and at 90rem its cells wrap less. A larger value leaves more empty space beside
+	   the text. */
+	--content-width-max: 90rem;
+}
+
+/* From 72rem Starlight shows the sidebar, the content and the table of contents side by side, and it centres the
+   content column and the table of contents together. There the content column takes the width that the two side
+   columns leave free, up to --content-width-max. A table can use the whole column. Every other block keeps the
+   reading width. The landing page has no sidebar and keeps its own width. */
+@media screen and (min-width: 72rem) {
+	:root[data-has-sidebar] {
+		--sl-content-width: min(var(--content-width-max), 100vw - 2 * var(--sl-sidebar-width));
+	}
+
+	[data-has-sidebar] main .sl-container > :not(.sl-markdown-content),
+	[data-has-sidebar] main .sl-markdown-content > :not(table) {
+		max-width: var(--reading-width);
+	}
 }
 
 /* Blockquotes */
