@@ -1,7 +1,7 @@
 //! `parse_graph_blueprint_data`: no panic and a typed refusal, with a
 //! serialized accepted value parsed again when the parser gives one.
 
-use perennial_core::host::parse_graph_blueprint_data;
+use perennial_core_durable::host::parse_graph_blueprint_data;
 
 use crate::{targets::Outcome, Target};
 

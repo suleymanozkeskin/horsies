@@ -5,11 +5,11 @@ use serde_json::json;
 use super::closed_values::names_of;
 use super::db_tests::{get, handler_on};
 use super::StatusCode;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_model::catalog::{
     QuarantineReason, RunEndKind, WorkflowOrigin, WorkflowRunState,
 };
 use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 const FLAG: &[&str] = &["true", "false"];
 const OPEN_TASK_STATES: &[&str] = &[

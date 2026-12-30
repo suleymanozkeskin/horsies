@@ -1,5 +1,5 @@
 //! The schema state that `/api/meta` reports. The web has one schema rule:
-//! the connect of the client ([`classify_chain`](crate::broker::migrations))
+//! the connect of the client ([`classify_chain`](perennial_core_store::broker::migrations))
 //! admits the schema or refuses it with a deploy code. This module maps a
 //! refusal of that connect to the state that the page shows, and a connected
 //! client to the state `MATCH`.
@@ -15,9 +15,9 @@
 
 use serde::Serialize;
 
-use crate::broker::migrations::expected_schema_version;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::refusal::{Refusal, RefusalKind, SubjectTarget};
+use perennial_core_store::broker::migrations::expected_schema_version;
 
 /// What the ledger of the database says. One variant per cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

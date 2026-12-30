@@ -11,17 +11,19 @@
 
 use uuid::Uuid;
 
-use crate::broker::wire_forms::feed_ops_kit::{count, cut_text, StoredVersion, UnsignedCount};
 use crate::live_check::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM,
 };
-use crate::operations::wire::families::feed_ops::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
 use perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use perennial_core_model::wire::forms::feed_ops_kit::bounded_text;
 use perennial_core_model::wire::forms::sends_answers::u32_of;
 use perennial_core_model::wire::scalars::{Items, Text};
 use perennial_core_model::{closed_choice, wire_answer_rw, wire_union_rw};
+use perennial_core_operations::operations::wire::families::feed_ops::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
+use perennial_core_store::broker::wire_forms::feed_ops_kit::{
+    count, cut_text, StoredVersion, UnsignedCount,
+};
 
 /// The most groups of a replay report: one for each replayed run.
 const REPLAY_GROUPS_MAXIMUM: usize = REPLAY_RUNS_MAXIMUM as usize;

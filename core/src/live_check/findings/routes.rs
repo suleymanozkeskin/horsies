@@ -11,10 +11,10 @@
 )]
 
 use super::{CheckLiveError, LiveFinding};
-use crate::broker::class_coverage::StreamCoverageState;
-use crate::broker::class_coverage_reads::read_class_coverage;
-use crate::broker::core_rows::{ReadUnit, StatementLog};
 use perennial_core_db::db::CorePool;
+use perennial_core_store::broker::class_coverage::StreamCoverageState;
+use perennial_core_store::broker::class_coverage_reads::read_class_coverage;
+use perennial_core_store::broker::core_rows::{ReadUnit, StatementLog};
 
 /// One finding for each route (queue and execution class) that holds waiting
 /// entries and that either no live worker serves, or whose serving live

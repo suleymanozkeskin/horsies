@@ -31,10 +31,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::time::MissedTickBehavior;
 
-use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::due_work::{read_due_work, DueWorkNow};
-use crate::broker::pools::OpenPools;
 use crate::cluster_gauges::fleet::FLEET_READ_INTERVAL;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::ops::due_work::{read_due_work, DueWorkNow};
+use perennial_core_store::broker::pools::OpenPools;
 
 /// How far back the line goes: what the Workers page shows.
 const DUE_HISTORY_WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -172,8 +172,8 @@ async fn sample_until_closed(history: Weak<DueHistory>, pools: Weak<OpenPools>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::pools::open_pools_for_test_url;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_store::broker::pools::open_pools_for_test_url;
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     /// Longer than a count on a test database takes.
     const COUNT_WAIT: Duration = Duration::from_secs(20);

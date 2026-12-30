@@ -7,15 +7,19 @@ use uuid::Uuid;
 use super::db_tests::send_plain_task;
 use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{task_run_text, workflow_run_text};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::history_reads::read_task_run_detail;
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunRecord};
-use crate::history::reads::{TaskReadOutcome, TaskRunRecord};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::run_end_support::durable_spec;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
+use perennial_core_durable::durable_test_support::run_end::durable_spec;
 use perennial_core_model::catalog::WorkflowOrigin;
 use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::history_reads::read_task_run_detail;
+use perennial_core_store::broker::workflow_reads::{
+    read_workflow_run, WorkflowReadOutcome, WorkflowRunRecord,
+};
+use perennial_core_store::history::reads::{TaskReadOutcome, TaskRunRecord};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 fn json_of(view: &StartedByView) -> Value {
     serde_json::to_value(view).expect("the view as JSON")

@@ -38,22 +38,22 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::broker::class_coverage::{
-    stream_coverage, ExecutionClassBudgets, LiveWorker, StreamCoverageState,
-};
-use crate::broker::core_rows::{
-    checkout_batch, column, non_negative_age_seconds, read_on, StatementLog,
-};
-use crate::broker::error::BrokerError;
-use crate::broker::ops::worker_facts::{
-    read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
-};
-use crate::broker::worker_state::{ChildState, TelemetryState};
-use crate::broker::workflow_reads::WorkflowStepKind;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, Row, TypedStatement};
 use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunState};
 use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_store::broker::class_coverage::{
+    stream_coverage, ExecutionClassBudgets, LiveWorker, StreamCoverageState,
+};
+use perennial_core_store::broker::core_rows::{
+    checkout_batch, column, non_negative_age_seconds, read_on, StatementLog,
+};
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::ops::worker_facts::{
+    read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
+};
+use perennial_core_store::broker::worker_state::{ChildState, TelemetryState};
+use perennial_core_store::broker::workflow_reads::WorkflowStepKind;
 use perennial_core_telemetry::telemetry::catalog::{MetricId, Recorder};
 use perennial_core_telemetry::telemetry::declared::{
     DeclaredNames, DeclaredValue, ErrorCodeValues, QueueName, ScheduleName, TaskName, WorkflowName,
@@ -467,9 +467,11 @@ enum QueryFailed {
 }
 
 fn execution_of(statement: &'static str, code: i16) -> Result<ExecutionMode, QueryFailed> {
-    crate::broker::registries::stored_execution_mode(code).map_err(|error| QueryFailed::Stored {
-        statement,
-        reason: error.to_string(),
+    perennial_core_store::broker::registries::stored_execution_mode(code).map_err(|error| {
+        QueryFailed::Stored {
+            statement,
+            reason: error.to_string(),
+        }
     })
 }
 
@@ -507,7 +509,7 @@ fn count_of(statement: &'static str, counted: i64) -> Result<u64, QueryFailed> {
 /// None when a count is negative: no seat count is, so the snapshot is
 /// corrupt and none of it is counted. Pure.
 fn occupants_of(
-    children: &[crate::broker::ops::worker_facts::ChildProcessFacts],
+    children: &[perennial_core_store::broker::ops::worker_facts::ChildProcessFacts],
 ) -> Option<Vec<(ExecutionMode, u64)>> {
     children
         .iter()
@@ -1236,7 +1238,7 @@ impl WorkerTotals {
         *count = count.saturating_add(1);
     }
 
-    fn add_worker(&mut self, facts: &crate::broker::ops::worker_facts::WorkerFacts) {
+    fn add_worker(&mut self, facts: &perennial_core_store::broker::ops::worker_facts::WorkerFacts) {
         let Some(state) = worker_state_of(facts.state, facts.snapshot.seats.down) else {
             return;
         };
@@ -1278,7 +1280,9 @@ impl WorkerTotals {
 }
 
 /// The worker of `facts` as the class coverage judges it. Pure.
-fn claiming_worker_of(facts: &crate::broker::ops::worker_facts::WorkerFacts) -> LiveWorker {
+fn claiming_worker_of(
+    facts: &perennial_core_store::broker::ops::worker_facts::WorkerFacts,
+) -> LiveWorker {
     let snapshot = &facts.snapshot;
     let serving_modes: Vec<ExecutionMode> = snapshot
         .child_processes
@@ -1401,8 +1405,10 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerEntry, WorkerFacts};
-    use crate::broker::worker_state::HandlerChildSnapshotState;
+    use perennial_core_store::broker::ops::worker_facts::{
+        SeatFacts, SnapshotFacts, WorkerEntry, WorkerFacts,
+    };
+    use perennial_core_store::broker::worker_state::HandlerChildSnapshotState;
 
     fn answered<T>(value: T) -> QueryOutcome<T> {
         QueryOutcome::Answered {
@@ -1834,15 +1840,15 @@ mod tests {
     /// the whole snapshot unreadable, and no part of it counts as zero.
     #[test]
     fn a_negative_occupant_count_makes_the_snapshot_unreadable_and_never_zero() {
-        use crate::broker::ops::worker_facts::ChildProcessFacts;
-        use crate::broker::worker_state::ChildState;
+        use perennial_core_store::broker::ops::worker_facts::ChildProcessFacts;
+        use perennial_core_store::broker::worker_state::ChildState;
         let child = |mode, occupants| ChildProcessFacts {
             pid: 1,
             mode,
             state: ChildState::Serving,
             occupants,
             stuck_occupants: 0,
-            drain: crate::broker::worker_state::ChildDrainClock::NoDrainClock,
+            drain: perennial_core_store::broker::worker_state::ChildDrainClock::NoDrainClock,
         };
         assert_eq!(
             occupants_of(&[
@@ -1885,14 +1891,16 @@ mod tests {
     fn a_negative_occupant_count_skips_only_in_use_and_still_counts_the_worker_and_its_classes() {
         let mut live = worker(WorkerStateOfRow::Live, 0, &["default"]);
         live.snapshot.telemetry = TelemetryState::Down;
-        live.snapshot.child_processes = vec![crate::broker::ops::worker_facts::ChildProcessFacts {
-            pid: 100,
-            mode: ExecutionMode::Isolated,
-            state: crate::broker::worker_state::ChildState::Serving,
-            occupants: -1,
-            stuck_occupants: 0,
-            drain: crate::broker::worker_state::ChildDrainClock::NoDrainClock,
-        }];
+        live.snapshot.child_processes = vec![
+            perennial_core_store::broker::ops::worker_facts::ChildProcessFacts {
+                pid: 100,
+                mode: ExecutionMode::Isolated,
+                state: perennial_core_store::broker::worker_state::ChildState::Serving,
+                occupants: -1,
+                stuck_occupants: 0,
+                drain: perennial_core_store::broker::worker_state::ChildDrainClock::NoDrainClock,
+            },
+        ];
         live.snapshot.child_process_count = 1;
         let mut sample = reading();
         sample.queue_tasks = answered(QueueTasksRead {
@@ -2001,7 +2009,7 @@ mod tests {
         sample.workers = answered(WorkerFactsRead {
             workers: [live_down, draining_down, dead_down, serving_up]
                 .into_iter()
-                .map(crate::broker::ops::worker_facts::WorkerEntry::Reported)
+                .map(perennial_core_store::broker::ops::worker_facts::WorkerEntry::Reported)
                 .collect(),
         });
 
@@ -2149,11 +2157,11 @@ mod tests {
     /// read the waiting ones, however many there are.
     #[tokio::test]
     async fn the_read_of_the_held_wake_ups_reads_no_waiting_entry() {
-        use crate::test_support::queue_plans::{
+        use perennial_core_store::test_support::queue_plans::{
             fill_wake_up_queue, plan_in_a_core_session, reads_index,
         };
-        let database = crate::test_support::installed_database().await;
-        let client = crate::test_support::connect(database.url()).await;
+        let database = perennial_core_store::test_support::installed_database().await;
+        let client = perennial_core_store::test_support::connect(database.url()).await;
         fill_wake_up_queue(&client).await;
 
         let plan = plan_in_a_core_session(&client, READ_HELD_WAKE_UPS.sql()).await;
@@ -2174,11 +2182,11 @@ mod tests {
     /// not read the waiting entries, however many there are.
     #[tokio::test]
     async fn the_read_of_the_other_tasks_reads_no_waiting_entry() {
-        use crate::test_support::queue_plans::{
+        use perennial_core_store::test_support::queue_plans::{
             fill_attempt_queue, plan_in_a_core_session, reads_index,
         };
-        let database = crate::test_support::installed_database().await;
-        let client = crate::test_support::connect(database.url()).await;
+        let database = perennial_core_store::test_support::installed_database().await;
+        let client = perennial_core_store::test_support::connect(database.url()).await;
         fill_attempt_queue(&client).await;
 
         let plan = plan_in_a_core_session(&client, READ_OTHER_TASKS.sql()).await;

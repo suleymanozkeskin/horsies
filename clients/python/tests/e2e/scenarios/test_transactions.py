@@ -615,7 +615,7 @@ ANSWER_READ_PAUSE: Final = timedelta(milliseconds=20)
 longer by as much; every time that the test compares holds for any pause."""
 SAFETY_PASS_EVERY: Final = timedelta(seconds=5)
 """The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
-core/src/worker/relay/wake.rs)."""
+core/worker/src/worker/relay/wake.rs)."""
 PASS_MARGIN: Final = timedelta(seconds=1)
 """What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
 same margin). The longest measured time from the commit of a call until it was applied, with three test processes at once
@@ -626,7 +626,7 @@ ROUNDS: Final = 3
 """Engine tuning: the calls that the test measures for each relay wake. Each one alone decides."""
 WORKER_SESSIONS: Final = 'e2e_relay_worker'
 """The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
-for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs)."""
+for its passes, and one more when it listens (core/worker/src/worker/connection_fit/app_database_relays.rs)."""
 
 
 @contextlib.asynccontextmanager

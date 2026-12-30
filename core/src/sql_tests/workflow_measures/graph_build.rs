@@ -34,15 +34,15 @@ use super::support::{
     close_setup_pool, counters_when_alone, install_window_reads, print_measure, statement_counts,
     wal_parts, wal_position, wal_work, HARNESS_KEPT_SESSIONS,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::test_support::LogCapture;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
-};
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
+use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::test_support::LogCapture;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 
 /// The graph of one thousand nodes.

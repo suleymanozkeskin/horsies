@@ -480,23 +480,23 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Fencing token | `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` | `core/model/src/core/task/fencing.rs` |
 | Fencing token | `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64` | `core/model/src/core/task/fencing.rs` |
 | Operation key | `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain` | `core/model/src/core/task/fencing.rs` |
-| Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/src/durable/semantics_tests.rs` |
-| Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/durable/exactly_once_tests.rs` |
-| Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/durable/host_contract_tests.rs` |
-| Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/src/durable/tests.rs` |
-| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/durable/replay_test_op_tests.rs` |
-| Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/src/durable/semantics_tests.rs` |
-| Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/durable/semantics_tests.rs` |
-| Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/durable/semantics_tests.rs` |
-| Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/durable/run_end_tests.rs` |
-| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/src/broker/outbox.rs` |
-| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/src/broker/outbox.rs` |
-| Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/src/broker/outbox.rs` |
-| Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/src/broker/outbox.rs` |
-| Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/src/broker/outbox/app_outbox.rs` |
+| Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/durable/src/durable/semantics_tests.rs` |
+| Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/durable/src/durable/exactly_once_tests.rs` |
+| Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/durable/src/durable/host_contract_tests.rs` |
+| Replay | `replay_cursor_classifies_all_divergences_and_bounds` | `core/durable/src/durable/tests.rs` |
+| Replay | `an_unchanged_body_replays_clean_and_writes_nothing` | `core/src/client/durable_tests/replay_test_op.rs` |
+| Patches | `a_patch_added_after_a_runs_history_answers_false_on_its_replay` | `core/durable/src/durable/semantics_tests.rs` |
+| Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/durable/src/durable/semantics_tests.rs` |
+| Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/durable/src/durable/semantics_tests.rs` |
+| Signals | `a_signal_to_a_paused_run_is_buffered` | `core/durable/src/durable/run_end_tests.rs` |
+| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/store/src/broker/outbox.rs` |
+| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/store/src/broker/outbox.rs` |
+| Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/store/src/broker/outbox.rs` |
+| Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/store/src/broker/outbox.rs` |
+| Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/store/src/broker/outbox/app_outbox.rs` |
 
 ### Rust Client
 
@@ -538,23 +538,23 @@ These rows are about the engine, so they hold for the three clients. Each test r
 
 <!-- evidence end -->
 
-The tests of `inline-step-lost` are in `core/src/worker/from_manifest/loss_tests.rs`:
+The tests of `inline-step-lost` are in `core/worker/src/worker/from_manifest/loss_tests.rs`:
 
 - `an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss`
 - `an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once`
 - `an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown`
 - `an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown`
 
-The tests of `late-write-refused` are below `core/src/`:
+The tests of `late-write-refused`:
 
-- `broker/end_kind_tests.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
-- `broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
-- `sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
-- `workflow_engine/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
-- `workflow_engine/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
-- `sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
+- `core/durable/src/durable/store_call_tests/end_kind.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
+- `core/store/src/broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
+- `core/src/sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
+- `core/durable/src/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
+- `core/durable/src/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
+- `core/src/sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
 
-The tests of `worker-stops-before-takeover` are below `core/src/worker/`:
+The tests of `worker-stops-before-takeover` are below `core/worker/src/worker/`:
 
 - `liveness/tests.rs`: `watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy`
 - `from_manifest/death_span_tests.rs`: `the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals` and `a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval`

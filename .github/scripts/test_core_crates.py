@@ -55,10 +55,11 @@ def test_an_entry_agrees_with_the_manifest_of_its_crate(crate: CoreCrate) -> Non
 
 
 def test_a_top_level_module_belongs_to_one_crate() -> None:
+    # A `mod name;` line has a file. An inline module of `core/src/lib.rs` only gives paths of the lower crates again.
     owners: dict[str, list[str]] = {}
     for crate in listed_crates():
         text = (REPOSITORY / crate.root_file).read_text(encoding='utf-8')
-        for name in re.findall(r'^\s*(?:pub(?:\([^)]*\))? )?mod (\w+)', text, re.MULTILINE):
+        for name in re.findall(r'^\s*(?:pub(?:\([^)]*\))? )?mod (\w+);', text, re.MULTILINE):
             owners.setdefault(name, []).append(crate.package)
     assert {name: crates for name, crates in owners.items() if len(set(crates)) > 1} == {}
 
@@ -258,7 +259,7 @@ def test_each_command_names_a_crate_of_the_core_that_has_its_features_and_its_te
     ('command', 'fault'),
     [
         ('cargo test -p perennial-core-gone --lib -- broker::', 'perennial-core-gone is not in core/tests/fixtures/crates.toml'),
-        ('cargo test -p perennial-core --features gone --lib broker::', 'no feature gone in perennial-core'),
+        ('cargo test -p perennial-core --features gone --lib web::', 'no feature gone in perennial-core'),
         ('cargo test -p perennial-core --lib -- a_module_that_is_gone:: --test-threads 4', 'no test that runs has a_module_that_is_gone:: in its name in perennial-core'),
     ],
 )

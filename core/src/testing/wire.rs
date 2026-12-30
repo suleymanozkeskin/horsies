@@ -5,7 +5,7 @@
 //!
 //! The form is the one of the client operations: JSON metadata
 //! `{"op": "<name>", "args": {...}}` and the reply of
-//! [`WireReply`](crate::operations::wire::WireReply). `with_body` and `close`
+//! [`WireReply`](perennial_core_operations::operations::wire::WireReply). `with_body` and `close`
 //! take a host stand-in and consume the runtime, so a binding calls them
 //! natively. `create` is native too: it takes the code of the host.
 //!
@@ -35,11 +35,6 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use crate::operations::wire::run::{parse_meta, raise_shape, reply_of};
-use crate::operations::wire::{
-    ReadFailure, Reader, ShapeCause, ValueArea, WireAnswer, WireCall, WireReply,
-};
-use crate::operations::CallName;
 use crate::test_runtime::{CrashPoint, TestRuntime, RUN_UNTIL_IDLE_ITEMS_MAXIMUM};
 use crate::testing::refusal::{
     clock_refusal, lose_worker_refusal, run_until_idle_refusal, step_refusal,
@@ -48,6 +43,11 @@ use perennial_core_model::catalog::CodeEnum;
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::Refusal;
 use perennial_core_model::wire::read::ShapeRefused;
+use perennial_core_operations::operations::wire::run::{parse_meta, raise_shape, reply_of};
+use perennial_core_operations::operations::wire::{
+    ReadFailure, Reader, ShapeCause, ValueArea, WireAnswer, WireCall, WireReply,
+};
+use perennial_core_operations::operations::CallName;
 
 /// The most bytes of the metadata of a legal call of a test runtime
 /// operation. The widest is `lose_next_reply` with the longest call name; a

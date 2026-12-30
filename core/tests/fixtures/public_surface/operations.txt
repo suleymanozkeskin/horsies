@@ -1,12 +1,16 @@
 mod attempts
+mod call_in_place
+mod call_list
 mod caller
 mod commands
 mod dispatch
 mod feed
 mod operation
 mod ops
+mod prepare
 mod reads
 mod refusal_sets
+mod repair
 mod repeat
 mod sends
 mod wire
@@ -34,5 +38,6 @@ use RelayedCall
 use StatementAccess
 use WakeUpFence
 use call_name
-use list
+use dispatch
+use dispatch_caller
 use site

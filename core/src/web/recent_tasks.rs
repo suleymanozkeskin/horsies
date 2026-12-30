@@ -29,10 +29,10 @@ use super::closed_values::value_by_name;
 use super::common::{ApiError, QueryValues};
 use super::time_text::utc;
 use super::view::TaskEntryView;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::history_reads::{read_recent_task_runs, RecentTaskRun};
 use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode};
 use perennial_core_model::core::task::BuiltInTaskCode;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::history_reads::{read_recent_task_runs, RecentTaskRun};
 
 /// The runs of the window. Engine tuning: more runs reach further back and make
 /// each read longer. The counts are right for any value: the answer names its

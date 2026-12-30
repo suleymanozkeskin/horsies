@@ -20,7 +20,6 @@
 )]
 
 use super::found::Found;
-use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use crate::check::{CheckProblemCode, DefinitionSite};
 use perennial_core_model::check_words::declared::DeclaredDefinitions;
 use perennial_core_model::client_settings::worker_settings::{
@@ -33,6 +32,7 @@ use perennial_core_model::worker_manifest::{
     DatabaseStepModes, DatabaseStepUse, Isolated, Queues, SharedAsync, SharedThread,
     WorkerProfileManifest,
 };
+use perennial_core_store::broker::claim_plan::{ClaimPlan, ClaimRoute};
 
 /// How many definition names the detail of one problem lists.
 const DEFINITION_NAMES_LISTED: usize = 3;

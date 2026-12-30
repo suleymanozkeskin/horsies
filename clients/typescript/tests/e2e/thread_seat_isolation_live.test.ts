@@ -54,7 +54,7 @@ const METADATA_FAULT_TASK = "seat_metadata_fault";
 const TIMEOUT_MS = 180_000;
 const POLL_MS = 50;
 
-/** The code of the child exit table of the core for a lost seat (`core/src/worker/executor/protocol/exit_codes.rs`, `SEAT_LOST_EXIT_CODE`). */
+/** The code of the child exit table of the core for a lost seat (`core/worker/src/worker/executor/protocol/exit_codes.rs`, `SEAT_LOST_EXIT_CODE`). */
 const SEAT_LOST_EXIT_CODE = 85;
 
 /** The rounds of the seat loss test: each round loses one seat of a child that runs two more blocking bodies. */

@@ -39,7 +39,7 @@ pub const MAX_EVENTS_PER_FRAME: usize = 256;
 /// characters and a declared error code of 64 characters). The bound is
 /// 66 KiB (67,584 bytes), which leaves 1,876 bytes for a field that a later
 /// contract version adds. An `events` frame of 256 such events has at most
-/// 16.5 MiB, far inside [`perennial_core::worker::executor::protocol::header::MAX_BODY_BYTES`].
+/// 16.5 MiB, far inside [`perennial_core_worker::worker::executor::protocol::header::MAX_BODY_BYTES`].
 pub const MAX_EVENT_WIRE_BYTES: usize = 66 * 1024;
 /// The most event handlers of one handler child, and so the most entries of
 /// one `handler_stats` frame.

@@ -37,14 +37,14 @@ from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, Mode
 MODES: Final = [pytest.param(Mode.ISOLATED, id='isolated'), pytest.param(Mode.SHARED_ASYNC, id='shared_async')]
 CHILD_BOOT_ATTEMPTS: Final = 3
 """The counted failed boots after which a worker with no other slot that can serve stops: the constant
-`CHILD_BOOT_ATTEMPTS` of core/src/worker/executor/supervisor/boot.rs."""
+`CHILD_BOOT_ATTEMPTS` of core/worker/src/worker/executor/supervisor/boot.rs."""
 EVERY_BOOT_FAILS: Final = 100
 """A budget far above `CHILD_BOOT_ATTEMPTS`: every boot of the worker fails."""
 WORKER_EXIT_BOUND: Final = WORKER_BOOT_BOUND
 """How long a worker whose boot fails may take to stop: the boots (a second or two each, with their waits) on a loaded
 machine."""
 DEPLOYMENT_PROBLEM_EXIT_CODE: Final = 3
-"""The public worker exit code `DEPLOYMENT_PROBLEM` (core/src/worker/run_end.rs; executor design, exit code partition)."""
+"""The public worker exit code `DEPLOYMENT_PROBLEM` (core/worker/src/worker/run_end.rs; executor design, exit code partition)."""
 
 
 @dataclass(frozen=True)

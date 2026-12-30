@@ -13,12 +13,12 @@ use crate::live_check::findings::samples::{
     scan, SampleIds, SampledTable, Scan, ScanBounds, ScanEnd,
 };
 use crate::live_check::findings::ShortSample;
-use crate::test_support::task_send_fixture::RETRYING_TASK;
-use crate::test_support::LogCapture;
 use perennial_core_db::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
 };
+use perennial_core_store::test_support::task_send_fixture::RETRYING_TASK;
+use perennial_core_store::test_support::LogCapture;
 
 /// A time that no scan of these tests uses up.
 const AMPLE: Duration = Duration::from_secs(30);
@@ -237,7 +237,7 @@ async fn a_codec_check_cut_by_its_time_bound_says_how_many_values_it_decoded() {
         codec: Some(&panicking),
         ..inputs_with(&request, &config, &host)
     };
-    let stored = crate::test_support::connect(fx.pool.url())
+    let stored = perennial_core_store::test_support::connect(fx.pool.url())
         .await
         .execute(
             "UPDATE perennial.perennial_task_run_ends SET result = E'\\\\x01aa'::bytea \
@@ -348,7 +348,7 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
     let config = config_of(harness.db.url());
     let request = durable_step_registration_request();
     let pool = pool_with_unit_time(harness.db.url(), Duration::from_secs(1));
-    let mut blocker = crate::test_support::connect(harness.db.url()).await;
+    let mut blocker = perennial_core_store::test_support::connect(harness.db.url()).await;
     let lock = blocker.transaction().await.expect("open a transaction");
     lock.batch_execute(
         "LOCK TABLE perennial.perennial_workflow_run_step_outcomes IN ACCESS EXCLUSIVE MODE",
@@ -396,7 +396,7 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
 #[tokio::test]
 async fn a_page_reads_its_rows_through_an_index() {
     let harness = GraphTestHarness::default_harness().await;
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     client
         .batch_execute("SET plan_cache_mode = force_generic_plan")
         .await

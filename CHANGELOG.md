@@ -38,6 +38,26 @@ and there is no migration contract between pre-1.0 versions.
   core. `perennial_core::worker=debug` covers none any more: write
   `perennial_core_worker::worker=debug`. The logger names, such as
   `perennial.worker`, do not change in any client.
+
+  | Filter in 0.9.0 | Filter now |
+  | --- | --- |
+  | `perennial_core::worker` | `perennial_core_worker::worker` |
+  | `perennial_core::workflow_engine` | `perennial_core_durable::durable` and `perennial_core_store::workflow_engine` |
+  | `perennial_core::broker` | `perennial_core_store::broker` |
+  | `perennial_core::operations` | `perennial_core_operations::operations` and `perennial_core_store::broker` |
+  | `perennial_core::db` | `perennial_core_db::db` |
+  | `perennial_core::telemetry` | `perennial_core_telemetry::telemetry`, `perennial_core_worker::worker` and `perennial_core_db::db` |
+  | `perennial_core::core` | `perennial_core_store::history` and `perennial_core_model::core` |
+  | `perennial_core::client` | `perennial_core::client` and `perennial_core_store::broker` |
+  | `perennial_core::web` | `perennial_core::web`, no change |
+
+- **Rust: `perennial-core` is divided into eight crates.** `perennial-core`
+  depends on `perennial-core-model`, `perennial-core-telemetry`,
+  `perennial-core-db`, `perennial-core-store`, `perennial-core-operations`,
+  `perennial-core-durable` and `perennial-core-worker`. Cargo adds them to your
+  lock file. They are internal and promise no stable API, so do not name them in
+  a `Cargo.toml`: use `perennial-engine`. The public modules of `perennial-core`
+  keep their paths and their names.
 - **A connection pool closes its idle connections.** A connection that waited
   for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
   closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:

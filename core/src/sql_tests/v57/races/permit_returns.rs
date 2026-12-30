@@ -19,13 +19,13 @@ use tokio_postgres::Client;
 use super::harness::{count, BLOCKED_POLL_INTERVAL, BLOCKED_WAIT_LIMIT};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{sent, take_entry};
-use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
-use crate::broker::terminalization::{
+use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_store::broker::core_rows::{checkout_batch, query_in, StatementLog};
+use perennial_core_store::broker::terminalization::{
     end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
 };
-use crate::history::enqueue::TaskSendItem;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use perennial_core_db::db::{IsolationLevel, TypedStatement};
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The capped queue of the send fixture, and a task of it.
 const QUEUE: &str = "capped";
@@ -110,7 +110,7 @@ async fn until_blocked_or_ended(observer: &Client, holder: i32, ended: &Cell<boo
 #[tokio::test]
 async fn two_ends_at_once_in_a_pool_one_above_its_cap_give_up_one_permit() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     cap_of_2_with_3_in_use(&fx, &observer).await;
     let first = end_of_a_run_on(&fx, &observer, 1).await;
     let second = end_of_a_run_on(&fx, &observer, 2).await;

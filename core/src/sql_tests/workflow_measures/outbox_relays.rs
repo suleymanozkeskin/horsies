@@ -24,21 +24,21 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::support::print_measure;
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::outbox::{
-    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
-};
-use crate::broker::pools::{core_pool_for_test_url, session_core_pool_for_test_url};
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::uuid7::mint_task_id_at;
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
-use crate::worker::relay::{
-    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
-};
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
+use perennial_core_store::broker::pools::{core_pool_for_test_url, session_core_pool_for_test_url};
+use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use perennial_core_store::history::identity::uuid7::mint_task_id_at;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
+};
 
 /// The rows that each window relays.
 const OUTBOX_ROWS: usize = 256;
@@ -178,7 +178,7 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> RelayTally {
 /// Samples the sessions of the Perennial database that wait for a lock until
 /// `stop`; answers (samples, samples with a waiting session).
 async fn sample_lock_waits(url: String, stop: Arc<AtomicBool>) -> (u64, u64) {
-    let sampler = crate::test_support::connect(&url).await;
+    let sampler = perennial_core_store::test_support::connect(&url).await;
     let (mut samples, mut waiting) = (0_u64, 0_u64);
     while !stop.load(Ordering::Relaxed) {
         let waits: i64 = sampler
@@ -249,7 +249,7 @@ async fn two_workers_that_relay_one_outbox_take_turns_under_its_relay_lock() {
     let one = relay_at_once(vec![Arc::clone(&first)], &outbox, fx.pool.url()).await;
     queue_rows(&fx, &first, &outbox).await;
     let two = relay_at_once(vec![first, second], &outbox, fx.pool.url()).await;
-    let relayed: i64 = crate::test_support::connect(fx.pool.url())
+    let relayed: i64 = perennial_core_store::test_support::connect(fx.pool.url())
         .await
         .query_one(
             "SELECT count(*) FROM perennial.perennial_task_runs t JOIN perennial.perennial_task_names n \

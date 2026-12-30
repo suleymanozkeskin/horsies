@@ -30,13 +30,13 @@ CHILD_KILL_WAIT: Final = timedelta(seconds=5)
 core/model/src/core/defaults.rs. It is a term of the death span."""
 
 DEATH_SPAN_OF_PROFILE: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
-"""The silent span after which a peer declares a worker of the scenario profile dead (core/src/worker/liveness.rs
+"""The silent span after which a peer declares a worker of the scenario profile dead (core/worker/src/worker/liveness.rs
 `death_span`: self_stop_after + beat_interval + child_kill_wait + liveness_margin = 10 s). The `DEATH_SPAN` of
 `programs.common` (4 s) leaves out the beat interval and the child kill wait: it is the time after which a silent worker
 stops itself, not the span of its declaration."""
 
 SETTLE_SPAN_OF_PROFILE: Final = BEAT_INTERVAL + CHILD_KILL_WAIT
-"""The span between the declaration of the death of a worker and the end of its attempts (core/src/worker/liveness.rs
+"""The span between the declaration of the death of a worker and the end of its attempts (core/worker/src/worker/liveness.rs
 `settle_span`: beat_interval + child_kill_wait = 6 s): a worker that still runs has it to learn of its death and to end
 its child processes."""
 

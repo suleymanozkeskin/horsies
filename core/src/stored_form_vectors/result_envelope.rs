@@ -143,7 +143,9 @@ fn each_refused_text_is_refused_by_the_reads() {
 /// A task, an inline step, a database step and a workflow have one judge of their outputs, whatever client wrote them.
 #[test]
 fn each_returned_output_is_judged_the_same_for_every_kind_of_body() {
-    use crate::host::{returned_step_output, returned_workflow_output, HostBodyEnd};
+    use perennial_core_durable::host::{
+        returned_step_output, returned_workflow_output, HostBodyEnd,
+    };
     use perennial_core_model::core::task::ResultBlocks;
 
     for output in form().returned_outputs {

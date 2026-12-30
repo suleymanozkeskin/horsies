@@ -78,7 +78,7 @@ export const RECOVERY_BOUND_MS =
 export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
 /** From a worker kill to the next state of a recovered run. The death span is derived from the named scenario profile
  * constants in `programs/common.ts`: self_stop_after (3 s) + beat_interval (1 s) + child_kill_wait (5 s, the core's
- * `core/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
+ * `core/worker/src/worker/liveness.rs` `CHILD_KILL_WAIT`) + liveness_margin (1 s) = 10 s; FLT-09 measured 9.7 to 11.0 s from
  * kill to attempt end. The bound adds three reaper passes (3 x 30 s) and 30 s of boot allowance. */
 
 export const LOG_TAIL_BYTES = 16_384;

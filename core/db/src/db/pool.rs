@@ -2255,7 +2255,7 @@ impl PooledConnection {
 
     /// The driver client, mutable: the registration of a worker runs its
     /// statements in one driver transaction on it
-    /// ([`perennial_core::broker::registries::register_worker`]). The caller bounds
+    /// ([`perennial_core_store::broker::registries::register_worker`]). The caller bounds
     /// the work and discards the connection when the work was cut.
     ///
     /// The driver prepares each statement by a name that it counts itself
@@ -2717,7 +2717,7 @@ impl PooledConnection {
     /// [`leaves_in_drop_order`]. That order holds only while the server reads the text, and a
     /// prepared statement is read once.
     ///
-    /// [`leaves_in_drop_order`]: perennial_core::history::partitions::drop_order::leaves_in_drop_order
+    /// [`leaves_in_drop_order`]: perennial_core_store::history::partitions::drop_order::leaves_in_drop_order
     pub async fn query_leaf(
         &mut self,
         name: &'static str,

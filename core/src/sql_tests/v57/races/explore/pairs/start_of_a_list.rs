@@ -31,22 +31,24 @@ use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::pending_step_end::{command, failure_of, Outcome};
 use super::walk_plan;
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::durable::{
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
     DurableTaskBatchItem, DurableTurnOutcome,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig,
+};
 use perennial_core_model::catalog::EndingTaskPolicy;
 use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use perennial_core_model::core::keys::key_text::canonical_key_text;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const SESSIONS: &[&str] = &["turn", "other"];
 const TURN_SESSION: SessionIndex = SessionIndex(0);
@@ -92,7 +94,7 @@ async fn turn(
                 task_name: TASK.to_owned(),
                 items: keys.map(item_of).to_vec(),
                 items_after,
-                candidates: crate::workflow_engine::call_candidates::CallCandidates::NotDeclared,
+                candidates: perennial_core_store::workflow_engine::call_candidates::CallCandidates::NotDeclared,
             };
             let steps = ctx.start_tasks(group(2)).await?;
             let _later = ctx.start_tasks(group(0)).await?;

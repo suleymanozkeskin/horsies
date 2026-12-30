@@ -12,15 +12,15 @@ use super::db_tests::{get, handler_on, send_plain_task, BOTH};
 use super::feed_stream::StreamLimits;
 use super::{AccessGrant, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler};
 use super::{Actions, WebHandlerConfig, WebUiConfig};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::output_chunks::cut_output_for_test;
-use crate::broker::output_chunks::tests::send_and_begin;
-use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
-use crate::feed::support::{event_of, write_group};
-use crate::operations::wire::families::sends::test_support::client_on;
-use crate::test_support::sql;
-use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::client::operation_tests::wire_sends_test_support::client_on;
 use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::output_chunks::cut_output_for_test;
+use perennial_core_store::feed::sequencer::{sequence_until_idle, SequenceBatch};
+use perennial_core_store::feed::support::{event_of, write_group};
+use perennial_core_store::test_support::output_chunks::send_and_begin;
+use perennial_core_store::test_support::sql;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A window that gives up quickly, so a test of an idle feed waits for
 /// seconds, not for the design's 20.
@@ -307,7 +307,7 @@ async fn the_health_read_answers_every_check_in_order_and_the_schema_passes() {
 async fn a_pending_group_is_counted_by_the_sequencer_check_and_its_first_sight_is_a_wait_of_zero() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     write_group(
         &client,
         &[event_of(
@@ -441,8 +441,10 @@ async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
 /// Sends one task of the limit `wait_per_field`, keyed by the canonical
 /// bytes `field_bytes` of its `tenant` field.
 async fn send_keyed_task(fx: &TaskSendFixture, field_bytes: &[u8], tag: &str) -> Uuid {
-    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::history::enqueue::{
+    use perennial_core_store::broker::enqueue_task::{
+        send_task, NoticeDrain, SendItemOutcome, SendMode,
+    };
+    use perennial_core_store::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
     let mut item = TaskSendItem::new(
@@ -637,7 +639,7 @@ async fn a_stream_window_carries_the_group_that_the_sequencer_moved_after_its_po
         .expect("an id")
         .to_owned();
     let subject = Uuid::new_v4();
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     write_group(
         &client,
         &[event_of(FeedEventKind::TaskRunSent, subject, Utc::now())],
@@ -697,7 +699,7 @@ async fn a_stream_window_cut_inside_a_group_resumes_at_the_next_event_after_its_
     let handler = handler_on(fx.pool.url());
     let (_, _, start) = get_text(&handler, "/api/events").await;
     let position = stream_ids(&start)[0].to_owned();
-    let client = crate::test_support::connect(fx.pool.url()).await;
+    let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
     for _ in 0..2 {
         let events: Vec<_> = (0..600)
             .map(|_| event_of(FeedEventKind::TaskRunSent, Uuid::new_v4(), Utc::now()))
@@ -775,7 +777,7 @@ async fn a_waiting_stream_window_wakes_at_the_feed_doorbell_before_its_poll_inte
     let path = format!("/api/events?after={position}");
     let ((status, _, body), ()) = tokio::join!(get_text(&handler, &path), async {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
+        let client = perennial_core_store::test_support::connect(fx.pool.url()).await;
         write_group(
             &client,
             &[event_of(
@@ -788,7 +790,7 @@ async fn a_waiting_stream_window_wakes_at_the_feed_doorbell_before_its_poll_inte
         let _moved = sequence_until_idle(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
             .await
             .expect("the sequencer");
-        crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+        perennial_core_store::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
     });
 
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -29,14 +29,8 @@ mod production_sources;
 #[path = "common/core_crates.rs"]
 mod core_crates;
 
-/// The test databases of the core, once for the whole program: it keeps one template for each process.
-#[allow(dead_code)]
-#[path = "../src/test_support/installed_database.rs"]
-mod installed_database;
-
 use perennial_core_db::db_test_support::databases as test_database;
-// `installed_database` installs the schema of its template with the function of this name of its parent module.
-use writer_inventory::install_template;
+use perennial_core_store::test_support::installed_database;
 
 /// A test file that no program compiles would run nowhere, and nothing would be red.
 #[test]

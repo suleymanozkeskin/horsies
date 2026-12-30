@@ -23,18 +23,20 @@ use uuid::Uuid;
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::checkout_statement;
 use super::task_support::sent;
-use crate::broker::claims::{
-    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
-};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::history::enqueue::TaskSendItem;
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::AttemptEndedBy;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
 use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_store::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::terminalization::{
+    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem,
+};
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The queue of the fixture with a permit limit.
 const CAPPED_QUEUE: &str = "capped";
@@ -112,7 +114,7 @@ async fn permits_in_use(observer: &Client) -> i64 {
 #[tokio::test]
 async fn the_ends_of_two_batches_take_every_entry_before_a_permit_row() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let runs = send_runs_of_two_batches(&fx).await;
     claim_attempts_with_permits(&fx).await;
     let permit_rows = free_permit_rows(&observer).await;

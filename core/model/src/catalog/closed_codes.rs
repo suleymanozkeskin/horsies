@@ -3933,12 +3933,12 @@ mod tests {
         let highest = highest_quarantine_reason().to_string();
         let files = [
             (
-                "core/baseline/0001_schema.sql",
-                include_str!("../../../baseline/0001_schema.sql"),
+                "core/store/baseline/0001_schema.sql",
+                include_str!("../../../store/baseline/0001_schema.sql"),
             ),
             (
-                "core/baseline/0005_workflow_functions.sql",
-                include_str!("../../../baseline/0005_workflow_functions.sql"),
+                "core/store/baseline/0005_workflow_functions.sql",
+                include_str!("../../../store/baseline/0005_workflow_functions.sql"),
             ),
         ];
         let mut bounds = 0;

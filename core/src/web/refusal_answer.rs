@@ -23,11 +23,11 @@ use std::any::Any;
 
 use axum::http::StatusCode;
 
-use crate::operations::CallName;
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use perennial_core_model::refusal::{
     ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind,
 };
+use perennial_core_operations::operations::CallName;
 
 use super::common::{ApiCode, ApiError};
 

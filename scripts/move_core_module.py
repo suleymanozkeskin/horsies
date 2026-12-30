@@ -126,7 +126,7 @@ _LEXEME: Final[re.Pattern[str]] = re.compile(
       | (?P<lifetime>'[A-Za-z_]\w*)
       | (?P<word>(?:r\#)?[A-Za-z_]\w*)
       | (?P<number>\d\w*(?:\.\d\w*)?)
-      | (?P<mark>::|.)""",
+      | (?P<mark>::|\.\.=?|.)""",
     re.VERBOSE | re.DOTALL,
 )
 _BLOCK_COMMENT_MARK: Final[re.Pattern[str]] = re.compile(r'/\*|\*/')
