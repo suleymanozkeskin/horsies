@@ -142,7 +142,7 @@ Rules of a graph:
 
 - Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::NoDeadline` is a written choice; a workflow with a `WhenFull::Wait` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`) and one check input. `GraphSpec::new(execution, deadline, check_input)` takes them. `.check_input(..)` adds more (1 to 100 in all).
   `perennial::check` runs the builder on each check input and validates the graph, with no database.
-- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
+- The builder is pure. `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It reads no database or other outside state either: the builder can run again later for the same run, so such a read can give another graph, and no check sees it. It returns `g.end(..)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
