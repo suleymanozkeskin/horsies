@@ -45,6 +45,11 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
+  highest `stored_value_limit_bytes` of the cluster settings; the default stays
+  8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
+  as hex. A run whose input and result both had 256 MiB made a database that
+  `pg_dump` refused.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in

@@ -13,7 +13,7 @@
 --   BATCHES_AT_ONCE_MAXIMUM            = 10000
 --   MONITORING_LIST_CAP                = 64
 --   FEED_REASON_BYTES_MAXIMUM          = 1024 bytes
---   STORED_VALUE_MAXIMUM               = 268435456 bytes (256 MiB)
+--   STORED_VALUE_MAXIMUM               = 267386880 bytes (255 MiB)
 --   STORED_VALUE_WRAPPER_MARGIN        = 1048576 bytes (1 MiB)
 --
 -- Database clock helpers:
@@ -642,7 +642,7 @@ CREATE TABLE perennial_schedule_definitions (
         AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
         AND catch_up >= 1
         AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64
-        AND octet_length(input) <= 268435456
+        AND octet_length(input) <= 267386880
     )
 ) WITH (fillfactor = 100);
 
@@ -839,7 +839,7 @@ CREATE TABLE perennial_cluster_settings (
                                                   -- perennial_idempotency_keys whose keep window passed
     batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
     CONSTRAINT perennial_cluster_settings_stored_value_limit_range CHECK (
-        stored_value_limit BETWEEN 1024 AND 268435456
+        stored_value_limit BETWEEN 1024 AND 267386880
     ),
     CONSTRAINT perennial_cluster_settings_windows_range CHECK (
         request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825
@@ -1537,7 +1537,7 @@ CREATE TABLE perennial_task_runs (
     CONSTRAINT perennial_task_runs_key_text_pair CHECK (
         (key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)
     ),
-    CONSTRAINT perennial_task_runs_input_length CHECK (octet_length(input) <= 268435456)
+    CONSTRAINT perennial_task_runs_input_length CHECK (octet_length(input) <= 267386880)
 ) PARTITION BY LIST (retention_class_id);
 -- the run list FiresOf(schedule, from, to): the fires of one schedule by fire time. A fire id is a uuid of its fire
 -- time, so a fire time window is an id window: one index range per leaf of the window. Only scheduled runs have
@@ -1633,8 +1633,8 @@ CREATE TABLE perennial_task_run_ends (
     -- error data only on a failed end; error data wraps the declared data value (STORED_VALUE_MAXIMUM +
     -- STORED_VALUE_WRAPPER_MARGIN); the result is one stored value
     CONSTRAINT perennial_task_run_ends_error_data_by_outcome CHECK (error_data IS NULL OR outcome = 2),
-    CONSTRAINT perennial_task_run_ends_error_data_length CHECK (octet_length(error_data) <= 269484032),
-    CONSTRAINT perennial_task_run_ends_result_length CHECK (octet_length(result) <= 268435456),
+    CONSTRAINT perennial_task_run_ends_error_data_length CHECK (octet_length(error_data) <= 268435456),
+    CONSTRAINT perennial_task_run_ends_result_length CHECK (octet_length(result) <= 267386880),
     -- a stopper's end is cancelled, and seat end code 20 (stopped at the stop request) occurs only on a stopper's
     -- end; the cancel by a run (7) is a stopper; a refusal at the arrival (8) ends cancelled too, with no attempt
     CONSTRAINT perennial_task_run_ends_stop_ends_cancelled CHECK (
@@ -1706,7 +1706,7 @@ CREATE TABLE perennial_task_run_published_values (
     CONSTRAINT perennial_task_run_published_values_pkey PRIMARY KEY (task_run_id, value_name_id, retention_class_id),
     CONSTRAINT perennial_task_run_published_values_shape CHECK (
         publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0
-        AND octet_length(value) <= 268435456
+        AND octet_length(value) <= 267386880
     )
 ) PARTITION BY LIST (retention_class_id);
 
@@ -1748,7 +1748,7 @@ CREATE TABLE perennial_task_run_superseded_attempts (
         claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at
     ),
     CONSTRAINT perennial_task_run_superseded_attempts_message_length CHECK (octet_length(error_message) <= 65536),
-    CONSTRAINT perennial_task_run_superseded_attempts_error_data_length CHECK (octet_length(error_data) <= 269484032),
+    CONSTRAINT perennial_task_run_superseded_attempts_error_data_length CHECK (octet_length(error_data) <= 268435456),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
     -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or
     -- timeout when its child was killed) and on 20 (an isolated seat killed after its cancel grace)
@@ -2099,8 +2099,8 @@ CREATE TABLE perennial_workflow_runs (
     ),
     -- the end position exactly with the end
     CONSTRAINT perennial_workflow_runs_ended_xact_by_end CHECK ((ended_xact_id IS NULL) = (ended_at IS NULL)),
-    CONSTRAINT perennial_workflow_runs_input_length CHECK (octet_length(input) <= 268435456),
-    CONSTRAINT perennial_workflow_runs_result_or_error_length CHECK (octet_length(result_or_error) <= 269484032)
+    CONSTRAINT perennial_workflow_runs_input_length CHECK (octet_length(input) <= 267386880),
+    CONSTRAINT perennial_workflow_runs_result_or_error_length CHECK (octet_length(result_or_error) <= 268435456)
 ) PARTITION BY LIST (retention_class_id);
 -- Open workflow runs: the run list and the partition closing test. By the CHECK, ended_at IS NULL holds exactly in
 -- states 1 to 6.
@@ -2253,7 +2253,7 @@ CREATE TABLE perennial_workflow_run_steps (
         AND (inline_attempt_claim_generation IS NULL
              OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at))
     ),
-    CONSTRAINT perennial_workflow_run_steps_static_input_length CHECK (octet_length(static_input) <= 268435456),
+    CONSTRAINT perennial_workflow_run_steps_static_input_length CHECK (octet_length(static_input) <= 267386880),
     -- a wait for first has work members, signal arrival members or other-run members; a wait for all has work members
     -- or other-run members and counts the members that have not answered, with optional early signal members; a stop
     -- steps has work members only.
@@ -2359,7 +2359,7 @@ CREATE TABLE perennial_workflow_run_step_outcomes (
     CONSTRAINT perennial_workflow_run_step_outcomes_one_store CHECK (
         (envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)
     ),
-    CONSTRAINT perennial_workflow_run_step_outcomes_envelope_length CHECK (octet_length(envelope) <= 269484032)
+    CONSTRAINT perennial_workflow_run_step_outcomes_envelope_length CHECK (octet_length(envelope) <= 268435456)
 ) PARTITION BY LIST (retention_class_id);
 
 -- One accepted signal. The row is the dedup record (until its partition drops), the record of its request and the
@@ -2395,7 +2395,7 @@ CREATE TABLE perennial_workflow_run_signals (
     match_key_text bytea NULL,            -- the match key, 1 to 255 bytes of plain text; set exactly with its digest;
                                           -- the codec's stored bytes, 1 to 1,024
     CONSTRAINT perennial_workflow_run_signals_pkey PRIMARY KEY (workflow_run_id, signal_seq, retention_class_id),
-    CONSTRAINT perennial_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 268435456),
+    CONSTRAINT perennial_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 267386880),
     CONSTRAINT perennial_workflow_run_signals_accept_answer_known CHECK (accept_answer IN (1, 2)),
     CONSTRAINT perennial_workflow_run_signals_buffered_count_by_answer CHECK (
         (accept_answer = 2) = (buffered_count IS NOT NULL)
@@ -2798,7 +2798,7 @@ CREATE TABLE perennial_caller_commands (
     ),
     CONSTRAINT perennial_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 32768),
     -- the payload wraps the call's input with its options and ids
-    CONSTRAINT perennial_caller_commands_payload_length CHECK (octet_length(payload) <= 269484032)
+    CONSTRAINT perennial_caller_commands_payload_length CHECK (octet_length(payload) <= 268435456)
 ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 -- The relay takes queued commands oldest first (FOR UPDATE SKIP LOCKED, bounded batches). It passes over a caller's
 -- transaction while another relay holds its oldest queued command, so the commands of one transaction are applied in

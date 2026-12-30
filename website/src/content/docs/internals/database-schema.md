@@ -86,8 +86,8 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 
 | Bound | Value |
 |-------|-------|
-| Stored value (input, output, signal payload, published value): schema ceiling | 268,435,456 bytes (256 MiB) |
-| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 256 MiB). A writer refuses a larger value |
+| Stored value (input, output, signal payload, published value): schema ceiling | 267,386,880 bytes (255 MiB) |
+| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 255 MiB). A writer refuses a larger value |
 | Engine wrapper columns (error data, envelopes, caller command payloads) | The value bound plus 1,048,576 bytes |
 | Idempotency key text, plain / stored | 255 / 1,024 bytes |
 | Signal match key text, plain / stored | 255 / 1,024 bytes |

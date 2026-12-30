@@ -10,7 +10,7 @@ from perennial.core.pieces import at_once
 from perennial.core.returned_outcome import returned_outcome_end
 
 _ABOVE_THE_MAXIMUM = ['x' * (1024 * 1024)] * 257
-"""257 references to one text of a mebibyte: small in memory, and above the 256 MiB maximum as JSON."""
+"""257 references to one text of a mebibyte: small in memory, and above the 255 MiB maximum as JSON."""
 
 _RETURNED = FailedOutcomeReturned(call='STEP', outcome_type='_TooMuch', reason_code='BODY_END_TOO_MUCH')
 _NAMES = {'call': 'STEP', 'outcome': '_TooMuch', 'reason_code': 'BODY_END_TOO_MUCH'}

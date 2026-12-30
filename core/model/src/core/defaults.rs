@@ -12,8 +12,13 @@
 pub const STORED_VALUE_MIN_BYTES: u64 =
     crate::core::declarations::STORED_VALUE_MIN_BYTES.unsigned_abs();
 
-/// Maximum encoded size of a single stored user value (256 MiB).
-pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
+/// Maximum encoded size of a single stored user value (255 MiB).
+///
+/// `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea` as hex, so
+/// two bytes for each stored byte. A run row holds two values: its input, and its
+/// result or error with the wrapper margin. `scripts/stored_value_ceiling.py`
+/// writes this number into the schema, the specification and the pages.
+pub const STORED_VALUE_MAXIMUM: usize = 267_386_880;
 
 /// The longest `give_up_after`, in whole microseconds: the core counts it in 64 bits.
 pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
@@ -505,6 +510,17 @@ pub const FLEET_COUNT_LIMIT: i64 = 100_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two values of a run row, as hex in one line of `pg_dump`, leave room for the
+    /// other columns below the 1 GiB of a line.
+    #[test]
+    fn a_run_row_with_two_values_at_the_ceiling_fits_a_line_of_pg_dump() {
+        const LINE_MAXIMUM: usize = 1 << 30;
+        const OTHER_COLUMNS: usize = 1 << 20;
+        let margin = usize::try_from(STORED_VALUE_WRAPPER_MARGIN).expect("a small number");
+        let as_hex = 2 * (STORED_VALUE_MAXIMUM + STORED_VALUE_MAXIMUM + margin);
+        assert!(as_hex + OTHER_COLUMNS < LINE_MAXIMUM, "{as_hex}");
+    }
 
     #[test]
     fn storage_and_text_form_bounds_are_consistent() {

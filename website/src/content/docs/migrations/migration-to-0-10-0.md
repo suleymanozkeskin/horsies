@@ -23,7 +23,14 @@ tags: [migration, 0.10.0, breaking-changes, database]
    ```
 
    **This deletes every run, result and schedule in the schema.** Make a backup first if you can need them again.
-6. Start one 0.10.0 worker. It installs the schema. Then start the other workers and the apps.
+6. If an app sends in a transaction of its own, separate database: drop its two outbox tables there, because an outbox belongs to one installation of Perennial. First let the 0.9.0 workers deliver what is in it. Name the schema that your `AppDatabase` declares (default `public`):
+
+   ```sql
+   DROP TABLE public.perennial_app_outbox, public.perennial_app_outbox_owner;
+   ```
+
+   Then install the outbox again after step 7. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
+7. Start one 0.10.0 worker. It installs the schema. Then start the other workers and the apps.
 
 A process on a database of the other release is refused, and it changes nothing in the database:
 
@@ -41,6 +48,10 @@ A process on a database of the other release is refused, and it changes nothing 
 - **An inline step behaves in another way than in 0.9.0.** In this state 0.9.0 ended the step with `ATTEMPT_LOST_WITH_WORKER`, and `PROCESS_LOSS_CODES` ran its body again. In 0.10.0 the durable function gets the failure, unless the policy names the new code.
 
 The wake-up end code `NOT_HELD_BY_WORKER` says the same of a turn of a workflow run. A match over every wake-up end code needs it too.
+
+## The Limit of a Stored Value
+
+`stored_value_limit_bytes` (TypeScript: `storedValueLimitBytes`) is at most 255 MiB, before 256 MiB. The default stays 8 MiB. A larger number is refused by the check of the settings.
 
 ## Rust: Statements of a Caller Transaction
 
