@@ -251,7 +251,7 @@ The rules above follow one run. Perennial also follows the task, because a new r
 
 A crash of a shared child process does not name its cause: every task with a run in the process is a suspect. Perennial finds the cause with a test:
 
-1. After the crash, the next attempt of each suspected task runs alone in a new child process. The move happens before the body starts, so no body runs twice. A task has one test at a time, and its other attempts share a process meanwhile.
+1. After the crash, the next attempt of each suspected task runs alone in a new child process. The move happens before the body starts, so no body runs twice. A task has as many tests at once as it had crashes in a row, and its other attempts share a process meanwhile.
 2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
 3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes in a row must pass more tests: 1, 2, 4, up to 32.
 

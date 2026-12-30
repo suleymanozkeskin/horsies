@@ -438,10 +438,13 @@ impl ClaimKind for AttemptsPass<'_> {
                             "claimed task run {task_run_id} has unknown sent_alone code"
                         ),
                     })?,
-                placement: match column(row, statement, "task_runs_alone")? {
-                    true => ClaimedPlacement::RunsAlone,
-                    false => ClaimedPlacement::SharesProcess,
-                },
+                placement: ClaimedPlacement::from_answer(column(row, statement, "task_placement")?)
+                    .ok_or_else(|| RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!(
+                            "claimed task run {task_run_id} has unknown task_placement code"
+                        ),
+                    })?,
                 retention_class_id: column(row, statement, "retention_class_id")?,
                 queue_stripe: column(row, statement, "queue_stripe")?,
                 cluster_stripe: column(row, statement, "cluster_stripe")?,

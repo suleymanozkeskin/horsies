@@ -42,7 +42,7 @@ use perennial_core_model::core::task::execution::ExecutionMode;
 use perennial_core_model::core::worker_bounds::{
     MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS,
 };
-use perennial_core_store::broker::claims::SentAlone;
+use perennial_core_store::broker::claims::{ClaimedPlacement, SentAlone};
 use perennial_core_store::broker::core_rows::{
     checkout_batch, column, one_row, query_on, StatementLog,
 };
@@ -265,6 +265,9 @@ impl From<RowDecodeError> for ProbationError {
 ///   (on any route: the end that wrote it put it on the `ISOLATED` route), OR
 /// - True when a claim sent the attempt alone because of its task (`sent_alone`):
 ///   a crash names its author only in a process that ran nothing before, OR
+/// - True when the attempt is on the `ISOLATED` route of its queue and a crash of its task
+///   needs a proof (`placement`): the retry of an attempt that was lost with its shared
+///   child process proves the culprit at once then, OR
 /// - True when the attempt is on its last try (`attempt == max_attempts`) of a
 ///   task with retries and its route is the `ISOLATED` route of its queue
 ///   (`route_mode`). The last try of an attempt on a shared route runs on
@@ -272,6 +275,7 @@ impl From<RowDecodeError> for ProbationError {
 pub const fn needs_fresh_isolated_process(
     is_fresh_confirmation: bool,
     sent_alone: SentAlone,
+    placement: ClaimedPlacement,
     attempt: i16,
     max_attempts: i16,
     route_mode: ExecutionMode,
@@ -282,7 +286,9 @@ pub const fn needs_fresh_isolated_process(
         route_mode,
     ) {
         (true, _) => true,
-        (false, ExecutionMode::Isolated) => last_try_of_retries,
+        (false, ExecutionMode::Isolated) => {
+            last_try_of_retries || placement.needs_proof_of_a_crash()
+        }
         (false, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => false,
     }
 }

@@ -978,6 +978,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         claims: 1,
         suspect_count: 0,
         sent_alone: perennial_core_store::broker::claims::SentAlone::NotSent,
+        placement: perennial_core_store::broker::claims::ClaimedPlacement::SharesProcess,
         due_at: at,
         claimed_at: at,
         begun_at: at,

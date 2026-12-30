@@ -1646,7 +1646,7 @@ export type RunsAloneCause =
   | { readonly kind: "SET_BY_OPERATOR"; readonly reason: string };
 /** Where the attempts of a task run (`app.tasks.state`). `SHARES_PROCESS`: on the seats of its declared execution.
  * `ON_TEST`: the task stood in an incident of a shared child process; `runsLeft` of its attempts still have to end alone
- * without a crash, one at a time, and its other attempts share a process. `RUNS_ALONE`: each attempt runs alone. A task that the engine
+ * without a crash, and its other attempts share a process. `RUNS_ALONE`: each attempt runs alone. A task that the engine
  * found shares a process again when `runsWithoutCrash` reaches 100; for `SET_BY_OPERATOR` it is 0 and is not counted. */
 export type TaskState =
   | { readonly kind: "SHARES_PROCESS" }

@@ -887,7 +887,7 @@ class SharesProcess:
 @dataclass(frozen=True)
 class OnTest:
     """The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone without a
-    crash, one at a time; its other attempts share a process."""
+    crash; its other attempts share a process."""
     runs_left: int
     since: datetime
 

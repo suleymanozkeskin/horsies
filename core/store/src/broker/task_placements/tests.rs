@@ -11,8 +11,8 @@ use super::{
     PlaceTaskRequest, TaskPlacement, TaskPlacementError,
 };
 use crate::broker::claims::{
-    claim_attempts, send_attempts_alone, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt,
-    ClaimedPlacement, HeldClaim, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone,
+    claim_attempts, send_attempts_alone, ClaimAttemptsRequest, ClaimRouteInput, ClaimToSendAlone,
+    ClaimedAttempt, ClaimedPlacement, ReleaseAttemptOutcome, SendAloneOutcome, SentAlone,
     SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
@@ -126,9 +126,9 @@ impl Shared {
 
     /// The outcome of each of `claimed`, which go in one call.
     async fn send_all_alone(&self, claimed: &[ClaimedAttempt]) -> Vec<SendAloneOutcome> {
-        let held: Vec<HeldClaim> = claimed
+        let held: Vec<ClaimToSendAlone> = claimed
             .iter()
-            .map(|attempt| HeldClaim {
+            .map(|attempt| ClaimToSendAlone {
                 task_run_id: attempt.task_run_id,
                 claim_generation: attempt.claim_generation,
             })
@@ -167,7 +167,7 @@ impl Shared {
     async fn one_attempt_alone(&self) -> ClaimedAttempt {
         self.send(1).await;
         let claimed = self.claim(self.route, 1).await.remove(0);
-        assert_eq!(claimed.placement, ClaimedPlacement::RunsAlone);
+        assert!(claimed.placement.leaves_shared_route());
         assert_eq!(
             self.send_alone(&claimed).await,
             SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released)
@@ -262,37 +262,48 @@ async fn a_task_with_nothing_against_it_shares_a_process() {
     assert_eq!(shared.placement().await, TaskPlacement::SharesProcess);
 }
 
-/// A task has one open test. Two claims that both read "a test is owed" race for it: one
-/// attempt goes alone, and the other begins where it is and keeps its claim.
+/// A task has as many open tests as it had incidents in sequence. Four claims that all read
+/// "a test is owed" race for three tests: three attempts go alone, and the fourth begins where it
+/// is and keeps its claim.
 #[tokio::test]
-async fn two_claims_of_a_suspected_task_send_one_attempt_alone() {
+async fn claims_of_a_suspected_task_send_as_many_attempts_alone_as_it_had_incidents() {
     let shared = Shared::new().await;
     shared.incident().await;
     shared.incident().await;
     assert_eq!(shared.runs_left().await, Some(2));
-    shared.send(2).await;
-    let claimed = shared.claim(shared.route, 2).await;
+    shared.incident().await;
+    shared.incident_of(&[]).await;
+    assert_eq!(shared.runs_left().await, Some(4));
+    shared.send(4).await;
+    let claimed = shared.claim(shared.route, 4).await;
     assert!(claimed
         .iter()
-        .all(|attempt| attempt.placement == ClaimedPlacement::RunsAlone));
-    assert_eq!(
-        shared.send_alone(&claimed[0]).await,
-        SendAloneOutcome::Ended(ReleaseAttemptOutcome::Released)
-    );
-    assert_eq!(
-        shared.send_alone(&claimed[1]).await,
-        SendAloneOutcome::Shares
-    );
-    shared.end(&claimed[1], SeatEndCode::BodyEnded, 1).await;
+        .all(|attempt| attempt.placement == ClaimedPlacement::OwesTest));
+    let outcomes = shared.send_all_alone(&claimed).await;
+    let shares: Vec<&ClaimedAttempt> = claimed
+        .iter()
+        .zip(&outcomes)
+        .filter(|(_, outcome)| **outcome == SendAloneOutcome::Shares)
+        .map(|(attempt, _)| attempt)
+        .collect();
+    assert_eq!(shares.len(), 1, "three incidents, three open tests");
+    shared.end(shares[0], SeatEndCode::BodyEnded, 1).await;
     assert_eq!(
         shared.runs_left().await,
-        Some(2),
+        Some(4),
         "a shared run pays no test"
     );
+    shared.send(1).await;
+    let beside = shared.claim(shared.route, 1).await.remove(0);
+    assert_eq!(beside.placement, ClaimedPlacement::BesideItsTests);
 
     let alone = shared.claim(shared.alone, 1).await.remove(0);
     assert_eq!(alone.sent_alone, SentAlone::Test);
     assert!(alone.sent_alone.needs_fresh_process());
+    assert!(
+        alone.placement.needs_proof_of_a_crash(),
+        "also a retry on this route starts in a fresh process"
+    );
 }
 
 #[tokio::test]

@@ -3193,10 +3193,12 @@ $perennial$;
 -- Sends the claimed attempts p_task_run_ids[i] with the generation p_generations[i], which have not begun (state 2), to
 -- the ISOLATED route of their queue under fence, when their task is on test and owes a test, or runs alone. No body
 -- began, so nothing runs twice. Each run is named once.
--- A task has one open test at a time. Its other attempts share a process meanwhile, so the tests of a long task do not
--- fill the isolated seat of a worker, and a popular task does not wait for its own tests.
--- One row for each attempt. outcome is SHARES: the task owes no test now, or one is open, and nothing changed: the caller
--- begins the attempt where it is. Else it is an answer of perennial_release_attempt_to_isolated_route.
+-- A task has as many open tests as it had incidents in sequence, at least one. Its other attempts share a process
+-- meanwhile. So the tests of an innocent task do not fill the isolated seat of a worker, and a task that stands in each
+-- incident shares a process less and less.
+-- One row for each attempt. outcome is SHARES: the task owes no test now, or enough are open, and nothing changed: the
+-- caller begins the attempt where it is. Else it is an answer of perennial_release_attempt: RELEASED, or why the claim is
+-- not held, and then nothing changed. Raises for a queue with no ISOLATED attempt route.
 -- Lock order: the entries by run id, the rows of the task names by id, the new pairs (route, priority), then the permit
 -- stripes in one return, which is the last lock.
 CREATE FUNCTION perennial_send_attempts_alone(
@@ -3209,12 +3211,16 @@ SET search_path = perennial, pg_temp
 AS $perennial$
 #variable_conflict use_column
 DECLARE
-    v_caller_owes_returns boolean := coalesce(current_setting('perennial.permit_returns', true), '') = 'owed';
     v_task_name_ids integer[];
-    v_sent record;
+    v_claim record;
     v_placement smallint;
-    v_tests_owed smallint;
-    v_tests_open integer;
+    v_may_test boolean;
+    v_moved_ids uuid[] := '{}';
+    v_moved_marks smallint[] := '{}';
+    v_moved_routes integer[] := '{}';
+    v_moved_queue_stripes smallint[] := '{}';
+    v_moved_cluster_stripes smallint[] := '{}';
+    v_moved integer;
 BEGIN
     SELECT array_agg(held.task_name_id) INTO v_task_name_ids
     FROM (
@@ -3231,32 +3237,30 @@ BEGIN
     ORDER BY tn.task_name_id
     FOR NO KEY UPDATE;
 
-    IF NOT v_caller_owes_returns THEN
-        PERFORM set_config('perennial.permit_returns', 'owed', true);
-    END IF;
-
-    FOR v_sent IN
-        SELECT u.task_run_id, u.generation, q.task_name_id
+    FOR v_claim IN
+        SELECT u.task_run_id, q.task_name_id, q.route_id, q.queue_stripe, q.cluster_stripe,
+               CASE
+                   WHEN q.task_run_id IS NULL THEN 'TASK_ABSENT'
+                   WHEN q.worker_id IS DISTINCT FROM p_worker_id OR q.claim_generation <> u.generation THEN 'LOST_CLAIM'
+                   WHEN q.state <> 2 THEN 'SOURCE_STATE_CONFLICT'
+                   ELSE 'HELD'
+               END AS held
         FROM unnest(p_task_run_ids, p_generations) AS u(task_run_id, generation)
-        LEFT JOIN perennial_attempt_queue q
-          ON q.task_run_id = u.task_run_id
-         AND q.worker_id = p_worker_id
-         AND q.claim_generation = u.generation
-         AND q.state = 2
+        LEFT JOIN perennial_attempt_queue q ON q.task_run_id = u.task_run_id
         ORDER BY q.task_name_id, u.task_run_id
     LOOP
-        IF v_sent.task_name_id IS NULL THEN
-            -- The claim is not held: the release changes nothing and names the reason.
-            RETURN QUERY SELECT v_sent.task_run_id, perennial_release_attempt(v_sent.task_run_id, p_worker_id, v_sent.generation);
+        IF v_claim.held <> 'HELD' THEN
+            RETURN QUERY SELECT v_claim.task_run_id, v_claim.held;
             CONTINUE;
         END IF;
 
-        SELECT tn.placement, tn.tests_owed, tn.tests_open INTO v_placement, v_tests_owed, v_tests_open
+        SELECT tn.placement, tn.tests_owed > 0 AND tn.tests_open < greatest(tn.incident_streak, 1)
+        INTO v_placement, v_may_test
         FROM perennial_task_names tn
-        WHERE tn.task_name_id = v_sent.task_name_id;
+        WHERE tn.task_name_id = v_claim.task_name_id;
 
-        IF v_placement = 1 OR (v_placement = 2 AND (v_tests_owed = 0 OR v_tests_open > 0)) THEN
-            RETURN QUERY SELECT v_sent.task_run_id, 'SHARES'::text;
+        IF v_placement = 1 OR (v_placement = 2 AND NOT v_may_test) THEN
+            RETURN QUERY SELECT v_claim.task_run_id, 'SHARES'::text;
             CONTINUE;
         END IF;
 
@@ -3265,22 +3269,61 @@ BEGIN
             UPDATE perennial_task_names tn
             SET tests_open = tn.tests_open + 1,
                 tests_owed = CASE WHEN v_placement = 2 THEN tn.tests_owed - 1 ELSE 0 END
-            WHERE tn.task_name_id = v_sent.task_name_id;
-
-            UPDATE perennial_attempt_queue q
-            SET sent_alone = v_placement - 1
-            WHERE q.task_run_id = v_sent.task_run_id;
+            WHERE tn.task_name_id = v_claim.task_name_id;
         END IF;
 
-        RETURN QUERY
-        SELECT v_sent.task_run_id,
-               perennial_release_attempt_to_isolated_route(v_sent.task_run_id, p_worker_id, v_sent.generation);
+        v_moved_ids := array_append(v_moved_ids, v_claim.task_run_id);
+        v_moved_marks := array_append(v_moved_marks, CASE WHEN v_placement IN (2, 3) THEN v_placement - 1 END::smallint);
+        v_moved_routes := array_append(v_moved_routes, v_claim.route_id);
+        v_moved_queue_stripes := array_append(v_moved_queue_stripes, v_claim.queue_stripe);
+        v_moved_cluster_stripes := array_append(v_moved_cluster_stripes, v_claim.cluster_stripe);
+        RETURN QUERY SELECT v_claim.task_run_id, 'RELEASED'::text;
     END LOOP;
 
-    IF NOT v_caller_owes_returns THEN
-        PERFORM set_config('perennial.permit_returns', '', true);
-        PERFORM perennial_return_owed_permits();
+    IF cardinality(v_moved_ids) = 0 THEN
+        RETURN;
     END IF;
+
+    UPDATE perennial_attempt_queue q
+    SET route_id = alone.route_id,
+        sent_alone = m.sent_alone,
+        state = 1,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        lease_until = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL
+    FROM unnest(v_moved_ids, v_moved_marks, v_moved_routes) AS m(task_run_id, sent_alone, route_id)
+    JOIN perennial_claim_routes claimed ON claimed.route_id = m.route_id
+    JOIN perennial_claim_routes alone
+      ON alone.kind = 1
+     AND alone.queue_id = claimed.queue_id
+     AND alone.execution_mode = 1
+    WHERE q.task_run_id = m.task_run_id;
+    GET DIAGNOSTICS v_moved = ROW_COUNT;
+    IF v_moved <> cardinality(v_moved_ids) THEN
+        RAISE EXCEPTION 'perennial_send_attempts_alone: the queue of one of the task runs % has no ISOLATED route', v_moved_ids;
+    END IF;
+
+    INSERT INTO perennial_route_priorities (route_id, priority)
+    SELECT DISTINCT q.route_id, q.priority
+    FROM perennial_attempt_queue q
+    WHERE q.task_run_id = ANY(v_moved_ids)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM perennial_route_priorities rp
+          WHERE rp.route_id = q.route_id
+            AND rp.priority = q.priority
+      )
+    ORDER BY q.route_id, q.priority
+    ON CONFLICT (route_id, priority) DO NOTHING;
+
+    PERFORM perennial_owe_notice('perennial_route_' || q.route_id, q.task_run_id::text)
+    FROM perennial_attempt_queue q
+    WHERE q.task_run_id = ANY(v_moved_ids);
+
+    PERFORM perennial_return_permits_of_entries(v_moved_routes, v_moved_queue_stripes, v_moved_cluster_stripes);
 END;
 $perennial$;
 

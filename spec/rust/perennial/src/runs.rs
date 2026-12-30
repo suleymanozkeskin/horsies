@@ -1483,7 +1483,7 @@ pub enum TaskState {
     /// On the seats of its declared execution.
     SharesProcess,
     /// The task stood in an incident of a shared child process. `runs_left` of its attempts still have to end alone
-    /// without a crash, one at a time; its other attempts share a process.
+    /// without a crash; its other attempts share a process.
     OnTest { runs_left: u32, since: Timestamp },
     /// Each attempt runs alone. A task that the engine found shares a process again when `runs_without_crash` reaches
     /// 100; for `SetByOperator` it is 0 and is not counted.

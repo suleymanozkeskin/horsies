@@ -81,11 +81,12 @@ use perennial_core_store::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, count_failed_begin,
     read_replaced_wake_ups, read_task_run_inputs, release_attempt,
     release_attempt_to_isolated_route, send_attempts_alone, BeginAttemptItem, BeginAttemptOutcome,
-    BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedPlacement,
-    ClaimedWakeUp, FailedBeginCause, FailedBeginOutcome, FailedRead, HeldClaim, LeftInRoutes,
-    RefusedForItsRow, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey,
-    ReplacedWakeUpRead, SendAloneOutcome, SentAlone, StopRequestFacts, TaskRunInputKey,
-    TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
+    BeginBatchResult, ClaimAttemptsRequest, ClaimToSendAlone, ClaimWakeUpsRequest, ClaimedAttempt,
+    ClaimedPlacement, ClaimedWakeUp, FailedBeginCause, FailedBeginOutcome, FailedRead,
+    LeftInRoutes, RefusedForItsRow, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt,
+    ReplacedWakeUpKey, ReplacedWakeUpRead, SendAloneOutcome, SentAlone, StopRequestFacts,
+    TaskRunInputKey, TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification,
+    UnbegunClassificationFailure,
 };
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -143,13 +144,7 @@ pub struct RegisteredTaskBodies {
 /// Whether `claimed` waits on a shared route and its task wants its attempts
 /// alone. Pure.
 const fn wants_to_leave(claimed: &ClaimedAttempt) -> bool {
-    match (claimed.placement, claimed.execution_mode) {
-        (ClaimedPlacement::SharesProcess, _)
-        | (ClaimedPlacement::RunsAlone, ExecutionMode::Isolated) => false,
-        (ClaimedPlacement::RunsAlone, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => {
-            true
-        }
-    }
+    claimed.execution_mode.is_shared() && claimed.placement.leaves_shared_route()
 }
 
 /// Where the attempts of a task that wait on one route run on a worker.
@@ -245,6 +240,8 @@ pub struct PreparedBegunAttempt {
     pub suspect_count: i16,
     /// Whether a claim sent this attempt alone because of its task.
     pub sent_alone: SentAlone,
+    /// Where the attempts of the task run, as the claim read it.
+    pub placement: ClaimedPlacement,
     /// When the attempt was due: the start of its queue wait, which ends at
     /// `claimed_at` (both on the database clock).
     pub due_at: DateTime<Utc>,
@@ -299,6 +296,7 @@ impl PreparedBegunAttempt {
         needs_fresh_isolated_process(
             self.replaced_attempt.needs_fresh_process_confirmation(),
             self.sent_alone,
+            self.placement,
             self.attempt,
             self.max_attempts,
             self.execution_mode,
@@ -900,9 +898,9 @@ impl ClaimPass<'_> {
             return Vec::new();
         }
         let sent = Instant::now();
-        let held: Vec<HeldClaim> = claims
+        let held: Vec<ClaimToSendAlone> = claims
             .iter()
-            .map(|claim| HeldClaim {
+            .map(|claim| ClaimToSendAlone {
                 task_run_id: claim.claimed.task_run_id,
                 claim_generation: claim.claimed.claim_generation,
             })
@@ -2316,6 +2314,7 @@ fn build_prepared(worker_id: i32, read: ReadAttempt, begin: BeginFacts) -> Prepa
         claims: claimed.claims,
         suspect_count: claimed.suspect_count,
         sent_alone: claimed.sent_alone,
+        placement: claimed.placement,
         due_at: claimed.due_at,
         claimed_at: claimed.claimed_at,
         begun_at,

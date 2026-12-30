@@ -513,16 +513,54 @@ impl SentAlone {
     }
 }
 
-/// Where the task of a claimed attempt wants its attempts, as the claim read it
-/// from the row of the task name (`perennial_task_names.placement`).
+/// Where the attempts of the task of a claimed attempt run, as the claim read it from
+/// the row of the task name (`perennial_task_names.placement`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimedPlacement {
-    /// On the seats of its declared mode.
+    /// On the seats of its declared mode: nothing is known against the task.
     SharesProcess,
-    /// Alone in a child process: the task runs alone, or it owes a test and none is
-    /// open. An
-    /// attempt on a shared route goes to [`send_attempts_alone`].
-    RunsAlone,
+    /// The task is on test, and no more of its attempts make a test now: it owes none, or
+    /// enough are open.
+    BesideItsTests,
+    /// The task is on test, and this attempt can make a test.
+    OwesTest,
+    /// The engine found that the task ends or blocks its process.
+    FoundCulprit,
+    /// An operator set the task alone.
+    SetByOperator,
+}
+
+impl ClaimedPlacement {
+    /// The value of the code `task_placement` of the claim statement; `None` for a code that
+    /// the statement does not answer. Pure.
+    pub const fn from_answer(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::SharesProcess),
+            2 => Some(Self::BesideItsTests),
+            3 => Some(Self::OwesTest),
+            4 => Some(Self::FoundCulprit),
+            5 => Some(Self::SetByOperator),
+            _ => None,
+        }
+    }
+
+    /// Whether an attempt on a shared route goes to [`send_attempts_alone`]. Pure.
+    pub const fn leaves_shared_route(self) -> bool {
+        match self {
+            Self::SharesProcess | Self::BesideItsTests => false,
+            Self::OwesTest | Self::FoundCulprit | Self::SetByOperator => true,
+        }
+    }
+
+    /// Whether an attempt on the `ISOLATED` route, for example the retry of a lost attempt,
+    /// needs a child process that ran nothing before. Its crash proves the task only there. An
+    /// operator's placement needs no proof. Pure.
+    pub const fn needs_proof_of_a_crash(self) -> bool {
+        match self {
+            Self::SharesProcess | Self::SetByOperator => false,
+            Self::BesideItsTests | Self::OwesTest | Self::FoundCulprit => true,
+        }
+    }
 }
 
 /// One claimed attempt row returned by [`claim_attempts`].
@@ -2936,17 +2974,17 @@ pub async fn release_attempt_to_isolated_route(
     Ok(outcome)
 }
 
-/// A claim that a worker holds: the task run, and the generation of the claim.
+/// A claim whose attempt has not begun: the task run, and the generation of the claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeldClaim {
+pub struct ClaimToSendAlone {
     pub task_run_id: Uuid,
     pub claim_generation: i64,
 }
 
 /// Sends the claimed-not-begun (`state = 2`) attempts `claims` of tasks that want
-/// their attempts alone ([`ClaimedPlacement::RunsAlone`]) to the `ISOLATED` route of
+/// their attempts alone ([`ClaimedPlacement::leaves_shared_route`]) to the `ISOLATED` route of
 /// their queue, in one call of `perennial_send_attempts_alone`. The database decides
-/// again under a lock: a task has one open test, and another claim can have taken it.
+/// again under a lock: another claim can have taken the test.
 /// The attempt number, the due time and the priority stay; no body has begun. Gives the
 /// outcome of each claim. `claims` names each run once.
 ///
@@ -2958,7 +2996,7 @@ pub async fn send_attempts_alone(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
-    claims: &[HeldClaim],
+    claims: &[ClaimToSendAlone],
     drain: NoticeDrain<'_>,
 ) -> Result<HashMap<Uuid, SendAloneOutcome>, BrokerError> {
     let statement = &CALL_SEND_ATTEMPTS_ALONE;
