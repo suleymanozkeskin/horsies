@@ -26,6 +26,27 @@ pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
 
+/// A run row fits one line of `pg_dump`. `COPY ... TO stdout` builds the whole row as
+/// text in one buffer of at most 1 GiB - 1 bytes (`MaxAllocSize` of PostgreSQL), and
+/// writes each `bytea` as hex: two characters for each byte. A larger row can be stored
+/// and read, but the table can then not be dumped. The row holds two stored values: the
+/// input, and the result or the error with its wrapper. A larger ceiling, or a third
+/// stored value in the row, fails the build here and not the backup of a user.
+const _: () = {
+    let line_maximum: u64 = (1 << 30) - 1;
+    let two_values = 2 * (2 * STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN);
+    // The CHECKs of `perennial_workflow_runs` bound its other long columns.
+    let quarantine_detail = 2 * 65_536;
+    let key_text = 2 * 1_024;
+    // Each character of a text can get an escape character.
+    let trace_carrier = 2 * 4_096;
+    // Fewer than 100 columns of ids, times and numbers. The longest text of one is a
+    // UUID: 36 characters, and the tab after it.
+    let short_columns = 100 * 37;
+    let other_columns = quarantine_detail + key_text + trace_carrier + short_columns;
+    assert!(two_values + other_columns <= line_maximum);
+};
+
 /// Default cluster `stored_value_limit_bytes` (8 MiB).
 pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = 8_388_608;
 
@@ -510,17 +531,6 @@ pub const FLEET_COUNT_LIMIT: i64 = 100_000;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The two values of a run row, as hex in one line of `pg_dump`, leave room for the
-    /// other columns below the 1 GiB of a line.
-    #[test]
-    fn a_run_row_with_two_values_at_the_ceiling_fits_a_line_of_pg_dump() {
-        const LINE_MAXIMUM: usize = 1 << 30;
-        const OTHER_COLUMNS: usize = 1 << 20;
-        let margin = usize::try_from(STORED_VALUE_WRAPPER_MARGIN).expect("a small number");
-        let as_hex = 2 * (STORED_VALUE_MAXIMUM + STORED_VALUE_MAXIMUM + margin);
-        assert!(as_hex + OTHER_COLUMNS < LINE_MAXIMUM, "{as_hex}");
-    }
 
     #[test]
     fn storage_and_text_form_bounds_are_consistent() {
