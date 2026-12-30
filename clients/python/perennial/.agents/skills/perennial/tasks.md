@@ -122,7 +122,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
-  The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has the two `ATTEMPT_LOST_...` codes and not the crash code. Otherwise the run ends failed.
+  The task runs again, alone in an isolated child, only if its retry policy lists the code. `PROCESS_LOSS_CODES` has both `ATTEMPT_LOST_...` codes of this rule and not the crash code. Otherwise the run ends failed.
 After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
 
 ## Retry
