@@ -36,26 +36,26 @@ use super::tests::{
     TASK_FLOW,
 };
 use super::*;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::history::commands::CoverageOptions;
-use crate::operations::caller::test_adapter::TestCallerTransaction;
-use crate::operations::wire::families::sends::test_support::{
+use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task as task_json, task_item, whole, workflow_item,
 };
-use crate::operations::wire::schema::WireEntry;
-use crate::operations::wire::test_support::{answered, refused};
-use crate::operations::wire::{WireCall, WireReply};
-use crate::test_support::TestDatabase;
-use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
-};
+use crate::client::operation_tests::wire_support::{answered, refused};
 use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_model::catalog::CodeEnum;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::id_texts::ChangeToken;
 use perennial_core_model::core::id_texts::{ChangeTokenText, FeedPositionText, WorkerIdText};
+use perennial_core_operations::operations::caller::test_adapter::TestCallerTransaction;
+use perennial_core_operations::operations::wire::schema::WireEntry;
+use perennial_core_operations::operations::wire::{WireCall, WireReply};
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::test_support::TestDatabase;
+use perennial_core_store::workflow_engine::signals::{
+    prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
 
 /// The module runs in a process of its own: a client call is refused in a
 /// process that an in-process child host test marked as one that runs task
@@ -346,14 +346,16 @@ impl Fx {
         };
         let request = SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
-                SLEEP_FLOW.to_owned(),
-            ),
+            expected:
+                perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                    SLEEP_FLOW.to_owned(),
+                ),
             signal_name: super::tests::APPROVAL.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
             dedup: SignalDedup::ByKey("ask-1".to_owned()),
-            request_id: crate::history::identity::uuid7::mint_workflow_id().expect("an id"),
+            request_id: perennial_core_store::history::identity::uuid7::mint_workflow_id()
+                .expect("an id"),
         };
         let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
         let pools = self.runtime.control_pools().expect("pools");
@@ -862,8 +864,9 @@ impl perennial_core_model::core::operation_form::sealed::Sealed for InstallOutbo
 impl crate::client::TestFaultHooks for InstallOutboxLostReply {
     fn guard_crash<'a>(
         &'a self,
-        apply: crate::operations::OperationFuture<'a, ()>,
-    ) -> crate::operations::OperationFuture<'a, crate::client::CrashOr<()>> {
+        apply: perennial_core_operations::operations::OperationFuture<'a, ()>,
+    ) -> perennial_core_operations::operations::OperationFuture<'a, crate::client::CrashOr<()>>
+    {
         Box::pin(async move { apply.await.map(crate::client::CrashOr::Completed) })
     }
 
@@ -892,12 +895,12 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
     }
     use std::collections::BTreeMap;
 
+    use crate::client::operation_tests::wire_sends_test_support::client_giving_up_after;
     use crate::client::GiveUpAfter;
-    use crate::operations::wire::families::sends::test_support::client_giving_up_after;
-    use crate::test_support::task_send_fixture::TaskSendFixture;
     use perennial_core_model::core::config::app_databases::{
         AppDatabaseManifest, AppDatabasesManifest,
     };
+    use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
     on_big_stack(|| async {
         let main = TaskSendFixture::new().await;

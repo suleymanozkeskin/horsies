@@ -23,23 +23,23 @@ use super::task_support::{
     end_row, entry_state, plain_item, register_built_in_codes, retry_on_worker_loss, sent,
     take_entry, EndRow,
 };
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::task_run_cancel::test_cancels::cancel_of;
-use crate::broker::task_run_cancel::{
-    cancel_task_run, cancel_task_run_in_tx, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
-    CancelWrites,
-};
-use crate::broker::terminalization::{
-    end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
-    EndTaskRunRetry,
-};
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::recovery::{
-    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
-};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::core::lifecycle::{AttemptFence, AttemptQueueState};
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, cancel_task_run_in_tx, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
+    CancelWrites,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+    EndTaskRunRetry,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
+};
 
 /// The end of an attempt that a stop request reached: cancelled by the task
 /// run cancel, with no result, whoever writes it; `ended_how` names how its
@@ -112,7 +112,7 @@ async fn beside_a_held_stop_request<T>(
 #[tokio::test]
 async fn a_worker_end_that_waits_for_a_held_stop_request_writes_the_cancelled_end_with_no_result() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let item = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     let ended = beside_a_held_stop_request(&fx, &observer, fence.task_run_id, async {
@@ -145,7 +145,7 @@ async fn a_worker_end_that_waits_for_a_held_stop_request_writes_the_cancelled_en
 async fn a_stop_request_that_waits_for_a_held_worker_end_answers_the_completed_end_and_writes_nothing(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let item = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     let cancel = cancel_of(
@@ -211,7 +211,7 @@ async fn a_stop_request_that_waits_for_a_held_worker_end_answers_the_completed_e
 #[tokio::test]
 async fn a_cancel_that_waits_for_a_held_retry_ends_the_task_run_before_its_next_attempt() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let retry = EndTaskRunItem::worker_failed(
         fence,
@@ -282,7 +282,7 @@ async fn a_cancel_that_waits_for_a_held_retry_ends_the_task_run_before_its_next_
 async fn a_reaper_that_waits_for_a_held_stop_request_ends_the_task_run_cancelled_with_no_retry_and_retries_a_lost_attempt_beside_it(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     register_built_in_codes(&observer).await;
     let stopped = begun_attempt(&fx, &observer).await;
     let lost = begun_attempt(&fx, &observer).await;
@@ -299,7 +299,7 @@ async fn a_reaper_that_waits_for_a_held_stop_request_ends_the_task_run_cancelled
         .expect("declare the worker dead");
     assert_eq!(declared, 1);
     let releaser = TaskEndDeadWorkerReleaser::new(
-        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        perennial_core_store::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
     );
     let reaped = beside_a_held_stop_request(&fx, &observer, stopped.task_run_id, async {
         reap_unreaped_workers(

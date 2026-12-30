@@ -788,8 +788,9 @@ fn decoded_string(literal: &proc_macro2::Literal) -> Option<String> {
     }
 }
 
-/// Whether the attribute group `#[..]` is `cfg(test)` or
-/// `cfg(all(test, ..))`.
+/// Whether the attribute group `#[..]` is `cfg(test)`, `cfg(all(test, ..))`, or the
+/// gate `cfg(any(test, feature = "test-support"))` of a fixture that is open to the
+/// tests of another crate.
 fn is_cfg_test(attribute: &proc_macro2::Group) -> bool {
     let tokens: Vec<TokenTree> = attribute.stream().into_iter().collect();
     let [TokenTree::Ident(cfg), TokenTree::Group(condition)] = tokens.as_slice() else {
@@ -802,6 +803,10 @@ fn is_cfg_test(attribute: &proc_macro2::Group) -> bool {
             [single] => names_test(single),
             [TokenTree::Ident(all), TokenTree::Group(terms)] if all == "all" => {
                 terms.stream().into_iter().any(|tree| names_test(&tree))
+            }
+            [TokenTree::Ident(any), TokenTree::Group(terms)] if any == "any" => {
+                let compact: String = terms.stream().to_string().split_whitespace().collect();
+                compact == "test,feature=\"test-support\""
             }
             _ => false,
         }

@@ -1,6 +1,6 @@
 """A hold on the end of a wake-up: a test transaction locks a row that the end needs, so the end stands still before it writes.
 
-`perennial_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks the
+`perennial_release_wake_up` (core/store/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks the
 row of the run, then takes the lock of the run, then locks the queue entry of the wake-up. The end of a task run that is a
 step takes the lock of the run as a shared lock before it writes. So the row that a test holds decides the order of a step
 end and the end of the wake-up:
@@ -10,7 +10,7 @@ end and the end of the wake-up:
 
 `waiting_statement` names the end of the wake-up by the function that its statement calls. `waiting_step_end` names the end of a
 step by the lock that it asks for: the statement that takes this lock has no text of its own, because the pass over passed
-deadlines sends the same one (core/src/broker/terminalization.rs and expiry_and_orphans.rs). Nothing here changes a row.
+deadlines sends the same one (core/store/src/broker/terminalization.rs and expiry_and_orphans.rs). Nothing here changes a row.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from tests.ss_support import uuid_of
 WAKE_UP_END: Final = 'perennial_release_wake_up'
 """The SQL function that ends a wake-up whose run goes on."""
 ENTRY_CLAIMED: Final = 2
-"""The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/baseline/0001_schema.sql)."""
+"""The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/store/baseline/0001_schema.sql)."""
 
 
 class HeldRow(Enum):

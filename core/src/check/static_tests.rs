@@ -27,18 +27,9 @@ use crate::client::{
 use crate::client::{
     ClientConfigData, LogFormat, MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
 };
-use crate::durable::DurableBodyResult;
-use crate::host::{
+use perennial_core_durable::durable::DurableBodyResult;
+use perennial_core_durable::host::{
     AppCode, AppCodeParts, DurableBody, DurableBodyFuture, WorkflowCode, WorkflowCodeKey,
-};
-use crate::workflow_engine::args_merge::NodeInputBinding;
-use crate::workflow_engine::graph_blueprint_data::{
-    GraphBlueprintDataRefused, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
-};
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-    GraphValidationProblem,
 };
 use perennial_core_model::catalog::BuiltInCode;
 use perennial_core_model::core::child_start::ChildStartHook;
@@ -64,6 +55,15 @@ use perennial_core_model::core::task::fn_trait::{
 use perennial_core_model::core::workflow::WorkflowVersionNumber;
 use perennial_core_model::core::{PostgresConfig, TaskRegistry};
 use perennial_core_model::refusal::RegisteredName;
+use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
+use perennial_core_store::workflow_engine::graph_blueprint_data::{
+    GraphBlueprintDataRefused, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+};
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphValidationProblem,
+};
 
 struct Echo;
 
@@ -446,11 +446,11 @@ fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
         .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
     assert!(matches!(
         checked.config().worker(),
-        crate::client_calls::config::CheckedWorker::Worker(_)
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(_)
     ));
     assert_eq!(
         checked.config().connect().profile(),
-        crate::broker::PoolProfile::Producer
+        perennial_core_store::broker::PoolProfile::Producer
     );
 }
 
@@ -529,7 +529,9 @@ rule_case!(
     NodeInputNotADependency,
     |f| {
         let mut second = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut second.kind
+        {
             spec.input_bindings = vec![NodeInputBinding::NodeOutcome {
                 field: "x".to_owned(),
                 source_step_seq: 1,
@@ -617,7 +619,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -643,7 +645,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -669,7 +671,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::Given {
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::Given {
                     digest: uuid::Uuid::from_u128(7),
                 },
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
@@ -697,7 +699,9 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::of_text(&"k".repeat(256)),
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::of_text(
+                    &"k".repeat(256),
+                ),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -723,7 +727,9 @@ rule_case!(
             GraphTaskNodeSpec::new("t.a"),
             vec![GraphEdge::succeeded(1)],
         );
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut second.kind
+        {
             spec.run_limit_key_field = Some("x".to_owned());
             spec.input_bindings = vec![NodeInputBinding::NodeValue {
                 field: "x".to_owned(),
@@ -764,11 +770,12 @@ rule_case!(
     a_node_task_outside_the_among_list_of_its_call_is_node_definition_not_in_candidates,
     NodeDefinitionNotInCandidates,
     |f| {
-        let picked = crate::workflow_engine::graph_runtime::GraphTaskNodeSpec {
-            candidates: crate::workflow_engine::call_candidates::CallCandidates::Among(vec![
-                "another.task".to_owned(),
-            ]),
-            ..crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a")
+        let picked = perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec {
+            candidates:
+                perennial_core_store::workflow_engine::call_candidates::CallCandidates::Among(vec![
+                    "another.task".to_owned(),
+                ]),
+            ..perennial_core_store::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a")
         };
         set_blueprint(
             &mut f,
@@ -823,7 +830,9 @@ rule_case!(
     NodeInputTooLarge,
     |f| {
         let mut big = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut big.kind {
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+            &mut big.kind
+        {
             let mut input = vec![0];
             input.extend_from_slice(b"{\"a\":\"");
             input.extend(vec![b'x'; 2_000_000]);
@@ -870,7 +879,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
                 match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
-                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
+                match_key: perennial_core_store::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -891,7 +900,7 @@ rule_case!(
     PublishedValueNotDeclared,
     |f| {
         let mut publishing = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-        if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
             &mut publishing.kind
         {
             spec.publish_as = Some("other".to_owned());
@@ -1476,11 +1485,13 @@ fn config_findings_of(fixture: Fixture) -> (Vec<crate::check::CheckProblem>, boo
         .checked()
         .unwrap_or_else(|invalid| panic!("a finding refuses nothing: {:?}", invalid.problems));
     let runs_the_scheduler = match checked.config().worker() {
-        crate::client_calls::config::CheckedWorker::Worker(manifest) => match manifest.scheduler {
-            SchedulerChoice::RunScheduler { .. } => true,
-            SchedulerChoice::NoScheduler => false,
-        },
-        crate::client_calls::config::CheckedWorker::NoWorker => false,
+        perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) => {
+            match manifest.scheduler {
+                SchedulerChoice::RunScheduler { .. } => true,
+                SchedulerChoice::NoScheduler => false,
+            }
+        }
+        perennial_core_operations::client_calls::config::CheckedWorker::NoWorker => false,
     };
     (checked.config_findings().to_vec(), runs_the_scheduler)
 }
@@ -2178,7 +2189,9 @@ rule_case!(
 
 fn value_reader(dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
     let mut reader = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut reader.kind
+    {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
             source_step_seq: 1,
@@ -2304,7 +2317,7 @@ fn a_join_node_without_members_is_graph_join_without_members() {
     let empty_join = GraphNodeSpec::join(
         2,
         "j",
-        crate::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
+        perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule::AllOf,
         vec![],
     );
     let found = blueprint_problems_of(bp(vec![node(1, "a", vec![]), empty_join], both_end()));
@@ -2388,17 +2401,20 @@ fn a_step_number_that_is_no_node_of_the_graph_is_a_defect_of_the_client() {
 #[test]
 fn a_binding_of_a_step_number_that_is_no_node_is_binding_source_not_found() {
     let mut reader = value_reader(vec![GraphEdge::succeeded(1)]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut reader.kind
+    {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
             source_step_seq: 9,
         }];
     }
-    let problems = crate::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
-        vec![node(1, "a", vec![]), reader],
-        GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
-    ))
-    .expect_err("a binding of step 9 is refused");
+    let problems =
+        perennial_core_store::workflow_engine::graph_runtime::validate_graph_blueprint(&bp(
+            vec![node(1, "a", vec![]), reader],
+            GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        ))
+        .expect_err("a binding of step 9 is refused");
     assert_eq!(
         problems,
         vec![GraphValidationProblem::BindingSourceNotFound {
@@ -2430,7 +2446,9 @@ rule_case!(
 
 fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
     let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut only.kind
+    {
         spec.end_hooks = hooks;
     }
     set_blueprint(
@@ -2477,11 +2495,15 @@ rule_case!(
 /// The graph of one task node whose first attempt starts within `duration`.
 fn set_node_deadline(f: &mut Fixture, duration: Duration) {
     let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
-        spec.deadline = Some(crate::history::enqueue::TaskSendDeadline::AfterDue {
-            duration,
-            scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
-        });
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
+        &mut only.kind
+    {
+        spec.deadline = Some(
+            perennial_core_store::history::enqueue::TaskSendDeadline::AfterDue {
+                duration,
+                scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
+            },
+        );
     }
     set_blueprint(
         f,
@@ -2540,7 +2562,8 @@ fn self_starting_child(check_input: &[u8], dependencies: Vec<GraphEdge>) -> Fixt
     fixture.defs.workflow_versions[0]
         .step_definitions
         .push(WaitTarget::Workflow("wf.g".to_owned()));
-    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    let mut spec =
+        perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(check_input.to_vec());
     let child = GraphNodeSpec::child(1, "again", spec, dependencies);
@@ -2566,7 +2589,8 @@ fn a_graph_that_starts_itself_with_its_input_and_waits_for_nothing_is_graph_nest
 fn a_graph_that_starts_itself_after_a_node_is_not_reported() {
     let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
     let first = node(1, "first", vec![]);
-    let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
+    let mut spec =
+        perennial_core_store::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(plain_json("{\"n\":1}"));
     let child = GraphNodeSpec::child(2, "again", spec, vec![GraphEdge::succeeded(1)]);
@@ -2600,8 +2624,9 @@ fn a_graph_that_starts_another_graph_is_not_reported() {
     let BuilderAnswer::Graph(graph) = &mut fixture.blueprints[0].answer else {
         panic!("the fixture holds a graph");
     };
-    if let crate::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(spec) =
-        &mut graph.nodes[0].kind
+    if let perennial_core_store::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(
+        spec,
+    ) = &mut graph.nodes[0].kind
     {
         spec.workflow_name = "wf.d".to_owned();
     }
@@ -3686,7 +3711,8 @@ fn the_worker_serves_the_queues_of_the_definitions() {
     let checked = Fixture::clean()
         .checked()
         .expect("the clean fixture passes");
-    let crate::client_calls::config::CheckedWorker::Worker(manifest) = checked.config().worker()
+    let perennial_core_operations::client_calls::config::CheckedWorker::Worker(manifest) =
+        checked.config().worker()
     else {
         panic!("the clean fixture has a worker");
     };
@@ -4484,7 +4510,8 @@ fn a_command_part_that_is_not_utf8_is_text_not_utf8() {
 #[test]
 fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_microseconds() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client_calls::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotWholeUnits,
     };
     assert_eq!(
@@ -4498,7 +4525,8 @@ fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_micro
 #[test]
 fn a_wait_of_zero_for_a_connection_is_duration_not_above_zero() {
     let refusal = crate::client::ConnectInputsRefused::Duration {
-        field: crate::client_calls::config::DatabaseDurationField::AcquireTimeout,
+        field:
+            perennial_core_operations::client_calls::config::DatabaseDurationField::AcquireTimeout,
         cause: crate::client::DurationSettingRefused::NotAboveZero,
     };
     assert_eq!(
@@ -4755,7 +4783,9 @@ fn a_problem_of_the_join_of_a_node_names_the_node_and_points_at_the_call_that_ma
     let site = source_location("app/flows.ts", 34, 7);
     let mut fixture = Fixture::clean();
     let waiting = node(2, "b", vec![GraphEdge::succeeded(1)]).with_join_rule(
-        crate::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf { min_met: 2 },
+        perennial_core_store::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf {
+            min_met: 2,
+        },
     );
     set_blueprint(
         &mut fixture,

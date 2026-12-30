@@ -49,7 +49,7 @@ const CLAIM_AND_REPLAY_MS = 2_000;
 const LATEST_RETURN_MS = SHORT_BOUND_MS + CLAIM_AND_REPLAY_MS;
 
 /** The longest time between two claim passes of a worker that nothing wakes (`CLAIM_POLL_INTERVAL` of
- * `core/src/worker/config.rs`). A time that comes sends no notice. */
+ * `core/worker/src/worker/config.rs`). A time that comes sends no notice. */
 const CLAIM_POLL_INTERVAL_MS = 5_000;
 
 /** A run deadline after `LATEST_RETURN_MS`: the desk is in its second wait by then, whose own bound is far away, so only

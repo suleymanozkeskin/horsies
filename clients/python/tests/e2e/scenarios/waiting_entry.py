@@ -11,7 +11,7 @@ import perennial
 from tests.ss_support import uuid_of
 
 WAITING: Final = 1
-"""The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/baseline/0001_schema.sql)."""
+"""The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/store/baseline/0001_schema.sql)."""
 
 
 def waiting_since(url: str, run: perennial.AnyTaskRunRef, attempt: int) -> datetime | None:

@@ -212,7 +212,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     addon.formatFeedPosition("END_OF_GROUP", 100n, 0),
   ).value!;
 
-  // A state-change token as the core writes it (core/src/broker/workflow_waits/change.rs `to_bytes`): the workflow run
+  // A state-change token as the core writes it (core/store/src/broker/workflow_waits/change.rs `to_bytes`): the workflow run
   // id (16 bytes), the kind 1 (a state change), the count 3 (big-endian i32) and no value name (0).
   const stateChangeTokenBody = Uint8Array.from([
     ...Array.from({ length: 16 }, (_unused, index) => index + 1),

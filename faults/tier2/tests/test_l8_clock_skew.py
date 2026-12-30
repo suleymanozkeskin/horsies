@@ -93,7 +93,7 @@ TASK_TIMEOUT_S: Final = 45.0
 MARKER_TIMEOUT_S: Final = 45.0
 # Engine tuning: how much of each worker log a setup error holds. More shows an earlier boot step; the verdict is the same.
 LOG_TAIL_CHARS: Final = 4_000
-# The line of the worker that says its child processes serve (core/src/worker/executor/slots/start.rs).
+# The line of the worker that says its child processes serve (core/worker/src/worker/executor/slots/start.rs).
 CHILDREN_READY_LINE: Final = 'worker child processes ready'
 L8_WORKER_LATEST_NAME: Final = 'l19_clock_latest'
 L8_WORKER_LATEST_TASK: Final = 'fault_l9_echo_9a'

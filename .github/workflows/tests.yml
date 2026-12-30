@@ -877,8 +877,8 @@ jobs:
       - name: Verify row rules baseline is up to date
         run: >-
           python3 tools/row-rules/generate.py
-          --schema core/baseline/0001_schema.sql
-          --out core/baseline/0002_row_rules.sql
+          --schema core/store/baseline/0001_schema.sql
+          --out core/store/baseline/0002_row_rules.sql
           --check
 
       # Clippy on every crate of the workspace and every target, with the core
@@ -1335,16 +1335,16 @@ jobs:
             tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
           - name: worker
             threads: 4
-            tests: "worker:: --skip site_walk::"
+            tests: "worker:: client::worker_tests:: --skip site_walk::"
           - name: workflow engine
             threads: 4
-            tests: "workflow_engine:: --skip worker::"
+            tests: "workflow_engine:: client::store_tests:: durable::graph_engine_tests:: durable::hook_tests:: durable::signal_tests:: durable::workflow_state_tests:: --skip worker::"
           - name: broker and SQL
             threads: 4
-            tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
+            tests: "broker:: sql_tests:: durable::store_call_tests:: operations::store_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
           - name: the other modules
             threads: 4
-            tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
+            tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests:: --skip client::store_tests:: --skip durable::graph_engine_tests:: --skip durable::hook_tests:: --skip durable::signal_tests:: --skip durable::workflow_state_tests:: --skip client::worker_tests:: --skip durable::store_call_tests:: --skip operations::store_tests::"
         # The caller names the majors. A run that nobody calls takes the
         # oldest supported one.
         postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}

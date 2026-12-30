@@ -50,7 +50,7 @@ LATEST_RETURN: Final = SHORT_BOUND + CLAIM_AND_REPLAY
 """The latest end of a wait with the short bound, after its call."""
 CLAIM_POLL_INTERVAL: Final = timedelta(seconds=5)
 """The longest time between two claim passes of a worker that nothing wakes (`CLAIM_POLL_INTERVAL` of
-`core/src/worker/config.rs`). A time that comes sends no notice."""
+`core/worker/src/worker/config.rs`). A time that comes sends no notice."""
 RUN_DEADLINE: Final = timedelta(seconds=6)
 """A run deadline after `LATEST_RETURN`: the desk is in its second wait by then, whose own bound is far away, so only the
 deadline makes the run due. It is far below the long linger time (20 s)."""

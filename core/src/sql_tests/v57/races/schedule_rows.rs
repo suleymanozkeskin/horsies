@@ -26,19 +26,19 @@ use tokio_postgres::Client;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::RegistrationError;
-use crate::broker::schedules::{
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::registries::code_schedules::declare_code_schedules;
+use perennial_core_store::broker::registries::RegistrationError;
+use perennial_core_store::broker::schedules::{
     create_data_schedule, fire_schedule_slot, fire_schedule_slot_in_tx, get_schedule,
     remove_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     FireScheduleSlotOutcome, FireSlotOutcome, RemoveDataScheduleOutcome, RemoveDataScheduleRequest,
     ScheduleError, ScheduleOwner, ScheduleTarget,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use perennial_core_db::db::IsolationLevel;
-use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
-use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// The pattern of the schedules of these races, and the clock step past
 /// their first fire time.
@@ -235,7 +235,7 @@ async fn behind_a_gate_in_order<A, B>(
 #[tokio::test]
 async fn a_remove_that_waits_for_a_held_fire_applies_after_its_run_and_a_later_fire_makes_none() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let schedule = data_schedule(&fx, "nightly").await;
     let _now = fx.advance_clock(PAST_FIRST_FIRE).await;
     let remove = remove_request(&fx, "nightly").await;
@@ -260,7 +260,7 @@ async fn a_remove_that_waits_for_a_held_fire_applies_after_its_run_and_a_later_f
 #[tokio::test]
 async fn a_fire_that_waits_behind_a_remove_reads_no_definition_and_makes_no_run() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let schedule = data_schedule(&fx, "nightly").await;
     let _now = fx.advance_clock(PAST_FIRST_FIRE).await;
     let remove = remove_request(&fx, "nightly").await;
@@ -283,7 +283,7 @@ async fn a_fire_that_waits_behind_a_remove_reads_no_definition_and_makes_no_run(
 #[tokio::test]
 async fn a_create_that_waits_for_a_registration_of_the_same_name_is_refused_as_taken_by_the_code() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let kept = id_of(&register(&fx, &["kept"]).await.expect("register"), "kept");
     let gate = Holder::connect(fx.pool.url()).await;
     gate.begin().await;
@@ -323,7 +323,7 @@ async fn a_create_that_waits_for_a_registration_of_the_same_name_is_refused_as_t
 #[tokio::test]
 async fn a_registration_that_waits_for_a_create_of_the_same_name_is_refused_as_owned_by_data() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let gate = Holder::connect(fx.pool.url()).await;
     gate.begin().await;
     let _gated_name = gate
@@ -362,7 +362,7 @@ async fn a_registration_that_waits_for_a_create_of_the_same_name_is_refused_as_o
 async fn a_registration_that_changes_a_pattern_waits_for_a_held_fire_which_fires_the_pattern_it_read(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let schedule = id_of(
         &register(&fx, &["nightly"]).await.expect("register"),
         "nightly",
@@ -411,7 +411,7 @@ async fn a_registration_that_changes_a_pattern_waits_for_a_held_fire_which_fires
 async fn a_registration_that_waits_for_a_held_fire_of_a_schedule_it_no_longer_lists_drops_it_after_the_run(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = register(&fx, &["daily", "kept", "nightly"])
         .await
         .expect("register");
@@ -433,7 +433,7 @@ async fn a_registration_that_waits_for_a_held_fire_of_a_schedule_it_no_longer_li
 #[tokio::test]
 async fn a_fire_that_waits_behind_a_registration_that_drops_its_schedule_makes_no_run() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let first = register(&fx, &["daily", "kept", "nightly"])
         .await
         .expect("register");

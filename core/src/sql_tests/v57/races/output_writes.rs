@@ -27,23 +27,23 @@ use uuid::Uuid;
 use super::harness::{finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{entry_state, plain_item, sent, take_entry};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::broker::output_chunks::{
-    append_output_chunk, read_output_chunks, AppendOutputChunkRequest, AppendOutputOutcome,
-    ReadOutputChunksRequest, ReadOutputOutcome,
-};
-use crate::broker::task_run_cancel::test_cancels::cancel_of;
-use crate::broker::task_run_cancel::{
-    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
-};
-use crate::broker::terminalization::{
-    end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
-    EndTaskRunRetry,
-};
-use crate::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::SeatEndCode;
 use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_store::broker::core_rows::{checkout_batch, StatementLog};
+use perennial_core_store::broker::output_chunks::{
+    append_output_chunk, read_output_chunks, AppendOutputChunkRequest, AppendOutputOutcome,
+    ReadOutputChunksRequest, ReadOutputOutcome,
+};
+use perennial_core_store::broker::task_run_cancel::test_cancels::cancel_of;
+use perennial_core_store::broker::task_run_cancel::{
+    cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
+};
+use perennial_core_store::broker::terminalization::{
+    end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+    EndTaskRunRetry,
+};
+use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 
 /// A begun first attempt of a new plain task run.
 async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence {
@@ -116,7 +116,7 @@ async fn assert_the_end_waits_for_a_write(
     fence: AttemptFence,
     end: &EndTaskRunItem,
 ) {
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let task_run = fence.task_run_id;
     assert!(appended(&write(fx, fence, 1).await, 1));
     let gate = gate_on_chunk(fx, task_run, 2).await;
@@ -157,7 +157,7 @@ async fn assert_the_end_waits_for_a_write(
 async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_the_end_sees_every_chunk(
 ) {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     assert_the_end_waits_for_a_write(&fx, fence, &end).await;
@@ -166,7 +166,7 @@ async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_t
 #[tokio::test]
 async fn the_end_of_an_attempt_that_a_retry_follows_waits_for_a_write_in_flight() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let mut item = plain_item(&fx, "output");
     item.max_attempts = 2;
     let (task_run, _limit) = sent(&fx, &item).await;
@@ -196,7 +196,7 @@ async fn the_end_of_an_attempt_that_a_retry_follows_waits_for_a_write_in_flight(
 #[tokio::test]
 async fn a_write_that_waits_for_an_end_in_flight_finds_no_running_attempt_and_writes_nothing() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     let deadline = fx.core.caller_work_deadline();
@@ -229,7 +229,7 @@ async fn a_write_that_waits_for_an_end_in_flight_finds_no_running_attempt_and_wr
 #[tokio::test]
 async fn a_stop_request_does_not_wait_for_a_write_in_flight_and_the_body_writes_after_it() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let task_run = fence.task_run_id;
     let gate = gate_on_chunk(&fx, task_run, 1).await;
@@ -266,7 +266,7 @@ async fn a_stop_request_does_not_wait_for_a_write_in_flight_and_the_body_writes_
 #[tokio::test]
 async fn a_write_that_meets_another_write_of_its_number_takes_the_next_number() {
     let fx = TaskSendFixture::new().await;
-    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let observer = perennial_core_store::test_support::connect(fx.pool.url()).await;
     let fence = begun_attempt(&fx, &observer).await;
     let task_run = fence.task_run_id;
     let gate = gate_on_chunk(&fx, task_run, 1).await;

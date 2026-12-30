@@ -14,7 +14,6 @@
 use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
-use crate::broker::registries::{REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM};
 use crate::check::{
     CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
 };
@@ -26,6 +25,9 @@ use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::QUEUE_NAME_MAX_BYTES;
 use perennial_core_model::core::task::error::{CustomCode, CustomCodeRefused};
 use perennial_core_model::refusal::TextHasNul;
+use perennial_core_store::broker::registries::{
+    REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+};
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
 pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {

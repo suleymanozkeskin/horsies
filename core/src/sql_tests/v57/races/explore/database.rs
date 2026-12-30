@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use tokio_postgres::Client;
 
-use crate::test_support::{
+use perennial_core_store::test_support::{
     close_sessions_of, connect, copy_database, drop_database_now, server_url, with_database,
 };
 

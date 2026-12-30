@@ -36,37 +36,39 @@ use super::support::{
     database_clock, install_lock_census, noted_transactions, print_census_by_phase, print_measure,
     Phase,
 };
-use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::durable::graph_steps::execute_graph_wake_up;
-use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
-use crate::durable::{
+use perennial_core_durable::durable::graph_steps::execute_graph_wake_up;
+use perennial_core_durable::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use perennial_core_durable::durable::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest,
+};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::history::commands::CoverageOptions;
-use crate::history::enqueue::TaskSendItem;
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::graph_runtime::GraphTimerTarget;
-use crate::workflow_engine::port_tests::support::{
+use perennial_core_durable::durable_test_support::graph_harness::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::signals::{
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::enqueue_task::NoticeDrain;
+use perennial_core_store::broker::partition_maintenance::ensure_partition_coverage;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_store::history::enqueue::TaskSendItem;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::test_support::{CapturedEvent, LogCapture};
+use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::start::{
+use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
     WorkflowStartBatch, WorkflowStartItem,
 };
-use crate::workflow_engine::start_statement::{
+use perennial_core_store::workflow_engine::start_statement::{
     start_workflow, start_workflow_batch, StartMode, StartWorkflowItemOutcome,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The graph workflow of the census.
 const GRAPH: &str = "wf.census";
@@ -277,7 +279,7 @@ async fn signal_go(h: &GraphTestHarness, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             DURABLE.to_owned(),
         ),
         signal_name: GO.to_owned(),

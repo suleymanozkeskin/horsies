@@ -3,7 +3,7 @@
 //!
 //! A production client runs [`FaultSeam::Production`]. A test runtime builds the
 //! same client with [`FaultSeam::TestRuntime`]. Every call passes the one
-//! seam in [`dispatch`](perennial_core::operations::dispatch), so every call is lossable
+//! seam in [`dispatch`](perennial_core_operations::operations::dispatch), so every call is lossable
 //! and crashable by construction.
 
 #![deny(
@@ -15,7 +15,6 @@
     clippy::unused_result_ok
 )]
 
-use std::any::Any;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -24,30 +23,6 @@ use std::sync::Arc;
 use crate::core::call_name::CallName;
 use crate::core::crash_points::CrashPoint;
 use crate::core::operation_form::{sealed, OperationFuture};
-
-/// An answer with its type erased. No hook of [`TestFaultHooks`] takes one any more.
-pub struct AnyAnswer(Box<dyn Any + Send>);
-
-impl AnyAnswer {
-    /// The erased form of `answer`.
-    pub fn new<A: Send + 'static>(answer: A) -> Self {
-        Self(Box::new(answer))
-    }
-
-    /// The answer as an `A`, or the erased answer back when it is not an `A`.
-    pub fn downcast<A: 'static>(self) -> Result<A, AnyAnswer> {
-        match self.0.downcast::<A>() {
-            Ok(answer) => Ok(*answer),
-            Err(other) => Err(AnyAnswer(other)),
-        }
-    }
-}
-
-impl fmt::Debug for AnyAnswer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AnyAnswer")
-    }
-}
 
 /// How a call ran under the crash plan of a test runtime.
 #[derive(Debug)]

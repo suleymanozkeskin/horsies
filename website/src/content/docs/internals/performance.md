@@ -39,7 +39,7 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | First read of a wait for a live workflow run | 7 | `BEGIN`; the wake-up queue probe; the leaf read in a savepoint; the leaves of the run; `ROLLBACK` |
 | First read of a wait for an ended workflow run | 9 | The class list read, and the end cause of the run |
 
-Source: `core/src/broker/round_trip_ceilings.rs`.
+Source: `core/store/src/broker/round_trip_ceilings.rs`.
 
 ## Claim Loop
 

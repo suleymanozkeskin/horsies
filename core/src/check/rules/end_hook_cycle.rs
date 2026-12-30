@@ -24,11 +24,13 @@ use super::found::Found;
 use super::parse::version_number;
 use crate::check::blueprint::{BuilderAnswer, BuiltBlueprint};
 use crate::check::CheckProblemCode;
-use crate::workflow_engine::graph_runtime::{GraphBlueprint, GraphChildNodeSpec, GraphNodeKind};
 use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber,
 };
 use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_store::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphNodeKind,
+};
 
 /// The place of a workflow version in `DeclaredDefinitions::workflow_versions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

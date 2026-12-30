@@ -17,15 +17,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
-use crate::broker::migrations::install_search_path;
-use crate::broker::owed_notices::DRAIN_ROW_LIMIT;
 use crate::migration_sql_file_texts;
-use crate::test_support::TestDatabase;
 use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     PERENNIAL_SCHEMA,
 };
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_store::broker::migrations::install_search_path;
+use perennial_core_store::broker::owed_notices::DRAIN_ROW_LIMIT;
+use perennial_core_store::test_support::TestDatabase;
 
 /// The setup text that adds dblink, for the case files that open peer
 /// sessions.
@@ -58,7 +58,7 @@ pub(super) fn enter_new_schema_sql() -> String {
 const DRAIN_OWED_NOTICES_SQL: &str =
     "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)";
 
-/// The text of the migration chain: every file in `core/baseline/` in
+/// The text of the migration chain: every file in `core/store/baseline/` in
 /// apply order, concatenated with no separator.
 pub(super) fn chain_sql() -> String {
     migration_sql_file_texts()

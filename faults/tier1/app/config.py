@@ -26,7 +26,7 @@ ProfileName = Literal['fast', 'default-bounds']
 DEFAULT_DB_URL: Final = (
     'postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_default'
 )
-# Mirror core/src/worker/liveness.rs, ride_through.rs, core/db/src/db/listener.rs, and url.rs.
+# Mirror core/worker/src/worker/liveness.rs, ride_through.rs, core/db/src/db/listener.rs, and url.rs.
 # Guarded against drift by core::worker::liveness::ride_through::tests::
 # tier1_fault_harness_profiles_match_core_bounds.
 LIVENESS_PROBE_INTERVAL_MS: Final = 5_000
@@ -35,31 +35,31 @@ DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
 SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
 SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
 OWNER_GONE_MARGIN_MS: Final = 15_000
-# End-send schedule mirroring core/src/worker/end_write_span.rs (`wait_after`) and the
-# phase-2 retry delay mirroring core/src/worker/execution.rs (`phase_retry_delay`).
+# End-send schedule mirroring core/worker/src/worker/end_write_span.rs (`wait_after`) and the
+# phase-2 retry delay mirroring core/worker/src/worker/execution.rs (`phase_retry_delay`).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 END_SEND_FIRST_WAIT_MS: Final = 500
 END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
 PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
 PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
 # Claim-pass retry schedule mirroring core/model/src/core/config/resilience.rs (`Default` of
-# `WorkerResilienceConfig`) and core/src/worker/backoff.rs (`RetryBackoff`: the delay of attempt n is
+# `WorkerResilienceConfig`) and core/worker/src/worker/backoff.rs (`RetryBackoff`: the delay of attempt n is
 # min(max, initial * 2^(n-1)) with jitter up to the factor below). The fault app keeps these defaults.
 # Pinned against core/src in faults/tier1/tests_unit/test_claim_link.py.
 CLAIM_RETRY_INITIAL_MS: Final = 500
 CLAIM_RETRY_MAX_MS: Final = 30_000
 CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
-# Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
+# Worker stop bounds mirroring core/worker/src/worker/stop_bounds.rs and its referenced modules.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
-# Mirrors CALLER_WORK_BOUND of core/src/broker/pools.rs: the time of one unit of work for a caller
+# Mirrors CALLER_WORK_BOUND of core/store/src/broker/pools.rs: the time of one unit of work for a caller
 # (a send, a start, a read). `acquire_timeout` bounds only its wait for a connection, and it
 # makes this time longer when it is longer itself.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CALLER_WORK_BOUND_MS: Final = 30_000
-# Child finalizing marker bounds mirroring core/src/broker/child_writes.rs.
+# Child finalizing marker bounds mirroring core/store/src/broker/child_writes.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FINALIZING_MARKER_BOUND_MS: Final = 10_000
 FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
@@ -68,7 +68,7 @@ CHILD_KILL_WAIT_MS: Final = 30_000
 # Mirrors core/model/src/core/defaults.rs CHILD_KILL_WAIT_MICROS (the worker liveness killing bound).
 LIVENESS_CHILD_KILL_WAIT_MS: Final = 5_000
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
-# Child crash detection bounds mirroring core/src/worker/executor/supervisor/{exit_watch,channel}.rs.
+# Child crash detection bounds mirroring core/worker/src/worker/executor/supervisor/{exit_watch,channel}.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CHILD_POLLED_EXIT_INTERVAL_MS: Final = 50
 CHILD_CHANNEL_LOST_GRACE_MS: Final = 200
@@ -103,21 +103,21 @@ ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 # Runner-beat retry and fail-closed divisor bounds mirroring core/src
-# (core/model/src/core/config/recovery.rs, core/src/worker/runner_beats.rs,
-# core/src/worker/executor/protocol/exit_codes.rs).
+# (core/model/src/core/config/recovery.rs, core/worker/src/worker/runner_beats.rs,
+# core/worker/src/worker/executor/protocol/exit_codes.rs).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
 RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
 BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
-# Child run-lease watch bounds mirroring core/src/worker/executor/child_host/run_lease.rs.
+# Child run-lease watch bounds mirroring core/worker/src/worker/executor/child_host/run_lease.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 RUN_LEASE_WATCH_TICK_MS: Final = 100
 RUN_LEASE_END_LOG_BOUND_MS: Final = 100
-# Finalize batcher and worker pool sizing bounds mirroring core/src/worker/finalize_batch.rs,
-# core/src/worker/reconnect_flush.rs, core/model/src/core/config/child_sizing.rs, core/db/src/db/pool.rs
-# and core/src/worker/runner_beats.rs (the runner heartbeat pool on the main URL).
+# Finalize batcher and worker pool sizing bounds mirroring core/worker/src/worker/finalize_batch.rs,
+# core/worker/src/worker/reconnect_flush.rs, core/model/src/core/config/child_sizing.rs, core/db/src/db/pool.rs
+# and core/worker/src/worker/runner_beats.rs (the runner heartbeat pool on the main URL).
 # Pinned against core/src in faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py.
 FUSED_BATCH_MAX_ROWS: Final = 64
 FUSED_BATCH_MAX_BYTES: Final = 8 * 1024 * 1024
@@ -134,7 +134,7 @@ RUNNER_HEARTBEAT_POOL_CONNECTIONS: Final = 1
 def end_send_wait_s(failed_sends: int) -> float:
     """Wait in seconds after the ``failed_sends``-th failed send of one end (first is 1). Pure.
 
-    Mirrors ``wait_after`` in ``core/src/worker/end_write_span.rs``: the first wait doubled per
+    Mirrors ``wait_after`` in ``core/worker/src/worker/end_write_span.rs``: the first wait doubled per
     earlier failed send, at most one liveness probe interval.
     """
     if failed_sends < 1:
@@ -146,7 +146,7 @@ def end_send_wait_s(failed_sends: int) -> float:
 def phase2_retry_delay_s(attempt: int) -> float:
     """Delay in seconds before phase-2 retry ``attempt`` (first is 1). Pure.
 
-    Mirrors ``phase_retry_delay`` in ``core/src/worker/execution.rs``.
+    Mirrors ``phase_retry_delay`` in ``core/worker/src/worker/execution.rs``.
     """
     if attempt < 1:
         raise ValueError(f'attempt must be >= 1, got {attempt}')
@@ -169,7 +169,7 @@ def shared_async_pool_connections(seats: int) -> int:
 def finalize_flusher_bound(parent_pool_connections: int) -> int:
     """Flusher bound of a worker whose parent pool has ``parent_pool_connections`` connections. Pure.
 
-    Mirrors ``FlusherBound::of_worker_pool`` in ``core/src/worker/finalize_batch.rs``: the batch
+    Mirrors ``FlusherBound::of_worker_pool`` in ``core/worker/src/worker/finalize_batch.rs``: the batch
     limit of the worker pool (the pool less ``WORKER_RESERVED_CONNECTIONS``, ``core/db/src/db/pool.rs``)
     less ``PARENT_POOL_CLAIM_CONNECTIONS``.
     """
@@ -242,7 +242,7 @@ class ProfileTiming:
     def settle_span_ms(self) -> int:
         """Span from the declared death to the end of the running attempts, ``T_beat + T_kill``, in ms.
 
-        Mirrors ``settle_span`` of core/src/worker/liveness.rs.
+        Mirrors ``settle_span`` of core/worker/src/worker/liveness.rs.
         """
         return self.runner_heartbeat_interval_ms + LIVENESS_CHILD_KILL_WAIT_MS
 
@@ -309,7 +309,7 @@ class ProfileTiming:
 
     @property
     def regain_overhead_ms(self) -> int:
-        """Single-host regain overhead ``O`` in ms (``core/src/worker/liveness/ride_through.rs``)."""
+        """Single-host regain overhead ``O`` in ms (``core/worker/src/worker/liveness/ride_through.rs``)."""
         return (
             LIVENESS_PROBE_INTERVAL_MS
             + SESSION_CONNECTS_PER_REGAIN * self.effective_connect_timeout_ms
@@ -344,7 +344,7 @@ class ProfileTiming:
 
     @property
     def held_span_ms(self) -> int:
-        """Held end-write span ``min(RB, F)`` in ms (``core/src/worker/end_write_span.rs``)."""
+        """Held end-write span ``min(RB, F)`` in ms (``core/worker/src/worker/end_write_span.rs``)."""
         return min(self.liveness_regain_bound_ms, self.finalizing_stale_threshold_ms)
 
     @property
@@ -354,7 +354,7 @@ class ProfileTiming:
 
     @property
     def outcome_write_drain_ms(self) -> int:
-        """``OutcomeWriteDrain::of_end_writes`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        """``OutcomeWriteDrain::of_end_writes`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
         return (
             max(self.held_span_ms, self.runner_heartbeat_interval_ms)
             + WORST_END_AFTER_DEADLINE_MS
@@ -366,7 +366,7 @@ class ProfileTiming:
         return self.outcome_write_drain_ms / 1000.0
 
     def lock_release_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """``StopBounds::lock_release`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        """``StopBounds::lock_release`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
         budget = WORKER_TOTAL_SEATS if claim_budget is None else claim_budget
         if budget < 1:
             raise ValueError(f'claim_budget must be >= 1, got {budget}')
@@ -391,7 +391,7 @@ class ProfileTiming:
         )
 
     def worker_stop_bound_ms(self, *, claim_budget: int | None = None) -> int:
-        """``StopBounds::worker_stop`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        """``StopBounds::worker_stop`` in ms (``core/worker/src/worker/stop_bounds.rs``)."""
         return self.lock_release_bound_ms(claim_budget=claim_budget) + SPAWNER_STOP_WAIT_MS
 
     @property

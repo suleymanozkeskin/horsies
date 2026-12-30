@@ -3778,8 +3778,8 @@ def classify_recovery_evidence(
 ) -> RecoveryEvidenceKind:
     """Classify public ``WORKER_CRASHED`` recovery evidence from ``TaskError.data``. Pure.
 
-    ``core/src/worker/recovery/owner_gone.rs`` records ``liveness_lock_free_since``;
-    ``core/src/worker/recovery.rs`` (beat-age) records ``stale_threshold_ms``.
+    ``core/worker/src/worker/recovery/owner_gone.rs`` records ``liveness_lock_free_since``;
+    ``core/worker/src/worker/recovery.rs`` (beat-age) records ``stale_threshold_ms``.
     """
     if error_code != 'WORKER_CRASHED':
         return RecoveryEvidenceKind.NOT_FAILED

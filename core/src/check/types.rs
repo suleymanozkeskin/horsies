@@ -19,8 +19,7 @@ use std::sync::Arc;
 
 use crate::check::blueprint::BuiltBlueprint;
 use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
-use crate::client_calls::checked_settings::CheckedSettings;
-use crate::host::AppCode;
+use perennial_core_durable::host::AppCode;
 use perennial_core_model::check_words::client_problem::ClientCheckProblem;
 use perennial_core_model::check_words::declared::DeclaredDefinitions;
 use perennial_core_model::check_words::inputs::{DurableBodyScan, RecordUnionDeclaration};
@@ -32,6 +31,7 @@ pub use perennial_core_model::check_words::problem::{
 };
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_operations::client_calls::checked_settings::CheckedSettings;
 
 /// What a client gives to `create`.
 pub struct ClientInputs {

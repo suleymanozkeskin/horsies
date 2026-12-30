@@ -2824,7 +2824,7 @@ def render_summary(
 
 MIGRATION_DIRECTORY = Path('core/migrations')
 # The baseline files run before every migration of MIGRATION_DIRECTORY.
-BASELINE_DIRECTORY = Path('core/baseline')
+BASELINE_DIRECTORY = Path('core/store/baseline')
 MIGRATION_NUMBER = re.compile(r'^(\d+)_.*\.sql$')
 _NAME = r'(?:"?\w+"?\s*\.\s*)?"?(\w+)"?'
 CREATE_FUNCTION = re.compile(

@@ -226,7 +226,7 @@ impl<R> ResultSlot<R> {
 ///
 /// `R` is the form of the stored result. The broker's read gives the result
 /// envelope as stored, checked as strict JSON and as an object
-/// ([`perennial_core::broker::StoredEnvelopeText`]), with no typed decode (Python
+/// ([`perennial_core_store::broker::StoredEnvelopeText`]), with no typed decode (Python
 /// `PostgresBroker.get_task_info_async`). A client reads it with the task's
 /// types through [`TaskInfo::try_map_result`] (Python
 /// `Perennial.get_task_info_async`).

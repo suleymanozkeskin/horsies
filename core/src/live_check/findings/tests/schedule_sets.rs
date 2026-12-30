@@ -38,7 +38,7 @@ fn of_workflow(name: &str, version: i16) -> CodeScheduleDeclaration {
 
 /// Registers a worker of `request` and gives its id.
 async fn register_live(harness: &GraphTestHarness, request: &RegistrationRequest) -> i32 {
-    let mut client = crate::test_support::connect(harness.db.url()).await;
+    let mut client = perennial_core_store::test_support::connect(harness.db.url()).await;
     register_worker(&mut client, request)
         .await
         .expect("the registration succeeds")
@@ -121,7 +121,7 @@ async fn a_set_with_no_live_worker_that_disagrees_gives_no_finding() {
 
     let emptied = build("billing", Vec::new());
     assert_eq!(schedule_findings_of(&harness, &emptied).await.len(), 1);
-    let client = crate::test_support::connect(harness.db.url()).await;
+    let client = perennial_core_store::test_support::connect(harness.db.url()).await;
     client
         .execute(
             "UPDATE perennial.perennial_workers SET stopped_at = perennial.perennial_now() \

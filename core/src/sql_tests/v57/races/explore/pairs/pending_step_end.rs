@@ -34,29 +34,29 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::durable::{
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome, LingerWindow,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::lifecycle::{
+use perennial_core_durable::durable_test_support::graph_harness::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+};
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::pools::core_pool_for_test_url;
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
-};
-use crate::workflow_engine::signals::{
+use perennial_core_store::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_db::db::step_gate::SessionIndex;
-use perennial_core_model::catalog::EndingTaskPolicy;
-use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 const SESSIONS: &[&str] = &["turn", "other"];
 const TURN_SESSION: SessionIndex = SessionIndex(0);
@@ -143,7 +143,9 @@ pub(super) async fn command(
 async fn signal(url: &str, begun: &BegunWakeUp) -> Outcome {
     let request = SignalSendRequest {
         target: location(begun),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(FLOW.to_owned()),
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+            FLOW.to_owned(),
+        ),
         signal_name: SIGNAL.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

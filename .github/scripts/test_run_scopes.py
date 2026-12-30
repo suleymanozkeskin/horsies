@@ -76,7 +76,7 @@ def test_a_landing_run_skips_only_the_core_integration_tests_that_need_a_server(
     for name in skipped:
         module, _, test = name.partition('::')
         source = (WORKFLOW.parents[2] / 'core' / 'tests' / f'{module}.rs').read_text(encoding='utf-8')
-        assert 'test_database::' in source, f'{name} needs no server'
+        assert re.search(r'\b(?:test|installed)_database::', source), f'{name} needs no server'
         assert not test or f'async fn {test}(' in source, f'{name} is in no source'
     assert {name.partition('::')[0] for name in skipped} == {'db_statement_layer', 'listener_contract', 'writer_inventory'}
 

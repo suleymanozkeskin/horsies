@@ -21,7 +21,7 @@ Covers four independent sub-case rows under ``L4/failover-under-load`` (1, 2) an
    seats 9-16 of each worker finish before the cut, and the bodies of the other 32 end in the
    outage, so the workers hold their ends. The reaper and the producer move to the promoted
    standby while the 4 workers stay cut. In 0.9.0 the end-write span equals ``self_stop_after``
-   (``core/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
+   (``core/worker/src/worker/end_write_span.rs``), so no time lies between the end of the span and the
    self-stop. Claims: every worker stops with exit code 5 within the bounds of
    ``derive_l49_past_span_self_stop_window``; no held end is acknowledged in the outage; all 4
    workers are marked dead; recovery ends each cut attempt once with ``ATTEMPT_LOST_WITH_WORKER``;

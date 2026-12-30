@@ -29,20 +29,22 @@ use super::harness::{
 use super::support::{
     at, declared, hand_off, signals_fixture, until_hour, HandOff, APPROVAL, DURABLE, GO,
 };
-use crate::broker::core_rows::StatementLog;
-use crate::broker::error::BrokerError;
-use crate::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
-use crate::durable::{
+use perennial_core_durable::durable::recorded_calls::{RecordedEndRequest, RecordedSignal};
+use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
     DurableWakeUpReport,
 };
-use crate::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::port_tests::support::{DurableBodyFuture, GraphTestHarness};
-use crate::workflow_engine::signals::{
+use perennial_core_durable::durable_test_support::graph_harness::{
+    DurableBodyFuture, GraphTestHarness,
+};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_store::broker::core_rows::StatementLog;
+use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::history::identity::uuid7::mint_workflow_id;
+use perennial_core_store::workflow_engine::signals::{
     EndRequestAnswer, SignalDedup, SignalMatchKey, SignalSendRequest,
 };
-use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
-use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// A body that signals `peer` once (a recorded signal), then waits for
 /// [`APPROVAL`]: its run stays open, so the peer's signal to it never meets
@@ -53,7 +55,7 @@ fn signals(
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     let request = SignalSendRequest {
         target: at(h, peer),
-        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+        expected: perennial_core_store::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             DURABLE.to_owned(),
         ),
         signal_name: GO.to_owned(),
@@ -79,7 +81,7 @@ async fn turn(
     h: &GraphTestHarness,
     begun: &BegunWakeUp,
     peer: Uuid,
-) -> crate::durable::DurableWakeUpReport {
+) -> perennial_core_durable::durable::DurableWakeUpReport {
     run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,
