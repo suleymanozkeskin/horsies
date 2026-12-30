@@ -73,6 +73,7 @@ use perennial_core_db::db::{
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
     RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
@@ -1809,6 +1810,7 @@ pub(crate) fn send_outcome_of_answer_facts(
     })
 }
 
+#[compiled_once]
 pub async fn apply_send_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

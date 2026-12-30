@@ -41,6 +41,7 @@ use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,
     TypedStatement, WorkDeadline,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::{
     HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind,
 };
@@ -417,6 +418,7 @@ async fn read_targets_on<'a>(
     Ok(found)
 }
 
+#[compiled_once]
 async fn read_target_on(
     conn: &mut PooledConnection,
     log: StatementLog,
