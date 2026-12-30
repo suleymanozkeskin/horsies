@@ -414,6 +414,7 @@ pub const fn decide_solo_probation(
         | SeatEndCode::CrashedAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
+        | SeatEndCode::NotHeldByWorker
         | SeatEndCode::KilledAsNeighbourOfBlockedLoop
         | SeatEndCode::BlockedSharedEventLoop
         | SeatEndCode::StuckChildKilled

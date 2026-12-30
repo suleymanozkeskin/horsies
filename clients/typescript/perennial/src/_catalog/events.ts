@@ -1027,6 +1027,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
   "ATTEMPT_LOST_WITH_WORKER",
+  "ATTEMPT_LOST_NOT_HELD_BY_WORKER",
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
   "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
   "ATTEMPT_LOST_SEAT_DEFECT",
@@ -1137,6 +1138,7 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
+  "NOT_HELD_BY_WORKER",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1169,6 +1171,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
   "RESULT_REFUSED_BY_VALUE_CODEC",
+  "NOT_HELD_BY_WORKER",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {

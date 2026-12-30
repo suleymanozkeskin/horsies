@@ -285,11 +285,11 @@ Example entry:
 
 ```toml
 [[check]]
-id = "retry-count-fence"
-file = "core/migrations/1018_start_refusal.sql"
-find = "AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count)"
-replace = ""
-command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
+id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
+file = "core/store/baseline/0004_task_functions.sql"
+find = "    IF v_n = 1"
+replace = "    IF false AND v_n = 1"
+command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact"
 expect = "fail"
 timeout_minutes = 45
 ```

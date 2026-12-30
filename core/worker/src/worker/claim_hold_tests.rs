@@ -85,6 +85,8 @@ use perennial_core_telemetry::telemetry::catalog::MetricId;
 use perennial_core_telemetry::telemetry::labels::ClaimReleaseReason;
 use perennial_core_telemetry::telemetry::registry::SampleValue;
 
+mod lost_end_tests;
+
 /// The state codes of the attempt queue that these tests read.
 const WAITING: i16 = 1;
 const CLAIMED: i16 = 2;
@@ -910,10 +912,16 @@ async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i1
 /// Registers the built-in error code `code` in the database of the fixture,
 /// which has no worker that registers them.
 async fn registered_code(fx: &TaskSendFixture, code: BuiltInCode) {
+    registered_code_as(fx, 7300, code).await;
+}
+
+/// [`registered_code`] with the id `error_code_id`.
+async fn registered_code_as(fx: &TaskSendFixture, error_code_id: i32, code: BuiltInCode) {
     let _registered = sql::query(
         "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
-         VALUES (7300, $1) ON CONFLICT (code) DO NOTHING",
+         VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
     )
+    .bind(error_code_id)
     .bind(code.as_str())
     .execute(&fx.pool)
     .await

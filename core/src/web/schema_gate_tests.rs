@@ -347,19 +347,20 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
 /// this version works on the database.
 const NEWER_ROW: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (2, 'later', now(), '\\x00'::bytea, 0, 2)";
+    VALUES (3, 'later', now(), '\\x00'::bytea, 0, 3)";
 
 /// A row above this build's version, with a minimum that this build meets: the
 /// later migration changed the schema in a way that every build of the line
 /// serves.
 const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
-    VALUES (2, 'later', now(), '\\x01'::bytea, 0, 1)";
+    VALUES (3, 'later', now(), '\\x01'::bytea, 0, 1)";
 
-/// The baseline row moved below the baseline version (the range CHECK that
-/// keeps real rows at 1 or above is dropped first).
+/// The baseline row alone, moved below the baseline version (the range CHECK
+/// that keeps real rows at 1 or above is dropped first).
 const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE perennial.perennial_migrations \
     DROP CONSTRAINT perennial_migrations_min_compatible_range; \
+    DELETE FROM perennial.perennial_migrations WHERE version > 1; \
     UPDATE perennial.perennial_migrations SET version = version - 1";
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
@@ -403,7 +404,7 @@ async fn a_ledger_above_this_build_answers_409_newer_than_client() {
     assert_eq!(body["code"], "DATABASE_SCHEMA_NEWER_THAN_CLIENT");
 }
 
-/// The chain of this build holds one migration, so a ledger below it is not a
+/// A ledger with a version below the baseline is not a
 /// prefix of the chain: it is not the chain of this build. `OLDER_THAN_CLIENT`
 /// is the answer for a prefix of a longer chain; the mapping test above holds
 /// its code.
@@ -447,7 +448,7 @@ async fn a_database_of_another_client_family_answers_409_other_client_family() {
 #[tokio::test]
 async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
     for (edit, state, found) in [
-        (NEWER_ROW, "NEWER", serde_json::json!(2)),
+        (NEWER_ROW, "NEWER", serde_json::json!(3)),
         (
             VERSION_BELOW_THE_BASELINE,
             "LEDGER_EMPTY",

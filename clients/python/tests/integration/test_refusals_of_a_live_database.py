@@ -261,14 +261,14 @@ async def test_a_send_in_a_transaction_of_an_app_that_is_older_than_the_schema_n
             db_url,
             'INSERT INTO perennial.perennial_migrations '
             '(version, description, installed_on, checksum, execution_time, min_compatible_version) '
-            "VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)",
+            "SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) + 1 FROM perennial.perennial_migrations",
         )
         created = perennial.AsyncPerennial.create(DEFINITIONS, database=perennial.Database(url=db_url))
         assert isinstance(created, perennial.Ok), created
         async with created.value as app:
             async with await psycopg.AsyncConnection.connect(db_url) as connection:
                 refused = await app.transaction(connection).now.send(_echo, 'x')
-        await _execute(db_url, 'DELETE FROM perennial.perennial_migrations WHERE version = 2')
+        await _execute(db_url, "DELETE FROM perennial.perennial_migrations WHERE description = 'later'")
     match refused:
         case perennial.NotSent(
             reason=perennial.CallerTransactionFailed(cause=perennial.DeployCode.DATABASE_SCHEMA_NEWER_THAN_CLIENT)

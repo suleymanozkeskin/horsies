@@ -728,7 +728,7 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'a later version', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'a later version', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -768,7 +768,7 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+             VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
             &[],
         )
         .await
@@ -789,9 +789,9 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
     assert_eq!(
         refused.subject.target,
         SubjectTarget::SchemaVersions(perennial_core_model::refusal::SchemaVersions {
-            found: 2,
-            build: 1,
-            oldest_served: Some(2),
+            found: 3,
+            build: 2,
+            oldest_served: Some(3),
         })
     );
     let again = client
@@ -916,7 +916,7 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+             VALUES (3, 'compatible', now(), '\\x00'::bytea, 0, 1)",
             &[],
         )
         .await
@@ -943,7 +943,7 @@ async fn an_app_connects_to_a_compatible_newer_chain() {
             "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
-             VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
+             VALUES (3, 'compatible', now(), '\\x00'::bytea, 0, 1)",
             &[],
         )
         .await

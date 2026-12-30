@@ -181,7 +181,7 @@ id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
 file = ".github/scripts/group_verify.py"
 find = '''
     if drops_after(original, bodies, holder, end):
-        match live_before(repository, file, number, holder):
+        match live_before(repository, chain[:place], holder):
             case Err(error=verdict):
                 return verdict
             case Ok(value=was_live):
@@ -238,12 +238,24 @@ timeout_minutes = 10
 id = "gate-helper-live-walk-reads-the-baseline"
 file = ".github/scripts/group_verify.py"
 find = '''
-        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+        match live_before(repository, chain[:place], holder):
 '''
 replace = '''
-        for folder in (MIGRATION_DIRECTORY,)
+        match live_before(repository, [one for one in chain[:place] if one.parent != BASELINE_DIRECTORY], holder):
 '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-chain-has-the-later-migrations"
+file = ".github/scripts/group_verify.py"
+find = '''
+    chain = (*(BASELINE_DIRECTORY / name for _, name in baseline), *(Path(file) for file in later))
+'''
+replace = '''
+    chain = tuple(BASELINE_DIRECTORY / name for _, name in baseline)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py -k "created_again or judged_against_the_chain"'
 expect = "fail"
 timeout_minutes = 10
 [[check]]
@@ -3149,5 +3161,97 @@ file = "core/src/sql_tests/workflow_measures/support.rs"
 find = "    hold_the_wal(observer).await;"
 replace = "    let _not_held = hold_the_wal;"
 command = 'cargo test -p perennial-core --lib -- sql_tests::workflow_measures::graph_build_rows::the_wal_of_a_window_outlives_the_checkpoints_of_other_tests --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-look-for-lost-ends-drops-the-claims-that-the-worker-holds"
+file = "core/worker/src/worker/held_claims.rs"
+find = '!claims.held.contains_key(&key) && !claims.unsettled.contains_key(&key)'
+replace = '!claims.unsettled.contains_key(&key)'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::no_look_ends_an_attempt_that_the_worker_holds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-look-for-lost-ends-drops-the-claims-out-of-sight"
+file = "core/worker/src/worker/held_claims.rs"
+find = '!claims.held.contains_key(&key) && !claims.unsettled.contains_key(&key)'
+replace = '!claims.held.contains_key(&key)'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::no_look_ends_an_attempt_that_the_worker_lost_sight_of --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-lost-end-is-ended-only-after-the-confirm-time"
+file = "core/worker/src/worker/worker/lost_ends.rs"
+find = 'now.saturating_duration_since(first_found) >= confirm_after'
+replace = 'now.saturating_duration_since(first_found) >= Duration::ZERO.min(confirm_after)'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::a_lost_end_is_ended_by_the_second_look_and_not_before_the_confirm_time --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-look-for-lost-ends-reads-its-own-registration-only"
+file = "core/worker/src/worker/recovery/owner_gone.rs"
+find = '''WHERE w.worker_id = $1 AND w.booted_at = $3 \'''
+replace = '''WHERE w.worker_id = $1 AND w.booted_at <> $3 \'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::no_look_reads_the_attempts_of_another_registration_of_the_number --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-failed-look-for-lost-ends-comes-again-soon"
+file = "core/worker/src/worker/worker/lost_ends.rs"
+find = '''        watch.next_look_at = now + watch.rule.confirm_after;
+'''
+replace = '''        watch.next_look_at = now + watch.rule.look_every;
+'''
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::a_failed_look_keeps_its_candidates_and_comes_again_soon --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-stop-is-written-again-after-the-lost-ends"
+file = "core/worker/src/worker/from_manifest/serve.rs"
+find = '        Ok(_ended) => coordinator.write_own_stop().await,'
+replace = '        Ok(_ended) => first,'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::the_stop_ends_a_lost_end_and_then_writes_itself --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-cancelled-lost-end-is-an-end-of-the-recovery"
+file = "core/store/migrations/0002_not_held_by_worker.sql"
+find = "(v_end.ended_how IN (10, 31)) IS NOT TRUE)"
+replace = "(v_end.ended_how IN (10)) IS NOT TRUE)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-superseded-attempt-can-be-not-held-by-its-worker"
+file = "core/store/migrations/0002_not_held_by_worker.sql"
+find = "('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', '24, 25, 27, 31))', 2)"
+replace = "('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', '24, 25, 27))', 2)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_hold_tests::lost_end_tests::only_a_policy_that_names_the_code_retries_a_lost_end --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-install-into-an-empty-database-applies-the-whole-chain"
+file = "core/store/src/broker/migrations.rs"
+find = "            apply_later_migrations(session, baseline, baseline.version, log).await?;"
+replace = ""
+command = 'cargo test -p perennial-core-store --lib -- broker::migrations::schema_rule_tests::an_install_into_an_empty_database_applies_the_later_migrations_too --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-turn-that-a-living-worker-does-not-hold-says-so"
+file = "core/worker/src/worker/worker.rs"
+find = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::NotHeldByWorker)"
+replace = "        self.release_unheld_wake_ups(held_runs, LostWorkCause::WorkerDied)"
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::route_tests::the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric --exact'
 expect = "fail"
 timeout_minutes = 45

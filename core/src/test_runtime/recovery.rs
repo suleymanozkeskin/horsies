@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN, OWNER_SETTLE_SPAN};
+use perennial_core_store::broker::terminalization::LostWorkCause;
 use perennial_core_store::history::purge::{PurgePassReport, RangePurgeOutcome};
 use tokio_util::sync::CancellationToken;
 
@@ -125,8 +126,8 @@ pub(crate) async fn end_left_attempts(worker: &Worker) -> Result<u64, WorkerCoor
         .await
 }
 
-/// Releases the wake-ups that a step left claimed or begun: each run is due
-/// again at once.
+/// Releases the wake-ups that a step left claimed or begun, as lost with their
+/// worker: each run is due again at once.
 ///
 /// Errors: as [`WorkerCoordinator::reconcile_claimed_wake_ups`]; the wake-ups
 /// stay for the next step.
@@ -136,7 +137,7 @@ pub(crate) async fn release_left_wake_ups(worker: &Worker) -> Result<(), WorkerC
     let held_between_steps = HashSet::new();
     let _released = worker
         .coordinator
-        .reconcile_claimed_wake_ups(&held_between_steps)
+        .release_unheld_wake_ups(&held_between_steps, LostWorkCause::WorkerDied)
         .await?;
     Ok(())
 }

@@ -467,6 +467,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
 						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
 						{ label: 'Migrating to 0.9.0', slug: 'migrations/migration-to-0-9-0' },
+						{ label: 'Migrating to 0.10.0', slug: 'migrations/migration-to-0-10-0' },
 					],
 				},
 				{

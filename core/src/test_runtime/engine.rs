@@ -155,7 +155,8 @@ impl Worker {
         let ids =
             register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
                 .await
-                .map_err(WorkerBootRefused::Registration)?;
+                .map_err(WorkerBootRefused::Registration)?
+                .ids;
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await

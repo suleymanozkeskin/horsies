@@ -4281,6 +4281,7 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
             same(BuiltInCode::AttemptCrashedItsChildProcess)
         }
         SeatEndCode::WorkerLost => same(BuiltInCode::AttemptLostWithWorker),
+        SeatEndCode::NotHeldByWorker => same(BuiltInCode::AttemptLostNotHeldByWorker),
         SeatEndCode::LostWithSharedChildProcess => {
             same(BuiltInCode::AttemptLostWithSharedChildProcess)
         }
@@ -4458,6 +4459,7 @@ mod lost_attempt_tests {
             SeatEndCode::WorkerShutdownDrainBound,
             SeatEndCode::CrashedAloneInFreshChildProcess,
             SeatEndCode::WorkerLost,
+            SeatEndCode::NotHeldByWorker,
             SeatEndCode::LostWithSharedChildProcess,
             SeatEndCode::LostInReusedChildProcess,
             SeatEndCode::SeatOccupantLeaseExpired,

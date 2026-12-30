@@ -2,9 +2,9 @@
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
 //! record, on the statement layer ([`perennial_core_db::db`]).
 //!
-//! The chain of this build is one migration: the baseline, version
+//! The chain of this build is the baseline, version
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
-//! [`LATER_MIGRATIONS`] (none in 0.9.0). The default install applies
+//! [`LATER_MIGRATIONS`]. The default install applies
 //! [`BaselineForm::RowRules`] (the bookkeeping tables, the readable baseline
 //! schema, the generated row rule functions, the bookkeeping helpers and the
 //! task and workflow functions) in one `READ COMMITTED` transaction with one
@@ -30,7 +30,7 @@
 //! - otherwise the install writes nothing and is refused with one cause per
 //!   state ([`SchemaRefusal`], [`SchemaInstallError::OtherFamily`]).
 //!
-//! The install is one transaction, so a bookkeeping row exists only for a
+//! Each migration is one transaction, so a bookkeeping row exists only for a
 //! version whose text committed: the bookkeeping records no failed run, and
 //! the chain never stands without its family row. A chain with no family
 //! row is not this build's chain ([`SchemaContent::NoClientFamily`]); a
@@ -50,7 +50,9 @@
 //!    transaction (`SET LOCAL`, so the baseline files name their objects
 //!    with no schema), the baseline text,
 //!    the bookkeeping row of version `1` and the client family row. Then
-//!    release the lock.
+//!    apply each later migration that the database lacks, in a transaction of
+//!    its own, and release the lock. An install that ends between two
+//!    migrations leaves a prefix of the chain, and the next install goes on.
 //! 3. A deadlock (`40P01`) or lock timeout (`55P03`) retries up to
 //!    [`INSTALL_MAX_ATTEMPTS`] times with jittered backoff.
 
@@ -124,7 +126,14 @@ pub(crate) struct LaterMigration {
 
 /// The migrations after the baseline that this build ships, versions
 /// ascending. 0.9.0 ships the baseline only.
-pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[];
+pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration {
+    version: 2,
+    // A build of version 1 reads neither the seat end `NOT_HELD_BY_WORKER` nor the
+    // error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
+    min_compatible_version: 2,
+    description: "work that its worker does not hold",
+    sql: include_str!("../../migrations/0002_not_held_by_worker.sql"),
+}];
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the default baseline install.
 const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
@@ -315,8 +324,38 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .collect()
 }
 
+/// One SQL text of the install chain of this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallChainText {
+    /// The migration that the text belongs to.
+    pub version: i64,
+    /// The file name of a baseline text, the description of a later migration.
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+/// Every SQL text that an install of this build runs in an empty database, in
+/// the order of the install: the files of the baseline, then each later
+/// migration. The install also writes the bookkeeping rows, which are not in
+/// these texts. A text names its objects by the search path `perennial`.
+pub fn install_chain_sql_texts() -> impl Iterator<Item = InstallChainText> {
+    let baseline = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(name, sql)| InstallChainText {
+            version: BASELINE_MIGRATION_VERSION,
+            name,
+            sql,
+        });
+    let later = LATER_MIGRATIONS.iter().map(|migration| InstallChainText {
+        version: migration.version,
+        name: migration.description,
+        sql: migration.sql,
+    });
+    baseline.chain(later)
+}
+
 /// Highest embedded migration version of this build: the version of its
-/// last migration (`1` in 0.9.0).
+/// last migration.
 pub fn expected_schema_version() -> i64 {
     shipped_chain().newest().version
 }
@@ -1181,6 +1220,7 @@ async fn install_under_lock(
                 log,
             )
             .await?;
+            apply_later_migrations(session, baseline, baseline.version, log).await?;
             Ok(InstallRan::Migrations)
         }
         DatabaseState::Older { family, stored } if family == own => {
