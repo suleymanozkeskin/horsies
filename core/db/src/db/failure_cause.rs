@@ -8,7 +8,7 @@ use tokio_postgres::error::{DbError, SqlState};
 use super::listener::{ListenerStartFailure, SubscribeError};
 use super::{
     CheckoutFailure, ConnectError, ConnectFailure, NotSentCause, PoolingCheckFailure,
-    StatementFailure, UnknownOutcomeCause,
+    SessionCheckUnfinished, StatementFailure, UnknownOutcomeCause,
 };
 
 /// What a failed core operation met.
@@ -120,10 +120,13 @@ impl CheckoutFailure {
         match self {
             CheckoutFailure::TimedOut { .. } => FailureCause::Connection,
             CheckoutFailure::ConnectFailed { cause, .. } => cause.failure_cause(),
-            CheckoutFailure::PoolClosed { .. } | CheckoutFailure::StatementPooledUrl { .. } => {
+            CheckoutFailure::PoolClosed { .. }
+            | CheckoutFailure::StatementPooledUrl { .. }
+            | CheckoutFailure::UrlKeepsNoSession { .. } => {
                 FailureCause::PreconditionFailed
             }
             CheckoutFailure::PoolingCheckFailed { cause, .. } => cause.failure_cause(),
+            CheckoutFailure::SessionCheckUnfinished { cause, .. } => cause.failure_cause(),
         }
     }
 }
@@ -136,6 +139,18 @@ impl PoolingCheckFailure {
             PoolingCheckFailure::ConnectionLost(_) | PoolingCheckFailure::TimedOut { .. } => {
                 FailureCause::Connection
             }
+        }
+    }
+}
+
+impl SessionCheckUnfinished {
+    /// The cause of a session check that could not finish. Pure.
+    pub fn failure_cause(&self) -> FailureCause {
+        match self {
+            Self::Listen(refused) => refused.failure_cause(),
+            Self::Connect(error) => error.failure_cause(),
+            Self::Notify(error) => FailureCause::of_driver_error(error),
+            Self::NotifyTimedOut { .. } | Self::ListenerInterrupted => FailureCause::Connection,
         }
     }
 }
@@ -159,7 +174,9 @@ impl NotSentCause {
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             NotSentCause::Checkout(failure) => failure.failure_cause(),
-            NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded => {
+            NotSentCause::ConnectionClosed
+            | NotSentCause::ConnectionDiscarded
+            | NotSentCause::StatementNameLost(_) => {
                 FailureCause::Connection
             }
             NotSentCause::PrepareFailed(error) => FailureCause::of_driver_error(error),
