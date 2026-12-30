@@ -200,7 +200,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); the synchronous standby stops while 2 ISOLATED tasks end. Each end write is cancelled at its time limit on the clock of the server and repeated. The worker acknowledges no end while the standby is away, also when the primary has the commit, and stores each result once after the standby is back, with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous standby stops while 2 ISOLATED tasks end. The core does not cancel their commits: no wait ends while the standby is away, at least one goes on past the time limit of the end write, and no end is visible on the primary. The worker tries each end again, acknowledges none, and stores each result once after the standby is back, with 0 restarts"
 
 [[entry]]
 cell = "L4/failover-under-load"
