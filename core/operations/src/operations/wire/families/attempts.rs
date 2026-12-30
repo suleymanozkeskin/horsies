@@ -54,6 +54,7 @@ use crate::operations::wire::run::{
 use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::NoWaitOperation;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::refusal::{Refusal, SubjectTarget};
@@ -134,6 +135,7 @@ const _: () = assert!(
 /// text of the argument of a refusal follows the client family `family`. A
 /// refusal is a [`WireReply::Refused`]. A defect panics with a
 /// [`PerennialDefect`] payload.
+#[compiled_once]
 pub async fn run_attempt_wire(
     call: WireCall,
     handle: &AttemptHandle,

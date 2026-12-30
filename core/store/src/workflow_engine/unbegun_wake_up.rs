@@ -21,6 +21,7 @@ use perennial_core_db::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::wake_up_fence::WakeUpFence;
@@ -251,6 +252,7 @@ pub enum CrashCountRule {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[compiled_once]
 pub async fn invoke_release_wake_up(
     pool: &CorePool,
     log: StatementLog,

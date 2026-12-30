@@ -55,6 +55,7 @@ use perennial_core_durable::durable::wake_up::{
     release_unheld_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps, WakeUpPolicy,
 };
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::bounded::ClaimLimit;
 use perennial_core_model::core::defaults::RELAY_BATCH;
 use perennial_core_model::core::lifecycle::AttemptFence;
@@ -1114,6 +1115,7 @@ impl WorkerCoordinator {
     ///
     /// When a verdict names no occupant of `exit`: the classification gives
     /// one verdict per occupant.
+    #[compiled_once]
     pub async fn settle_child_exit(&self, exit: &ChildExitInput<'_>) -> ChildExitSettlement {
         let attempts: Vec<ChildOccupantFacts> = exit
             .occupants

@@ -33,6 +33,7 @@ use tokio_postgres::{Row, RowStream, Statement};
 
 use super::pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::width::u64_of_usize;
 use perennial_core_model::core::ByteSize;
 
@@ -709,6 +710,7 @@ fn after_block_comment(comment: &str) -> &str {
 ///
 /// Errors: the driver error that ended the stream; the rows before it are
 /// in `read`, not in the result.
+#[compiled_once]
 async fn read_rows(
     rows: RowStream,
     sql: &str,
@@ -864,8 +866,10 @@ pub enum StatementProtocol {
 pub enum Stage {
     /// The prepare round trip; the statement did not run.
     Prepare,
-    /// The run of the statement.
+    /// The run of the statement, whose text goes with it.
     Run,
+    /// The run of a prepared statement by the name that its connection gave it.
+    RunByName,
 }
 
 /// A driver error and the step it came from.
@@ -882,6 +886,7 @@ fn at(stage: Stage) -> impl Fn(tokio_postgres::Error) -> AttemptError {
 /// Runs a statement and reads every row. The bytes that the driver encodes
 /// for the parameter values add to `sent`, and each row that the driver
 /// hands over adds to `read` ([`read_rows`]).
+#[compiled_once]
 pub(crate) async fn query_rows(
     client: &ClientWrapper,
     protocol: StatementProtocol,
@@ -912,7 +917,7 @@ pub(crate) async fn query_rows(
             client
                 .query_raw(&prepared, statement.metered_iter(sent))
                 .await
-                .map_err(at(Stage::Run))?
+                .map_err(at(Stage::RunByName))?
         }
     };
     read_rows(rows, sql, read)
@@ -1022,7 +1027,7 @@ async fn run_prepared(
     let rows = client
         .query_raw(prepared, statement.metered_iter(sent))
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, statement.statement().sql(), read)
         .await
         .map(|answer| answer.rows)
@@ -1085,7 +1090,7 @@ async fn run_together_read(
             metered_iter(read.values.iter().copied(), read.sent),
         )
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, read.sql, read.read)
         .await
         .map_err(at(Stage::Run))
@@ -1123,6 +1128,7 @@ pub(crate) async fn prepared_form(
 /// statement protocol so one-off leaf names do not accumulate in the
 /// connection's prepared statement cache. Reads every row and the count of
 /// the command.
+#[compiled_once]
 pub(crate) async fn query_rows_unnamed(
     client: &ClientWrapper,
     sql: &str,
@@ -1171,6 +1177,7 @@ pub(crate) struct LeafRun<'a> {
 /// Errors: at [`Stage::Prepare`] the statement did not run and
 /// `leaf.prepared` is empty. At [`Stage::Run`] a statement that this run
 /// prepared is in `leaf.prepared`: it is valid on the connection.
+#[compiled_once]
 pub(crate) async fn query_rows_leaf(
     client: &ClientWrapper,
     leaf: LeafRun<'_>,
@@ -1203,7 +1210,7 @@ pub(crate) async fn query_rows_leaf(
     let rows = client
         .query_raw(&statement, metered_iter(values.iter().copied(), sent))
         .await
-        .map_err(at(Stage::Run))?;
+        .map_err(at(Stage::RunByName))?;
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
 }
 
@@ -1234,7 +1241,7 @@ pub(crate) async fn begin_and_query_rows_leaf(
         let rows = client
             .query_raw(prepared, metered_iter(values.iter().copied(), sent))
             .await
-            .map_err(at(Stage::Run))?;
+            .map_err(at(Stage::RunByName))?;
         read_rows(rows, sql, read).await.map_err(at(Stage::Run))
     };
     // `biased`: the first poll of `run_command` writes `BEGIN` before
@@ -1345,6 +1352,7 @@ pub(crate) async fn execute_count_unnamed(
 
 /// Runs a statement and reads the count of affected rows. The bytes that the
 /// driver encodes for the parameter values add to `sent`.
+#[compiled_once]
 pub(crate) async fn execute_count(
     client: &ClientWrapper,
     protocol: StatementProtocol,
@@ -1371,7 +1379,7 @@ pub(crate) async fn execute_count(
             client
                 .execute_raw(&prepared, statement.metered_iter(sent))
                 .await
-                .map_err(at(Stage::Run))
+                .map_err(at(Stage::RunByName))
         }
     }
 }

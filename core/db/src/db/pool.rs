@@ -110,6 +110,7 @@ use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME
 #[cfg(any(test, feature = "test-support"))]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::process_runtime::spawn_on_process_runtime;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::width::usize_of_u32;
@@ -645,6 +646,7 @@ pub struct CoreConnection {
     idle_bound_at_begin: IdleBoundAtBegin,
     session_setup: SessionSetup,
     server: ServerSeen,
+    names: NamesOfConnection,
 }
 
 /// What a connection learned and set when it opened.
@@ -733,6 +735,7 @@ pub struct CoreManager {
     /// The places of the pool, which count the connections that open now.
     places: Arc<Places>,
     session_limit: Duration,
+    names: Arc<SessionNames>,
 }
 
 impl CoreManager {
@@ -748,6 +751,7 @@ impl CoreManager {
 
     /// Opens one connection and sets its session up.
     async fn open_and_set_up(&self) -> Result<CoreConnection, ConnectError> {
+        let names = NamesOfConnection::of_new_connection(&self.names);
         let notices = ConnectionNotices::new();
         let (client, driver) = match self.home {
             ConnectionHome::ProcessRuntime => {
@@ -781,6 +785,7 @@ impl CoreManager {
             idle_bound_at_begin,
             session_setup,
             server,
+            names,
         })
     }
 }
@@ -801,6 +806,11 @@ impl Manager for CoreManager {
     ) -> RecycleResult<ConnectError> {
         if connection.client.is_closed() {
             return Err(RecycleError::message("the connection is closed"));
+        }
+        if connection.names.are_outdated() {
+            return Err(RecycleError::message(
+                "a session of the pool lost a prepared statement after the connection opened",
+            ));
         }
         if let ConnectionAge::ReplaceAfter(limit) = self.max_age {
             if metrics.age() > limit {
@@ -1023,6 +1033,8 @@ pub struct CorePool {
     /// The tap of the feed events that the transactions of this pool commit,
     /// when the process wants them ([`CorePool::tap_feed`]).
     feed_tap: OnceLock<Arc<FeedTap>>,
+    /// Whether the statement names of the connections still mean their own statements.
+    names: Arc<SessionNames>,
     /// Rung after each transaction of this pool that may have committed
     /// ([`CorePool::ring_at_commits`]).
     commit_bell: OnceLock<Arc<tokio::sync::Notify>>,
@@ -1119,7 +1131,13 @@ impl CorePool {
     /// (`upkeep`), on the process runtime.
     pub fn new(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
-        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::ProcessRuntime,
+            deadlines,
+            Arc::new(SessionNames::new()),
+        )
     }
 
     /// Builds a pool whose connections open and run on the runtime of the
@@ -1133,7 +1151,33 @@ impl CorePool {
     /// pool is built.
     pub fn on_checkout_runtime(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
-        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime, deadlines)
+        let names = Arc::new(SessionNames::new());
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::CheckoutRuntime,
+            deadlines,
+            names,
+        )
+    }
+
+    /// [`CorePool::on_checkout_runtime`] for a pool on the URL of this one. Both share what
+    /// they know about their sessions: when one of them loses a prepared statement, both
+    /// close their connections and check the URL again.
+    pub fn on_checkout_runtime_beside(
+        &self,
+        plan: PoolPlan,
+        connect: Arc<ConnectPlan>,
+    ) -> CorePool {
+        let deadlines = PoolDeadlines::of_plan(&plan);
+        let names = Arc::clone(&self.names);
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::CheckoutRuntime,
+            deadlines,
+            names,
+        )
     }
 
     /// A pool of one connection beside this one: the same server, settings and
@@ -1152,7 +1196,8 @@ impl CorePool {
             ..self.plan
         };
         let home = ConnectionHome::CheckoutRuntime;
-        CorePool::with_home(plan, Arc::clone(&self.connect), home, self.deadlines)
+        let (connect, names) = (Arc::clone(&self.connect), Arc::clone(&self.names));
+        CorePool::with_home(plan, connect, home, self.deadlines, names)
             .counting_evictions_in(Arc::clone(&self.evictions))
     }
 
@@ -1164,7 +1209,13 @@ impl CorePool {
         connect: Arc<ConnectPlan>,
         deadlines: PoolDeadlines,
     ) -> CorePool {
-        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
+        CorePool::with_home(
+            plan,
+            connect,
+            ConnectionHome::ProcessRuntime,
+            deadlines,
+            Arc::new(SessionNames::new()),
+        )
     }
 
     /// [`CorePool::with_deadlines`] with the connections on `home`.
@@ -1173,9 +1224,11 @@ impl CorePool {
         connect: Arc<ConnectPlan>,
         home: ConnectionHome,
         deadlines: PoolDeadlines,
+        names: Arc<SessionNames>,
     ) -> CorePool {
         let places = Arc::new(Places::of(plan.sizing));
         let manager = CoreManager {
+            names: Arc::clone(&names),
             plan: Arc::clone(&connect),
             idle_ping: plan.idle_ping,
             max_age: plan.max_age,
@@ -1217,6 +1270,7 @@ impl CorePool {
             connect,
             gate,
             pooling_check_passed: OnceCell::new(),
+            names,
             evictions: Arc::new(OversizedEvictions::default()),
             feed_tap: OnceLock::new(),
             commit_bell: OnceLock::new(),
@@ -1407,6 +1461,7 @@ impl CorePool {
     }
 
     /// Checks out a connection, waiting at most `wait` for all steps together.
+    #[compiled_once]
     async fn checkout_bounded(
         &self,
         class: CheckoutClass,
@@ -1431,12 +1486,18 @@ impl CorePool {
     /// The steps of [`CorePool::checkout_bounded`]. The connection is
     /// discarded when it is dropped before the statement-pooling check
     /// passed: a check cut by the bound may leave a transaction open.
+    ///
+    /// A pool whose statement names are in doubt first checks its URL ([`session_names`]).
+    #[compiled_once]
     async fn checkout_steps(
         &self,
         class: CheckoutClass,
         started: Instant,
         wait: Duration,
     ) -> Result<PooledConnection, CheckoutFailure> {
+        self.names
+            .settle_doubt(&self.connect, self.plan.role)
+            .await?;
         let permit = self.pass_gate(class).await?;
         let role = self.plan.role;
         let place = match self.places.take().await {
@@ -1502,6 +1563,7 @@ impl CorePool {
     /// Errors: [`CheckoutFailure`]; `TimedOut` also when `deadline` had
     /// passed before the call (then `waited` is zero: no wait took place). After an error nothing was sent and no
     /// connection is held.
+    #[compiled_once]
     pub async fn checkout_before(
         &self,
         class: CheckoutClass,
@@ -1518,6 +1580,7 @@ impl CorePool {
 
     /// Checks out a connection within `deadline` and runs one statement on
     /// it, within the same `deadline`.
+    #[compiled_once]
     pub async fn query(
         &self,
         class: CheckoutClass,
@@ -1533,6 +1596,7 @@ impl CorePool {
 
     /// Checks out a connection within `deadline` and runs one statement that only
     /// reads on it, within the same `deadline` ([`PooledConnection::read`]).
+    #[compiled_once]
     pub async fn read(
         &self,
         class: CheckoutClass,
@@ -1945,6 +2009,7 @@ impl PooledConnection {
     }
 
     /// Runs `statement`, whose commit shows `commit` to others.
+    #[compiled_once]
     async fn query_showing(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -2289,6 +2354,7 @@ impl PooledConnection {
     }
 
     /// Runs `statement`, whose commit shows `commit` to others.
+    #[compiled_once]
     async fn execute_showing(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -2562,6 +2628,13 @@ impl PooledConnection {
                     cause: NotSentCause::ConnectionDiscarded,
                 })
             }
+            (Disposition::Reusable, false) if self.pooled().names.are_outdated() => {
+                self.discard();
+                Err(StatementFailure::NotSent {
+                    statement,
+                    cause: NotSentCause::ConnectionDiscarded,
+                })
+            }
             (Disposition::Reusable, true) => {
                 self.discard();
                 Err(StatementFailure::NotSent {
@@ -2590,6 +2663,7 @@ impl PooledConnection {
     /// statement. A `COMMIT` is never cancelled ([`CommitOfRun`]): with no reply at
     /// its deadline it is `OutcomeUnknown`, and its connection waits for the reply
     /// ([`kept_commits`]).
+    #[compiled_once]
     pub async fn command(
         &mut self,
         command: TransactionCommand,
@@ -2644,6 +2718,7 @@ impl PooledConnection {
 
     /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
     /// errors and logs.
+    #[compiled_once]
     pub async fn run_script_text(
         &mut self,
         name: &'static str,
@@ -2732,6 +2807,7 @@ impl PooledConnection {
     /// Runs a leaf-targeted query using the unnamed statement protocol so
     /// runtime-validated relation names do not accumulate in the connection's
     /// prepared statement cache. Reads every row and the count of the command.
+    #[compiled_once]
     pub async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -3424,6 +3500,9 @@ impl PooledConnection {
 
     /// Sorts a driver error into the three outcomes.
     ///
+    /// - A server ERROR that says that the name of the statement is not the one of this
+    ///   connection ([`session_names`]): `NotSent`, because the statement did not run. The
+    ///   connection is discarded, and the pool is in doubt.
     /// - A server ERROR: refused. The connection stays usable, unless its
     ///   server takes no writes ([`session_after_refusal`]): then it is
     ///   discarded.
@@ -3440,7 +3519,21 @@ impl PooledConnection {
         let server_error = attempt.error.as_db_error().cloned();
         let scope = server_error.as_ref().map(error_scope);
         match (attempt.stage, server_error, scope) {
-            (Stage::Prepare | Stage::Run, Some(error), Some(ErrorScope::Statement)) => {
+            (Stage::Prepare | Stage::RunByName, Some(error), Some(ErrorScope::Statement))
+                if says_that_a_name_is_lost(error.code()) =>
+            {
+                self.pooled().names.doubt();
+                self.discard();
+                StatementFailure::NotSent {
+                    statement,
+                    cause: NotSentCause::StatementNameLost(Box::new(error)),
+                }
+            }
+            (
+                Stage::Prepare | Stage::Run | Stage::RunByName,
+                Some(error),
+                Some(ErrorScope::Statement),
+            ) => {
                 match session_after_refusal(error.code()) {
                     SessionAfterRefusal::Usable => {}
                     SessionAfterRefusal::OnServerThatTakesNoWrites => self.discard(),
@@ -3465,14 +3558,14 @@ impl PooledConnection {
                     cause: NotSentCause::PrepareFailed(attempt.error),
                 }
             }
-            (Stage::Run, Some(error), Some(ErrorScope::Session)) => {
+            (Stage::Run | Stage::RunByName, Some(error), Some(ErrorScope::Session)) => {
                 self.discard();
                 StatementFailure::OutcomeUnknown {
                     statement,
                     cause: UnknownOutcomeCause::SessionTerminated(Box::new(error)),
                 }
             }
-            (Stage::Run, _, _) => {
+            (Stage::Run | Stage::RunByName, _, _) => {
                 self.discard();
                 let cause = match self.pooled().client.is_closed() {
                     true => UnknownOutcomeCause::ConnectionLost(attempt.error),
@@ -3685,6 +3778,7 @@ impl CancelTarget {
     /// that the server handled it. After any other outcome, and after a drop of
     /// this future, a part of the request can be on its way. So a session that
     /// runs statements after this call can meet a [`LateCancel`].
+    #[compiled_once]
     pub async fn send(self) -> CancelRequestOutcome {
         match tokio::time::timeout(self.bound, self.token.cancel_query(self.tls)).await {
             Ok(Ok(())) => CancelRequestOutcome::Sent,
@@ -3876,6 +3970,10 @@ where
 mod kept_commits;
 use kept_commits::AfterTheAnswer;
 
+mod session_names;
+use session_names::{says_that_a_name_is_lost, NamesOfConnection, SessionNames};
+pub use session_names::{SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX};
+
 mod server_look;
 use server_look::{ServerSeen, READ_SERVER_START_SQL};
 
@@ -3884,6 +3982,9 @@ mod kept_commit_tests;
 
 #[cfg(test)]
 mod eviction_tests;
+
+#[cfg(test)]
+mod session_names_tests;
 
 #[cfg(test)]
 mod follower_tests;

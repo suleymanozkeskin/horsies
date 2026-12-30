@@ -52,6 +52,7 @@ use perennial_core_db::db::{
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
 
@@ -896,6 +897,7 @@ pub async fn apply_start_items_on_tx(
 
 /// Applies root starts inside an open engine transaction; `lineage` names
 /// who started them. The caller owns the commit.
+#[compiled_once]
 pub async fn apply_start_items_with_lineage_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

@@ -140,6 +140,16 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **An app never uses named statements on a URL that it could not check.** With one
+  URL, the first call checks that the URL keeps a session. When the check could not
+  finish, for example behind a busy transaction pooler, the app went on. Such a
+  pooler can run a statement of another client in place of the own one, with no
+  error. The call now answers a `TransientError`, and the next call checks again.
+- **A pool that loses a prepared statement checks its URL again.** The server
+  answers `26000` or `42P05` when a pooler was changed to transaction mode while the
+  process runs. The pool closes its connections, and each call answers
+  `SESSION_URL_KEEPS_NO_SESSION_STATE` while the check fails. Before, the call raised
+  a `PerennialDefect`.
 - **Python: `perennial check` reads a decorated durable body like a plain one.** Under
   a decorator with `functools.wraps`, the check looked up the names of the body in
   the module of the decorator. So a clock read through an alias (`import time as t`,

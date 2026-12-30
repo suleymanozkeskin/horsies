@@ -140,6 +140,7 @@ core/db/src/db/pool.rs	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	
 core/db/src/db/pool.rs	PING_SQL	&str	"SELECT 1"	no
 core/db/src/db/pool.rs	POSTGRES_MAX_BACKENDS	u32	262_143	yes
 core/db/src/db/pool.rs	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
+core/db/src/db/pool/session_names.rs	SESSION_CAPABILITY_TIMEOUT	Duration	Duration::from_secs(2)	no
 core/db/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/db/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/db/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
@@ -846,7 +847,6 @@ core/store/src/broker/owed_notices.rs	OUTBOX_ROW_BOUND	u32	65_536	no
 core/store/src/broker/pools.rs	CALLER_WORK_BOUND	Duration	Duration::from_secs(30)	no
 core/store/src/broker/pools.rs	CLOSE_NOTICE_DRAIN_BOUND	Duration	Duration::from_secs(5)	no
 core/store/src/broker/pools.rs	CLOSE_WRITE_BOUND	Duration	Duration::from_secs(5)	no
-core/store/src/broker/process_listener.rs	SESSION_CAPABILITY_TIMEOUT	Duration	Duration::from_secs(2)	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/store/src/broker/queue_pauses.rs	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no

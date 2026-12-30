@@ -25,6 +25,7 @@ use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::history::names::fact_tables_for_family;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The SQL text of the count of the fact tables that have no class partition of
@@ -71,6 +72,7 @@ pub(crate) fn fact_table_names(family: RetentionFamily) -> Vec<String> {
 /// found open before, and remembers those that it finds open.
 ///
 /// Errors: the statement failed, or a row did not decode ([`BrokerError`]).
+#[compiled_once]
 pub(crate) async fn unopened_forever_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

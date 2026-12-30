@@ -157,6 +157,9 @@ impl RefusalOf for SessionCheckFailure {
             }
             SessionCheckFailure::Subscribe(error) => error.failure(site),
             SessionCheckFailure::Interrupted(interruption) => interruption_failure(interruption),
+            SessionCheckFailure::NoAnswer { .. } => {
+                transient_refusal(TransientCode::DatabaseStatementTimedOut, &detail)
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::client::operation_tests::wire_sends_test_support::{
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
 use perennial_core_db::db::CorePool;
+use perennial_core_db::db_test_support::own_process::OwnProcess;
 use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     failed_run, DURABLE,
 };
@@ -82,56 +83,21 @@ impl ValueCodec for EmptyObjectCodec {
 }
 
 /// The refusal record that the wire `call_answer` of `record` answers.
-/// Set in the process that
-/// [`the_outbox_names_tests_run_in_a_process_of_their_own`] starts.
-const OWN_PROCESS_ENV: &str = "PERENNIAL_TEST_OUTBOX_NAMES_OWN_PROCESS";
+/// The process of these tests. A client call refuses to run in a process that
+/// runs task bodies, and the in-process child host tests of this test binary mark
+/// its process so (the role belongs to the process).
+const OWN_PROCESS: OwnProcess =
+    OwnProcess::of_module("client::worker_tests::relay_outbox_names", "on_");
 
-/// Whether this process is the one that
-/// [`the_outbox_names_tests_run_in_a_process_of_their_own`] started. A test of
-/// this module runs its calls there only, and returns at once elsewhere: a
-/// client call refuses to run in a process that runs task bodies, and the
-/// in-process child host tests of this test binary mark its process so (the
-/// role belongs to the process).
+/// Whether this process is the one of this module. A test of this module runs its
+/// calls there only, and returns at once elsewhere.
 fn in_own_process() -> bool {
-    std::env::var_os(OWN_PROCESS_ENV).is_some()
+    OWN_PROCESS.runs_here()
 }
 
-/// Runs the tests of this module in a process of their own, where no child
-/// host booted, and asserts that they passed. The started process names its
-/// databases with a prefix of its own that the parent's does not begin (the
-/// parent's without its last `_`, then `o_`), so neither process drops or
-/// clones the other's template database.
 #[test]
 fn the_outbox_names_tests_run_in_a_process_of_their_own() {
-    if in_own_process() {
-        return;
-    }
-    let parent_prefix = perennial_core_store::test_support::database_name_prefix();
-    let own_prefix = format!("{}o_", parent_prefix.trim_end_matches('_'));
-    assert!(
-        perennial_core_store::test_support::is_valid_prefix(&own_prefix),
-        "the database prefix {own_prefix:?} of the own process is longer than a test prefix may be"
-    );
-    let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-        .args(["worker::relay::outbox_names_tests::", "--test-threads=4"])
-        .env(OWN_PROCESS_ENV, "1")
-        .env(
-            perennial_core_store::test_support::DATABASE_PREFIX_VARIABLE,
-            &own_prefix,
-        )
-        .output()
-        .expect("the test process runs");
-    let report = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        run.status.success(),
-        "{:?}: {report}{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert!(
-        report.contains("test result: ok.") && report.contains(" passed; 0 failed"),
-        "the outbox names tests did not run: {report}"
-    );
+    OWN_PROCESS.run_module();
 }
 
 async fn wire_answer_refusal(client: &ClientCore, record: &DeferredCallRecord) -> Value {
