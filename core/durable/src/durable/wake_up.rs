@@ -29,6 +29,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use perennial_core_model::compiled_once::compiled_once;
 #[cfg(any(test, feature = "test-support"))]
 use perennial_core_model::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
@@ -616,6 +617,7 @@ const NEEDS_TRANSACTION: &str = "NEEDS_TRANSACTION";
 /// Errors: a failed statement or `COMMIT`, and a row that breaks the contract of
 /// the function. After a lost reply it is unknown whether the wake-up began; a
 /// repeat answers [`BeginWakeUpOutcome::AlreadyBegun`] then.
+#[compiled_once]
 pub async fn begin_wake_up(
     pool: &CorePool,
     log: StatementLog,
