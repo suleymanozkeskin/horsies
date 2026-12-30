@@ -40,6 +40,10 @@ TS_UNIT_EXEC_TIMEOUT_S: Final = 300
 TS_BUN_TEST_TIMEOUT_MS: Final = 600_000
 """The time that `bun test` gives one test (its default is 5 s: a test of a call that waits for `give_up_after` needs more). Below
 the 1800 s of a whole entry."""
+TS_BUN_PRELOADS: Final[Mapping[str, str]] = {
+    'tests/e2e/spec_programs_live.test.ts': './tests/support/spec_programs_preload.ts',
+}
+"""The test files that Bun runs only behind a preload: it lets the programs of ``spec/programs`` find the client."""
 HARNESS_EXEC_TIMEOUT_S: Final = 2400
 PYTEST_EXIT_TESTS_FAILED: Final = 1
 """The exit code of a pytest run that ran its tests and had at least one failure (2 to 5 name other ends)."""
@@ -437,7 +441,9 @@ def _ts_test_command(runtime: str, ts_rel: str, title: str) -> list[str]:
     name = rf'(?:^| ){ts_title_pattern(title)}(?: \[[^\]]*\])?$'
     match runtime:
         case 'bun':
-            return ['bun', 'test', ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
+            preload = TS_BUN_PRELOADS.get(ts_rel)
+            before = [] if preload is None else ['--preload', preload]
+            return ['bun', 'test', *before, ts_rel, '--timeout', str(TS_BUN_TEST_TIMEOUT_MS), '-t', name]
         case 'node':
             return [
                 'node',

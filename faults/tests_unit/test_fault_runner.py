@@ -1091,6 +1091,14 @@ def test_harness_resolver_isolates_a_broken_file_from_healthy_files(tmp_path: Pa
     assert 'test_bad.py' in report.unresolved[0].reason
 
 
+def test_a_title_per_mode_resolves_only_in_the_form_that_the_run_finds(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'modes.test.ts'
+    ts_file.write_text('test(`good [${mode}]`, run);\ntest(`bad[${mode}]`, run);\n', encoding='utf-8')
+    titles = _extract_regex_titles(ts_file, _TS_TEST_TITLE_RE)
+    assert 'good' in titles
+    assert 'bad' not in titles
+
+
 def test_ts_title_pattern_makes_a_template_hole_match_anything_and_escapes_the_rest() -> None:
     pattern = ts_title_pattern('send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form (a+b)')
     assert re.fullmatch(pattern, 'send, keyed, on the pg form (a+b)')
@@ -1137,6 +1145,8 @@ def test_resolve_ts_entries_refuses_unexpanded_template_title_and_matches_expand
 def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
     bun = _ts_test_command('bun', 'tests/e2e/a.test.ts', 'a title')
     assert bun[:3] == ['bun', 'test', 'tests/e2e/a.test.ts'] and '--timeout' in bun and bun[-2] == '-t'
+    programs = 'tests/e2e/spec_programs_live.test.ts'
+    assert _ts_test_command('bun', programs, 'a')[:5] == ['bun', 'test', '--preload', './tests/support/spec_programs_preload.ts', programs]
     node = _ts_test_command('node', 'tests/e2e/a.test.ts', 'a title')
     assert node[0] == 'node' and node[-1] == 'tests/e2e/a.test.ts' and '--test' in node
     with pytest.raises(ValueError, match='unknown TypeScript runtime'):

@@ -1,4 +1,4 @@
-"""The source that a run ran: the git blob id of each file of the core, the harness and the clients.
+"""The source that a run ran: the git blob id of each file that its builds and its tests read.
 
 A tree without git can compute it, and git can compare it with a commit, file by file.
 """
@@ -11,7 +11,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-SOURCE_FOLDERS: Final = ('clients', 'core', 'faults')
+SOURCE_FOLDERS: Final = ('.cargo', 'clients', 'core', 'faults', 'spec', 'webui')
+"""The core has the built web UI inside, and tests run the programs of ``spec``."""
+
+SOURCE_FILES: Final = ('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml')
 
 BUILD_FOLDERS: Final = frozenset({'node_modules', 'target', '.venv', '__pycache__', '.pytest_cache', '.ruff_cache'})
 """Folders that a build or a test tool fills. A committed file inside one is not recorded, and the comparison then refuses the run."""
@@ -23,8 +26,8 @@ def blob_id(content: bytes) -> str:
 
 
 def read_source(repo_root: Path) -> Mapping[str, str]:
-    """The blob id of each file of the source folders, by its path from the root. Raises ``OSError`` for an unreadable file."""
-    found: dict[str, str] = {}
+    """The blob id of each source file, by its path from the root. Raises ``OSError`` for an unreadable file."""
+    found = {name: blob_id((repo_root / name).read_bytes()) for name in SOURCE_FILES if (repo_root / name).is_file()}
     for top in SOURCE_FOLDERS:
         for folder, folders, files in os.walk(repo_root / top):
             links = [name for name in folders if os.path.islink(os.path.join(folder, name))]

@@ -122,6 +122,7 @@ def repository(tmp_path: Path) -> tuple[Path, str]:
     (root / 'core').mkdir(parents=True)
     (root / 'core' / 'a.rs').write_text('fn a() {}')
     (root / 'core' / 'link.rs').symlink_to('a.rs')
+    (root / 'Cargo.lock').write_text('locked')
     (root / '.gitignore').write_text('*.so\n')
     _git(root, 'init', '-q')
     _git(root, 'add', '.')
@@ -153,17 +154,18 @@ def test_the_recorded_source_is_the_tree_of_the_commit_beside_ignored_build_outp
     (root / 'core' / '_core.so').write_text('built')
     (root / 'core' / 'target').mkdir()
     (root / 'core' / 'target' / 'b.rs').write_text('built')
-    assert set(read_source(root)) == {'core/a.rs', 'core/link.rs', 'core/_core.so'}
+    assert set(read_source(root)) == {'Cargo.lock', 'core/a.rs', 'core/link.rs', 'core/_core.so'}
     assert compare_source(root, commit, read_source(root)) == Ok(None)
 
 
 def test_a_run_of_another_source_is_refused_with_its_files(tmp_path: Path, repository: tuple[Path, str]) -> None:
     root, commit = repository
     (root / 'core' / 'a.rs').write_text('fn b() {}')
+    (root / 'Cargo.lock').write_text('other')
     (root / 'core' / 'link.rs').unlink()
     (root / 'core' / 'new.rs').write_text('')
     report = _report(tmp_path / 'report.json', commit, source=read_source(root))
-    differs = SourceDiffers(changed=('core/a.rs',), missing=('core/link.rs',), added=('core/new.rs',))
+    differs = SourceDiffers(changed=('Cargo.lock', 'core/a.rs'), missing=('core/link.rs',), added=('core/new.rs',))
     assert collect([report], root) == Err(NotOfItsCommit(str(report), commit, differs))
 
 

@@ -455,7 +455,7 @@ def ts_title_pattern(title: str) -> str:
 def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
     """The titles that ``pattern`` finds in the TypeScript file ``path`` (comments stripped). A template title is kept
     as written (an entry may name it with its ``${...}`` holes) and also as its static text before the first hole,
-    without a trailing ` [` (a test made once per mode). Pure but for the read."""
+    without a trailing ` [` (a test made once per mode; the run looks for exactly this form). Pure but for the read."""
     text = strip_js_comments(path.read_text(encoding='utf-8'))
     titles: set[str] = set()
     for match in pattern.finditer(text):
@@ -465,7 +465,7 @@ def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
         title = _unescape_js_literal(raw)
         titles.add(title)
         if TS_TEMPLATE_MARK in title:
-            titles.add(title.split(TS_TEMPLATE_MARK, 1)[0].rstrip(' ['))
+            titles.add(title.split(TS_TEMPLATE_MARK, 1)[0].removesuffix(' ['))
     titles.discard('')
     return titles
 

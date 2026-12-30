@@ -352,7 +352,12 @@ python.tests = [
   "clients/python/tests/e2e/test_six_programs_live_worker.py::test_live_worker_durable_order_and_operator_repair",
   "clients/python/tests/integration/test_spec_programs_test_runtime.py::test_program_3_durable_order_on_test_runtime",
 ]
-python.not_covered = "A durable function across a real worker kill in the middle of a turn. The same programs in the Rust and TypeScript clients are listed under \"Named, Not Run\"."
+python.not_covered = "A durable function across a real worker kill in the middle of a turn."
+typescript.tests = [
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::durable_order: the live worker takes the order to the payment wait, takes the signal and replies",
+  "clients/typescript/tests/e2e/spec_programs_live.test.ts::operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker",
+]
+typescript.not_covered = "The same program on the test runtime, with its sleep and its ship step."
 
 [[claim]]
 id = "invoice-lifecycle-live"
@@ -466,6 +471,11 @@ python.tests = [
   "clients/python/tests/integration/test_client_behaviours_integration.py::test_durable_lifecycle_commands",
 ]
 python.not_covered = "Quarantine by a real process crash. `move_to_version`."
+typescript.tests = [
+  "clients/typescript/tests/integration/durable_and_graph.test.ts::durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error",
+  "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands",
+]
+typescript.not_covered = "A run that is quarantined after the crash limit. The commands `fail` and `cancel` on a quarantined run: the test uses them on runs that are not quarantined."
 
 [[claim]]
 id = "run-limit-wait-cycle-refused"

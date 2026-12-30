@@ -6013,3 +6013,30 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "client_integration"
 cargo_features = ["sqlx", "tokio-postgres"]
+
+[[entry]]
+cell = "R44p/live"
+guarantee = "R44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::durable_order: the live worker takes the order to the payment wait, takes the signal and replies"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R44p/live"
+guarantee = "R44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/spec_programs_live.test.ts::operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "G7/lifecycle-commands"
+guarantee = "G7"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts::Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands"
+requires = ["postgres-createdb"]
+kind = "LINK"

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Final
 
 from faults.runner.model import Err, Ok, Outcome
-from faults.runner.source import SOURCE_FOLDERS
+from faults.runner.source import SOURCE_FILES, SOURCE_FOLDERS
 
 GIT_TIMEOUT_S: Final = 30
 """Engine tuning: a git that hangs ends the program. Reading one tree takes under a second."""
@@ -49,7 +49,7 @@ def _git(repo_root: Path, arguments: Sequence[str], text: str = '', good: tuple[
 
 def compare_source(repo_root: Path, commit: str, recorded: Mapping[str, str]) -> Outcome[None, GitFailed | SourceDiffers]:
     """``Ok`` when the recorded files are the files of ``commit``. A file that git ignores, such as a build output, may be there too."""
-    listed = _git(repo_root, ['ls-tree', '-r', '-z', commit, '--', *SOURCE_FOLDERS])
+    listed = _git(repo_root, ['ls-tree', '-r', '-z', commit, '--', *SOURCE_FOLDERS, *SOURCE_FILES])
     if isinstance(listed, Err):
         return Err(listed.error)
     committed: dict[str, str] = {}
