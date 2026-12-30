@@ -98,6 +98,12 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **Python: `perennial check` reads a decorated durable body like a plain one.** Under
+  a decorator with `functools.wraps`, the check looked up the names of the body in
+  the module of the decorator. So a clock read through an alias (`import time as t`,
+  `t.time()`) passed, and a step target could be refused as one that the check cannot
+  name. A graph builder under such a decorator had the same fault. `create` runs the
+  same check: a body that passed before can now be refused.
 - **A step read does not make up the cause of a cancel.** Retention removes a large
   workflow run in parts, and the end of a task step, which holds the cause of its
   cancel, can go before the run. `app.step` and `app.steps` then answered
