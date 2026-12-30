@@ -3,7 +3,17 @@
 //!
 //! A Rust program is its own binary. Its `main` gives the definitions and the config to [`create_and_run`]:
 //!
-//! ```ignore
+//! ```no_run
+//! use perennial::{Config, Database, Definitions};
+//!
+//! fn definitions() -> Definitions {
+//!     Definitions::new()
+//! }
+//!
+//! fn config() -> Config {
+//!     Config::new(Database::new("postgresql://127.0.0.1/app"))
+//! }
+//!
 //! fn main() -> std::process::ExitCode {
 //!     perennial::cli::create_and_run(definitions(), config())
 //! }
