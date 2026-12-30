@@ -120,10 +120,9 @@ SELECT z57_check('L6b the refused-fire row (cause 2) and its feed group',
 SELECT z57_run(z57_id('r1'));
 SELECT z57_check('L7 a durable step start at a full REFUSE key records the step failed with RUN_LIMIT_FULL; no task run',
     z57_step_start_limited(z57_id('r1'), 1, 4, md5('key A')::uuid) = 'step 1 recorded failed: RUN_LIMIT_FULL');
-SELECT z57_check('L7b the failed step has no task run and its outcome holds code 34',
-    (SELECT s.state = 5 AND s.task_run_id IS NULL AND o.error_code_id = 34 AND o.outcome_kind = 2
-         FROM perennial_workflow_run_steps s JOIN perennial_workflow_run_step_outcomes o
-           ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq
+SELECT z57_check('L7b the failed step has no task run and its row holds code 34',
+    (SELECT s.state = 5 AND s.task_run_id IS NULL AND s.outcome_error_code_id = 34 AND s.envelope IS NOT NULL
+         FROM perennial_workflow_run_steps s
          WHERE s.workflow_run_id = z57_id('r1') AND s.step_seq = 1));
 UPDATE perennial_run_limits SET max_open = 3 WHERE run_limit_id = 1;
 SELECT z57_check('L8a two more places of the raised REFUSE limit are taken on key A (three holders)',

@@ -108,7 +108,8 @@ pub(super) type SliceAnswer = (PostSliceAction, ChildCascades, bool);
 pub struct GraphRunLeaves<'a> {
     pub runs: &'a str,
     pub steps: &'a str,
-    pub outcomes: &'a str,
+    /// The ends of the task runs of the tree: the values of its task steps.
+    pub task_ends: &'a str,
     pub signals: &'a str,
     pub published_values: &'a str,
 }
@@ -296,7 +297,8 @@ impl SliceFacts {
         SliceContext {
             start: RootStartContext {
                 log: input.log,
-                outcomes_leaf: input.leaves.outcomes,
+                steps_leaf: input.leaves.steps,
+                task_ends_leaf: input.leaves.task_ends,
                 signals_leaf: input.leaves.signals,
                 begun: input.begun,
                 shape: &self.shape,
@@ -364,10 +366,8 @@ pub(super) async fn execute_slice_in(
             LeafAnswer::Answered(SliceDecision::GoOn)
         }
         LeafAnswer::Answered(InboxRest::Nothing) => {
-            match Box::pin(end_due_waits_in(tx, &ctx, &mut state)).await? {
-                LeafAnswer::Answered(()) => Box::pin(advance_in(tx, &ctx, &mut state)).await?,
-                LeafAnswer::LeafGone => LeafAnswer::LeafGone,
-            }
+            Box::pin(end_due_waits_in(tx, &ctx, &mut state)).await?;
+            Box::pin(advance_in(tx, &ctx, &mut state)).await?
         }
         LeafAnswer::LeafGone => LeafAnswer::LeafGone,
     };

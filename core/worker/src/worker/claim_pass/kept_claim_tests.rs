@@ -218,26 +218,28 @@ pub(super) async fn claim_waiting_attempts(
         .claimed
 }
 
-/// Holds, in an open transaction of `blocker`, the outcome row that the end of
+/// Holds, in an open transaction of `blocker`, the end row that the end of
 /// the step task `task` of `run` writes. The end waits for this transaction
 /// after it deleted the entry of the attempt and before it arms the run.
-async fn hold_the_outcome_row_of(h: &GraphTestHarness, blocker: &Client, run: Uuid, task: Uuid) {
+async fn hold_the_end_row_of(h: &GraphTestHarness, blocker: &Client, run: Uuid, task: Uuid) {
     // The row has the id of a run that the harness started now: its leaf is the one of this day.
     let _covered = covered_workflow_range(&h.pool, h.workflow_class_id, chrono::Utc::now()).await;
     blocker.batch_execute("BEGIN").await.expect("begin");
     let held = blocker
         .execute(
-            "INSERT INTO perennial.perennial_workflow_run_step_outcomes ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, \
-                 outcome_kind, retention_class_id, envelope) \
-             SELECT s.workflow_run_id, perennial.perennial_now(), NULL, s.step_seq, NULL, \
-                    1::smallint, s.retention_class_id, '\\x006e756c6c'::bytea \
-             FROM perennial.perennial_workflow_run_steps s \
-             WHERE s.workflow_run_id = $1 AND s.task_run_id = $2 AND s.retention_class_id = $3",
-            &[&run, &task, &h.workflow_class_id],
+            "INSERT INTO perennial.perennial_task_run_ends ( \
+                 task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
+                 worker_id, task_name_id, final_attempt, claims, ended_how, outcome, ended_by, \
+                 retention_class_id, origin, result) \
+             SELECT t.id, pg_current_xact_id()::text::bigint, t.sent_at, t.sent_at, t.sent_at, 1, \
+                    $4, t.task_name_id, 1, 1, 19, 1, 1, t.retention_class_id, 4, \
+                    '\\x006e756c6c'::bytea \
+             FROM perennial.perennial_task_runs t \
+             WHERE t.workflow_run_id = $1 AND t.id = $2 AND t.retention_class_id = $3",
+            &[&run, &task, &h.workflow_class_id, &h.ids.worker_id],
         )
         .await
-        .expect("the blocker holds the outcome row");
+        .expect("the blocker holds the end row");
     assert_eq!(held, 1, "the step of the task run");
 }
 
@@ -260,7 +262,7 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
 
     let watcher = h.db.connect().await;
     let blocker = h.db.connect().await;
-    hold_the_outcome_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
+    hold_the_end_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let give_back = async {
         wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;
@@ -445,7 +447,7 @@ async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_
 
     let watcher = h.db.connect().await;
     let blocker = h.db.connect().await;
-    hold_the_outcome_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
+    hold_the_end_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let expiry = async {
         wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;

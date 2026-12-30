@@ -83,7 +83,7 @@ enum CancelTaskRunsRest {
 /// the run when no step is open, the next slice at once when the drain left
 /// something, a delayed retry when a task run's end leaf is not made yet, and
 /// else the next item of its inbox. [`LeafAnswer::LeafGone`]: the end of the run
-/// needs the leaf of the outcomes, or a queued task run's end leaf is gone.
+/// needs a leaf of the step values, or a queued task run's end leaf is gone.
 ///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 pub(super) async fn drain_in(

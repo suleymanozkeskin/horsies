@@ -249,8 +249,8 @@ use perennial_core_store::workflow_engine::version_move::MoveDifference;
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
-    DurableReplayOp, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
-    ReplayMismatch, USER_RECORD_NAME,
+    DurableReplayOp, RecordedStepRow, RecordedStepValue, RecordedValue, ReplayCursor,
+    ReplayDecision, ReplayMismatch, USER_RECORD_NAME,
 };
 pub(crate) use segments::commit_new_segment;
 pub use segments::{NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome};
@@ -668,7 +668,6 @@ pub(crate) struct DurablePublishWrite<'a> {
     pub input_digest: Uuid,
     pub stored_value_limit: usize,
     pub steps_leaf: &'a str,
-    pub outcomes_leaf: &'a str,
     pub published_leaf: &'a str,
     pub events_leaf: &'a str,
     /// The claim generation of the wake-up that writes the step.
@@ -692,7 +691,7 @@ impl DurablePublishWrite<'_> {
 }
 
 /// Atomically records a durable `publish(name, value)` step (`kind = 8`), its
-/// outcome row, its `perennial_workflow_run_published_values` upsert (the publish count of the
+/// value, its `perennial_workflow_run_published_values` upsert (the publish count of the
 /// value rises by 1), the change notice for durable waiters (`fact_kind = 3`) when a waiter row
 /// exists, and the notice `run_change`: a caller wait on the run listens for it, so the commit of
 /// every publish owes it. The answer is the stored value.
@@ -742,11 +741,12 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 "INSERT INTO perennial.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      span_id, kind, state, segment, input_digest, \
-                     started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id \
+                     started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id, \
+                     envelope \
                  ) VALUES ( \
                      $1, $2, $3, \
                      perennial.perennial_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
-                     $6, $6, $6, $7, $8, $9 \
+                     $6, $6, $6, $7, $8, $9, $10 \
                  )",
                 write.steps_leaf
             );
@@ -765,6 +765,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     ParameterType::Int4,
                     ParameterType::Bytea,
                     ParameterType::Int8,
+                    ParameterType::Bytea,
                 ],
                 &[
                     &write.workflow_run_id,
@@ -776,6 +777,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     &write.ended_rank,
                     &meta_bytes,
                     &write.wake_up_span_id,
+                    &stored_bytes,
                 ],
                 deadline,
             )
@@ -788,36 +790,6 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 write.step_seq,
                 DurableStepState::Succeeded,
                 write.now,
-                deadline,
-            )
-            .await?;
-
-            let insert_outcome_sql = format!(
-                "INSERT INTO perennial.{} ( \
-                     workflow_run_id, recorded_at, signal_seq, step_seq, \
-                     error_code_id, outcome_kind, retention_class_id, envelope \
-                 ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
-                write.outcomes_leaf
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_insert_publish_outcome",
-                &insert_outcome_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Bytea,
-                ],
-                &[
-                    &write.workflow_run_id,
-                    &write.now,
-                    &write.step_seq,
-                    &write.retention_class_id,
-                    &stored_bytes,
-                ],
                 deadline,
             )
             .await?;

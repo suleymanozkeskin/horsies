@@ -78,6 +78,7 @@ impl StartedTaskStep {
             task_run_id: Some(self.task_run_id),
             state: DurableStepState::Cancelled,
             ended_rank,
+            value: StepEndValue::NotOnTheStepRow,
         }
     }
 }

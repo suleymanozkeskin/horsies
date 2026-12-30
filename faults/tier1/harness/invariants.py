@@ -914,12 +914,7 @@ def _read_inv9_facts(
                s.state,
                (s.due_at IS NOT NULL) AS has_due_at,
                ow.kind AS open_wait_kind,
-               EXISTS (
-                   SELECT 1 FROM perennial.perennial_workflow_run_step_outcomes o
-                   WHERE o.workflow_run_id = s.workflow_run_id
-                     AND o.step_seq = s.step_seq
-                     AND o.retention_class_id = s.retention_class_id
-               ) AS has_outcome_row,
+               (s.envelope IS NOT NULL OR s.outcome_signal_seq IS NOT NULL) AS has_outcome_row,
                (
                    SELECT COUNT(*)::int
                    FROM unnest(COALESCE(s.wait_member_step_seqs, ARRAY[]::integer[])) AS member(seq)

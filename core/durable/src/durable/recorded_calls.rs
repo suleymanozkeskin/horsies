@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::durable::frontier::DurableContext;
 use crate::durable::observed_definitions::{watched_workflow_in, WatchedWorkflow};
 use crate::durable::replay::{
-    compute_durable_input_digest, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+    compute_durable_input_digest, RecordedStepRow, RecordedStepValue, RecordedValue, ReplayDecision,
 };
 use crate::durable::waits::ReceivedSignal;
 use crate::durable::{lookup_engine_error_code_id_in, DurableBodyError, DurableReplayOp};
@@ -55,6 +55,7 @@ use perennial_core_store::broker::core_rows::{
 };
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::process_listener::RUN_REPLY_CHANNEL;
+use perennial_core_store::broker::step_value_home::{HeldStepError, SharedBytes};
 use perennial_core_store::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
@@ -378,6 +379,15 @@ enum NoticesOfCall {
     NoneOwed,
 }
 
+/// How a recorded step ended: its state, its place among the ended steps of the run, and
+/// its value on the step row (the id of the code when it failed).
+struct RecordedStepEnd<'a> {
+    state: DurableStepState,
+    rank: i32,
+    error_code_id: Option<i32>,
+    envelope: &'a [u8],
+}
+
 /// One recorded step row to write.
 struct RecordedStepWrite {
     step_seq: i32,
@@ -391,27 +401,14 @@ struct RecordedStepWrite {
     outcome: RecordedOutcome,
 }
 
-/// The stored envelope of the outcome row of a recorded step. Pure.
-///
-/// Errors: a quarantine for an outcome row with no envelope: the row is
-/// unreadable and its answer is not made up as empty bytes.
-fn recorded_envelope(step_seq: i32, envelope: Option<&[u8]>) -> Result<Vec<u8>, DurableBodyError> {
-    envelope.map(<[u8]>::to_vec).ok_or_else(|| {
-        DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
-            UnreadableRecord::RecordedCall,
-            &format!("recorded call step {step_seq} has an outcome row with no envelope"),
-        ))
-    })
-}
-
 fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
     serde_json::to_vec(value)
         .map_err(|cause| ContractBreach::does_not_encode("the record of a call", cause).into())
 }
 
 /// The stored detail of a recorded refusal: the plain value codec header and
-/// the refusal record's JSON text. It is the error data of the failed step's
-/// outcome row, so the step read decodes it as a stored value like any other
+/// the refusal record's JSON text. It is the error data in the envelope of
+/// the failed step, so the step read decodes it as a stored value like any other
 /// error data. Pure.
 fn stored_recorded_refusal_detail(detail: &[u8]) -> Vec<u8> {
     let mut stored = Vec::with_capacity(1 + detail.len());
@@ -450,62 +447,51 @@ impl DurableContext {
 
     /// The stored record of an ended recorded step: its answer bytes, or its refusal detail.
     fn replayed_record(&self, row: &RecordedStepRow) -> Result<Vec<u8>, DurableBodyError> {
-        let raw = self.cursor.raw_outcome(row.step_seq).ok_or_else(|| {
+        let unreadable = |what: &str| {
             DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
                 UnreadableRecord::RecordedCall,
-                &format!("recorded call step {} has no outcome row", row.step_seq),
+                what,
             ))
-        })?;
-        let envelope = recorded_envelope(row.step_seq, raw.envelope.as_deref())?;
-        match row.state {
-            DurableStepState::Failed => {
-                let decoded = decode_step_error_envelope(&envelope).map_err(|err| {
-                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
-                        UnreadableRecord::RecordedCall,
-                        &format!("recorded refusal of step {}: {err}", row.step_seq),
-                    ))
-                })?;
-                let stored = decoded.data_stored.ok_or_else(|| {
-                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
-                        UnreadableRecord::RecordedCall,
-                        &format!(
-                            "recorded refusal of step {} holds no stored detail",
-                            row.step_seq
-                        ),
+        };
+        let step_seq = row.step_seq;
+        match self.cursor.recorded_value(step_seq) {
+            Some(RecordedValue::Succeeded(answer)) => Ok(answer.to_vec()),
+            Some(RecordedValue::Failed(refusal)) => {
+                let detail = refusal.data.as_deref().ok_or_else(|| {
+                    unreadable(&format!(
+                        "recorded refusal of step {step_seq} holds no stored detail"
                     ))
                 })?;
                 let ctx = CodecContext::new(
                     CodecRole::ErrorData,
                     CodecRoot::workflow_run(self.root_workflow_run_id),
                 );
-                decode_stored_bytes(None, &stored, &ctx).map_err(|err| {
-                    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
-                        UnreadableRecord::RecordedCall,
-                        &format!("recorded refusal of step {}: {err}", row.step_seq),
-                    ))
+                decode_stored_bytes(None, detail, &ctx).map_err(|err| {
+                    unreadable(&format!("recorded refusal of step {step_seq}: {err}"))
                 })
             }
-            DurableStepState::Succeeded
-            | DurableStepState::Pending
-            | DurableStepState::Ready
-            | DurableStepState::Started
-            | DurableStepState::Skipped
-            | DurableStepState::Cancelled
-            | DurableStepState::KeptRunning => Ok(envelope),
+            Some(RecordedValue::TookSignal(_)) => Err(unreadable(&format!(
+                "recorded call step {step_seq} took a signal, which no call does"
+            ))),
+            None => Err(unreadable(&format!(
+                "recorded call step {step_seq} has no value"
+            ))),
         }
     }
 
-    /// Inserts one recorded step, ended, with its outcome row.
+    /// Inserts one recorded step, ended, with its value.
     async fn insert_recorded_step_in_tx(
         &self,
         tx: &mut Transaction<'_>,
         write: &RecordedStepWrite,
         rank: i32,
         deadline: WorkDeadline,
-    ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), DurableBodyError> {
-        let (state, outcome_kind, error_code_id, envelope) = match &write.outcome {
+    ) -> Result<(RecordedStepRow, RecordedStepValue), DurableBodyError> {
+        let (state, error_code_id, envelope, value) = match &write.outcome {
             RecordedOutcome::Completed(bytes) => {
-                (DurableStepState::Succeeded, 1_i16, None, bytes.clone())
+                let answer = SharedBytes::new(bytes.clone());
+                let value = RecordedValue::Succeeded(answer.clone());
+                (DurableStepState::Succeeded, None, answer, value)
             }
             RecordedOutcome::Refused { code, detail } => {
                 let id =
@@ -513,32 +499,28 @@ impl DurableContext {
                 let stored_detail = stored_recorded_refusal_detail(detail);
                 let envelope =
                     encode_step_error_envelope(code.as_str(), None, Some(&stored_detail));
-                (DurableStepState::Failed, 2_i16, Some(id), envelope)
+                let error = HeldStepError::as_stored(code.as_str(), None, Some(stored_detail));
+                let value = RecordedValue::Failed(error);
+                (
+                    DurableStepState::Failed,
+                    Some(id),
+                    SharedBytes::new(envelope),
+                    value,
+                )
             }
         };
         let meta = DurableStepMetadata::for_target(write.target_text.clone());
-        self.insert_recorded_step_row(tx, write, state, rank, &meta, deadline)
+        let end = RecordedStepEnd {
+            state,
+            rank,
+            error_code_id,
+            envelope: &envelope,
+        };
+        self.insert_recorded_step_row(tx, write, &end, &meta, deadline)
             .await?;
         self.record_step_change_in(tx, write.kind, write.step_seq, state, write.now, deadline)
             .await?;
-        self.insert_recorded_outcome_in_tx(
-            tx,
-            write,
-            outcome_kind,
-            error_code_id,
-            &envelope,
-            deadline,
-        )
-        .await?;
-        let (mut row, outcome) = recorded_rows(
-            write,
-            state,
-            rank,
-            meta,
-            outcome_kind,
-            error_code_id,
-            envelope,
-        );
+        let (mut row, outcome) = recorded_rows(write, state, rank, meta, value);
         row.segment = self.cursor.segment();
         Ok((row, outcome))
     }
@@ -547,8 +529,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         write: &RecordedStepWrite,
-        state: DurableStepState,
-        rank: i32,
+        end: &RecordedStepEnd<'_>,
         meta: &DurableStepMetadata,
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
@@ -556,8 +537,8 @@ impl DurableContext {
             "INSERT INTO perennial.{} ( \
                  workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
                  target_workflow_run_id, started_at, ended_at, recorded_at, ended_rank, static_input, task_run_id, \
-                 wake_up_span_id \
-             ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13)",
+                 wake_up_span_id, outcome_error_code_id, envelope \
+             ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13, $14, $15)",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -579,67 +560,25 @@ impl DurableContext {
                 ParameterType::Bytea,
                 ParameterType::Uuid,
                 ParameterType::Int8,
+                ParameterType::Int4,
+                ParameterType::Bytea,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
                 &write.step_seq,
                 &self.wake_up.retention_class_id(),
                 &write.kind.to_db_code(),
-                &state.to_db_code(),
+                &end.state.to_db_code(),
                 &self.cursor.segment(),
                 &write.input_digest,
                 &write.target_workflow_run_id,
                 &write.now,
-                &rank,
+                &end.rank,
                 &meta.encode(),
                 &write.task_run_id,
                 &self.wake_up.claimed_span_id("record a call"),
-            ],
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        Ok(())
-    }
-
-    async fn insert_recorded_outcome_in_tx(
-        &self,
-        tx: &mut Transaction<'_>,
-        write: &RecordedStepWrite,
-        outcome_kind: i16,
-        error_code_id: Option<i32>,
-        envelope: &[u8],
-        deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
-        let sql = format!(
-            "INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
-                 retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
-            self.leaves.outcomes_leaf
-        );
-        query_unnamed_in(
-            tx,
-            self.log,
-            "durable_recorded_call_insert_outcome",
-            &sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &self.wake_up.workflow_run_id(),
-                &write.now,
-                &write.step_seq,
-                &error_code_id,
-                &outcome_kind,
-                &self.wake_up.retention_class_id(),
-                &envelope,
+                &end.error_code_id,
+                &end.envelope,
             ],
             deadline,
         )
@@ -707,14 +646,8 @@ fn recorded_rows(
     state: DurableStepState,
     rank: i32,
     meta: DurableStepMetadata,
-    outcome_kind: i16,
-    error_code_id: Option<i32>,
-    envelope: Vec<u8>,
-) -> (RecordedStepRow, RecordedStepOutcomeRow) {
-    let error_code = match &write.outcome {
-        RecordedOutcome::Completed(_) => None,
-        RecordedOutcome::Refused { code, .. } => Some(code.as_str().to_owned()),
-    };
+    value: RecordedValue,
+) -> (RecordedStepRow, RecordedStepValue) {
     (
         RecordedStepRow {
             step_seq: write.step_seq,
@@ -735,13 +668,9 @@ fn recorded_rows(
             inline_attempt_claim_generation: None,
             metadata: Some(meta),
         },
-        RecordedStepOutcomeRow {
+        RecordedStepValue {
             step_seq: write.step_seq,
-            outcome_kind,
-            error_code_id,
-            error_code,
-            envelope: Some(envelope.into()),
-            signal: None,
+            value,
         },
     )
 }
@@ -1642,29 +1571,6 @@ mod stored_refusal_tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    /// An outcome row with no envelope is an unreadable record; an empty
-    /// envelope is a stored value.
-    #[test]
-    fn an_outcome_row_with_no_envelope_is_an_unreadable_record_and_not_empty_bytes() {
-        assert_eq!(
-            recorded_envelope(4, Some(b"")).expect("empty bytes"),
-            Vec::<u8>::new()
-        );
-        assert_eq!(
-            recorded_envelope(4, Some(b"x")).expect("bytes"),
-            b"x".to_vec()
-        );
-        assert!(matches!(
-            recorded_envelope(4, None),
-            Err(DurableBodyError::Quarantine(
-                QuarantineDetail::RecordUnreadable {
-                    record: UnreadableRecord::RecordedCall,
-                    ..
-                }
-            ))
-        ));
     }
 
     /// The golden stored-form vector of a recorded refusal: the refusal

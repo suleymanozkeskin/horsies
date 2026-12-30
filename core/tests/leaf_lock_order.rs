@@ -20,7 +20,7 @@ use crate::core_crates::{core_crates, place_in_the_core};
 
 /// The fact tables in the order of the drop: the task tables, then the workflow tables. The
 /// test `the_order_is_the_one_of_the_fact_tables` compares it with the source.
-const DROP_ORDER: [&str; 14] = [
+const DROP_ORDER: [&str; 13] = [
     "perennial_task_runs",
     "perennial_task_run_ends",
     "perennial_task_run_superseded_attempts",
@@ -29,7 +29,6 @@ const DROP_ORDER: [&str; 14] = [
     "perennial_attempt_drain_releases",
     "perennial_workflow_runs",
     "perennial_workflow_run_steps",
-    "perennial_workflow_run_step_outcomes",
     "perennial_workflow_run_signals",
     "perennial_workflow_run_signal_replies",
     "perennial_workflow_run_published_values",
@@ -41,8 +40,16 @@ const DROP_ORDER: [&str; 14] = [
 /// leaves in the right order already.
 const ORDERED_BY_ITS_WITH_PART: &str = "{in_drop_order}";
 
+/// The parts that several statements share: `(placeholder, function)`. The function gives the
+/// text of the placeholder. A part can hold another one that stands after it here.
+const SHARED_PARTS: [(&str, &str); 2] = [
+    ("{publishing_step}", "publishing_step_joins"),
+    ("{step_value}", "step_value_joins"),
+];
+
 /// The functions whose statement meets no drop: `(file, function, reason)`.
 const NO_DROP_BESIDE_IT: [(&str, &str, &str); 11] = [
+    ("durable/graph_steps.rs", "load_step_values_in", LIVE),
     (
         "durable/inline_step.rs",
         "set_live_facts_of_open_step_in",
@@ -51,7 +58,6 @@ const NO_DROP_BESIDE_IT: [(&str, &str, &str); 11] = [
     ("durable/inline_step.rs", "release_attempt_in", LIVE),
     ("durable/inline_step.rs", "read_committed_begin_in", LIVE),
     ("durable/inline_step.rs", "folded_end_success_sql", LIVE),
-    ("durable/inline_step.rs", "success_writes_sql", LIVE),
     ("durable/inline_step.rs", "failure_writes_sql", LIVE),
     ("durable/linger.rs", "read_linger_sql", LIVE),
     ("durable/database_step.rs", "insert_started_step_in", LIVE),
@@ -80,7 +86,6 @@ fn place_of(name: &str, of_workflow: bool) -> Option<usize> {
         "output" => "perennial_task_run_output",
         "workflow_runs" => "perennial_workflow_runs",
         "steps" => "perennial_workflow_run_steps",
-        "outcomes" => "perennial_workflow_run_step_outcomes",
         "signals" => "perennial_workflow_run_signals",
         "replies" => "perennial_workflow_run_signal_replies",
         "wake_ups" => "perennial_workflow_run_wake_ups",
@@ -376,29 +381,59 @@ fn library_sources(folder: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
-    let mut files = Vec::new();
+/// The library part of each source file of the core, with the name of the file.
+fn library_texts() -> Vec<(String, String)> {
+    let mut texts = Vec::new();
     for one in core_crates() {
         let root = one.source();
-        let mut of_crate = Vec::new();
-        library_sources(&root, &mut of_crate);
-        files.extend(of_crate.into_iter().map(|file| (root.clone(), file)));
+        let mut files = Vec::new();
+        library_sources(&root, &mut files);
+        for file in files {
+            let source = fs::read_to_string(&file).expect("read a source file");
+            let library = source
+                .split("\n#[cfg(test)]\nmod tests {")
+                .next()
+                .unwrap_or_default();
+            let name = file.strip_prefix(&root).expect("a file of the library");
+            texts.push((name.to_string_lossy().into_owned(), library.to_owned()));
+        }
     }
+    texts
+}
+
+/// The text of each part of [`SHARED_PARTS`] in `texts`, in the same order.
+fn shared_part_texts(texts: &[(String, String)]) -> [String; SHARED_PARTS.len()] {
+    SHARED_PARTS.map(|(placeholder, by)| {
+        let mut of_the_part: Vec<String> = texts
+            .iter()
+            .filter(|(_, library)| library.contains(&format!("fn {by}(")))
+            .flat_map(|(_, library)| literals(library))
+            .filter(|literal| literal.function == by && literal.text.contains("perennial.{"))
+            .map(|literal| literal.text)
+            .collect();
+        assert_eq!(of_the_part.len(), 1, "the texts of {placeholder} in `{by}`");
+        of_the_part.remove(0)
+    })
+}
+
+/// `sql` with the text of each shared part in its place: what the server gets.
+fn with_shared_parts(sql: &str, parts: &[String]) -> String {
+    SHARED_PARTS
+        .iter()
+        .zip(parts)
+        .fold(sql.to_owned(), |sql, ((placeholder, _), text)| {
+            sql.replace(placeholder, text)
+        })
+}
+
+#[test]
+fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
+    let texts = library_texts();
+    let parts = shared_part_texts(&texts);
     let mut faults = Vec::new();
     let mut exempt_seen = BTreeSet::new();
     let mut checked = 0;
-    for (root, file) in files {
-        let source = fs::read_to_string(&file).expect("read a source file");
-        let library = source
-            .split("\n#[cfg(test)]\nmod tests {")
-            .next()
-            .unwrap_or_default();
-        let name = file
-            .strip_prefix(&root)
-            .expect("a file of the library")
-            .to_string_lossy()
-            .into_owned();
+    for (name, library) in &texts {
         for Literal {
             line,
             function,
@@ -406,6 +441,11 @@ fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
             end,
         } in literals(library)
         {
+            // A part is no statement: it is checked inside each statement that holds it.
+            if SHARED_PARTS.iter().any(|(_, by)| *by == function) {
+                continue;
+            }
+            let text = with_shared_parts(&text, &parts);
             if lock_order(&text, WithPart::First).len() < 2 {
                 continue;
             }
@@ -415,7 +455,7 @@ fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
             };
             let exempt = NO_DROP_BESIDE_IT
                 .iter()
-                .position(|(of, by, _reason)| *of == name && *by == function);
+                .position(|(of, by, _reason)| of == name && *by == function);
             match exempt {
                 Some(index) => {
                     let _new = exempt_seen.insert(index);
@@ -484,7 +524,7 @@ fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
         "WITH old AS (SELECT 1 FROM perennial.{runs}) SELECT 1 FROM perennial.{steps} s, old",
         "INSERT INTO perennial.{steps} SELECT 1 FROM perennial.{runs}",
         "UPDATE perennial.{steps} s SET state = 1 FROM perennial.{runs} r WHERE true",
-        "DELETE FROM perennial.{outcomes} o USING perennial.{steps} s WHERE true",
+        "DELETE FROM perennial.{signals} g USING perennial.{steps} s WHERE true",
         "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert!(fault_of(wrong, "").is_some(), "{wrong}");
@@ -492,9 +532,27 @@ fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
     let call = "leaves_in_drop_order(&[(\"perennial_workflow_runs\", &r), (\"perennial_workflow_run_steps\", &s)])";
     for right in [
         "SELECT 1 FROM perennial.{runs_leaf} t LEFT JOIN perennial.{ends_leaf} e ON true",
-        "SELECT (SELECT 1 FROM perennial.{outcomes}) FROM perennial.{runs} r JOIN perennial.{steps} s ON true",
+        "SELECT (SELECT 1 FROM perennial.{signals}) FROM perennial.{runs} r JOIN perennial.{steps} s ON true",
         "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert_eq!(fault_of(right, call), None, "{right}");
     }
+}
+
+/// A shared part brings its leaves into the statement that holds it: such a statement needs
+/// the unused `WITH` part, and the call must name the leaves of the part too.
+#[test]
+fn the_leaves_of_a_shared_part_count_in_the_statement_that_holds_it() {
+    let parts = shared_part_texts(&library_texts());
+    let whole = |sql: &str| with_shared_parts(sql, &parts);
+
+    let unordered = whole("SELECT 1 FROM perennial.{steps} s {step_value}");
+    assert!(fault_of(&unordered, "").is_some(), "{unordered}");
+
+    let ordered = whole("{in_drop_order}SELECT 1 FROM perennial.{steps} s {step_value}");
+    let steps_only = "leaves_in_drop_order(&[(\"perennial_workflow_run_steps\", &s)])";
+    assert!(fault_of(&ordered, steps_only).is_some(), "{ordered}");
+    let both = "leaves_in_drop_order(&[(\"perennial_task_run_ends\", &e), \
+                (\"perennial_workflow_run_steps\", &s)])";
+    assert_eq!(fault_of(&ordered, both), None, "{ordered}");
 }

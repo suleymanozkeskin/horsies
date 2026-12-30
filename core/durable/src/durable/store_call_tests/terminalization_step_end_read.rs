@@ -164,7 +164,11 @@ async fn each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number() {
     assert_eq!(recorded.len(), 6);
     assert_eq!(steps("perennial_workflow_run_inbox").await, recorded);
     assert_eq!(
-        steps("perennial_workflow_run_step_outcomes").await,
+        steps(
+            "perennial_task_runs JOIN perennial.perennial_task_run_ends e \
+             ON e.task_run_id = id AND num_nonnulls(e.result, e.error_code_id) = 1"
+        )
+        .await,
         recorded
     );
     drop(client);

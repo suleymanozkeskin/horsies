@@ -69,7 +69,7 @@ fn recorded_outcome_of(
     }
 }
 
-/// Reads the recorded outcome row and the state of the database step `step_seq`
+/// Reads the end row and the state of the database step `step_seq`
 /// of `run`.
 async fn recorded_step_outcome(
     fx: &DurableFixture,
@@ -80,11 +80,10 @@ async fn recorded_step_outcome(
         .db
         .client()
         .query_opt(
-            "SELECT s.state, o.outcome_kind, c.code \
+            "SELECT s.state, o.outcome, c.code \
              FROM perennial.perennial_workflow_run_steps s \
-             JOIN perennial.perennial_workflow_run_step_outcomes o \
-               ON o.workflow_run_id = s.workflow_run_id \
-              AND o.step_seq = s.step_seq \
+             JOIN perennial.perennial_task_run_ends o \
+               ON o.task_run_id = s.task_run_id \
               AND o.retention_class_id = s.retention_class_id \
              LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.kind = 3",

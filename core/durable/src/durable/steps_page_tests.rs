@@ -21,23 +21,22 @@ use perennial_core_store::broker::workflow_reads::{
     build_workflow_steps_by_run_sql, read_workflow_steps_in_range, StepRange, WorkflowStepRecord,
     WorkflowStepsReadOutcome,
 };
+use perennial_core_store::test_support::purge_pass::leaf_of;
 
 /// The recorded values of the long run.
 const LONG_RUN_STEPS: usize = 300;
 /// The steps of one page.
 const PAGE_STEPS: usize = 10;
-/// The most rows that the nodes of the plan give for one step of a page: the step and
-/// its outcome pass each node on their way up.
+/// The most rows that the nodes of the plan give for one step of a page: the step
+/// passes each node on their way up.
 const PLAN_ROWS_FOR_ONE_STEP: f64 = 10.0;
 
-/// Turns autovacuum off for the leaves of the steps and of their outcomes. Its
+/// Turns autovacuum off for the leaves of the steps. Its
 /// `ANALYZE` in the middle of a test would change the plan: a scan of a whole leaf is
 /// cheaper once the planner knows how few pages the leaf has.
 const KEEP_THE_LEAVES_UNANALYZED: &str = "DO $$ DECLARE leaf regclass; BEGIN \
      FOR leaf IN SELECT t.relid \
-         FROM unnest(ARRAY['perennial.perennial_workflow_run_steps', \
-                           'perennial.perennial_workflow_run_step_outcomes']) AS root(name), \
-              pg_partition_tree(root.name::regclass) t \
+         FROM pg_partition_tree('perennial.perennial_workflow_run_steps'::regclass) t \
          WHERE t.isleaf \
      LOOP EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', leaf); \
      END LOOP; END $$";
@@ -77,24 +76,6 @@ async fn steps_of(fx: &DurableFixture, run: Uuid, range: StepRange) -> Vec<Workf
     }
 }
 
-/// The leaf of `table` that holds the rows of `run`.
-async fn leaf_of(fx: &DurableFixture, table: &str, run: Uuid) -> String {
-    let name: String = fx
-        .db
-        .client()
-        .query_one(
-            &format!(
-                "SELECT c.relname::text FROM perennial.{table} t \
-                 JOIN pg_class c ON c.oid = t.tableoid WHERE t.workflow_run_id = $1 LIMIT 1"
-            ),
-            &[&run],
-        )
-        .await
-        .expect("the leaf of the run")
-        .get(0);
-    name
-}
-
 /// The rows that the node `node` of a plan gave or filtered, with those of the nodes
 /// below it.
 fn rows_of_plan(node: &Value) -> f64 {
@@ -126,14 +107,14 @@ async fn the_pages_of_the_steps_are_the_whole_list_in_order() {
     assert_eq!(paged, all);
 }
 
-/// A page in the middle of the run does not read the steps or the outcomes before it.
+/// A page in the middle of the run does not read the steps or the values before it.
 #[tokio::test]
 async fn a_page_of_the_steps_reads_the_rows_of_its_own_steps() {
     let fx = DurableFixture::new().await;
     let run = long_run(&fx).await;
-    let steps_leaf = leaf_of(&fx, "perennial_workflow_run_steps", run).await;
-    let outcomes_leaf = leaf_of(&fx, "perennial_workflow_run_step_outcomes", run).await;
-    let page = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf)
+    let steps_leaf = leaf_of("perennial_workflow_run_steps", fx.wf_rc_id, run);
+    let task_ends_leaf = leaf_of("perennial_task_run_ends", fx.wf_rc_id, run);
+    let page = build_workflow_steps_by_run_sql(&steps_leaf, &task_ends_leaf)
         .replace("$1", &format!("'{run}'"))
         .replace("$2", &format!("{}::smallint", fx.wf_rc_id))
         .replace("$3", "250::bigint")

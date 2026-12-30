@@ -82,8 +82,8 @@
 //!   statement, an unreadable record), the attempt ends with code **`27`**
 //!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
-//! - Subsequent wake-ups replay the stored `perennial_workflow_run_step_outcomes`
-//!   verbatim without re-running the closure.
+//! - Subsequent wake-ups replay the stored result or error of the end row verbatim
+//!   without re-running the closure.
 
 use crate::durable::context_database::NoPendingEnd;
 use crate::durable::run_stop_watch::RunStopWatch;
@@ -148,6 +148,7 @@ use perennial_core_store::broker::core_rows::{
     StatementLog,
 };
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
     end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
@@ -155,7 +156,6 @@ use perennial_core_store::broker::terminalization::{
 };
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::ddl::classes::class_partition_name;
-use perennial_core_store::workflow_engine::args_merge::encode_step_error_envelope;
 use perennial_core_store::workflow_engine::graph_runtime::mint_step_task_run_id;
 use perennial_core_store::workflow_engine::hooks::model::DeclaredEndHooks;
 use perennial_core_store::workflow_engine::hooks::steps::StepHookPlan;
@@ -437,7 +437,8 @@ pub enum InlineStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
-        stored_envelope: Vec<u8>,
+        /// The same error as its stored row gives it.
+        stored_error: HeldStepError,
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -449,7 +450,8 @@ pub enum InlineStepOutcome {
         task_run_id: Uuid,
         ended_at: DateTime<Utc>,
         ended_rank: Option<i32>,
-        stored_envelope: Option<Vec<u8>>,
+        /// The error of the step when it ended; none when a retry follows.
+        stored_error: Option<HeldStepError>,
         retry_scheduled: bool,
     },
     /// Attempt failed and scheduled a retry on a later wake-up.
@@ -611,12 +613,6 @@ where
         req.retention_class_id,
         meta,
     )?;
-    let outcomes_leaf = retention_leaf_name(
-        "perennial_workflow_run_step_outcomes",
-        req.workflow_run_id,
-        req.retention_class_id,
-        meta,
-    )?;
     let task_runs_leaf = retention_leaf_name(
         "perennial_task_runs",
         task_run_id,
@@ -732,7 +728,6 @@ where
             step,
             run_leaf: &run_leaf,
             steps_leaf: &steps_leaf,
-            outcomes_leaf: &outcomes_leaf,
             ends_leaf: &ends_leaf,
             sup_leaf: &sup_leaf,
             task_run_id,
@@ -1245,7 +1240,6 @@ pub struct BegunInlineAttempt<'a> {
     step: StepAtCall,
     run_leaf: &'a str,
     steps_leaf: &'a str,
-    outcomes_leaf: &'a str,
     ends_leaf: &'a str,
     sup_leaf: &'a str,
     task_run_id: Uuid,
@@ -1419,26 +1413,15 @@ async fn write_attempt_end(
             })
         }
         InlineAttemptEnd::Failed(failure) => {
-            let stored_error = failure_may_end_step(begun, &failure).then(|| failure.envelope());
             let written = retry_end_write(pool, begun, time, |deadline| {
-                finish_inline_failure_tx(
-                    pool,
-                    log,
-                    begun,
-                    &failure,
-                    stored_error.as_deref(),
-                    deadline,
-                )
+                finish_inline_failure_tx(pool, log, begun, &failure, deadline)
             })
             .await?;
             Ok(match written {
                 InlineFailureWrite::Ended {
                     ended_at,
                     ended_rank,
-                } => {
-                    let envelope = stored_error.unwrap_or_else(|| failure.envelope());
-                    begun.failed(failure, envelope, ended_at, ended_rank)
-                }
+                } => begun.failed(failure, ended_at, ended_rank),
                 InlineFailureWrite::Retried {
                     ended_at,
                     next_attempt,
@@ -2657,7 +2640,7 @@ fn after_declared_failure(
 impl BegunInlineAttempt<'_> {
     /// The end of the task run of an attempt that succeeded. The result is in
     /// the outcome of the step, so the task run names none. Pure.
-    fn completed_end(&self) -> DirectStepTaskEnd {
+    fn completed_end<'value>(&self, result: &'value [u8]) -> DirectStepTaskEnd<'value> {
         let req = self.req;
         DirectStepTaskEnd {
             task_run_id: self.task_run_id,
@@ -2674,6 +2657,7 @@ impl BegunInlineAttempt<'_> {
             outcome: RunEndKind::Completed,
             ended_how: SeatEndCode::BodyEnded,
             exit_facts: None,
+            result: Some(result),
             error_code: None,
             error_message: None,
             error_data: None,
@@ -2684,7 +2668,7 @@ impl BegunInlineAttempt<'_> {
 
     /// The end of the task run of an attempt that failed with `failure`, or its
     /// superseded attempt when a retry follows. Pure.
-    fn failed_end(&self, failure: &InlineFailure) -> DirectStepTaskEnd {
+    fn failed_end(&self, failure: &InlineFailure) -> DirectStepTaskEnd<'static> {
         let req = self.req;
         let retry = match failure.after {
             AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
@@ -2709,6 +2693,7 @@ impl BegunInlineAttempt<'_> {
             outcome: RunEndKind::Failed,
             ended_how: failure.cause.seat_end(),
             exit_facts: None,
+            result: None,
             error_code: Some(failure.error_code.as_str().to_owned()),
             error_message: failure.error_message.clone(),
             error_data: failure.error_data.as_ref().map(|data| data.stored.clone()),
@@ -2740,24 +2725,30 @@ impl BegunInlineAttempt<'_> {
         }
     }
 
-    /// The step that ended with `failure` and its already-encoded
-    /// `stored_envelope`, taking ownership without copying. Pure.
+    /// The step that ended with `failure`, taking ownership of the values. Copies the
+    /// error code and the message, which the outcome holds twice. Pure.
     fn failed(
         &self,
         failure: InlineFailure,
-        stored_envelope: Vec<u8>,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
     ) -> InlineStepOutcome {
         let step_seq = self.req.step_seq;
         let task_run_id = self.task_run_id;
+        let (plain_data, stored_data) = match failure.error_data {
+            Some(data) => (Some(data.plain), Some(data.stored)),
+            None => (None, None),
+        };
+        let message = failure.error_message.as_deref();
+        let stored_error =
+            HeldStepError::as_stored(failure.error_code.as_str(), message, stored_data);
         match failure.cause {
             InlineFailureCause::WakeUpStopped => InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
                 task_run_id,
                 ended_at,
                 ended_rank: Some(ended_rank),
-                stored_envelope: Some(stored_envelope),
+                stored_error: Some(stored_error),
                 retry_scheduled: false,
             },
             InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
@@ -2766,8 +2757,8 @@ impl BegunInlineAttempt<'_> {
                     task_run_id,
                     error_code: failure.error_code.to_string(),
                     error_message: failure.error_message,
-                    error_data: failure.error_data.map(|data| data.plain),
-                    stored_envelope,
+                    error_data: plain_data,
+                    stored_error,
                     seat_end: failure.cause.seat_end(),
                     ended_at,
                     ended_rank,
@@ -2793,7 +2784,7 @@ impl BegunInlineAttempt<'_> {
                 task_run_id,
                 ended_at,
                 ended_rank: None,
-                stored_envelope: None,
+                stored_error: None,
                 retry_scheduled: true,
             },
             InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
@@ -2805,17 +2796,6 @@ impl BegunInlineAttempt<'_> {
                 }
             }
         }
-    }
-}
-
-impl InlineFailure {
-    /// The stored error of the step that this failure ends. Pure.
-    fn envelope(&self) -> Vec<u8> {
-        encode_step_error_envelope(
-            self.error_code.as_str(),
-            self.error_message.as_deref(),
-            self.error_data.as_ref().map(|data| data.stored.as_slice()),
-        )
     }
 }
 
@@ -2859,9 +2839,9 @@ enum FoldedEndOutcome {
 /// attempt atomically: checks `READ COMMITTED`, locks the workflow run row
 /// under the wake-up claim fence, acquires `X(R)`, reads the clock after both
 /// locks, inserts into `ends_leaf` with `ON CONFLICT DO NOTHING` (guarded by
-/// `NOT EXISTS` on `sup_leaf`), pairs it with `perennial_feed_pending`, writes
-/// `outcomes_leaf`, updates `steps_leaf`, and owes the `task_done` notice. The
-/// run row is locked and not updated: the step row has the rank. Pure.
+/// `NOT EXISTS` on `sup_leaf`) with the result of the step, pairs it with
+/// `perennial_feed_pending`, updates `steps_leaf`, and owes the `task_done`
+/// notice. The run row is locked and not updated: the step row has the rank. Pure.
 ///
 /// No durable change-waiter notice is written because no API admits a durable
 /// change waiter on an inline step run (`invocation = 2`).
@@ -2869,7 +2849,6 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
         run_leaf,
         steps_leaf,
-        outcomes_leaf,
         ends_leaf,
         sup_leaf,
         ..
@@ -2903,7 +2882,7 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
              ) SELECT $6::uuid, clocked.xact_id, clocked.ended_at, $7::timestamptz, \
                       clocked.began_at, $4::bigint, $3::integer, NULL, NULL, $9::integer, \
                       $10::smallint, 1::smallint, 19::smallint, NULL, 1::smallint, 1::smallint, \
-                      $2::smallint, 4::smallint, NULL, NULL, NULL \
+                      $2::smallint, 4::smallint, NULL, $12::bytea, NULL \
              FROM clocked \
              WHERE NOT EXISTS ( \
                  SELECT 1 FROM perennial.{sup_leaf} sa \
@@ -2918,13 +2897,6 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
                     perennial.perennial_feed_event(2::smallint, ended.task_run_id, $1::uuid, \
                         1::smallint, 1::smallint, 0::bigint, ended.ended_at, NULL::bytea, NULL::text) \
              FROM ended \
-         ), step_outcome AS ( \
-             INSERT INTO perennial.{outcomes_leaf} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, \
-                 outcome_kind, retention_class_id, envelope \
-             ) SELECT $1::uuid, ended.ended_at, NULL::bigint, $11::integer, NULL::integer, \
-                      1::smallint, $2::smallint, $12::bytea \
-             FROM ended ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
          ), succeeded_step AS ( \
              UPDATE perennial.{steps_leaf} s \
              SET state = 4::smallint, ended_at = ended.ended_at, \
@@ -2965,35 +2937,20 @@ fn decode_folded_end_outcome(
 }
 
 /// The types of the parameters of [`success_writes_sql`].
-const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
-    ParameterType::Uuid,  // $27 the workflow run
-    ParameterType::Int2,  // $28 retention_class_id
-    ParameterType::Int4,  // $29 step_seq
-    ParameterType::Int4,  // $30 the ended rank of the step
-    ParameterType::Bytea, // $31 the stored result
+const SUCCESS_WRITES_TYPES: [ParameterType; 4] = [
+    ParameterType::Uuid, // $27 the workflow run
+    ParameterType::Int2, // $28 retention_class_id
+    ParameterType::Int4, // $29 step_seq
+    ParameterType::Int4, // $30 the ended rank of the step
 ];
 
 /// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`])
-/// for the fallback call to `perennial_end_task_run_batch`: the outcome of the
-/// step and its row as succeeded, with its rank. Pure.
+/// for the fallback call to `perennial_end_task_run_batch`: the row of the step as
+/// succeeded, with its rank. The end row holds the result. Pure.
 fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
-    let BegunInlineAttempt {
-        steps_leaf,
-        outcomes_leaf,
-        ..
-    } = *begun;
+    let BegunInlineAttempt { steps_leaf, .. } = *begun;
     format!(
-        "step_outcome AS ( \
-             INSERT INTO perennial.{outcomes_leaf} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) \
-             SELECT $27::uuid, ended.ended_at, NULL::bigint, $29::integer, \
-                    NULL::integer, 1::smallint, $28::smallint, $31::bytea \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' \
-             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
-         ), succeeded_step AS ( \
+        "succeeded_step AS ( \
              UPDATE perennial.{steps_leaf} s \
              SET state = 4::smallint, \
                  ended_at = ended.ended_at, \
@@ -3073,7 +3030,7 @@ async fn end_success_in(
     end_direct_step_task_with_writes_unnamed_in_tx(
         tx,
         log,
-        &begun.completed_end(),
+        &begun.completed_end(&result.stored),
         "durable_inline_end_success_fallback",
         (
             &sql,
@@ -3083,7 +3040,6 @@ async fn end_success_in(
                 &req.retention_class_id,
                 &req.step_seq,
                 &ended_rank,
-                &result.stored,
             ],
         ),
         deadline,
@@ -3097,21 +3053,19 @@ async fn end_success_in(
 const END_FAILURE_STATEMENT: &str = "durable_inline_end_failure";
 
 /// The types of the parameters of [`failure_writes_sql`].
-const FAILURE_WRITES_TYPES: [ParameterType; 6] = [
-    ParameterType::Uuid,  // $27 the workflow run
-    ParameterType::Int2,  // $28 retention_class_id
-    ParameterType::Int4,  // $29 step_seq
-    ParameterType::Int4,  // $30 the ended rank of the step
-    ParameterType::Bytea, // $31 the stored error
-    ParameterType::Int4,  // $32 error_code_id
+const FAILURE_WRITES_TYPES: [ParameterType; 4] = [
+    ParameterType::Uuid, // $27 the workflow run
+    ParameterType::Int2, // $28 retention_class_id
+    ParameterType::Int4, // $29 step_seq
+    ParameterType::Int4, // $30 the ended rank of the step
 ];
 
 /// The writes with the end of an attempt that failed ([`WritesWithTheEnd`]).
 /// The end function decides whether a retry follows, and its answer selects the
 /// writes. Pure.
 ///
-/// - It applied the end and gave no next attempt: the outcome of the step, its
-///   row as failed, and the counters of the run.
+/// - It applied the end and gave no next attempt: the row of the step as failed,
+///   and the counters of the run. The end row holds the error.
 /// - It gave a next attempt, now or for an earlier write of this end: the live
 ///   facts of the attempt leave the step row, and the step stays started. The
 ///   stored count of open steps has the step again, once: only the write that
@@ -3121,21 +3075,10 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
         run_leaf,
         steps_leaf,
-        outcomes_leaf,
         ..
     } = *begun;
     format!(
-        "step_outcome AS ( \
-             INSERT INTO perennial.{outcomes_leaf} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) \
-             SELECT $27::uuid, ended.ended_at, NULL::bigint, $29::integer, \
-                    $32::integer, 2::smallint, $28::smallint, $31::bytea \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
-             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
-         ), failed_step AS ( \
+        "failed_step AS ( \
              UPDATE perennial.{steps_leaf} s \
              SET state = 5::smallint, \
                  ended_at = ended.ended_at, \
@@ -3174,16 +3117,9 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     )
 }
 
-/// What the row and the outcome of a step hold when a failure ends the step.
-#[derive(Debug, Clone, Copy)]
-struct FailedStepEnd {
-    ended_rank: i32,
-    error_code_id: i32,
-}
-
 /// Ends the attempt `begun` with `failure` in one statement: the end of its task
 /// run, or its superseded attempt, through the end function, and the writes of
-/// [`failure_writes_sql`]. `step_end` is for a failure that ends the step.
+/// [`failure_writes_sql`]. `ended_rank` is for a failure that ends the step.
 ///
 /// Errors: a failed statement, which writes nothing; an answer that does not
 /// decode.
@@ -3192,8 +3128,7 @@ async fn end_failure_in(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     failure: &InlineFailure,
-    stored_error: &[u8],
-    step_end: FailedStepEnd,
+    ended_rank: i32,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, BrokerError> {
     let req = begun.req;
@@ -3206,9 +3141,7 @@ async fn end_failure_in(
             &req.workflow_run_id,
             &req.retention_class_id,
             &req.step_seq,
-            &step_end.ended_rank,
-            &stored_error,
-            &step_end.error_code_id,
+            &ended_rank,
         ],
     };
     end_direct_step_task_with_writes_in_tx(tx, log, &begun.failed_end(failure), &writes, deadline)
@@ -3266,7 +3199,7 @@ async fn recorded_rank_in(
 
 /// Writes the end of the attempt `begun` with its failure in one transaction:
 /// the superseded attempt of a retry, or the end of the task run with the
-/// failed step, its outcome, the counters of the run and the step's hook runs.
+/// failed step, the counters of the run and the step's hook runs.
 /// An end that an earlier write committed is answered, and nothing more is
 /// written.
 async fn finish_inline_failure_tx(
@@ -3274,7 +3207,6 @@ async fn finish_inline_failure_tx(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     failure: &InlineFailure,
-    stored_error: Option<&[u8]>,
     deadline: WorkDeadline,
 ) -> Result<InlineFailureWrite, DurableBodyError> {
     let BegunInlineAttempt { req, run_leaf, .. } = *begun;
@@ -3295,29 +3227,16 @@ async fn finish_inline_failure_tx(
             return Ok(InlineFailureWrite::LostClaim);
         }
         let next_rank = locked.next_ended_rank.max(req.next_ended_rank);
-        let hooks = match stored_error {
-            Some(_) => lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?,
-            None => None,
+        let hooks = match failure_may_end_step(begun, failure) {
+            true => lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?,
+            false => None,
         };
 
-        // The id of the code, which this statement registers when the code is
-        // new: the end of the attempt needs a registered code, and the outcome
-        // of a step that ends stores the id.
-        let err_id = lookup_error_code_id_in(&mut tx, log, &failure.error_code, deadline).await?;
-        let step_end = FailedStepEnd {
-            ended_rank: next_rank,
-            error_code_id: err_id,
-        };
-        let end_res = end_failure_in(
-            &mut tx,
-            log,
-            begun,
-            failure,
-            stored_error.unwrap_or(&[]),
-            step_end,
-            deadline,
-        )
-        .await?;
+        // The end of the attempt needs a registered code: this statement registers
+        // the code when it is new.
+        let _registered =
+            lookup_error_code_id_in(&mut tx, log, &failure.error_code, deadline).await?;
+        let end_res = end_failure_in(&mut tx, log, begun, failure, next_rank, deadline).await?;
 
         // An earlier write of this end committed, and its reply was lost: the step ended
         // with it.
@@ -3409,7 +3328,6 @@ const fn defer_end_leaf(step_seq: i32, task_run_id: Uuid) -> DurableBodyError {
 pub struct LostInlineLeaves<'a> {
     pub run: &'a str,
     pub steps: &'a str,
-    pub outcomes: &'a str,
     pub wake_ups: &'a str,
     pub task_runs: &'a str,
     pub superseded: &'a str,
@@ -3607,16 +3525,8 @@ async fn recover_lost_inline_step(
         write_run_step_counters(tx, log, run, counters, deadline).await?;
         return Ok(StepRecovery::RetryWaits);
     };
-    let failure = LostStepFailure {
-        ended_at,
-        code: facts.end.code.as_str(),
-        message: &message,
-    };
-    let fail = fail_step_of_lost_attempt(tx, log, run, counters, step, &failure, deadline);
-    Ok(match fail.await? {
-        LeafAnswer::Answered(()) => StepRecovery::StepFailed,
-        LeafAnswer::LeafGone => StepRecovery::LeafGone,
-    })
+    fail_step_of_lost_attempt(tx, log, run, counters, step, ended_at, deadline).await?;
+    Ok(StepRecovery::StepFailed)
 }
 
 /// The end of a lost inline attempt: its seat end, its error code and the
@@ -3712,7 +3622,7 @@ impl LostAttemptFacts {
     /// The end of the attempt for `run`, with `message`: a retry after the
     /// delay of its stored policy, when that names its code and attempts are
     /// left ([`lost_attempt_retries`]).
-    fn task_end(&self, run: &LostInlineRun<'_>, message: &str) -> DirectStepTaskEnd {
+    fn task_end(&self, run: &LostInlineRun<'_>, message: &str) -> DirectStepTaskEnd<'static> {
         let count = LostAttemptCount {
             attempt: self.attempt,
             max_attempts: self.task.max_attempts,
@@ -3740,6 +3650,7 @@ impl LostAttemptFacts {
             outcome: RunEndKind::Failed,
             ended_how: self.end.seat_end,
             exit_facts: self.end.exit_facts,
+            result: None,
             error_code: Some(self.end.code.as_str().to_owned()),
             error_message: Some(message.to_owned()),
             error_data: None,
@@ -4014,14 +3925,6 @@ async fn clear_inline_live_facts(
     Ok(())
 }
 
-/// The failure of the step of a lost attempt that ended its task run: when
-/// it ended, its error code and its message.
-struct LostStepFailure<'a> {
-    ended_at: DateTime<Utc>,
-    code: &'static str,
-    message: &'a str,
-}
-
 /// The ended step of a lost attempt: its number, its end and its ended
 /// rank.
 struct EndedLostStep {
@@ -4030,94 +3933,34 @@ struct EndedLostStep {
     rank: i32,
 }
 
-/// Fails `step`, whose lost attempt ended its task run with `failure`: its
-/// failed outcome, the step row (state failed, its end and rank, no live
-/// facts), and the run's step counters, which it moves in `counters` and
-/// writes. Writes in `tx`; it does not commit. [`LeafAnswer::LeafGone`]: the leaf
-/// of the outcomes is gone; `counters` moved all the same.
+/// Fails `step`, whose lost attempt ended its task run at `ended_at`: the step
+/// row (state failed, its end and rank, no live facts), and the run's step
+/// counters, which it moves in `counters` and writes. The end row of the task run
+/// holds the error. Writes in `tx`; it does not commit.
 async fn fail_step_of_lost_attempt(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: &LostInlineRun<'_>,
     counters: &mut RunStepCounters<'_>,
     step: &mut RecordedStepRow,
-    failure: &LostStepFailure<'_>,
+    ended_at: DateTime<Utc>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let error_code_id = lookup_engine_error_code_id_in(tx, log, failure.code, deadline).await?;
-    let envelope = encode_step_error_envelope(failure.code, Some(failure.message), None);
+) -> Result<(), BrokerError> {
     let rank = *counters.next_ended_rank;
     *counters.next_ended_rank += 1;
     *counters.open_steps = (*counters.open_steps - 1).max(0);
     *counters.failed_steps += 1;
     let ended = EndedLostStep {
         step_seq: step.step_seq,
-        ended_at: failure.ended_at,
+        ended_at,
         rank,
-    };
-    let insert = insert_lost_step_outcome(tx, log, run, &ended, error_code_id, &envelope, deadline);
-    let LeafAnswer::Answered(()) = insert.await? else {
-        return Ok(LeafAnswer::LeafGone);
     };
     mark_lost_step_failed(tx, log, run, &ended, deadline).await?;
     write_run_step_counters(tx, log, run, counters, deadline).await?;
     step.state = DurableStepState::Failed;
-    step.ended_at = Some(failure.ended_at);
+    step.ended_at = Some(ended_at);
     step.ended_rank = Some(rank);
-    Ok(LeafAnswer::Answered(()))
-}
-
-/// Inserts the failed outcome of the ended step `ended` with the error code
-/// `error_code_id` and the step error `envelope` (no second outcome of the
-/// step). Writes in `tx`; it does not commit. [`LeafAnswer::LeafGone`]: the leaf
-/// of the outcomes is gone.
-async fn insert_lost_step_outcome(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run: &LostInlineRun<'_>,
-    ended: &EndedLostStep,
-    error_code_id: i32,
-    envelope: &[u8],
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let sql = format!(
-        "INSERT INTO perennial.{outcomes_leaf} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING",
-        outcomes_leaf = run.leaves.outcomes,
-    );
-    let inserted = execute_unnamed_in(
-        tx,
-        log,
-        "durable_inline_recover_insert_outcome",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &run.workflow_run_id,
-            &ended.ended_at,
-            &ended.step_seq,
-            &error_code_id,
-            &run.retention_class_id,
-            &envelope,
-        ],
-        deadline,
-    )
-    .await;
-    match inserted {
-        Ok(()) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: the end of the step is not written.
-        Err(failure) if is_undefined_table(&failure) => Ok(LeafAnswer::LeafGone),
-        Err(failure) => Err(BrokerError::Statement(failure)),
-    }
+    Ok(())
 }
 
 /// Marks the ended step `ended` failed (state 5, its end and rank, no live
@@ -5017,7 +4860,6 @@ mod zero_copy_end_tests {
             step,
             run_leaf: "runs",
             steps_leaf: "steps",
-            outcomes_leaf: "outcomes",
             ends_leaf: "ends",
             sup_leaf: "sup",
             task_run_id: Uuid::nil(),
@@ -5062,7 +4904,7 @@ mod zero_copy_end_tests {
     }
 
     #[test]
-    fn inline_failed_moves_failure_and_reuses_single_envelope_without_copy() {
+    fn inline_failed_moves_the_failure_and_copies_only_its_code_and_message() {
         let req = sample_request();
         let begun = sample_begun(&req, StepAtCall::New);
         let failure = InlineFailure {
@@ -5075,32 +4917,33 @@ mod zero_copy_end_tests {
             }),
             after: AfterFailure::EndStep,
         };
-        let envelope = failure.envelope();
-        let envelope_ptr = envelope.as_ptr();
+        let stored_ptr = failure.error_data.as_ref().expect("data").stored.as_ptr();
         let msg_ptr = failure.error_message.as_ref().expect("msg").as_ptr();
         let plain_ptr = failure.error_data.as_ref().expect("data").plain.as_ptr();
 
         let before = alloc_count_of_this_thread();
-        let outcome = begun.failed(failure, envelope, req.wake_up_claimed_at, 12);
+        let outcome = begun.failed(failure, req.wake_up_claimed_at, 12);
         let allocs = alloc_count_of_this_thread() - before;
 
+        // The code twice, the stored message (its text, then its bound), and the holder
+        // of the shared data.
         assert!(
-            allocs <= 1,
-            "begun.failed must not re-encode the envelope or clone message/error_data (allocs={allocs})"
+            allocs <= 5,
+            "begun.failed copies more than the code and the message ({allocs})"
         );
         match outcome {
             InlineStepOutcome::Failed {
                 error_code,
                 error_message,
                 error_data,
-                stored_envelope,
+                stored_error,
                 ended_rank,
                 ..
             } => {
                 assert_eq!(error_code, "BOOM");
                 assert_eq!(error_message.as_deref().expect("msg").as_ptr(), msg_ptr);
                 assert_eq!(error_data.as_deref().expect("data").as_ptr(), plain_ptr);
-                assert_eq!(stored_envelope.as_ptr(), envelope_ptr);
+                assert_eq!(stored_error.data.expect("data").as_ptr(), stored_ptr);
                 assert_eq!(ended_rank, 12);
             }
             other => panic!("expected Failed, got {other:?}"),

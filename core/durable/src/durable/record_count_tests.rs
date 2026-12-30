@@ -39,14 +39,13 @@ const CONNECTIONS: u32 = 4;
 const CLOCK_OF_NOW: &str = "engine_read_clock";
 
 /// The statements of the record of a value, in their order: the row lock of the run, its
-/// exclusive lock, the clock with the look for an accepted stop, the step, its outcome,
-/// the ended rank of the run and the event of the step.
-const RECORD_OF_A_VALUE: [&str; 7] = [
+/// exclusive lock, the clock with the look for an accepted stop, the step with its
+/// value, the ended rank of the run and the event of the step.
+const RECORD_OF_A_VALUE: [&str; 6] = [
     "durable_load_run_fence",
     "durable_frontier_lock_workflow_run_excl",
     "durable_record_read_clock_and_stop",
     "durable_insert_recorded_value_step",
-    "durable_insert_recorded_value_outcome",
     "durable_recorded_value_bump_rank",
     "step_events_record_step_changes",
 ];

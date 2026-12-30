@@ -61,7 +61,7 @@ async fn the_recorded_and_published_values_of_a_run_have_times_read_under_its_lo
         "step recorded_at 3",
         "step recorded_at 4",
         "step recorded_at 5",
-        "outcome of step 3",
+        "step ended_at 3",
         STEP_CHANGE,
         "published value 1",
         "wake-up record ",
@@ -258,7 +258,7 @@ async fn the_ends_of_a_database_step_have_times_read_under_the_run_lock() {
         "got {first:?}"
     );
     h.advance_clock(2).await;
-    let ended = ["task end ", "step ended_at 1", "outcome of step 1"];
+    let ended = ["task end ", "step ended_at 1"];
     let second = turn_with_a_body_before_the_lock(
         &h,
         run,
@@ -391,10 +391,9 @@ fn waits_for_go_and_replies(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 }
 
 /// The times of a wait that a signal ends, and of the reply to the signal.
-const ANSWERED_AND_REPLIED: [&str; 5] = [
+const ANSWERED_AND_REPLIED: [&str; 4] = [
     SIGNAL_CONSUMED,
     "step ended_at 1",
-    "outcome of step 1",
     "step ended_at 2",
     "reply to signal ",
 ];

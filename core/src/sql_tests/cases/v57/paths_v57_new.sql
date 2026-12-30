@@ -322,7 +322,7 @@ BEGIN
 END $f$;
 
 -- A durable step start of the limited task (2.3): a full REFUSE key records the step failed (state 5) with the
--- refusal RUN_LIMIT_FULL on its outcome (error code 34); no task run and no entry are written.
+-- refusal RUN_LIMIT_FULL on its row (error code 34); no task run and no entry are written.
 CREATE FUNCTION z57_step_start_limited(p_run uuid, p_step int, p_task int, p_key uuid) RETURNS text
 LANGUAGE plpgsql AS $f$
 DECLARE v text; v_id uuid := uuidv7(); v_rank int;
@@ -333,10 +333,8 @@ BEGIN
     IF v LIKE 'refused%' THEN
         SELECT next_ended_rank INTO v_rank FROM perennial_workflow_runs WHERE id = p_run;
         INSERT INTO perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
-            started_at, ended_at, ended_rank, span_id, wake_up_span_id)
-        VALUES (p_run, p_step, 1, 5, 3, 1, perennial_now(), perennial_now(), v_rank, perennial_mint_span_id(), perennial_mint_span_id());
-        INSERT INTO perennial_workflow_run_step_outcomes (workflow_run_id, recorded_at, step_seq, error_code_id,
-            outcome_kind, retention_class_id, envelope) VALUES (p_run, perennial_now(), p_step, 34, 2, 3, '\x00');
+            started_at, ended_at, ended_rank, span_id, wake_up_span_id, outcome_error_code_id, envelope)
+        VALUES (p_run, p_step, 1, 5, 3, 1, perennial_now(), perennial_now(), v_rank, perennial_mint_span_id(), perennial_mint_span_id(), 34, '\x00');
         UPDATE perennial_workflow_runs SET next_ended_rank = next_ended_rank + 1, failed_steps = failed_steps + 1
         WHERE id = p_run;
         RETURN 'step ' || p_step || ' recorded failed: RUN_LIMIT_FULL';

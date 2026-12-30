@@ -801,8 +801,8 @@ async fn release_at_the_write_of_a_step_outcome(h: &GraphTestHarness, claimed: &
              RAISE EXCEPTION 'the claim is not released: %', v_outcome; END IF; \
              RETURN NEW; END $f$; \
              CREATE TRIGGER release_a_claim_at_the_outcome \
-             BEFORE INSERT ON perennial.perennial_workflow_run_step_outcomes \
-             FOR EACH ROW EXECUTE FUNCTION public.release_a_claim()"
+             BEFORE INSERT ON perennial.perennial_workflow_run_steps \
+             FOR EACH ROW WHEN (NEW.state IN (4, 5)) EXECUTE FUNCTION public.release_a_claim()"
         ))
         .await
         .expect("the release at the write of a step outcome");

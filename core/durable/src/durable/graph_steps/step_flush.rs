@@ -36,7 +36,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{
-    StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS, UPSERT_READY_STEPS,
+    StepRow, StepRowValue, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS,
+    UPSERT_READY_STEPS,
 };
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{ParameterType, Transaction, WorkDeadline};
@@ -63,7 +64,7 @@ pub(super) const BUILT_STEPS_INSERT: &str = "graph_steps_insert_built_steps";
 
 /// The parameter types of the update of the changed step rows: the run, its
 /// retention class, then one array per column of [`StepStateColumns`].
-const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
+const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 17] = [
     ParameterType::Uuid,
     ParameterType::Int2,
     ParameterType::Int4Array,
@@ -78,12 +79,15 @@ const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
     ParameterType::Int2Array,
     ParameterType::Int2Array,
     ParameterType::Int2Array,
+    ParameterType::Int4Array,
+    ParameterType::Int8Array,
+    ParameterType::ByteaArray,
 ];
 
 /// The parameter types of the insert of every step row of a build: those of
 /// the update, then one array per column of [`StepDefinitionColumns`], then the
 /// record time.
-const BUILT_STEPS_INSERT_TYPES: [ParameterType; 21] = [
+const BUILT_STEPS_INSERT_TYPES: [ParameterType; 24] = [
     ParameterType::Uuid,
     ParameterType::Int2,
     ParameterType::Int4Array,
@@ -105,6 +109,9 @@ const BUILT_STEPS_INSERT_TYPES: [ParameterType; 21] = [
     ParameterType::UuidArray,
     ParameterType::Timestamptz,
     ParameterType::Int8,
+    ParameterType::Int4Array,
+    ParameterType::Int8Array,
+    ParameterType::ByteaArray,
 ];
 
 /// The run's step rows in its steps leaf when the flush runs.
@@ -166,7 +173,7 @@ impl<'a> FlushedRun<'a> {
 /// The columns of steps that a wake-up writes as a step moves through its
 /// states: one array per column, an element per step, in step order.
 #[derive(Debug, Default)]
-struct StepStateColumns {
+struct StepStateColumns<'s> {
     step_seqs: Vec<i32>,
     states: Vec<i16>,
     task_run_ids: Vec<Option<Uuid>>,
@@ -179,9 +186,12 @@ struct StepStateColumns {
     remaining_dependencies: Vec<i16>,
     succeeded_dependencies: Vec<i16>,
     failed_dependencies: Vec<i16>,
+    outcome_error_code_ids: Vec<Option<i32>>,
+    outcome_signal_seqs: Vec<Option<i64>>,
+    envelopes: Vec<Option<&'s [u8]>>,
 }
 
-impl StepStateColumns {
+impl<'s> StepStateColumns<'s> {
     /// Pre-sized empty columns for `capacity` steps (1 allocation per column). Pure.
     fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -197,11 +207,14 @@ impl StepStateColumns {
             remaining_dependencies: Vec::with_capacity(capacity),
             succeeded_dependencies: Vec::with_capacity(capacity),
             failed_dependencies: Vec::with_capacity(capacity),
+            outcome_error_code_ids: Vec::with_capacity(capacity),
+            outcome_signal_seqs: Vec::with_capacity(capacity),
+            envelopes: Vec::with_capacity(capacity),
         }
     }
 
     /// The columns of `steps`, in their order, pre-allocated for `capacity`. Pure.
-    fn of_with_capacity<'s>(steps: impl Iterator<Item = &'s StepRow>, capacity: usize) -> Self {
+    fn of_with_capacity(steps: impl Iterator<Item = &'s StepRow>, capacity: usize) -> Self {
         let mut columns = Self::with_capacity(capacity);
         for step in steps {
             columns.step_seqs.push(step.step_seq);
@@ -222,18 +235,30 @@ impl StepStateColumns {
                 .succeeded_dependencies
                 .push(step.succeeded_dependencies);
             columns.failed_dependencies.push(step.failed_dependencies);
+            let (error_code_id, signal_seq, envelope) = match &step.value {
+                StepRowValue::Unchanged => (None, None, None),
+                StepRowValue::Output(output) => (None, None, Some(output.as_slice())),
+                StepRowValue::Error {
+                    error_code_id,
+                    packed,
+                } => (Some(*error_code_id), None, Some(packed.as_slice())),
+                StepRowValue::TookSignal { signal_seq } => (None, Some(*signal_seq), None),
+            };
+            columns.outcome_error_code_ids.push(error_code_id);
+            columns.outcome_signal_seqs.push(signal_seq);
+            columns.envelopes.push(envelope);
         }
         columns
     }
 
     /// The columns of `steps`, in their order. Pure.
-    fn of<'s>(steps: impl ExactSizeIterator<Item = &'s StepRow>) -> Self {
+    fn of(steps: impl ExactSizeIterator<Item = &'s StepRow>) -> Self {
         let capacity = steps.len();
         Self::of_with_capacity(steps, capacity)
     }
 
     /// The columns of every step of `steps` that the slice changed. Pure.
-    fn of_changed(steps: &BTreeMap<i32, StepRow>) -> Self {
+    fn of_changed(steps: &'s BTreeMap<i32, StepRow>) -> Self {
         let changed = steps.values().filter(|step| step.dirty).count();
         Self::of_with_capacity(steps.values().filter(|step| step.dirty), changed)
     }
@@ -298,7 +323,7 @@ impl<'s> StepDefinitionColumns<'s> {
 }
 
 /// The insert of the rows of every step of one run into `steps_leaf`: one
-/// row per element of the arrays `$3` to `$19`, in step order, recorded at
+/// row per element of the arrays `$3` to `$19` and `$22` to `$24`, in step order, recorded at
 /// `$20`, with the span `$21` of the wake-up that writes them. A graph step
 /// has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
@@ -311,7 +336,8 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
              kind, state, retention_class_id, static_input, signal_name_ids, \
              wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, \
-             change_value_name_ids, signal_match_key_digests \
+             change_value_name_ids, signal_match_key_digests, \
+             outcome_error_code_id, outcome_signal_seq, envelope \
          ) \
          SELECT \
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
@@ -322,15 +348,17 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              u.kind, u.state, $2, u.static_input, \
              CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
              NULL, NULL, NULL, NULL, \
-             NULL, CASE WHEN u.match_key_digest IS NULL THEN NULL ELSE ARRAY[u.match_key_digest] END \
+             NULL, CASE WHEN u.match_key_digest IS NULL THEN NULL ELSE ARRAY[u.match_key_digest] END, \
+             u.outcome_error_code_id, u.outcome_signal_seq, u.envelope \
          FROM unnest($3::int4[], $4::int2[], $5::uuid[], $6::uuid[], $7::timestamptz[], \
                      $8::timestamptz[], $9::timestamptz[], $10::int4[], $11::int4[], \
                      $12::int2[], $13::int2[], $14::int2[], $15::int2[], $16::bytea[], \
-                     $17::int4[], $18::uuid[], $19::uuid[]) \
+                     $17::int4[], $18::uuid[], $19::uuid[], $22::int4[], $23::int8[], $24::bytea[]) \
               AS u(step_seq, state, task_run_id, child_workflow_run_id, due_at, \
                    started_at, ended_at, ended_rank, input_rank_bound, \
                    remaining_dependencies, succeeded_dependencies, failed_dependencies, \
-                   kind, static_input, signal_name_id, match_key_digest, limit_key_digest) \
+                   kind, static_input, signal_name_id, match_key_digest, limit_key_digest, \
+                   outcome_error_code_id, outcome_signal_seq, envelope) \
          ORDER BY u.step_seq"
     )
 }
@@ -378,6 +406,9 @@ async fn insert_every_step_row_in(
             &definition.limit_key_digests,
             &run.changed_at,
             &run.wake_up_span_id,
+            &state.outcome_error_code_ids,
+            &state.outcome_signal_seqs,
+            &state.envelopes,
         ],
         deadline,
     )
@@ -391,8 +422,9 @@ async fn insert_every_step_row_in(
 }
 
 /// The update of the changed step rows of one run in `steps_leaf`: an index
-/// probe per element of the arrays `$3` to `$14`, then the update of each
-/// probed row by its row id. It answers the count of updated rows.
+/// probe per element of the arrays `$3` to `$17`, then the update of each
+/// probed row by its row id. A step to which the slice gave no value keeps the value of
+/// its row. It answers the count of updated rows.
 pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
     format!(
         "WITH updated AS ( \
@@ -407,15 +439,20 @@ pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
                  input_rank_bound = c.input_rank_bound, \
                  remaining_dependencies = c.remaining_dependencies, \
                  succeeded_dependencies = c.succeeded_dependencies, \
-                 failed_dependencies = c.failed_dependencies \
+                 failed_dependencies = c.failed_dependencies, \
+                 outcome_error_code_id = coalesce(c.outcome_error_code_id, s.outcome_error_code_id), \
+                 outcome_signal_seq = coalesce(c.outcome_signal_seq, s.outcome_signal_seq), \
+                 envelope = coalesce(c.envelope, s.envelope) \
              FROM ( \
                  SELECT probe.row_id, u.* \
                  FROM unnest($3::int4[], $4::int2[], $5::uuid[], $6::uuid[], $7::timestamptz[], \
                              $8::timestamptz[], $9::timestamptz[], $10::int4[], $11::int4[], \
-                             $12::int2[], $13::int2[], $14::int2[]) \
+                             $12::int2[], $13::int2[], $14::int2[], $15::int4[], $16::int8[], \
+                             $17::bytea[]) \
                       AS u(step_seq, state, task_run_id, child_workflow_run_id, due_at, \
                            started_at, ended_at, ended_rank, input_rank_bound, \
-                           remaining_dependencies, succeeded_dependencies, failed_dependencies) \
+                           remaining_dependencies, succeeded_dependencies, failed_dependencies, \
+                           outcome_error_code_id, outcome_signal_seq, envelope) \
                  CROSS JOIN LATERAL ( \
                      SELECT r.ctid AS row_id \
                      FROM perennial.{steps_leaf} AS r \
@@ -444,7 +481,7 @@ async fn update_changed_step_rows_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: FlushedRun<'_>,
-    changed: &StepStateColumns,
+    changed: &StepStateColumns<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = changed_steps_update_sql(run.steps_leaf);
@@ -469,6 +506,9 @@ async fn update_changed_step_rows_in(
             &changed.remaining_dependencies,
             &changed.succeeded_dependencies,
             &changed.failed_dependencies,
+            &changed.outcome_error_code_ids,
+            &changed.outcome_signal_seqs,
+            &changed.envelopes,
         ],
         deadline,
     )
@@ -801,6 +841,7 @@ mod column_allocation_tests {
                     static_input: StaticInput::Held(None),
                     limit_key_digest: None,
                     signal_wait: None,
+                    value: StepRowValue::Unchanged,
                     dirty: seq < dirty_count,
                 },
             );
@@ -817,8 +858,8 @@ mod column_allocation_tests {
         let allocs_all = alloc_count_of_this_thread() - before_all;
         assert_eq!(all_state.step_seqs.len(), 100);
         assert_eq!(
-            allocs_all, 12,
-            "StepStateColumns::of must allocate once per column (12 total, 0 reallocs)"
+            allocs_all, 15,
+            "StepStateColumns::of must allocate once per column (15 total, 0 reallocs)"
         );
 
         let before_changed = alloc_count_of_this_thread();
@@ -826,8 +867,8 @@ mod column_allocation_tests {
         let allocs_changed = alloc_count_of_this_thread() - before_changed;
         assert_eq!(changed.step_seqs.len(), 60);
         assert_eq!(
-            allocs_changed, 12,
-            "StepStateColumns::of_changed must allocate once per column (12 total, 0 reallocs)"
+            allocs_changed, 15,
+            "StepStateColumns::of_changed must allocate once per column (15 total, 0 reallocs)"
         );
 
         let before_defs = alloc_count_of_this_thread();

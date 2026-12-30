@@ -1,4 +1,4 @@
-//! The step reads of a cancelled run that a purge has removed in part. The purge deletes the task runs of
+//! The step reads of an ended run that a purge has removed in part. The purge deletes the task runs of
 //! a large tree and its child runs before the root, so the root is readable without them.
 
 use std::num::NonZeroU32;
@@ -157,7 +157,7 @@ fn assert_refused_for<A: std::fmt::Debug>(
     kind: &RefusalKind,
     task_run: Uuid,
 ) {
-    let refusal = read.expect_err("the cause of the cancel is gone");
+    let refusal = read.expect_err("the end of the task run is gone");
     assert_eq!(&refusal.kind, kind);
     let detail = refusal.detail.as_str();
     assert!(detail.contains(&task_run.to_string()), "{detail}");
@@ -264,5 +264,54 @@ async fn a_cancelled_child_step_keeps_its_cause_when_the_purge_removed_the_child
 
     let after = first_steps(&on, root, 10).await.expect("the steps");
     assert_eq!(after.items, before.items);
+    h.teardown().await;
+}
+
+/// A run of three task steps that all completed.
+async fn completed_run_of_three_tasks() -> (GraphTestHarness, Uuid) {
+    let mut h = harness().await;
+    h.register_builder(MAIN, 1, |_| Ok(three_tasks()));
+    let root = h.start_graph(MAIN, 1, b"{}").await;
+    let _report = h.drive_until_quiescent(None, 20).await;
+    let state = h.read_run(root, None).await.run.state;
+    assert_eq!(state, WorkflowRunState::Completed);
+    (h, root)
+}
+
+/// The value of a task step is on the end row of its task run. After the purge removed that
+/// row, the read of the step names the retention, and the page of the steps still shows that
+/// the step succeeded: a page shows no value.
+#[tokio::test]
+async fn a_succeeded_step_whose_task_run_the_purge_removed_names_the_retention_only_for_its_value()
+{
+    let (h, root) = completed_run_of_three_tasks().await;
+    let on = connect_plain(h.db.url()).await;
+    let before = first_steps(&on, root, 10).await.expect("the steps");
+    purge_the_first_run(&h).await;
+    let ends = ends_of_steps(&h, root).await;
+    let removed: Vec<_> = ends.iter().filter(|(_, _, stored)| !stored).collect();
+    let [(gone_step, gone_task_run, _)] = removed[..] else {
+        panic!("the first transaction removes one task run: {ends:?}");
+    };
+
+    let by_retention = RefusalKind::RunDroppedByRetention;
+    assert_refused_for(
+        task_step(&on, root, *gone_step).await,
+        &by_retention,
+        *gone_task_run,
+    );
+    let after = first_steps(&on, root, 10).await.expect("the page");
+    let states = |page: &StepsPage| -> Vec<_> {
+        page.items
+            .iter()
+            .map(|step| (step.step_seq, step.state))
+            .collect()
+    };
+    assert_eq!(states(&after), states(&before));
+    for (step, shown) in before.items.iter().zip(&after.items) {
+        if step.step_seq != *gone_step {
+            assert_eq!(shown, step, "a step whose end is stored");
+        }
+    }
     h.teardown().await;
 }
