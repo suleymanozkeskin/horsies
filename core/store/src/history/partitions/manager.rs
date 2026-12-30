@@ -64,6 +64,7 @@ use perennial_core_db::db::{
     TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
 #[cfg(any(test, feature = "test-support"))]
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::length::postgres_millis_setting;
 
@@ -100,6 +101,7 @@ enum AcquiredDdlLock {
     WaitTimedOut,
 }
 
+#[compiled_once]
 async fn acquire_ddl_lock_in(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
@@ -501,6 +503,7 @@ async fn window_of_range(
     clippy::too_many_arguments,
     reason = "window bounds plus report and lock mode match existing helper shape"
 )]
+#[compiled_once]
 async fn cover_window(
     pool: &CorePool,
     log: StatementLog,
@@ -770,6 +773,7 @@ fn is_attached_as_planned(
 /// table. The creation holds the DDL lock of the class partition
 /// ([`acquire_ddl_lock_in`]), and creates and attaches the table in one
 /// transaction.
+#[compiled_once]
 async fn ensure_class_partition(
     pool: &CorePool,
     log: StatementLog,

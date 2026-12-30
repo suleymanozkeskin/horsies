@@ -53,6 +53,7 @@ use perennial_core_db::db::{
     OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
     StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER, WORST_END_AFTER_DEADLINE,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
 use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
@@ -613,6 +614,7 @@ impl CoreHandle {
     /// close, so a call in flight that checks out again fails with
     /// `PoolClosed`. Connections checked out at that moment end when their
     /// guards drop: a write on one of them can still commit.
+    #[compiled_once]
     pub async fn close(&self) -> CloseOutcome {
         let open = match &*self.lock_state() {
             HandleState::Idle | HandleState::Closed(_) => return CloseOutcome::AlreadyIdle,

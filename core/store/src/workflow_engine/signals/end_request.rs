@@ -52,6 +52,7 @@ use perennial_core_db::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 use perennial_core_model::core::value_codec::ValueCodec;
@@ -402,6 +403,7 @@ pub enum EndRequestOutcome {
 
 /// The end request body: the run row lock, lock X(R), the probe, the CAS, the
 /// signal, the command row. The caller owns the transaction.
+#[compiled_once]
 pub async fn request_end_locked_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

@@ -56,6 +56,7 @@ use crate::workflow_engine::hooks::targets::{
 };
 use crate::workflow_engine::started_entries::owe_start_notices_on_routes_in;
 use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{
     FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
@@ -429,6 +430,7 @@ pub async fn start_end_hooks_in(
 /// exists with another owner, or that another transaction wrote after the probe
 /// of this one, or an arrival that gives no answer
 /// ([`BrokerError::ReadContract`]): the caller rolls back.
+#[compiled_once]
 pub(crate) async fn start_hooks_of_ends_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -914,6 +916,7 @@ const ORIGIN_HOOK_WORKFLOW_RUN: i16 = 6;
 /// with their entries, the workflow runs with their entries, one owed notice for
 /// each distinct route of an entry that is ready, and the move of the entries
 /// that got a limit place since their arrival.
+#[compiled_once]
 async fn write_hook_runs_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
