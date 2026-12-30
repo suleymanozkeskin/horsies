@@ -237,32 +237,57 @@ pub(crate) const TYPED_WAIT_ENDED: RoundTrips = 2;
 /// limit and no key conflict: one statement in autocommit
 /// (`workflow_engine::start_statement::one_statement`). It takes the call lock
 /// and the root start lock, admits the id range, and writes the route
-/// priority, the key, the run with its feed event, its wake-up entry and the
-/// notice owed. The transaction took 10 for it.
+/// priority, the key, the run with its feed event and its wake-up entry. A second
+/// statement goes to the server in the same round trip ([`START_OF_ONE_RUN_STATEMENTS`]).
+/// The transaction took 10 for it.
 pub(crate) const WORKFLOW_START_ONE_RUN: RoundTrips = 1;
 
+/// The statements of a start of one workflow run on a pool that keeps its sessions, in the
+/// order of the server: the start, and the statement that rings the doorbell of its route
+/// after the commit of the start. The rules are those of a send of one item
+/// ([`SEND_OF_ONE_ITEM_STATEMENTS`]): each is a transaction of its own, the second writes
+/// nothing, and no drain of owed notices follows. Through a transaction pooler the start is
+/// the first statement alone, and it owes its notice. The first start of one run on a
+/// connection sends the two one after the other, in two round trips.
+pub(crate) const START_OF_ONE_RUN_STATEMENTS: [&str; 2] = [
+    "wf_start_one_run_in_one_statement",
+    "wf_ring_doorbell_of_one_run",
+];
+
 /// The statement of the start of one workflow run, by its name.
-pub(crate) const START_ONE_RUN_STATEMENT: &str = "wf_start_one_run_in_one_statement";
+pub(crate) const START_ONE_RUN_STATEMENT: &str = START_OF_ONE_RUN_STATEMENTS[0];
+
+/// The statement that rings the doorbell of the route of a start of one run, by its name. On
+/// a pool that keeps its sessions it goes to the server with each statement of a start of one
+/// run, also with one that writes nothing.
+pub(crate) const RING_DOORBELL_OF_A_START_STATEMENT: &str = START_OF_ONE_RUN_STATEMENTS[1];
 
 /// The read of the retention class of a workflow version from the registry, by the name
 /// of its statement.
 pub(crate) const CLASS_OF_VERSION_READ: &str = "wire_workflow_default_retention";
 
 /// The statements of a start of one run that names no retention, by a client whose pool
-/// remembers the class of the version, each with its count: the one statement, and
-/// nothing else.
-pub(crate) const START_OF_A_WARM_CLIENT: [(&str, RoundTrips); 1] = [(START_ONE_RUN_STATEMENT, 1)];
+/// remembers the class of the version, each with its count: the one statement with the
+/// statement that rings its doorbell, and nothing else.
+pub(crate) const START_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] = [
+    (START_ONE_RUN_STATEMENT, 1),
+    (RING_DOORBELL_OF_A_START_STATEMENT, 1),
+];
 
 /// The statements of the first start of a client after a deploy changed the retention
 /// class of the version that its pool remembers, each with its count. The statement of
 /// the start goes twice: the first one compares the remembered class and writes nothing,
-/// and the second one writes the start that the call builds again. The read of the class
+/// and the second one writes the start that the call builds again. The statement that rings
+/// the doorbell goes with each of them. The read of the class
 /// goes twice: the first one shows that the registry gives another class, and the second
 /// one is the read of the new build. These counts hold only when the pool has read the new
 /// class before: else the statement is not asked for the start of the new build, and the
 /// transaction writes it. The starts after it are [`START_OF_A_WARM_CLIENT`] again.
-pub(crate) const START_AFTER_A_DEPLOY: [(&str, RoundTrips); 2] =
-    [(START_ONE_RUN_STATEMENT, 2), (CLASS_OF_VERSION_READ, 2)];
+pub(crate) const START_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
+    (START_ONE_RUN_STATEMENT, 2),
+    (RING_DOORBELL_OF_A_START_STATEMENT, 2),
+    (CLASS_OF_VERSION_READ, 2),
+];
 
 /// Every other workflow start of one item: `BEGIN`, the clock and settings,
 /// the period ranges, the workflow versions, the root start id locks, the

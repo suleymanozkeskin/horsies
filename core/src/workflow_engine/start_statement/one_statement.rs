@@ -8,9 +8,16 @@
 //! transaction, and this module names none.
 //!
 //! The statement writes what the transaction writes for such a start: the pair of the
-//! route and the priority, the key, the run with its feed event, its wake-up entry and
-//! the notice owed. Each step reads the rows of the step before it, so the order is the
-//! order of the transaction.
+//! route and the priority, the key, the run with its feed event, and its wake-up entry.
+//! Each step reads the rows of the step before it, so the order is the order of the
+//! transaction.
+//!
+//! The notice of the route goes as the notice of a send of one item does ([`Doorbells`]). On
+//! a connection that keeps its session the start owes none: a second statement goes to the
+//! connection with it and rings the doorbell of the route after the commit of the start
+//! ([`RING_DOORBELL_OF_ONE_START`]), and no drain follows. A doorbell that is not rung costs
+//! time only: the claim poll of a worker finds the entry. Through a transaction pooler the
+//! commit of the start owes the notice in the outbox.
 //!
 //! It takes its locks in this order, and it writes only at READ COMMITTED
 //! ([`runs_at_read_committed`]):
@@ -41,17 +48,19 @@ use super::{
     StartLimitDisposition, StartLineage, StartWorkflowAnswer, StartWorkflowError,
     StartWorkflowItemOutcome,
 };
-use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, query_on, query_with_follower_on, RowDecodeError, StatementLog,
+};
 use crate::broker::enqueue_task::{is_unique_violation, NoticeDrain};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
-use crate::broker::send_in_one_statement::{CLOCK_SKEW_MICROS, EXACT_MICROS_MAXIMUM};
+use crate::broker::send_in_one_statement::{Doorbells, CLOCK_SKEW_MICROS, EXACT_MICROS_MAXIMUM};
 use crate::core::defaults::{LOCK_NS_CALL, LOCK_NS_ROOT_START_ID, STORED_VALUE_MAXIMUM};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{
-    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, TypedStatement,
-    WorkDeadline,
+    runs_at_read_committed, BoundStatement, CorePool, Followed, FollowerEnd, ParameterType, Row,
+    StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::workflow_engine::start::{
@@ -187,7 +196,8 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
          FROM run CROSS JOIN go \
      ) \
      SELECT run.id, run.workflow_version_id, go.version, run.form, run.due_at, run.deadline, go.route_id, \
-         perennial.perennial_owe_notice($22::text || go.route_id::text, $23::text) AS owed \
+         CASE WHEN $27::boolean \
+             THEN perennial.perennial_owe_notice($22::text || go.route_id::text, $23::text) END AS owed \
      FROM run CROSS JOIN go"),
     &[
         ParameterType::Uuid, // $1 id
@@ -216,6 +226,32 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Int8, // $24 stored bytes of the start
         ParameterType::Int4, // $25 the class id of the call lock
         ParameterType::Int2, // $26 the expected retention class of the version, NULL: not compared
+        ParameterType::Bool, // $27 whether the commit owes the notice of the route in the outbox
+    ],
+);
+
+/// The follower of [`START_ONE_RUN`]: it rings the doorbell of the route of the workflow run
+/// `$3` when the wake-up entry of that run waits. It goes to the connection together with the
+/// start, and the server runs it after the commit of the start, in a transaction of its own
+/// that writes nothing.
+///
+/// A start that wrote nothing has no entry, and the follower finds no row. A repeat of a
+/// start whose first copy still waits rings once more, and a worker answers with one claim.
+/// An entry that a worker claimed before the follower ran needs no doorbell, and gets none.
+///
+/// It sets `synchronous_commit` off for its own transaction, for the reason that the
+/// follower of a send has (`broker::send_in_one_statement`): it has nothing to keep, and its
+/// commit must not wait for a flush while it holds the notify lock of the server.
+static RING_DOORBELL_OF_ONE_START: TypedStatement = TypedStatement::new(
+    "wf_ring_doorbell_of_one_run",
+    "SELECT set_config('synchronous_commit', 'off', true), \
+         pg_notify($1::text || q.route_id::text, $2::text) \
+     FROM perennial.perennial_wake_up_queue q \
+     WHERE q.workflow_run_id = $3::uuid AND q.state = 1",
+    &[
+        ParameterType::Text, // $1 the prefix of a route doorbell
+        ParameterType::Text, // $2 the payload of the doorbell
+        ParameterType::Uuid, // $3 the workflow run
     ],
 );
 
@@ -484,6 +520,8 @@ fn start_failure(failure: StatementFailure, item: &PreparedWorkflowStart) -> Sta
 }
 
 /// Runs [`START_ONE_RUN`] for `item` and gives its rows: one row when the run is written.
+/// `doorbells` says how the doorbell of its route reaches the workers: a second statement
+/// rings it with the start, or the commit of the start owes it in the outbox.
 ///
 /// Errors: as [`start_in_one_statement`].
 async fn run_statement(
@@ -491,7 +529,7 @@ async fn run_statement(
     log: StatementLog,
     item: &PreparedWorkflowStart,
     asked: &Asked,
-    deadline: WorkDeadline,
+    (doorbells, deadline): (Doorbells, WorkDeadline),
 ) -> Result<Vec<Row>, StartWorkflowError> {
     let (once, trace) = (item.once.as_ref(), item.trace.as_ref());
     let key_digest = once.map(|key| key.key_digest);
@@ -509,6 +547,7 @@ async fn run_statement(
         DeadlineAs::OfVersion | DeadlineAs::NoDeadline => (None, None),
     };
     let deadline_kind = asked.deadline.kind_code();
+    let owes = doorbells.are_owed();
     let bound = START_ONE_RUN
         .bind()
         .value(&item.workflow_run_id)
@@ -537,20 +576,78 @@ async fn run_statement(
         .value(&asked.stored_bytes)
         .value(&LOCK_NS_CALL)
         .value(&asked.expected_class)
+        .value(&owes)
         .finish();
+    match doorbells {
+        Doorbells::RungWithTheWrite => start_and_ring(pool, log, &bound, item, deadline).await,
+        Doorbells::OwedInTheOutbox => start_alone(pool, log, &bound, item, deadline).await,
+    }
+}
+
+/// Runs `start`, the bound [`START_ONE_RUN`] of `item`, alone. Its commit owes the notice of
+/// the route in the outbox.
+///
+/// Errors: as [`start_in_one_statement`].
+async fn start_alone(
+    pool: &CorePool,
+    log: StatementLog,
+    start: &BoundStatement<'_>,
+    item: &PreparedWorkflowStart,
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, StartWorkflowError> {
     let mut connection = checkout_batch(pool, &START_ONE_RUN, deadline).await?;
-    query_on(&mut connection, log, &bound, deadline)
+    query_on(&mut connection, log, start, deadline)
         .await
         .map_err(|failure| start_failure(failure, item))
+}
+
+/// Runs `start`, the bound [`START_ONE_RUN`] of `item`, with its follower
+/// [`RING_DOORBELL_OF_ONE_START`], and gives the rows of the start. The pair is one round
+/// trip on a connection that rang the doorbell of a start before. On its first pair the two
+/// go one after the other, with the prepare of the follower between them.
+///
+/// A follower that failed does not change the answer: it is logged as a warning, and the
+/// claim poll of a worker finds the entry that the start wrote.
+///
+/// Errors: as [`start_in_one_statement`], for the start.
+async fn start_and_ring(
+    pool: &CorePool,
+    log: StatementLog,
+    start: &BoundStatement<'_>,
+    item: &PreparedWorkflowStart,
+    deadline: WorkDeadline,
+) -> Result<Vec<Row>, StartWorkflowError> {
+    let ring = RING_DOORBELL_OF_ONE_START
+        .bind()
+        .value(&ROUTE_DOORBELL_PREFIX)
+        .value(&START_DOORBELL_PAYLOAD)
+        .value(&item.workflow_run_id)
+        .finish();
+    let mut connection = checkout_batch(pool, &START_ONE_RUN, deadline).await?;
+    let Followed { rows, follower } =
+        query_with_follower_on(&mut connection, log, start, &ring, deadline)
+            .await
+            .map_err(|failure| start_failure(failure, item))?;
+    match follower {
+        FollowerEnd::Ran => {}
+        FollowerEnd::Failed(failure) => tracing::warn!(
+            workflow_run_id = %item.workflow_run_id,
+            error = %failure,
+            "the statement that rings the doorbell of a start failed: {failure}; when the start \
+             wrote its workflow run, the claim poll of a worker finds the run",
+        ),
+    }
+    Ok(rows)
 }
 
 /// Starts the run of `item`, a start of `lineage`, in one statement in autocommit, or
 /// writes no run. `compare` says whether the statement compares the retention class of
 /// `item` with the class of its version: a class that differs writes no run.
 ///
-/// The commit holds every row of the start: the run, its feed event, its key, its
-/// wake-up entry and the notice owed, and `drain` is told after it. A `NotWritten` answer
-/// can leave a row of the route priorities, which every start may write.
+/// The commit holds every row of the start: the run, its feed event, its key and its
+/// wake-up entry. The doorbell of the route rings right after the commit; through a
+/// transaction pooler the commit owes the notice too, and `drain` sends it. A `NotWritten`
+/// answer can leave a row of the route priorities, which every start may write.
 ///
 /// Errors: [`StartWorkflowError::WorkflowRunIdConflict`];
 /// [`StartWorkflowError::OutcomeUnknown`] when the reply was lost, and then the start may
@@ -569,12 +666,16 @@ pub(crate) async fn start_in_one_statement(
         Err(why) => return Ok(OneStatementStart::NotWritten(NotWritten::NotAsked(why))),
     };
     let deadline = pool.caller_work_deadline();
-    let rows = run_statement(pool, log, item, &asked, deadline).await?;
+    let doorbells = Doorbells::of_one_item(pool.protocol());
+    let rows = run_statement(pool, log, item, &asked, (doorbells, deadline)).await?;
     let Some(row) = rows.first() else {
         return Ok(OneStatementStart::NotWritten(NotWritten::AtTheServer));
     };
     let started = started_of_row(row)?;
-    drain.after_commit();
+    match doorbells {
+        Doorbells::RungWithTheWrite => drain.told_by_the_write(),
+        Doorbells::OwedInTheOutbox => drain.after_commit(),
+    }
     Ok(OneStatementStart::Started(StartWorkflowAnswer {
         item: started,
     }))
