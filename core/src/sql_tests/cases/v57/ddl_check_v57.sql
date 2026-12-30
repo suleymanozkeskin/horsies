@@ -705,8 +705,8 @@ SELECT ddl_case('E', 'wake-up: a refused statement (28)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 28, NULL, 3, perennial_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
     $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, perennial_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (32)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
-    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 32, NULL, 3, perennial_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (31)', 'REFUSE perennial_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO perennial_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 31, NULL, 3, perennial_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
