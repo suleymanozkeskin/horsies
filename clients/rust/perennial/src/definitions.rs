@@ -14,8 +14,8 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use perennial_core::check::{DefinitionSite, SourceLocation};
 use perennial_core::host::MatchKeyRule;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Cluster};
@@ -25,7 +25,7 @@ use crate::context::{
     RunStop, SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
-use crate::json_values::{input_text_of, EncodedInput};
+use crate::json_values::{EncodedInput, input_text_of};
 use crate::outcomes::{MaybeKeyedSent, MaybeKeyedStarted, MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
@@ -3938,10 +3938,12 @@ mod tests {
     #[test]
     fn built_in_code_refuses_a_text_that_is_no_code() {
         let refused = serde_json::from_str::<BuiltInCode>("\"NOT_A_CODE\"");
-        assert!(refused
-            .expect_err("refused")
-            .to_string()
-            .contains("NOT_A_CODE"));
+        assert!(
+            refused
+                .expect_err("refused")
+                .to_string()
+                .contains("NOT_A_CODE")
+        );
     }
 
     // ---- Run limits
@@ -4068,9 +4070,11 @@ mod tests {
     fn an_input_that_does_not_encode_is_kept_as_its_reason() {
         let mut map = std::collections::BTreeMap::new();
         map.insert(vec![1_u8], 1_u8);
-        assert!(encode_input(&map)
-            .expect_err("a map with a non-text key does not encode")
-            .contains("key"));
+        assert!(
+            encode_input(&map)
+                .expect_err("a map with a non-text key does not encode")
+                .contains("key")
+        );
     }
 
     // ---- Definitions
