@@ -49,7 +49,9 @@ use super::idle_transaction::IdleBoundAtBegin;
 use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::retention_class_cache::RetentionClassCache;
-use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
+use super::statement::{
+    BoundStatement, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText, SqlScript,
+};
 use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -807,7 +809,7 @@ impl Transaction<'_> {
     /// in [`Transaction::query`].
     pub(crate) async fn run_schema_change(
         &mut self,
-        change: &SqlScript,
+        change: &SchemaChangeText,
         lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
         let name = change.name();

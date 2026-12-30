@@ -30,6 +30,7 @@ use futures_core::Stream;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 use tokio_postgres::{Row, RowStream, Statement};
 
+use super::pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 use crate::core::width::u64_of_usize;
 use crate::core::ByteSize;
 use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
@@ -636,6 +637,41 @@ impl SqlScript {
 
     pub const fn sql(&self) -> &'static str {
         self.sql
+    }
+}
+
+/// The text of one schema change: a setting that turns `statement_timeout` off for
+/// the rest of the transaction ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), then the
+/// parts of the change, one after the other with no separator.
+pub(crate) struct SchemaChangeText {
+    name: &'static str,
+    sql: String,
+}
+
+impl SchemaChangeText {
+    /// Joins `parts` into the text of the change. `name` names it in errors and logs.
+    /// It makes one allocation, of the exact length of the text.
+    pub(crate) fn of_parts<'part>(
+        name: &'static str,
+        parts: impl Iterator<Item = &'part str> + Clone,
+    ) -> SchemaChangeText {
+        let parts_bytes: usize = parts.clone().map(str::len).sum();
+        let bytes = SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL.len() + 1 + parts_bytes;
+        let mut sql = String::with_capacity(bytes);
+        sql.push_str(SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL);
+        sql.push('\n');
+        for part in parts {
+            sql.push_str(part);
+        }
+        SchemaChangeText { name, sql }
+    }
+
+    pub(crate) const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub(crate) fn sql(&self) -> &str {
+        &self.sql
     }
 }
 

@@ -73,8 +73,8 @@ use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
     IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,
-    Row, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
-    PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
+    Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
 
 pub(crate) mod chain;
@@ -128,8 +128,8 @@ const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
 /// Description stored in [`MIGRATIONS_TABLE`] for the readable baseline install.
 const READABLE_BASELINE_DESCRIPTION: &str = "baseline schema (readable CHECK form)";
 
-/// Declares the default baseline SQL files once so file names,
-/// `(name, text)` pairs, and concatenated migration text cannot diverge.
+/// Declares the default baseline SQL files once so file names and
+/// `(name, text)` pairs cannot diverge.
 macro_rules! baseline_sql_files {
     ($($file:literal),+ $(,)?) => {
         /// The file names of the default baseline migration, in apply order.
@@ -141,12 +141,6 @@ macro_rules! baseline_sql_files {
         pub const BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
             $(($file, include_str!(concat!("../../baseline/", $file)))),+
         ];
-
-        /// The default baseline migration: all files concatenated with no
-        /// separator.
-        const BASELINE_SQL: &str = concat!(
-            $(include_str!(concat!("../../baseline/", $file))),+
-        );
     };
 }
 
@@ -184,16 +178,6 @@ pub const READABLE_BASELINE_SQL_FILE_TEXTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The baseline migration (readable form): bookkeeping, readable schema,
-/// helpers and functions concatenated with no separator.
-const READABLE_BASELINE_SQL: &str = concat!(
-    include_str!("../../baseline/0000_bookkeeping.sql"),
-    include_str!("../../baseline/0001_schema.sql"),
-    include_str!("../../baseline/0003_bookkeeping_helpers.sql"),
-    include_str!("../../baseline/0004_task_functions.sql"),
-    include_str!("../../baseline/0005_workflow_functions.sql"),
-);
-
 /// Which CHECK-constraint form of the baseline schema to install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaselineForm {
@@ -210,11 +194,14 @@ pub enum BaselineForm {
 const CHECKSUM_BYTES: usize = 48;
 
 /// Materialized baseline migration metadata for one [`BaselineForm`].
-#[derive(Debug)]
 struct EmbeddedBaseline {
     version: i64,
     description: &'static str,
-    script: SqlScript,
+    /// Names the migration in errors and logs.
+    name: &'static str,
+    /// The files of the migration, in apply order. They run as one text, with no
+    /// separator; the text is joined only when the migration runs.
+    files: &'static [(&'static str, &'static str)],
     checksum: [u8; CHECKSUM_BYTES],
     /// The migrations after the baseline, versions ascending.
     later: Vec<EmbeddedLater>,
@@ -251,24 +238,29 @@ impl EmbeddedBaseline {
 
     /// The baseline in `form`, followed by the migrations `later`.
     fn build_with(form: BaselineForm, later: &[LaterMigration]) -> EmbeddedBaseline {
-        let (name, description, sql) = match form {
+        let (name, description, files) = match form {
             BaselineForm::RowRules => (
                 "migration_1_baseline_row_rules",
                 DEFAULT_BASELINE_DESCRIPTION,
-                BASELINE_SQL,
+                BASELINE_SQL_FILE_TEXTS,
             ),
             BaselineForm::Readable => (
                 "migration_1_baseline_readable",
                 READABLE_BASELINE_DESCRIPTION,
-                READABLE_BASELINE_SQL,
+                READABLE_BASELINE_SQL_FILE_TEXTS,
             ),
         };
         let mut checksum = [0_u8; CHECKSUM_BYTES];
-        checksum.copy_from_slice(Sha384::digest(sql.as_bytes()).as_slice());
+        let mut digest = Sha384::new();
+        for (_name, text) in files {
+            digest.update(text.as_bytes());
+        }
+        checksum.copy_from_slice(digest.finalize().as_slice());
         EmbeddedBaseline {
             version: BASELINE_MIGRATION_VERSION,
             description,
-            script: SqlScript::new(name, sql),
+            name,
+            files,
             checksum,
             later: later.iter().map(EmbeddedLater::build).collect(),
         }
@@ -1282,7 +1274,9 @@ async fn apply_baseline_transaction(
     }
 
     let started = Instant::now();
-    if let Err(failure) = transaction.run_schema_change(&baseline.script, held).await {
+    let texts = baseline.files.iter().map(|(_name, text)| *text);
+    let change = SchemaChangeText::of_parts(baseline.name, texts);
+    if let Err(failure) = transaction.run_schema_change(&change, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(baseline.version, lock_wait, failure));
     }
@@ -1427,7 +1421,8 @@ async fn apply_later_transaction(
         )));
     }
     let started = Instant::now();
-    if let Err(failure) = transaction.run_schema_change(&later.script, held).await {
+    let change = SchemaChangeText::of_parts(later.script.name(), [later.script.sql()].into_iter());
+    if let Err(failure) = transaction.run_schema_change(&change, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
