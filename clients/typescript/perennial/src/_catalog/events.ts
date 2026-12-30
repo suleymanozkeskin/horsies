@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 29;
+export const EVENT_CONTRACT_VERSION = 30;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"

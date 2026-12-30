@@ -1148,8 +1148,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_eight() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 29);
+fn the_contract_version_of_the_feed_notice_is_thirty() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 30);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

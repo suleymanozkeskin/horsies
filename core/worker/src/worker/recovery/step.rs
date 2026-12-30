@@ -207,15 +207,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_steps_are_seventeen_with_distinct_names_in_pass_order() {
+    fn the_steps_are_eighteen_with_distinct_names_in_pass_order() {
         let names: Vec<&str> = RecoveryStep::ALL.iter().map(|step| step.name()).collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 18);
         let mut sorted = RecoveryStep::ALL;
         sorted.sort();
         assert_eq!(sorted, RecoveryStep::ALL);
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), 17);
+        assert_eq!(unique.len(), 18);
     }
 }

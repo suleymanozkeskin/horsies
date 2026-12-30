@@ -74,7 +74,7 @@ pub use worker_causes::{RecoveryAction, ReleaseReason};
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 29;
+pub const EVENT_CONTRACT_VERSION: u32 = 30;
 
 /// The event contract, as `perennial-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

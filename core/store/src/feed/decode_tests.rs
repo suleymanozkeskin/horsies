@@ -1450,7 +1450,7 @@ fn a_hook_run_of_a_run_packs_no_step_and_a_hook_run_of_a_step_packs_its_step() {
 #[test]
 fn the_retired_kind_6_is_no_kind_of_the_feed() {
     assert_eq!(FeedEventKind::from_db_code(6), None);
-    assert_eq!(FeedEventKind::ALL.len(), 10);
+    assert_eq!(FeedEventKind::ALL.len(), 11);
 }
 
 #[test]

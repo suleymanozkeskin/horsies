@@ -20,7 +20,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_on, read_on, required_column, StatementLog,
+    checkout_batch, checkout_reserved, column, first_row, one_row, query_on, read_on,
+    required_column, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use perennial_core_db::db::row_decode::RowDecodeError;
@@ -242,6 +243,9 @@ pub async fn read_task_placement(
 /// The shared tasks whose attempts do not all share a process, by name. One read;
 /// the count is bounded by the registered task names.
 ///
+/// A read of the recovery pass, so on the reserved connections of the worker: it works while
+/// claims and ends hold all others.
+///
 /// Errors: [`BrokerError`] when the read failed.
 pub async fn read_tasks_not_shared(
     pool: &CorePool,
@@ -249,7 +253,7 @@ pub async fn read_tasks_not_shared(
 ) -> Result<Vec<TaskNotShared>, BrokerError> {
     let statement = &READ_TASKS_NOT_SHARED;
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let mut conn = checkout_reserved(pool, statement, deadline).await?;
     let rows = read_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
     let mut tasks = Vec::with_capacity(rows.len());
     for row in &rows {
