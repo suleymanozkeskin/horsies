@@ -61,6 +61,7 @@ use perennial_core_db::db::{
     IsolationLevel, LoopWork, ParameterType, PoolPlan, PoolRole, PoolSizing, PooledConnection,
     Reserve, StatementProtocol, TypedStatement, WorkDeadline,
 };
+use perennial_core_db::db::{CheckoutFailure, NotSentCause, StatementFailure, Transience};
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use perennial_core_model::core::config::PostgresConfig;
@@ -508,6 +509,11 @@ static IDLE_BOUND: TypedStatement = TypedStatement::new(
 
 /// A pool of one connection through the transaction pooler at `url`.
 fn transaction_pool(url: &str) -> CorePool {
+    one_connection_pool(url, StatementProtocol::UnnamedOnly)
+}
+
+/// A pool of one connection to `url` that sends its statements with `protocol`.
+fn one_connection_pool(url: &str, protocol: StatementProtocol) -> CorePool {
     let environment = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &environment).expect("the fixture URL parses");
     let connect = ConnectPlan::load(
@@ -524,7 +530,7 @@ fn transaction_pool(url: &str) -> CorePool {
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
         idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
-        protocol: StatementProtocol::UnnamedOnly,
+        protocol,
     };
     CorePool::new(plan, Arc::new(connect))
 }
@@ -596,6 +602,61 @@ async fn a_begin_with_the_idle_bound_is_one_message_to_the_transaction_pool() {
         .expect("read the bound after the commit");
     assert_eq!(bound_of(&after), "0", "the value of the server");
     drop(connection);
+    drop(pool);
+    urls.drop().await;
+}
+
+/// A pooler that changed to transaction mode after the process connected: the pool uses
+/// names, and its server session is shared. When another client takes the statements of the
+/// session away, the pool gives out no connection any more, and it says why.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_pool_with_names_gives_out_nothing_after_a_transaction_pooler_lost_its_statement() {
+    let urls = PgbouncerUrls::create().await;
+    let pool = one_connection_pool(&urls.transaction, StatementProtocol::PreparedPerConnection);
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the pooler keeps a transaction, so the first checkout passes");
+    let _backend = backend_pid(&mut connection).await;
+    let other = crate::test_support::connect(&urls.transaction).await;
+    other
+        .batch_execute("DEALLOCATE ALL")
+        .await
+        .expect("the other client has the same server session");
+
+    let lost = connection
+        .query(
+            &BACKEND_PID.bind().finish(),
+            perennial_core_db::db_test_support::errors::test_deadline(),
+        )
+        .await
+        .expect_err("the statement is gone");
+    assert!(
+        matches!(
+            lost,
+            StatementFailure::NotSent {
+                cause: NotSentCause::StatementNameLost(_),
+                ..
+            }
+        ),
+        "{lost:?}"
+    );
+    drop(connection);
+    let refused = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .err()
+        .expect("the URL keeps no session");
+    assert!(
+        matches!(refused, CheckoutFailure::UrlKeepsNoSession { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(refused.transience(), Transience::Permanent);
+    drop(other);
     drop(pool);
     urls.drop().await;
 }

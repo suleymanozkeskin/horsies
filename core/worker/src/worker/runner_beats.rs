@@ -95,7 +95,20 @@ pub fn worker_beat_pool(
     config: &PostgresConfig,
     environment: &ConnectionEnvironment,
 ) -> Result<CorePool, PoolSettingsError> {
-    worker_beat_pool_on(&config.database_url, config, environment)
+    let (plan, connect) = beat_pool_plan(&config.database_url, config, environment)?;
+    Ok(CorePool::on_checkout_runtime(plan, connect))
+}
+
+/// [`worker_beat_pool`] of a worker whose main pool is `main`. Both pools share what they
+/// know about the sessions of their URL ([`CorePool::on_checkout_runtime_beside`]): a worker
+/// whose main pool can work no more does not beat on as if it could.
+pub fn worker_beat_pool_beside(
+    main: &CorePool,
+    config: &PostgresConfig,
+    environment: &ConnectionEnvironment,
+) -> Result<CorePool, PoolSettingsError> {
+    let (plan, connect) = beat_pool_plan(&config.database_url, config, environment)?;
+    Ok(main.on_checkout_runtime_beside(plan, connect))
 }
 
 /// Builds the dedicated single-connection pool that the worker beat writer
@@ -104,14 +117,17 @@ pub fn worker_session_beat_pool(
     config: &PostgresConfig,
     environment: &ConnectionEnvironment,
 ) -> Result<CorePool, PoolSettingsError> {
-    worker_beat_pool_on(config.effective_session_database_url(), config, environment)
+    let url = config.effective_session_database_url();
+    let (plan, connect) = beat_pool_plan(url, config, environment)?;
+    Ok(CorePool::on_checkout_runtime(plan, connect))
 }
 
-fn worker_beat_pool_on(
+/// The plan of a beat pool on `url`, and how it connects.
+fn beat_pool_plan(
     url: &str,
     config: &PostgresConfig,
     environment: &ConnectionEnvironment,
-) -> Result<CorePool, PoolSettingsError> {
+) -> Result<(PoolPlan, Arc<ConnectPlan>), PoolSettingsError> {
     let protocol = if config.pgbouncer_transaction_mode() {
         StatementProtocol::UnnamedOnly
     } else {
@@ -145,7 +161,7 @@ fn worker_beat_pool_on(
         idle_close: IdleClose::Never,
         protocol,
     };
-    Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))
+    Ok((plan, Arc::new(connect)))
 }
 
 /// The session path check of a worker with a separate session URL: `SELECT 1`

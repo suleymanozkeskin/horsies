@@ -13,11 +13,13 @@
 
 use std::error::Error as _;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_postgres::error::{DbError, Severity, SqlState};
 
 use super::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE;
+use super::listener::SubscribeError;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::process_runtime::ProcessRuntimeRefusal;
@@ -574,6 +576,29 @@ pub enum CheckoutFailure {
          URL, or PgBouncer session or transaction pooling"
     )]
     StatementPooledUrl { masked_url: MaskedUrl },
+    /// A prepared statement was lost, and a new check shows why: the URL keeps no session
+    /// state. A connection behind it can run a statement of another client under its own
+    /// name, so the pool gives none out. Not retryable: the same URL fails again.
+    #[error(
+        "LISTEN on {masked_url} received no NOTIFY within {} ms: the session URL does not keep \
+         session state (for example PgBouncer transaction pooling); set session_database to a \
+         separate direct or session-pooled URL",
+        .waited.as_millis()
+    )]
+    UrlKeepsNoSession {
+        masked_url: MaskedUrl,
+        waited: Duration,
+    },
+    /// A prepared statement was lost, and the new check of the URL could not finish. The next
+    /// checkout checks again.
+    #[error(
+        "a server session lost a prepared statement, and the new session check of the {role} \
+         pool could not finish: {cause}"
+    )]
+    SessionCheckUnfinished {
+        role: PoolRole,
+        cause: Arc<SessionCheckUnfinished>,
+    },
     /// The statement-pooling check could not finish; the URL was not judged.
     #[error("the statement-pooling check on the {role} pool could not finish: {cause}")]
     PoolingCheckFailed {
@@ -591,8 +616,25 @@ impl CheckoutFailure {
             CheckoutFailure::PoolClosed { .. } => Transience::Permanent,
             CheckoutFailure::StatementPooledUrl { .. } => Transience::Permanent,
             CheckoutFailure::PoolingCheckFailed { .. } => Transience::Transient,
+            CheckoutFailure::UrlKeepsNoSession { .. } => Transience::Permanent,
+            CheckoutFailure::SessionCheckUnfinished { .. } => Transience::Transient,
         }
     }
+}
+
+/// Why the session check of a pool in doubt could not finish.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionCheckUnfinished {
+    #[error("it could not listen: {0}")]
+    Listen(SubscribeError),
+    #[error("{0}")]
+    Connect(ConnectError),
+    #[error("it could not send its NOTIFY: {}", DriverErrorText(.0))]
+    Notify(tokio_postgres::Error),
+    #[error("its NOTIFY did not end within {bound:?}")]
+    NotifyTimedOut { bound: Duration },
+    #[error("its listener lost the connection")]
+    ListenerInterrupted,
 }
 
 /// Why the statement-pooling check could not finish.
@@ -749,6 +791,14 @@ pub enum NotSentCause {
     /// transaction); nothing more runs on it. Check out another connection.
     #[error("the connection was discarded after an earlier failure; check out another one")]
     ConnectionDiscarded,
+    /// The server does not have the statement under the name that this connection gave it.
+    /// The statement did not run. The connection was discarded, and its pool checks again
+    /// that its URL keeps a session.
+    #[error(
+        "the server session does not have the prepared statement of its connection: {}",
+        DbErrorText(.0)
+    )]
+    StatementNameLost(Box<DbError>),
     /// The transaction can only roll back. Nothing of it committed.
     #[error("the transaction is aborted: {by}")]
     TransactionAborted { by: AbortedBy },
@@ -827,7 +877,9 @@ impl NotSentCause {
                 Some(server_error) => sqlstate_transience(server_error.code()),
                 None => Transience::Transient,
             },
-            NotSentCause::ConnectionDiscarded => Transience::Transient,
+            NotSentCause::ConnectionDiscarded | NotSentCause::StatementNameLost(_) => {
+                Transience::Transient
+            }
             NotSentCause::TransactionAborted { by } => match by.is_a_conflict() {
                 true => Transience::Transient,
                 false => Transience::Permanent,
