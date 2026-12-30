@@ -3417,54 +3417,58 @@ BEGIN
         moved := -1;
         RETURN;
     END IF;
-    SELECT CASE WHEN p_whole_table THEN 0 ELSE pending_from END,
-           CASE WHEN p_whole_table THEN 9223372036854775807 ELSE pending_from + 100000 END,
-           open_xact_ids
-    INTO v_low, v_end, v_open FROM perennial_feed_counter;
-    IF NOT FOUND THEN
-        moved := -2;
-        RETURN;
-    END IF;
-    WITH w AS MATERIALIZED (
-        SELECT xact_id, sum(octet_length(events)::bigint) AS bytes FROM perennial_feed_pending
-        WHERE (xact_id >= v_low AND xact_id < v_end) OR xact_id = ANY (v_open) GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
-    x AS MATERIALIZED (
-        SELECT s.xact_id FROM (SELECT w.xact_id, sum(w.bytes) OVER (ORDER BY w.xact_id) - w.bytes AS before FROM w) s
-        WHERE s.before < p_bytes),
-    t AS MATERIALIZED (
-        SELECT (SELECT max(x.xact_id) FROM x) AS last,
-               (SELECT count(*) FROM w) = p_batch OR (SELECT count(*) FROM x) < (SELECT count(*) FROM w) AS is_full,
-               pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next_id),
-    f AS MATERIALIZED (
-        SELECT t.last, t.next_id, least(t.next_id,
-            CASE WHEN t.is_full THEN t.last + 1
-                 WHEN t.last IS NULL THEN (SELECT min(r.xact_id) FROM perennial_feed_pending r WHERE r.xact_id >= v_end)
-                 ELSE v_end END) AS next_from,
-            ARRAY(SELECT x.xact_id FROM x WHERE x.xact_id = ANY (v_open)) AS taken_open
-        FROM t),
-    m AS MATERIALIZED (
-        -- Each side of the OR has its own lower and upper bound. A condition that both sides share, such as an upper bound
-        -- alone, is one that the planner can scan by, and that scan reads the pages of every moved row.
-        DELETE FROM perennial_feed_pending p
-        WHERE (p.xact_id >= v_low AND p.xact_id <= (SELECT f.last FROM f))
-           OR p.xact_id = ANY ((SELECT f.taken_open FROM f)::bigint[])
-        RETURNING p.xact_id, p.seq, p.event_count, p.events),
-    n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
-    c AS MATERIALIZED (
-        -- A pass that moves nothing writes only when the next one must begin at another place.
-        UPDATE perennial_feed_counter SET next_position = next_position + n.n, pending_from = f.next_from,
-            open_xact_ids = ARRAY(SELECT o::text::bigint FROM pg_snapshot_xip(pg_current_snapshot()) o
-                                  WHERE o::text::bigint < f.next_from)
-        FROM n, f
-        WHERE n.n > 0 OR f.next_from < f.next_id OR f.next_from < pending_from OR f.next_from > pending_from + 100000
-        RETURNING next_position - n.n AS base),
-    i AS (
-        INSERT INTO perennial_feed_events (position, xact_id, sequenced_at, event_count, events)
-        SELECT c.base + row_number() OVER (ORDER BY m.xact_id, m.seq) - 1, m.xact_id, perennial_clock_timestamp(),
-            m.event_count, m.events
-        FROM m, c
-        RETURNING 1)
-    SELECT (SELECT count(*) FROM i), f.next_from < f.next_id INTO moved, rows_left FROM f;
+    -- A second round only when the first one found nothing where it looked and set pending_from to a waiting row.
+    FOR v_round IN 1..2 LOOP
+        SELECT CASE WHEN p_whole_table THEN 0 ELSE pending_from END,
+               CASE WHEN p_whole_table THEN 9223372036854775807 ELSE pending_from + 100000 END,
+               open_xact_ids
+        INTO v_low, v_end, v_open FROM perennial_feed_counter;
+        IF NOT FOUND THEN
+            moved := -2;
+            RETURN;
+        END IF;
+        WITH w AS MATERIALIZED (
+            SELECT xact_id, sum(octet_length(events)::bigint) AS bytes FROM perennial_feed_pending
+            WHERE (xact_id >= v_low AND xact_id < v_end) OR xact_id = ANY (v_open) GROUP BY xact_id ORDER BY xact_id LIMIT p_batch),
+        x AS MATERIALIZED (
+            SELECT s.xact_id FROM (SELECT w.xact_id, sum(w.bytes) OVER (ORDER BY w.xact_id) - w.bytes AS before FROM w) s
+            WHERE s.before < p_bytes),
+        t AS MATERIALIZED (
+            SELECT (SELECT max(x.xact_id) FROM x) AS last,
+                   (SELECT count(*) FROM w) = p_batch OR (SELECT count(*) FROM x) < (SELECT count(*) FROM w) AS is_full,
+                   pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next_id),
+        f AS MATERIALIZED (
+            SELECT t.last, t.next_id, least(t.next_id,
+                CASE WHEN t.is_full THEN t.last + 1
+                     WHEN t.last IS NULL THEN (SELECT min(r.xact_id) FROM perennial_feed_pending r WHERE r.xact_id >= v_end)
+                     ELSE v_end END) AS next_from,
+                ARRAY(SELECT x.xact_id FROM x WHERE x.xact_id = ANY (v_open)) AS taken_open
+            FROM t),
+        m AS MATERIALIZED (
+            -- Each side of the OR has its own lower and upper bound. A condition that both sides share, such as an upper bound
+            -- alone, is one that the planner can scan by, and that scan reads the pages of every moved row.
+            DELETE FROM perennial_feed_pending p
+            WHERE (p.xact_id >= v_low AND p.xact_id <= (SELECT f.last FROM f))
+               OR p.xact_id = ANY ((SELECT f.taken_open FROM f)::bigint[])
+            RETURNING p.xact_id, p.seq, p.event_count, p.events),
+        n AS MATERIALIZED (SELECT count(*)::bigint AS n FROM m),
+        c AS MATERIALIZED (
+            -- A pass that moves nothing writes only when the next one must begin at another place.
+            UPDATE perennial_feed_counter SET next_position = next_position + n.n, pending_from = f.next_from,
+                open_xact_ids = ARRAY(SELECT o::text::bigint FROM pg_snapshot_xip(pg_current_snapshot()) o
+                                      WHERE o::text::bigint < f.next_from)
+            FROM n, f
+            WHERE n.n > 0 OR f.next_from < f.next_id OR f.next_from < pending_from OR f.next_from > pending_from + 100000
+            RETURNING next_position - n.n AS base),
+        i AS (
+            INSERT INTO perennial_feed_events (position, xact_id, sequenced_at, event_count, events)
+            SELECT c.base + row_number() OVER (ORDER BY m.xact_id, m.seq) - 1, m.xact_id, perennial_clock_timestamp(),
+                m.event_count, m.events
+            FROM m, c
+            RETURNING 1)
+        SELECT (SELECT count(*) FROM i), f.next_from < f.next_id INTO moved, rows_left FROM f;
+        EXIT WHEN moved > 0 OR NOT rows_left;
+    END LOOP;
 END $$;
 
 -- What waits for the sequencer: groups, at most p_count_cap of them; oldest_xact_id, the oldest writing transaction with

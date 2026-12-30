@@ -385,7 +385,6 @@ impl FeedSequencerLoop {
                         GroupsLeft::Possible => {}
                     }
                 }
-                Ok(SequencerOutcome::NothingInThisPart) => {}
                 Ok(SequencerOutcome::CounterRowMissing) => {
                     tracing::warn!(
                         "the feed counter row does not exist; pending feed groups stay pending \

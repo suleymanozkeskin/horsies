@@ -112,9 +112,6 @@ pub enum SequencerOutcome {
         last_position: i64,
         left: GroupsLeft,
     },
-    /// No group stood in the part of the table that the pass looked at, and later parts are not
-    /// looked at yet. The next pass begins after this part.
-    NothingInThisPart,
     /// No group was pending. Nothing was written.
     NothingPending,
     /// Another sequencer holds the lock. Nothing was written.
@@ -124,11 +121,13 @@ pub enum SequencerOutcome {
     CounterRowMissing,
 }
 
-/// The answer of `perennial_feed_sequence` is outside its list (-2, -1, 0, n).
+/// The answer of `perennial_feed_sequence` is outside its list: -2, -1, 0 with no rows left, or the
+/// count of moved groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("perennial_feed_sequence answered {answer}; its answers are -2, -1, 0 and the count of moved groups")]
+#[error("perennial_feed_sequence answered {answer} with rows left: {rows_left}; its answers are -2, -1, 0 with no rows left, and the count of moved groups")]
 pub struct SequencerAnswerOutsideCatalog {
     pub answer: i32,
+    pub rows_left: bool,
 }
 
 /// The answer of `perennial_feed_sequence`, before the transaction reads the
@@ -136,7 +135,6 @@ pub struct SequencerAnswerOutsideCatalog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequencerAnswer {
     Moved { groups: u32, left: GroupsLeft },
-    NothingInThisPart,
     NothingPending,
     AnotherSequencerRuns,
     CounterRowMissing,
@@ -155,13 +153,13 @@ impl SequencerAnswer {
         match answer {
             -2 => Ok(SequencerAnswer::CounterRowMissing),
             -1 => Ok(SequencerAnswer::AnotherSequencerRuns),
-            0 => Ok(match left {
-                GroupsLeft::Possible => SequencerAnswer::NothingInThisPart,
-                GroupsLeft::None => SequencerAnswer::NothingPending,
-            }),
+            0 => match left {
+                GroupsLeft::None => Ok(SequencerAnswer::NothingPending),
+                GroupsLeft::Possible => Err(SequencerAnswerOutsideCatalog { answer, rows_left }),
+            },
             groups => u32::try_from(groups)
                 .map(|groups| SequencerAnswer::Moved { groups, left })
-                .map_err(|_| SequencerAnswerOutsideCatalog { answer }),
+                .map_err(|_| SequencerAnswerOutsideCatalog { answer, rows_left }),
         }
     }
 }
@@ -301,7 +299,6 @@ pub async fn sequence_once(
             left,
             last_position: ring_and_read_last(&mut transaction, log, deadline).await?,
         },
-        SequencerAnswer::NothingInThisPart => SequencerOutcome::NothingInThisPart,
         SequencerAnswer::NothingPending => SequencerOutcome::NothingPending,
         SequencerAnswer::AnotherSequencerRuns => SequencerOutcome::AnotherSequencerRuns,
         SequencerAnswer::CounterRowMissing => SequencerOutcome::CounterRowMissing,
@@ -371,7 +368,6 @@ pub async fn sequence_until_idle(
                 groups_moved += u64::from(groups);
                 continue;
             }
-            SequencerOutcome::NothingInThisPart => continue,
             SequencerOutcome::NothingPending => IdleStop::NothingPending,
             SequencerOutcome::AnotherSequencerRuns => IdleStop::AnotherSequencerRuns,
             SequencerOutcome::CounterRowMissing => IdleStop::CounterRowMissing,

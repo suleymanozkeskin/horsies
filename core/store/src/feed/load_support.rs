@@ -177,8 +177,7 @@ pub async fn sequencer_loop(core: &CorePool, done: &AtomicBool, pause: Duration)
         {
             Ok(SequencerOutcome::Moved { groups, .. }) => moved += u64::from(groups),
             Ok(
-                SequencerOutcome::NothingInThisPart
-                | SequencerOutcome::NothingPending
+                SequencerOutcome::NothingPending
                 | SequencerOutcome::AnotherSequencerRuns
                 | SequencerOutcome::CounterRowMissing,
             ) => {}

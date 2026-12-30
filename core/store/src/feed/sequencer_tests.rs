@@ -70,7 +70,10 @@ fn every_answer_of_the_sequence_function_is_one_closed_outcome() {
     );
     assert_eq!(
         SequencerAnswer::from_stored(0, true),
-        Ok(SequencerAnswer::NothingInThisPart)
+        Err(SequencerAnswerOutsideCatalog {
+            answer: 0,
+            rows_left: true
+        })
     );
     assert_eq!(
         SequencerAnswer::from_stored(7, true),
@@ -81,7 +84,10 @@ fn every_answer_of_the_sequence_function_is_one_closed_outcome() {
     );
     assert_eq!(
         SequencerAnswer::from_stored(-3, false),
-        Err(SequencerAnswerOutsideCatalog { answer: -3 })
+        Err(SequencerAnswerOutsideCatalog {
+            answer: -3,
+            rows_left: false
+        })
     );
 }
 
@@ -190,7 +196,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     assert!(sequenced_groups(&observer).await.is_empty());
     observer
         .batch_execute(
-            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}')",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, 0, '{}')",
         )
         .await
         .expect("seed the counter row");

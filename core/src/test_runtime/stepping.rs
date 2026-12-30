@@ -290,7 +290,7 @@ impl Stepper<'_> {
             retryable: false,
         })?;
         Ok(match outcome {
-            SequencerOutcome::Moved { .. } | SequencerOutcome::NothingInThisPart => StepWork::Ran,
+            SequencerOutcome::Moved { .. } => StepWork::Ran,
             SequencerOutcome::NothingPending
             | SequencerOutcome::AnotherSequencerRuns
             | SequencerOutcome::CounterRowMissing => StepWork::NothingDue,
