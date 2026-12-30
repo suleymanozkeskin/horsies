@@ -71,6 +71,7 @@ use perennial_core_model::catalog::{
     WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
     WorkflowRunStateCode, WorkflowStateChangeCause,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::declarations::RetentionFamily;
 use perennial_core_model::core::declarations::WorkflowForm;
 use perennial_core_model::core::defaults::{
@@ -1377,6 +1378,7 @@ impl RunInSnapshot {
 
 /// Reads a single workflow run's facts, live wake-up queue state, and decoded
 /// result/error inside one `REPEATABLE READ` snapshot using leaf-named queries.
+#[compiled_once]
 pub async fn read_workflow_run(
     pool: &CorePool,
     log: StatementLog,
@@ -1417,6 +1419,7 @@ pub async fn read_workflow_run(
 /// Reads the full public state of a workflow run in codec-free stored form
 /// inside an already-open transaction (`leaves` already located; the caller
 /// holds `S(target)`). Returns `Ok(None)` if the run row does not exist.
+#[compiled_once]
 pub async fn read_stored_workflow_run_state_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2901,6 +2904,7 @@ struct LeafQuery<'a> {
 
 /// The rows of a run in one class: [`query_leaf_probe`] with the run and the class
 /// as its parameters.
+#[compiled_once]
 async fn query_leaf_with_savepoint(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3815,6 +3819,7 @@ fn step_end_kind(
     }
 }
 
+#[compiled_once]
 async fn probe_wake_up_queue_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3887,6 +3892,7 @@ async fn probe_wake_up_queue_in(
     )))
 }
 
+#[compiled_once]
 async fn load_workflow_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3975,6 +3981,7 @@ pub enum LeafPresence {
 /// [`LeafPresence::Missing`], and `tx` goes on.
 ///
 /// Errors: the statement failed.
+#[compiled_once]
 pub async fn hold_leaf_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3994,6 +4001,7 @@ pub async fn hold_leaf_in(
 /// answers [`WorkflowAbsenceReason::RunNotFoundMayStillCommit`]; a closed range,
 /// or no range, [`WorkflowAbsenceReason::RunNotFound`]; a dropped range or a
 /// missing leaf, [`WorkflowAbsenceReason::RunDroppedByRetention`]. Reads only.
+#[compiled_once]
 pub async fn classify_absent_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -4035,6 +4043,7 @@ pub async fn absence_without_leaf(
 }
 
 /// [`absence_without_leaf`] on `conn`, which has no open transaction.
+#[compiled_once]
 pub async fn absence_without_leaf_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -4082,6 +4091,7 @@ async fn classify_workflow_absence(
 
 /// [`classify_workflow_absence`] in the open transaction `tx`, in a statement
 /// after the looks at the leaves.
+#[compiled_once]
 async fn classify_workflow_absence_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

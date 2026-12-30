@@ -46,6 +46,7 @@ use crate::history::partitions::standing::{ClassWindowStart, StandingPartitions}
 use crate::history::periods::{aligned_range_for_date, uuid_utc_date, EPOCH_DATE};
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 
 /// Takes the shared id range locks of the ranges that hold the runs (`$1` the
 /// class, `$2` the id of each run), as every creator of a run does, and gives
@@ -158,6 +159,7 @@ pub enum RangesOfRuns {
 ///
 /// Errors: the date or the class list cannot be read, or a part of a window
 /// failed (the first failure). The parts before it are committed.
+#[compiled_once]
 pub async fn make_ranges_of_runs(
     pool: &CorePool,
     log: StatementLog,

@@ -58,6 +58,7 @@ use perennial_core_db::db::{
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::cut_text::truncate_utf8_to_bytes;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::defaults::{
@@ -1319,6 +1320,7 @@ pub async fn end_task_run_batch_on(
 /// it. Re-encodes only when the cluster's registered stored-value limit is
 /// higher than `options.effective_stored_value_limit()` and an item was
 /// converted to `RESULT_TOO_LARGE`.
+#[compiled_once]
 async fn end_prepared_on<'item>(
     pool: &CorePool,
     connection: &mut PooledConnection,
@@ -1376,6 +1378,7 @@ async fn end_prepared_on<'item>(
 ///
 /// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
 /// the failed one are in the transaction, so the caller rolls it back.
+#[compiled_once]
 pub async fn end_task_runs_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

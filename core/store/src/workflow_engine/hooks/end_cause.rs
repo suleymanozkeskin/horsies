@@ -33,6 +33,7 @@ use perennial_core_model::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowEventKind,
     WorkflowFailureCause, WorkflowStateChangeCause,
 };
+use perennial_core_model::compiled_once::compiled_once;
 
 /// Who gave the fail command that failed a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +277,7 @@ fn stopper_cancel_cause(
 
 /// Reads the ending event of the ended run `run` from its events leaf
 /// `events_leaf` ([`read_run_ending_events_in`] for one run). Reads only.
+#[compiled_once]
 pub(crate) async fn read_run_ending_event_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -300,6 +302,7 @@ pub(crate) async fn read_run_ending_event_in(
 /// ended directly ([`RunEndingEvent::DirectEnd`]). Reads only.
 ///
 /// Errors: a failed statement; an event whose code names no end.
+#[compiled_once]
 pub async fn read_run_ending_events_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

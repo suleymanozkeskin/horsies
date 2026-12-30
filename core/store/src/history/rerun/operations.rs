@@ -29,6 +29,7 @@ use perennial_core_db::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
 
 use super::definition::read_rerun_definition_in;
@@ -152,6 +153,7 @@ pub(crate) async fn read_rerun_source_on_pool(
 /// Errors: a failed statement (`tx` is then aborted), a stored row outside its
 /// contract, a value that the codec cannot read, and the refusals of
 /// [`read_rerun_definition_in`] for a source that a rerun can be made of.
+#[compiled_once]
 pub async fn read_rerun_source_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

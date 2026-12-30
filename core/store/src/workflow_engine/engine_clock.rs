@@ -18,6 +18,7 @@ use crate::broker::error::BrokerError;
 use perennial_core_db::db::read_ahead::AheadRead;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
 
 /// The clock and the limit in one statement. The cluster settings table holds
@@ -82,6 +83,7 @@ pub(crate) enum ClusterValueLimit {
 ///
 /// Errors: [`BrokerError`] for a statement that failed or a row that does not
 /// decode.
+#[compiled_once]
 pub async fn read_run_locked_clock_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
