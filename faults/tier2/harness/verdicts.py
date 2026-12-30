@@ -6008,8 +6008,7 @@ class SyncReplicationLoadReason(str, Enum):
     PROXY_RETURN_NOT_PROVEN = 'proxy_return_not_proven'
     WAITER_SAMPLE_NOT_PROVEN = 'waiter_sample_not_proven'
     WORKLOAD_NOT_LOADED = 'workload_not_loaded'
-    WAITER_EXCEEDED_STATED_DEADLINE = 'waiter_exceeded_stated_deadline'
-    WAITER_CANCELLED_TOO_EARLY = 'waiter_cancelled_too_early'
+    COMMIT_ENDED_WITHOUT_STANDBY = 'commit_ended_without_standby'
     END_WRITE_WAITERS_NOT_PROVEN = 'end_write_waiters_not_proven'
     PRODUCER_WAITERS_NOT_PROVEN = 'producer_waiters_not_proven'
     LOAD_CALL_EXCEEDED_DEADLINE = 'load_call_exceeded_deadline'
@@ -6042,13 +6041,13 @@ class SyncReplicationWaiterPhaseObservation:
     """Server-clock SyncRep waiter lifecycle of one fault phase."""
 
     worker_samples: int
-    worker_cancelled_bounded: int
-    worker_cancelled_too_early: int
-    worker_exceeded_deadline: int
+    # Waits that ended while the standby was away.
+    worker_ended: int
+    # Waits that were longer than the deadline of their call and its worst end.
+    worker_waits_past_bound: int
     producer_samples: int
-    producer_cancelled_bounded: int
-    producer_cancelled_too_early: int
-    producer_exceeded_deadline: int
+    producer_ended: int
+    producer_waits_past_bound: int
     max_waiter_wait_s: float | None
 
 
@@ -6126,13 +6125,11 @@ def decide_sync_replication_load_verdict(obs: SyncReplicationLoadObservation) ->
     phases = (obs.stopped_phase, obs.cut_phase)
     proof = (
         f'deadline(end={obs.bounds.end_write_deadline_ms}ms,producer={obs.bounds.producer_deadline_s:g}s), '
-        f'phases(stop=worker[{obs.stopped_phase.worker_cancelled_bounded} bounded/'
-        f'{obs.stopped_phase.worker_exceeded_deadline} over/{obs.stopped_phase.worker_cancelled_too_early} early]'
-        f',producer[{obs.stopped_phase.producer_cancelled_bounded}/{obs.stopped_phase.producer_exceeded_deadline}/'
-        f'{obs.stopped_phase.producer_cancelled_too_early}]; '
-        f'cut=worker[{obs.cut_phase.worker_cancelled_bounded}/{obs.cut_phase.worker_exceeded_deadline}/'
-        f'{obs.cut_phase.worker_cancelled_too_early}],producer[{obs.cut_phase.producer_cancelled_bounded}/'
-        f'{obs.cut_phase.producer_exceeded_deadline}/{obs.cut_phase.producer_cancelled_too_early}]), '
+        f'phases(ended/past bound: '
+        f'stop=worker[{obs.stopped_phase.worker_ended}/{obs.stopped_phase.worker_waits_past_bound}],'
+        f'producer[{obs.stopped_phase.producer_ended}/{obs.stopped_phase.producer_waits_past_bound}]; '
+        f'cut=worker[{obs.cut_phase.worker_ended}/{obs.cut_phase.worker_waits_past_bound}],'
+        f'producer[{obs.cut_phase.producer_ended}/{obs.cut_phase.producer_waits_past_bound}]), '
         f'max_waiter_s=({obs.stopped_phase.max_waiter_wait_s},{obs.cut_phase.max_waiter_wait_s}), '
         f'staged(stop_tasks={obs.stopped_staged_tasks_completed}/{obs.staged_tasks_per_phase},'
         f'stop_wf={obs.stopped_staged_workflow_completed},'
@@ -6158,31 +6155,19 @@ def decide_sync_replication_load_verdict(obs: SyncReplicationLoadObservation) ->
             SyncReplicationLoadReason.WORKLOAD_NOT_LOADED.value,
             fault_proof=proof,
         )
-    if any(
-        phase.worker_exceeded_deadline > 0 or phase.producer_exceeded_deadline > 0
-        for phase in phases
-    ):
+    if any(phase.worker_ended > 0 or phase.producer_ended > 0 for phase in phases):
         return Tier2VerdictDecision(
             Verdict.RED,
-            SyncReplicationLoadReason.WAITER_EXCEEDED_STATED_DEADLINE.value,
+            SyncReplicationLoadReason.COMMIT_ENDED_WITHOUT_STANDBY.value,
             fault_proof=proof,
         )
-    if any(
-        phase.worker_cancelled_too_early > 0 or phase.producer_cancelled_too_early > 0
-        for phase in phases
-    ):
-        return Tier2VerdictDecision(
-            Verdict.RED,
-            SyncReplicationLoadReason.WAITER_CANCELLED_TOO_EARLY.value,
-            fault_proof=proof,
-        )
-    if any(phase.worker_cancelled_bounded < obs.staged_tasks_per_phase for phase in phases):
+    if any(phase.worker_waits_past_bound < 1 for phase in phases):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             SyncReplicationLoadReason.END_WRITE_WAITERS_NOT_PROVEN.value,
             fault_proof=proof,
         )
-    if any(phase.producer_cancelled_bounded < 1 for phase in phases):
+    if any(phase.producer_waits_past_bound < 1 for phase in phases):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             SyncReplicationLoadReason.PRODUCER_WAITERS_NOT_PROVEN.value,
