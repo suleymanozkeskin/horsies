@@ -18,14 +18,17 @@ use uuid::Uuid;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, query_in, query_unnamed_in, read_ahead_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::db::read_ahead::AheadRead;
+use crate::db::{
+    BoundStatement, ParameterType, SizedValue, Transaction, TypedStatement, WorkDeadline,
+};
 use crate::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
@@ -144,6 +147,25 @@ pub(crate) async fn lock_runs_in_key_order_in(
     runs: &[(Uuid, RunLockMode)],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
+    lock_runs_and_read_on_in(tx, log, runs, Vec::new(), deadline).await
+}
+
+/// The read of the lock keys of the runs `ids` (a `Vec<Uuid>`), which
+/// [`lock_runs_in_key_order_in`] sends first, for a transaction that reads it ahead.
+pub(crate) fn run_lock_keys_read(ids: &dyn SizedValue) -> AheadRead<'_> {
+    AheadRead::of(&RUN_LOCK_KEYS.bind().value(ids).finish())
+}
+
+/// As [`lock_runs_in_key_order_in`], and sends the reads `then` right behind the last lock, in
+/// the round trip of the locks ([`Transaction::read_ahead`]). Each read has a snapshot of its
+/// own, which it takes after the locks came. With no read each lock is a round trip.
+pub(crate) async fn lock_runs_and_read_on_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    runs: &[(Uuid, RunLockMode)],
+    then: Vec<AheadRead<'_>>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
     if runs.is_empty() {
         return Ok(());
     }
@@ -171,17 +193,26 @@ pub(crate) async fn lock_runs_in_key_order_in(
         let entry = mode_by_key.entry(key).or_insert(*mode);
         *entry = (*entry).max(*mode);
     }
-    for (key, mode) in mode_by_key {
-        let statement = match mode {
-            RunLockMode::Shared => &LOCK_KEY_SHARED,
-            RunLockMode::Exclusive => &LOCK_KEY_EXCLUSIVE,
-        };
-        let bound = statement
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&key)
-            .finish();
-        let _locked_rows = query_in(tx, log, &bound, deadline).await?;
+    let locks: Vec<BoundStatement<'_>> = mode_by_key
+        .iter()
+        .map(|(key, mode)| {
+            let statement = match mode {
+                RunLockMode::Shared => &LOCK_KEY_SHARED,
+                RunLockMode::Exclusive => &LOCK_KEY_EXCLUSIVE,
+            };
+            statement
+                .bind()
+                .value(&LOCK_NS_WORKFLOW_RUN)
+                .value(key)
+                .finish()
+        })
+        .collect();
+    if !then.is_empty() {
+        let group = locks.iter().map(AheadRead::of).chain(then).collect();
+        read_ahead_in(tx, group, deadline).await;
+    }
+    for lock in &locks {
+        let _locked_rows = query_in(tx, log, lock, deadline).await?;
     }
     Ok(())
 }

@@ -297,6 +297,12 @@ pub(crate) const START_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
 /// pool.
 pub(crate) const WORKFLOW_START_BY_TRANSACTION: RoundTrips = 10;
 
+/// Phase 1 of the first wake-up of a durable run, on a connection that holds the statements of
+/// the leaves: `BEGIN`, the reads up to the lock of the run in one write, the lock with the
+/// reads behind it in one write, the step limit of the segment, `COMMIT`. A pool for a
+/// transaction pooler sends the same 16 statements one by one: 18 round trips.
+pub(crate) const PHASE_ONE_OF_A_FIRST_WAKE_UP: RoundTrips = 5;
+
 /// The claim of a due wake-up with no permit pool: one statement in
 /// autocommit.
 pub(crate) const WAKE_UP_CLAIM: RoundTrips = 1;

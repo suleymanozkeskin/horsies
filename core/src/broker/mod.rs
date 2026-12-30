@@ -45,7 +45,7 @@ pub mod repeat_signal;
 pub mod result_types;
 pub(crate) mod retention_class_cache;
 #[cfg(test)]
-mod round_trip_ceilings;
+pub(crate) mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;

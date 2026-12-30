@@ -27,6 +27,7 @@ use super::after_phase1::EndAfterPhase1;
 use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
 use super::kept_front::{ended_through, KeptFront};
+use super::phase1_reads::ReadsBehindTheLock;
 use super::*;
 use crate::catalog::{CancelCause, DeadlineCause, PauseReason};
 use crate::db::Row;
@@ -419,7 +420,21 @@ async fn load_phase1(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    let lock = lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline);
+    let behind = ReadsBehindTheLock::of(
+        own_location,
+        leaves,
+        run.workflow_version_id,
+        input.kept_front.through(run.segment_first_seq),
+    );
+    let lock = lock_open_wait_targets_in_phase1(
+        tx,
+        log,
+        leaves,
+        own_location,
+        look,
+        behind.reads(),
+        deadline,
+    );
     let LeafAnswer::Answered(locked_targets) = lock.await? else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };

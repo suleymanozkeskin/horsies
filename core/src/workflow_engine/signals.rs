@@ -97,8 +97,8 @@ pub use signal_or_start::{
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest,
 };
 pub(crate) use target_run::{
-    lock_run_exclusive_in, lock_runs_in_key_order_in, workflow_run_leaves_in, RunLockMode,
-    WorkflowRunLeaves,
+    lock_run_exclusive_in, lock_runs_and_read_on_in, lock_runs_in_key_order_in,
+    workflow_run_leaves_in, RunLockMode, WorkflowRunLeaves,
 };
 
 /// Upper bound of a signal name, in UTF-8 bytes (the registry's name bound).

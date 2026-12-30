@@ -84,14 +84,15 @@ use super::leaf_statements::{
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
+use super::read_ahead::{AheadRead, PreparedForm};
 use super::retention_class_cache::RetentionClassCache;
 use super::send_defaults_cache::SendDefaultsCache;
 use super::statement::{
-    begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form,
-    query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_unnamed,
+    begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form, prepared_text,
+    query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_together, query_rows_unnamed,
     query_rows_with_follower, run_command, AttemptError, BoundStatement, CountedFirstRows,
     CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun, ParameterBytes, ParameterType,
-    SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    SqlScript, Stage, StatementProtocol, TogetherRead, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
@@ -2760,6 +2761,133 @@ impl PooledConnection {
         }
     }
 
+    /// Runs `reads` in their order as one group: every request is written before an answer
+    /// is read, so the group costs one round trip. Gives the answer of each read up to the
+    /// first that failed, which is the last of the list.
+    ///
+    /// `None`, and nothing was sent: this connection cannot run them as a group. A pool for
+    /// a transaction pooler sends one statement in one write only; a statement of a leaf is
+    /// not held prepared yet; the connection or the deadline takes no statement; and in tests
+    /// a task with a step gate or a database with a watch stops at each statement. The caller
+    /// then runs each read by itself.
+    ///
+    /// `deadline` bounds the group. When it ends first, the pool sends one cancel request and
+    /// discards the connection.
+    pub(super) async fn run_together(
+        &mut self,
+        reads: &[AheadRead<'_>],
+        deadline: WorkDeadline,
+    ) -> Option<Vec<Result<CountedRows, StatementFailure>>> {
+        let first = reads.first()?.name;
+        match self.protocol {
+            StatementProtocol::UnnamedOnly => return None,
+            StatementProtocol::PreparedPerConnection => {}
+        }
+        #[cfg(test)]
+        if self.runs_each_statement_at_its_site() {
+            return None;
+        }
+        let held = self.held_leaves_of(reads)?;
+        self.ensure_usable(first).ok()?;
+        let bounding = self.bounding(first, deadline).ok()?;
+        #[cfg(test)]
+        for read in reads {
+            sent_statements::record(read.name);
+            self.sent_by_name.record(read.name);
+        }
+        self.start_run();
+        let meters: Vec<(ParameterBytes, LargestRow)> =
+            reads.iter().map(|_read| Default::default()).collect();
+        let group = Box::pin(run_group(&self.pooled().client, reads, held, &meters));
+        let outcome = run_bounded(group, bounding).await;
+        for (read, (sent, largest)) in reads.iter().zip(&meters) {
+            self.carried(read.name, Payload::SentParameters(sent.encoded()));
+            self.carried(read.name, Payload::ReadRow(largest.bytes()));
+        }
+        Some(self.settle_group(reads, first, outcome))
+    }
+
+    /// The held prepared form of each read of a leaf, and none for a read of fixed text.
+    /// `None`: a leaf statement is not held yet.
+    fn held_leaves_of(
+        &mut self,
+        reads: &[AheadRead<'_>],
+    ) -> Option<Vec<Option<tokio_postgres::Statement>>> {
+        let leaves = &mut self.pooled_mut().leaf_statements;
+        reads
+            .iter()
+            .map(|read| match read.form {
+                PreparedForm::OfAFixedText => Some(None),
+                PreparedForm::OfALeaf => leaves.held(&read.sql, read.parameter_types).map(Some),
+            })
+            .collect()
+    }
+
+    /// Settles the outcome of [`Self::run_together`], whose first read is `first`.
+    fn settle_group(
+        &mut self,
+        reads: &[AheadRead<'_>],
+        first: &'static str,
+        outcome: BoundedOutcome<Vec<Result<CountedRows, AttemptError>>>,
+    ) -> Vec<Result<CountedRows, StatementFailure>> {
+        let (answers, cancel) = match outcome {
+            BoundedOutcome::Completed(Ok(answers)) => {
+                self.disposition = Disposition::Reusable;
+                (answers, CancelContext::NotCancelled)
+            }
+            BoundedOutcome::Completed(Err(attempt)) => {
+                self.disposition = Disposition::Reusable;
+                return vec![Err(self.classify(
+                    first,
+                    attempt,
+                    CancelContext::NotCancelled,
+                ))];
+            }
+            // As in `settle`: after a cancel request the connection runs nothing more.
+            BoundedOutcome::CompletedAfterCancel {
+                result: Ok(answers),
+                bound,
+            } => {
+                self.discard();
+                (answers, CancelContext::CancelledAfter(bound))
+            }
+            BoundedOutcome::CompletedAfterCancel {
+                result: Err(attempt),
+                bound,
+            } => {
+                self.discard();
+                let cancel = CancelContext::CancelledAfter(bound);
+                return vec![Err(self.classify(first, attempt, cancel))];
+            }
+            BoundedOutcome::Abandoned { bound, cancel } => {
+                self.discard();
+                return vec![Err(StatementFailure::OutcomeUnknown {
+                    statement: first,
+                    cause: UnknownOutcomeCause::NoReplyWithinBound {
+                        bound,
+                        grace: CANCEL_GRACE,
+                        cancel,
+                    },
+                })];
+            }
+        };
+        let mut settled = Vec::with_capacity(answers.len());
+        for (read, answer) in reads.iter().zip(answers) {
+            match answer {
+                Ok(rows) => settled.push(Ok(rows)),
+                Err(attempt) => {
+                    let failure = self.classify(read.name, attempt, cancel);
+                    if names_a_missing_relation(&failure) {
+                        let _gone = self.pooled_mut().leaf_statements.forget(&read.sql);
+                    }
+                    settled.push(Err(failure));
+                    break;
+                }
+            }
+        }
+        settled
+    }
+
     /// Counts one prepare of the leaf statement `statement` for the pool of
     /// this checkout.
     #[cfg(test)]
@@ -3172,6 +3300,34 @@ fn success_reply<T>(
     }
 }
 
+/// Prepares what a group still needs and runs it ([`query_rows_together`]). `held` has the
+/// prepared form of each read of a leaf; a read of fixed text takes the form that the
+/// connection keeps, or prepares it before the group goes.
+///
+/// Errors: a prepare failed; no read ran.
+async fn run_group(
+    client: &ClientWrapper,
+    reads: &[AheadRead<'_>],
+    held: Vec<Option<tokio_postgres::Statement>>,
+    meters: &[(ParameterBytes, LargestRow)],
+) -> Result<Vec<Result<CountedRows, AttemptError>>, AttemptError> {
+    let mut group = Vec::with_capacity(reads.len());
+    for ((read, held), (sent, largest)) in reads.iter().zip(held).zip(meters) {
+        let prepared = match held {
+            Some(held) => held,
+            None => prepared_text(client, &read.sql, read.parameter_types).await?,
+        };
+        group.push(TogetherRead {
+            sql: &read.sql,
+            values: &read.values,
+            prepared,
+            sent,
+            read: largest,
+        });
+    }
+    Ok(query_rows_together(client, group).await)
+}
+
 /// Whether the core cancelled the statement after its bound.
 #[derive(Clone, Copy, Debug)]
 enum CancelContext {
@@ -3336,6 +3492,9 @@ mod eviction_tests;
 
 #[cfg(test)]
 mod follower_tests;
+
+#[cfg(test)]
+mod read_ahead_tests;
 
 #[cfg(test)]
 mod idle_transaction_tests;
