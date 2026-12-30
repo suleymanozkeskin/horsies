@@ -342,7 +342,8 @@ async fn start_node_in(
             Box::pin(prepare).await?
         }
         Some(GraphNodeKind::Sleep(spec)) => {
-            return Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await;
+            let start = Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec));
+            return start.await.map(LeafAnswer::Answered);
         }
         Some(GraphNodeKind::SignalWait(spec)) => {
             return Box::pin(start_signal_wait_in(tx, ctx, state, step_seq, spec)).await;

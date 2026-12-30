@@ -62,6 +62,7 @@ use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{column, execute_in, query_in, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
+use perennial_core_store::broker::step_value_home::HeldStepValue;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::TaskSendDeadline;
 use perennial_core_store::history::identity::fingerprint::workflow_request_digest;
@@ -730,7 +731,8 @@ impl PendingRootStarts {
 /// the slice's run, its time and its limits. Not mutated by a root.
 pub struct RootStartContext<'a> {
     pub log: StatementLog,
-    pub(super) outcomes_leaf: &'a str,
+    pub(super) steps_leaf: &'a str,
+    pub(super) task_ends_leaf: &'a str,
     pub(super) signals_leaf: &'a str,
     pub begun: &'a BegunWakeUp,
     pub shape: &'a DecodedGraphShape,
@@ -801,8 +803,8 @@ async fn load_bound_signal_payloads_in(
             if step.state != 4 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
                 continue;
             }
-            if let Some(signal_seq) = outcomes.of_step(step_seq).and_then(|o| o.signal_seq) {
-                let _one_step_each = step_of_signal.insert(signal_seq, step_seq);
+            if let Some(HeldStepValue::TookSignal { signal_seq }) = outcomes.of_step(step_seq) {
+                let _one_step_each = step_of_signal.insert(*signal_seq, step_seq);
             }
         }
     }
@@ -1278,20 +1280,21 @@ async fn upstream_plain_value_in(
     let Some(outcome) = outcomes.of_step(source_seq) else {
         return Ok(LeafAnswer::Answered(None));
     };
-    let read = match outcome.signal_seq {
-        Some(signal_seq) => {
+    let read = match outcome {
+        HeldStepValue::TookSignal { signal_seq } => {
             load_signal_payload_in(
                 tx,
                 ctx.log,
                 ctx.signals_leaf,
                 ctx.begun.workflow_run_id,
                 ctx.begun.retention_class_id,
-                signal_seq,
+                *signal_seq,
                 ctx.deadline,
             )
             .await?
         }
-        None => LeafAnswer::Answered(outcome.envelope.clone()),
+        HeldStepValue::Succeeded(result) => LeafAnswer::Answered(Some(result.to_vec())),
+        HeldStepValue::Failed(_) => LeafAnswer::Answered(None),
     };
     let stored = match read {
         LeafAnswer::Answered(Some(stored)) => stored,
@@ -1312,7 +1315,7 @@ async fn upstream_plain_value_in(
 /// uses the key of the real upstream value. A node whose key cannot be derived
 /// yet stays without a key: its start answers the quarantine of its input, or
 /// leaves the step ready for the next slice. [`LeafAnswer::LeafGone`]: an upstream
-/// value is in the leaf of the outcomes or of the signals, which is gone.
+/// value is in a leaf of the step values or of the signals, which is gone.
 pub(super) async fn derive_whole_value_limit_keys_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1674,8 +1677,7 @@ fn quarantine_of_late_start_bound(step_seq: i32, deadline: DateTime<Utc>) -> Dis
 
 /// Fails step `step_seq` at once with `code`, before any work of it exists: its
 /// limit refused it (`RUN_LIMIT_FULL`), or its input is above the stored value
-/// limit (`STEP_INPUT_REFUSED`). A leaf of the outcomes that is gone is
-/// [`DispatchStepResult::LeafGone`].
+/// limit (`STEP_INPUT_REFUSED`).
 async fn refuse_root_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1686,12 +1688,9 @@ async fn refuse_root_in(
     code: BuiltInCode,
     message: &str,
 ) -> Result<DispatchStepResult, BrokerError> {
-    let failed = record_immediate_step_failure_in(
+    record_immediate_step_failure_in(
         tx,
         ctx.log,
-        ctx.outcomes_leaf,
-        ctx.begun.workflow_run_id,
-        ctx.begun.retention_class_id,
         run,
         ctx.reg,
         steps,
@@ -1701,13 +1700,13 @@ async fn refuse_root_in(
         message,
         ctx.db_now,
         ctx.deadline,
-    );
-    failed.await.map(DispatchStepResult::of_immediate_failure)
+    )
+    .await?;
+    Ok(DispatchStepResult::FailedImmediately)
 }
 
 /// Fails step `step_seq` at once with `DEADLINE_PASSED_BEFORE_ATTEMPT`: its
-/// absolute deadline already passed by the time the step was ready to dispatch. A leaf
-/// of the outcomes that is gone is [`DispatchStepResult::LeafGone`].
+/// absolute deadline already passed by the time the step was ready to dispatch.
 async fn fail_deadline_passed_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1717,12 +1716,9 @@ async fn fail_deadline_passed_in(
     step_seq: i32,
     message: &str,
 ) -> Result<DispatchStepResult, BrokerError> {
-    let failed = record_immediate_step_failure_in(
+    record_immediate_step_failure_in(
         tx,
         ctx.log,
-        ctx.outcomes_leaf,
-        ctx.begun.workflow_run_id,
-        ctx.begun.retention_class_id,
         run,
         ctx.reg,
         steps,
@@ -1732,8 +1728,9 @@ async fn fail_deadline_passed_in(
         message,
         ctx.db_now,
         ctx.deadline,
-    );
-    failed.await.map(DispatchStepResult::of_immediate_failure)
+    )
+    .await?;
+    Ok(DispatchStepResult::FailedImmediately)
 }
 
 /// The quarantine of the step `step_seq`, whose start meets the deployment cause
@@ -1916,8 +1913,7 @@ pub(super) async fn prepare_task_root_in(
 /// Fails child step `step_seq` at once with `CHILD_DEPTH_LIMIT_REACHED` when
 /// its child would nest deeper than the tree maximum; `None` when the child may
 /// start. The input of a step with end hooks is assembled first: they get it. A leaf
-/// that is gone, of a value of that input or of the outcomes, is
-/// [`DispatchStepResult::LeafGone`].
+/// of a value of that input that is gone is [`DispatchStepResult::LeafGone`].
 async fn refuse_deep_child_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1951,12 +1947,9 @@ async fn refuse_deep_child_in(
         };
         outcomes.hold_refused_input(step_seq, input);
     }
-    let failed = record_immediate_step_failure_in(
+    record_immediate_step_failure_in(
         tx,
         ctx.log,
-        ctx.outcomes_leaf,
-        ctx.begun.workflow_run_id,
-        ctx.begun.retention_class_id,
         run,
         ctx.reg,
         steps,
@@ -1970,7 +1963,7 @@ async fn refuse_deep_child_in(
         ctx.deadline,
     )
     .await?;
-    Ok(Some(DispatchStepResult::of_immediate_failure(failed)))
+    Ok(Some(DispatchStepResult::FailedImmediately))
 }
 
 /// Prepares the start of child workflow step `step_seq`: its input, its place

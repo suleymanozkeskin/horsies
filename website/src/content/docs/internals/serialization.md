@@ -235,15 +235,15 @@ ORDER BY n.name;
 | Fact | Column | Form |
 |------|--------|------|
 | Input of a task run | `perennial_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
-| Value of a completed task run that no workflow step owns | `perennial_task_run_ends.result` | Header, then the JSON of the value |
+| Value of a completed task run | `perennial_task_run_ends.result` | Header, then the JSON of the value |
 | Outcome of a task run | `perennial_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
 | Error code | `perennial_task_run_ends.error_code_id` | A row of `perennial_error_codes`. The code starts with `A-Z`, then uses 0 to 63 bytes of `A-Z`, `0-9` and `_` |
 | Error message | `perennial_task_run_ends.error_message` | Text. It is NULL for a declared error |
 | Data of a declared error | `perennial_task_run_ends.error_data` | Header, then the JSON of the data of the error |
-| Value of a succeeded workflow step | `perennial_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
+| Value of a succeeded workflow step | `perennial_task_run_ends.result` for a step with a task run of its own (a task, an inline step, a database step). `perennial_workflow_run_steps.envelope` for every other step | Header, then the JSON of the value |
 | Input and result of a workflow run | `perennial_workflow_runs.input`, `result_or_error` | Header, then JSON |
 | Signal payload | `perennial_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
-| Published value | `perennial_task_run_published_values.value`, `perennial_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the outcome envelope of the step that published it |
+| Published value | `perennial_task_run_published_values.value`, `perennial_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the `envelope` of the durable step that published it, or the value of the graph node that published it |
 
 A workflow run reads the same forms. For the graph example of [First Graph](/perennial/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
 

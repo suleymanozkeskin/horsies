@@ -188,9 +188,10 @@ pub async fn lock_runs_and_read_on_in(
 /// The leaf tables of one workflow run's family facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunLeaves {
+    /// The ends of the task runs of the tree: the values of the task steps.
+    pub task_ends: String,
     pub run: String,
     pub steps: String,
-    pub outcomes: String,
     pub signals: String,
     pub replies: String,
     pub events: String,
@@ -217,9 +218,9 @@ pub async fn workflow_run_leaves_in(
     let id = location.workflow_run_id;
     let leaf = |table: &str| retention_leaf_name(table, id, class_id, meta);
     let leaves = WorkflowRunLeaves {
+        task_ends: leaf("perennial_task_run_ends")?,
         run: leaf("perennial_workflow_runs")?,
         steps: leaf("perennial_workflow_run_steps")?,
-        outcomes: leaf("perennial_workflow_run_step_outcomes")?,
         signals: leaf("perennial_workflow_run_signals")?,
         replies: leaf("perennial_workflow_run_signal_replies")?,
         events: leaf("perennial_workflow_run_events")?,

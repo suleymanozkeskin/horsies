@@ -407,10 +407,10 @@ impl ReplyAnswer {
 }
 
 /// Inserts the answers of the members of `wait` whose receiver replied, in one
-/// statement; nothing for no reply. `source` is the receiver and the table of its
-/// outcomes: the values do not leave the database.
+/// statement; nothing for no reply. `source` is the receiver and the leaf of its
+/// steps: a reply step has its value on its row, and the values do not leave the database.
 ///
-/// Errors: the statement failed, or a reply step has no outcome.
+/// Errors: the statement failed, or a reply step has no value.
 pub(in crate::durable) async fn insert_reply_answers_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -422,7 +422,7 @@ pub(in crate::durable) async fn insert_reply_answers_in_tx(
     if replies.is_empty() {
         return Ok(());
     }
-    let (receiver, outcomes_leaf) = source;
+    let (receiver, steps_leaf) = source;
     let members: Vec<i16> = replies.iter().map(|reply| reply.member.0).collect();
     let steps: Vec<i32> = replies.iter().map(|reply| reply.reply_step_seq).collect();
     let starts: Vec<&[u8]> = replies
@@ -435,9 +435,9 @@ pub(in crate::durable) async fn insert_reply_answers_in_tx(
          SELECT $1, $2, $3, u.member, u.up_to_its_value || o.envelope \
          FROM unnest($6::int2[], $7::int4[], $8::bytea[]) AS u(member, reply_step, up_to_its_value) \
          CROSS JOIN LATERAL ( \
-             SELECT e.envelope FROM perennial.{outcomes_leaf} e \
+             SELECT e.envelope FROM perennial.{steps_leaf} e \
              WHERE e.workflow_run_id = $4 AND e.step_seq = u.reply_step \
-               AND e.retention_class_id = $5 \
+               AND e.retention_class_id = $5 AND e.envelope IS NOT NULL \
              OFFSET 0 \
          ) AS o \
          RETURNING member"
@@ -478,7 +478,7 @@ pub(in crate::durable) async fn insert_reply_answers_in_tx(
                 receiver.workflow_run_id
             ),
             format!(
-                "{} of {} have an outcome, and a reply writes both in one transaction",
+                "{} of {} have a value, and a reply writes both in one transaction",
                 inserted.len(),
                 replies.len()
             ),

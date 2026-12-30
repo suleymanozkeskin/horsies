@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd {
+fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd<'_> {
     DirectStepTaskEnd {
         task_run_id: call.task_run_id,
         workflow_run_id: call.workflow_run_id,
@@ -42,6 +42,7 @@ fn direct_end_of(call: &FoldedEndCall) -> DirectStepTaskEnd {
         outcome: RunEndKind::Completed,
         ended_how: SeatEndCode::BodyEnded,
         exit_facts: None,
+        result: Some(&call.envelope),
         error_code: None,
         error_message: None,
         error_data: None,
@@ -180,7 +181,7 @@ async fn lost_reply_after_commit_through_reply_relay_resends_as_already_applied_
         read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
         EndRowCounts {
             task_run_ends: 1,
-            step_outcomes: 1,
+            step_values: 1,
             end_feed_events: 1,
             task_done_outbox: 1,
             step_state: 4,
@@ -235,7 +236,7 @@ async fn assert_proxy_cut_and_resend(label: &str, rule: WireFaultRule, expect_fa
         read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
         EndRowCounts {
             task_run_ends: 1,
-            step_outcomes: 1,
+            step_values: 1,
             end_feed_events: 1,
             task_done_outbox: 1,
             step_state: 4,

@@ -902,9 +902,7 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
                         WHERE started_by_workflow_run_id = $1 AND origin = 5";
     assert_eq!(count(&h, started_rows, starter).await, 1);
     let failed = "SELECT count(*) FROM perennial.perennial_workflow_run_steps s \
-                  JOIN perennial.perennial_workflow_run_step_outcomes o \
-                    ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-                  JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
+                  JOIN perennial.perennial_error_codes c ON c.error_code_id = s.outcome_error_code_id \
                   WHERE s.workflow_run_id = $1 AND s.kind = 19 AND s.state = 5 AND c.code = 'KEY_CONFLICT'";
     assert_eq!(count(&h, failed, starter).await, 1);
     // The started run has been due longer than the starter, which the signal wakes.

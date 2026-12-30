@@ -89,9 +89,10 @@ async fn the_create_of_a_runtime_goes_to_the_server_an_exact_number_of_times() {
         .expect("a runtime");
     let create = sent(&recorder.take());
     runtime.close().await.expect("close");
+    // It holds the partitions of a first boot: see the counts of the boot below.
     let expected = Sent {
-        exchanges: 1_427,
-        transactions: 116,
+        exchanges: 1_397,
+        transactions: 111,
     };
     assert_eq!(create, expected);
 }
@@ -107,9 +108,12 @@ async fn the_boot_of_a_worker_goes_to_the_server_an_exact_number_of_times() {
             exchanges: 710,
             transactions: 1,
         },
+        // Each class partition and each leaf is made in a transaction of its own, with six
+        // exchanges. A fact table of the workflow class has one class partition and four leaves:
+        // a table more or less changes this by 5 transactions and 30 exchanges.
         Sent {
-            exchanges: 678,
-            transactions: 113,
+            exchanges: 648,
+            transactions: 108,
         },
     );
     let of_a_registry_that_stands = (

@@ -51,7 +51,6 @@ CREATE TABLE perennial_workflow_runs_c3x PARTITION OF perennial_workflow_runs FO
 CREATE TABLE perennial_task_runs_c5x PARTITION OF perennial_task_runs FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_steps_c3x PARTITION OF perennial_workflow_run_steps FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_events_c3x PARTITION OF perennial_workflow_run_events FOR VALUES IN (5);
-CREATE TABLE perennial_workflow_run_step_outcomes_c3x PARTITION OF perennial_workflow_run_step_outcomes FOR VALUES IN (5);
 CREATE TABLE perennial_workflow_run_signals_c3x PARTITION OF perennial_workflow_run_signals FOR VALUES IN (5);
 INSERT INTO perennial_retention_classes (retention_class_id, family, kind, period_days, leaf_days)
 VALUES (5, 2, 1, 7, CASE WHEN (1) = 1 THEN greatest(1, ceil((7)::numeric / 1825))::smallint END);
@@ -421,8 +420,9 @@ SELECT am_check('a child whose built graph breaks a rule is quarantined with rea
     AND (SELECT state = 3 AND child_workflow_run_id = '00000000-0000-7000-8000-0000000a0042' AND ended_at IS NULL
          FROM perennial_workflow_run_steps
          WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4)
-    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_step_outcomes
-                    WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4)
+    AND NOT EXISTS (SELECT 1 FROM perennial_workflow_run_steps
+                    WHERE workflow_run_id = '00000000-0000-7000-8000-0000000a0001' AND retention_class_id = 5 AND step_seq = 4
+                      AND envelope IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM perennial_error_codes WHERE code = 'GRAPH_BUILD_REFUSED'));
 
 \echo '== a signal repeat compares its request id, then the canonical payload bytes'

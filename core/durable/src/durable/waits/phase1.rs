@@ -489,10 +489,7 @@ pub(in crate::durable) async fn settle_open_wait_in_phase1(
         all_members_answered,
     };
     // the load of the record, after this, reads the taken signal with its outcome
-    let written = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline);
-    let LeafAnswer::Answered(_taken) = written.await? else {
-        return Ok(OpenWaitSettled::LeafGone);
-    };
+    let _taken = write_wait_answer_in_tx(tx, log, wait.leaves, &write, deadline).await?;
     if let Some(step) = steps.iter_mut().find(|step| step.step_seq == open.step_seq) {
         step.state = DurableStepState::Succeeded;
         step.ended_at = Some(wait.db_now);

@@ -1,7 +1,7 @@
 //! Durable database step execution (`kind = 3`, `invocation = 3`) on the
 //! Perennial database: each attempt is one transaction (Transaction C) that
-//! holds the user's writes, the row of the attempt, and, at the step's end, the
-//! outcome row, the step row and the step's hook runs. A database step never
+//! holds the user's writes, the row of the attempt with the value of the step, and,
+//! at the step's end, the step row and the step's hook runs. A database step never
 //! runs on a separate app database.
 //!
 //! The transaction holds the lock of the open database step of its run from its
@@ -154,6 +154,7 @@ use perennial_core_store::broker::core_rows::{
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::outbox::task_caller::send_in_caller_with_origin;
 use perennial_core_store::broker::outbox::{CallerSendOutcome, OutboxError};
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
     EndTaskRunRetry, ErrorDataOverLimit,
@@ -783,7 +784,8 @@ pub enum DatabaseStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
-        stored_envelope: Vec<u8>,
+        /// The same error as its stored row gives it.
+        stored_error: HeldStepError,
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
@@ -968,7 +970,6 @@ struct PreparedStep {
     task_run_id: Uuid,
     run_leaf: String,
     steps_leaf: String,
-    outcomes_leaf: String,
 }
 
 /// The facts that the open of one attempt read under the fence.
@@ -1126,12 +1127,6 @@ async fn prepare_step(
         task_run_id,
         run_leaf: retention_leaf_name("perennial_workflow_runs", run, class, meta)?,
         steps_leaf: retention_leaf_name("perennial_workflow_run_steps", run, class, meta)?,
-        outcomes_leaf: retention_leaf_name(
-            "perennial_workflow_run_step_outcomes",
-            run,
-            class,
-            meta,
-        )?,
     }))
 }
 
@@ -2136,7 +2131,7 @@ async fn end_returned(
 
 /// Writes a returned attempt: its savepoint released, the engine's bounds
 /// back, the locks of the end, the attempt's end, the step's end with its
-/// output, and its hooks. Gives the time and the rank of the end.
+/// rank, and its hooks. Gives the time and the rank of the end.
 async fn write_success_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -2148,14 +2143,12 @@ async fn write_success_in(
     release_savepoint(tx, call.log, deadline).await?;
     restore_engine_session(tx, call.log, deadline).await?;
     let ended_rank = lock_run_for_the_end_in(tx, call, step, open, deadline).await?;
-    let ended =
-        end_attempt_row_in(tx, call, step, open, AttemptRowEnd::Completed, deadline).await?;
+    let row_end = AttemptRowEnd::Completed { stored_output };
+    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
     let end = StepEndWrite {
         state: StepEndState::Succeeded,
         ended_at: ended.ended_at,
         ended_rank,
-        error_code_id: None,
-        envelope: stored_output,
     };
     write_step_end_in(tx, call, step, open, &end, deadline).await?;
     Ok((ended.ended_at, ended_rank))
@@ -2173,11 +2166,10 @@ struct FailedEnd<'f> {
 enum WrittenFailure {
     /// The superseded attempt row; the step stays started.
     RetryDueAt(DateTime<Utc>),
-    /// The failed end of the step, with its error envelope.
+    /// The failed end of the step.
     StepEnded {
         ended_at: DateTime<Utc>,
         ended_rank: i32,
-        envelope: Vec<u8>,
     },
 }
 
@@ -2216,14 +2208,17 @@ async fn end_failed(
         WrittenFailure::StepEnded {
             ended_at,
             ended_rank,
-            envelope,
         } => Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
             step_seq: call.req.step_seq,
             task_run_id: step.task_run_id,
+            stored_error: HeldStepError::as_stored(
+                failure.error_code.as_str(),
+                failure.error_message.as_deref(),
+                error_data,
+            ),
             error_code: failure.error_code.to_string(),
             error_message: failure.error_message,
             error_data: failure.error_data,
-            stored_envelope: envelope,
             seat_end: failure.seat_end,
             ended_at,
             ended_rank,
@@ -2251,8 +2246,7 @@ async fn write_failed_end_in(
     let failure = end.failure;
     // The end statement takes registered codes only: the code is registered on
     // its first use, as every step end does.
-    let error_code_id =
-        lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
+    let _registered = lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
     let row_end = AttemptRowEnd::Failed {
         failure,
         error_data: end.error_data,
@@ -2268,23 +2262,15 @@ async fn write_failed_end_in(
         }
         return Ok(WrittenFailure::RetryDueAt(retry_due_at));
     }
-    let envelope = encode_step_error_envelope(
-        failure.error_code.as_str(),
-        failure.error_message.as_deref(),
-        end.error_data,
-    );
     let step_end = StepEndWrite {
         state: StepEndState::Failed,
         ended_at: ended.ended_at,
         ended_rank,
-        error_code_id: Some(error_code_id),
-        envelope: &envelope,
     };
     write_step_end_in(tx, call, step, open, &step_end, deadline).await?;
     Ok(WrittenFailure::StepEnded {
         ended_at: ended.ended_at,
         ended_rank,
-        envelope,
     })
 }
 
@@ -2347,7 +2333,10 @@ fn failure_to_store(
 
 /// How an attempt's row ends.
 enum AttemptRowEnd<'f> {
-    Completed,
+    Completed {
+        /// The stored form of the output: the value of the step.
+        stored_output: &'f [u8],
+    },
     Failed {
         failure: &'f AttemptFailure,
         /// The stored form of the failure's error data.
@@ -2392,28 +2381,31 @@ async fn end_attempt_row_in(
         outcome: RunEndKind::Completed,
         ended_how: SeatEndCode::BodyEnded,
         exit_facts: None,
+        result: None,
         error_code: None,
         error_message: None,
         error_data: None,
         retry: None,
         time: EndBatchTime::ReadByTheEnd,
     };
-    if let AttemptRowEnd::Failed {
-        failure,
-        error_data,
-        retry,
-    } = row_end
-    {
-        end.outcome = RunEndKind::Failed;
-        end.ended_how = failure.seat_end;
-        end.error_code = Some(failure.error_code.to_string());
-        end.error_message = failure.error_message.clone();
-        end.error_data = error_data.map(<[u8]>::to_vec);
-        end.retry = retry.map(|delay| EndTaskRunRetry {
-            delay,
-            retry_route_id: None,
-            next_suspect_count: None,
-        });
+    match row_end {
+        AttemptRowEnd::Completed { stored_output } => end.result = Some(stored_output),
+        AttemptRowEnd::Failed {
+            failure,
+            error_data,
+            retry,
+        } => {
+            end.outcome = RunEndKind::Failed;
+            end.ended_how = failure.seat_end;
+            end.error_code = Some(failure.error_code.to_string());
+            end.error_message = failure.error_message.clone();
+            end.error_data = error_data.map(<[u8]>::to_vec);
+            end.retry = retry.map(|delay| EndTaskRunRetry {
+                delay,
+                retry_route_id: None,
+                next_suspect_count: None,
+            });
+        }
     }
     let written = end_direct_step_task_in_tx(tx, call.log, &end, deadline)
         .await
@@ -2536,35 +2528,25 @@ impl StepEndState {
             Self::Failed => 5,
         }
     }
-
-    /// The `outcome_kind` of the step's outcome row.
-    const fn outcome_kind(self) -> i16 {
-        match self {
-            Self::Succeeded => 1,
-            Self::Failed => 2,
-        }
-    }
 }
 
-/// The end of a step: its state, its time, its rank among the ended steps of the
-/// run, and its outcome row's error code (a failure) and envelope.
-struct StepEndWrite<'e> {
+/// The end of a step: its state, its time, and its rank among the ended steps of
+/// the run. The end row of its task run holds its value.
+struct StepEndWrite {
     state: StepEndState,
     ended_at: DateTime<Utc>,
     ended_rank: i32,
-    error_code_id: Option<i32>,
-    envelope: &'e [u8],
 }
 
 /// Writes the step's end: its row (inserted ended at the first attempt,
-/// moved from started after a retry), its outcome row, the run's counters
+/// moved from started after a retry), the run's counters
 /// and the step's hook runs.
 async fn write_step_end_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
     open: &OpenAttempt,
-    end: &StepEndWrite<'_>,
+    end: &StepEndWrite,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
@@ -2573,39 +2555,6 @@ async fn write_step_end_in(
         1 => insert_ended_step_in(tx, call, step, open, end, deadline).await?,
         _ => end_started_step_in(tx, call, step, end, deadline).await?,
     }
-    let outcome_sql = format!(
-        "INSERT INTO perennial.{} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
-        step.outcomes_leaf
-    );
-    execute_unnamed_in(
-        tx,
-        call.log,
-        "durable_db_step_insert_outcome",
-        &outcome_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &req.workflow_run_id,
-            &end.ended_at,
-            &req.step_seq,
-            &end.error_code_id,
-            &end.state.outcome_kind(),
-            &req.retention_class_id,
-            &end.envelope,
-        ],
-        deadline,
-    )
-    .await?;
     count_step_end_in(tx, call, step, open.attempt, end.state, deadline).await?;
     let _reports = open
         .hooks
@@ -2739,7 +2688,7 @@ async fn insert_ended_step_in(
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
     open: &OpenAttempt,
-    end: &StepEndWrite<'_>,
+    end: &StepEndWrite,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
@@ -2785,7 +2734,7 @@ async fn end_started_step_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
-    end: &StepEndWrite<'_>,
+    end: &StepEndWrite,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
     let req = call.req;

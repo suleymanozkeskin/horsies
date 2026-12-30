@@ -37,11 +37,11 @@ use uuid::Uuid;
 use super::inline_attempt::InlineLook;
 use super::{
     absence_in, build_task_run_by_id_sql, build_task_run_definition_by_id_sql,
-    build_task_run_end_by_id_sql, build_task_run_input_by_id_sql, complete_step_end_in, decode_col,
+    build_task_run_end_by_id_sql, build_task_run_input_by_id_sql, decode_col,
     decode_live_attempt_row, decode_task_run_end_row, decode_task_run_row, decode_value_with_codec,
     hook_input_in, inline_attempt, load_candidate_classes_in, probe_leaf_with_savepoint,
-    ranges_seen, retention_family_of_task_run_id, step_owner_of, tree_root_in, EndedRunInClass,
-    LeafQueryOutcome, TaskReadError, PROBE_ATTEMPT_QUEUE_BY_ID, PROBE_COVERING_RANGES,
+    ranges_seen, retention_family_of_task_run_id, step_owner_of, tree_root_in, LeafQueryOutcome,
+    TaskReadError, PROBE_ATTEMPT_QUEUE_BY_ID, PROBE_COVERING_RANGES,
 };
 use crate::broker::claims::retention_leaf_name;
 use crate::broker::contract_breach::ContractBreach;
@@ -433,15 +433,7 @@ async fn state_out_of_queue_in(
         Some(root) => root,
         None => tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?,
     };
-    let mut end = decode_task_run_end_row(&end_row, read.codec, codec_root)?;
-    let owned = EndedRunInClass {
-        task_run_id,
-        class_id,
-        meta,
-        facts,
-        codec_root,
-    };
-    complete_step_end_in(tx, log, &owned, &mut end, read.codec, deadline).await?;
+    let end = decode_task_run_end_row(&end_row, read.codec, codec_root)?;
     let state = TaskRunLifecycleState::Ended(Box::new(end));
     Ok(StateLook::Found(state))
 }

@@ -71,7 +71,7 @@ pub enum BrokerError {
     ListenerClosed,
 
     /// A statement that ends a task run or a workflow run, or its caller, broke
-    /// the contract of the statement: an outcome row that does not decode, an
+    /// the contract of the statement: an answer row that does not decode, an
     /// answer that the function never gives, an item that it cannot take. Never
     /// a task outcome. Not retryable: the same call meets it again.
     #[error("{0}")]

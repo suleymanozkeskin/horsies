@@ -15,6 +15,10 @@ use perennial_core_model::core::keys::MatchKeyRule;
 use perennial_core_model::core::task::DeadlineScope;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::published_values::{
+    read_workflow_published_value, ReadWorkflowPublishedValueOutcome,
+};
+use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
 use perennial_core_store::history::enqueue::TaskSendDeadline;
 use perennial_core_store::workflow_engine::args_merge::NodeInputBinding;
 use perennial_core_store::workflow_engine::graph_runtime::{
@@ -53,8 +57,6 @@ const AN_HOUR: Duration = Duration::from_secs(3_600);
 const SIGNALS: &str = "perennial_workflow_run_signals";
 
 const STEPS: &str = "perennial_workflow_run_steps";
-
-const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
 
 const PUBLISHED_VALUES: &str = "perennial_workflow_run_published_values";
 
@@ -534,24 +536,24 @@ async fn a_build_whose_steps_leaf_is_gone_answers_that_the_run_is_absent() {
 }
 
 // ---------------------------------------------------------------------------
-// The leaf of the outcomes: the reads
+// The leaf of the task run ends, which the read of the step values names
 // ---------------------------------------------------------------------------
 
 /// The consumer starts, and its input binds the outcome of the signal wait
-/// (`graph_steps_load_outcomes`), whose leaf is gone: the consumer does not start.
+/// (`graph_steps_load_step_values`), whose leaf is gone: the consumer does not start.
 #[tokio::test]
 async fn a_node_that_binds_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent() {
     let h = harness_of(|| hands_the_payload_to(GraphTaskNodeSpec::new("t.b"), "order")).await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// The key of the run limit of the consumer comes from the outcome of the signal wait.
-/// The slice reads it (`graph_steps_load_outcomes`) before every start, and its leaf is
+/// The slice reads it (`graph_steps_load_step_values`) before every start, and its leaf is
 /// gone.
 #[tokio::test]
 async fn a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_absent() {
@@ -563,36 +565,37 @@ async fn a_limit_key_from_an_outcome_whose_leaf_is_gone_answers_that_the_run_is_
     .await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// Every step has ended, and the slice reads the outcome of the output node
-/// (`graph_steps_load_outcomes`), whose leaf is gone: the run does not complete with no
+/// (`graph_steps_load_step_values`), whose leaf is gone: the run does not complete with no
 /// output.
 #[tokio::test]
-async fn a_run_whose_output_has_no_outcomes_leaf_answers_that_the_run_is_absent() {
+async fn a_run_whose_output_has_no_task_run_ends_leaf_answers_that_the_run_is_absent() {
     let h = harness_of(gives_the_payload_as_its_output).await;
     let run = run_that_needs_the_payload(&h).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
 }
 
 /// The only task failed, so the end rule cannot hold. The failure of the run names the
-/// error of the task (`graph_steps_load_outcomes`), whose leaf is gone: the run does not
+/// error of the task (`graph_steps_load_step_values`), whose leaf is gone: the run does not
 /// fail with no cause.
 #[tokio::test]
-async fn a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
+async fn a_run_that_fails_by_its_end_rule_with_no_task_run_ends_leaf_answers_that_the_run_is_absent(
+) {
     let h = harness_of(needs_one_task).await;
     let run = built_run(&h).await;
     run_one_task(&h, fails()).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
@@ -600,9 +603,9 @@ async fn a_run_that_fails_by_its_end_rule_with_no_outcomes_leaf_answers_that_the
 
 /// One task failed while the other one ran, so the run is in its ending. The other one
 /// ended, and the drain ends the run with the error of the failed task
-/// (`graph_steps_load_outcomes`), whose leaf is gone.
+/// (`graph_steps_load_step_values`), whose leaf is gone.
 #[tokio::test]
-async fn a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent() {
+async fn a_drained_run_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
     let h = harness_of(needs_two_tasks).await;
     let run = built_run(&h).await;
     let failing = h.claim_and_begin_one_task().await.expect("one task");
@@ -619,110 +622,7 @@ async fn a_drained_run_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absen
     let ended = TaskHandlerOutcome::ok_bytes(b"1".to_vec());
     h.finish_running_attempt(&running, ended, None).await;
 
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-// ---------------------------------------------------------------------------
-// The leaf of the outcomes: the writes
-// ---------------------------------------------------------------------------
-
-/// The open wait takes its signal, and the slice writes the outcome of the wait
-/// (`graph_steps_insert_step_outcome`) into a leaf that is gone: the signal is not
-/// consumed.
-#[tokio::test]
-async fn a_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let h = harness_of(gives_the_payload_as_its_output).await;
-    let run = built_run(&h).await;
-    let sent = send_test_signal(&h, run, GRAPH, GO, PAYLOAD).await;
-    let _accepted = sent.expect("the signal is accepted");
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-/// The signal came before the build. The wait takes it at its start, and its outcome
-/// (`graph_steps_insert_step_outcome`) has no leaf: the run is not built.
-#[tokio::test]
-async fn a_buffered_signal_whose_wait_has_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let h = harness_of(gives_the_payload_as_its_output).await;
-    let run = h.start_graph(GRAPH, 1, b"{}").await;
-    let sent = send_test_signal(&h, run, GRAPH, GO, PAYLOAD).await;
-    let _accepted = sent.expect("the signal is accepted");
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-/// The deadline of the task passed before its start, so the start fails the step at
-/// once. Its outcome (`graph_steps_insert_step_outcome`) has no leaf.
-#[tokio::test]
-async fn a_step_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let h = harness_of(|| {
-        let mut late = GraphTaskNodeSpec::new("t.a");
-        late.deadline = Some(TaskSendDeadline::At {
-            instant: Utc::now() - TimeDelta::minutes(5),
-            scope: DeadlineScope::BeforeFirstAttempt,
-        });
-        of_one_node(GraphNodeSpec::task(1, "late", late, vec![]))
-    })
-    .await;
-    let run = h.start_graph(GRAPH, 1, b"{}").await;
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-/// The child run completed, and its output becomes the outcome of its step
-/// (`graph_steps_insert_step_outcome`), whose leaf is gone.
-#[tokio::test]
-async fn the_output_of_a_child_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let mut h = harness_of(runs_a_child).await;
-    h.register_builder(CHILD, 1, |_ctx| Ok(sleeps_until_the_past()));
-    let run = built_run(&h).await;
-    let child = h.pump_one_wake_up(None).await.expect("the child");
-    assert!(
-        matches!(child, (_, GraphWakeUpOutcome::Completed { .. })),
-        "the child completes in its first wake-up: {child:?}"
-    );
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-/// The due time of the sleep passed before its start, so the sleep ends at its start.
-/// Its outcome (`graph_steps_insert_ended_wait_outcomes`) has no leaf.
-#[tokio::test]
-async fn a_sleep_that_ends_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let h = harness_of(sleeps_until_the_past).await;
-    let run = h.start_graph(GRAPH, 1, b"{}").await;
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-    h.teardown().await;
-}
-
-/// The due time of an open sleep passed. The slice ends the sleep, and its outcome
-/// (`graph_steps_insert_ended_wait_outcomes`) has no leaf.
-#[tokio::test]
-async fn a_due_sleep_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let h = harness_of(|| sleeps(GraphTimerTarget::after_duration(AN_HOUR))).await;
-    h.install_test_clock().await;
-    let run = built_run(&h).await;
-    h.advance_clock(3_601).await;
-
-    let outcome = wake_up_without(&h, run, OUTCOMES).await;
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
 
     assert_run_absent(&outcome);
     h.teardown().await;
@@ -1089,6 +989,46 @@ async fn a_graph_drain_whose_task_run_ends_leaf_is_not_made_yet_re_arms_and_ends
     assert!(
         matches!(ended, (_, GraphWakeUpOutcome::Cancelled { .. })),
         "run must end cancelled after maintenance: {ended:?}"
+    );
+    h.teardown().await;
+}
+
+/// The value that a task step published is on the end row of its task run. When that row is
+/// gone, the read names the task run: the run published the value, and the value is not
+/// absent.
+#[tokio::test]
+async fn a_published_value_whose_task_run_end_is_gone_names_that_task_run() {
+    let h = harness_of(publishes_its_output).await;
+    let run = built_run(&h).await;
+    let output = TaskHandlerOutcome::ok_bytes(b"1".to_vec());
+    run_one_task(&h, output).await;
+    let _publishes = h.pump_one_wake_up(None).await.expect("the end of the run");
+    let location = WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: h.read_run(run, None).await.run.retention_class_id,
+    };
+    let read = || read_workflow_published_value(&h.pool, StatementLog::Off, location, TOTAL, None);
+    let before = read().await.expect("the published value");
+    assert!(
+        matches!(before, ReadWorkflowPublishedValueOutcome::Found(_)),
+        "{before:?}"
+    );
+
+    let removed =
+        h.db.client()
+            .query_one(
+                "DELETE FROM perennial.perennial_task_run_ends e \
+                 USING perennial.perennial_workflow_run_steps s \
+                 WHERE s.workflow_run_id = $1 AND e.task_run_id = s.task_run_id \
+                 RETURNING e.task_run_id",
+                &[&run],
+            )
+            .await
+            .expect("remove the end of the task run");
+    let task_run_id: Uuid = removed.get(0);
+    assert_eq!(
+        read().await.expect("an answer"),
+        ReadWorkflowPublishedValueOutcome::WorkEndGone { task_run_id }
     );
     h.teardown().await;
 }

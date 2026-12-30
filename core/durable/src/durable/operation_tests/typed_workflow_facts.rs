@@ -198,7 +198,7 @@ async fn store_codec_encoded_end_join(
         .expect("store codec-encoded child end-join detail");
     let step_raw: Vec<u8> = client
         .query_one(
-            "SELECT envelope FROM perennial.perennial_workflow_run_step_outcomes \
+            "SELECT envelope FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&parent_id],
         )
@@ -208,7 +208,7 @@ async fn store_codec_encoded_end_join(
     let encoded_step = encode_end_join_envelope_with_codec(&step_raw, codec, parent_id);
     client
         .execute(
-            "UPDATE perennial.perennial_workflow_run_step_outcomes SET envelope = $2 \
+            "UPDATE perennial.perennial_workflow_run_steps SET envelope = $2 \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&parent_id, &encoded_step],
         )

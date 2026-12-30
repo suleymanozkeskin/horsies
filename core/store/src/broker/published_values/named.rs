@@ -18,7 +18,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::workflow_run::{publishing_step_joins, stored_role};
+use super::workflow_run::{
+    publishing_step_joins, stored_role, PUBLISHED_STEP_VALUE, PUBLISHED_WORK_WITHOUT_END,
+};
 use super::{decode_col, resolve_leaf_on, PUBLISHED_CHECKOUT_TAG};
 use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
@@ -45,6 +47,8 @@ pub enum StoredPublishedForm {
     /// The stored form has `stored_bytes` bytes, more than the caller asked
     /// for. The read did not load it.
     AboveAskedSize { stored_bytes: usize },
+    /// The end row of the task run `task_run_id`, which held the value, is gone.
+    WorkEndGone { task_run_id: Uuid },
 }
 
 /// The latest value that a run published under one name.
@@ -202,7 +206,7 @@ fn size_bound(stored_bytes_maximum: usize) -> i32 {
 
 fn task_values_sql(values_leaf: &str) -> String {
     format!(
-        "SELECT vn.name, pv.publish_count, pv.published_at, \
+        "SELECT vn.name, pv.publish_count, pv.published_at, NULL::uuid AS work_without_end, \
                 octet_length(pv.value) AS stored_bytes, \
                 CASE WHEN octet_length(pv.value) <= $3 THEN pv.value END AS stored_value \
          FROM perennial.{values_leaf} pv \
@@ -219,23 +223,24 @@ fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "{in_drop_order}\
          SELECT v.name, v.publish_count, v.published_at, v.step_seq, v.step_kind, \
-                octet_length(v.value) AS stored_bytes, \
+                v.work_without_end, octet_length(v.value) AS stored_bytes, \
                 CASE WHEN octet_length(v.value) <= $3 THEN v.value END AS stored_value \
          FROM (SELECT vn.name, pv.publish_count, pv.set_at AS published_at, pv.step_seq, \
-                      s.kind AS step_kind, coalesce(o.envelope, sg.payload) AS value \
+                      s.kind AS step_kind, {PUBLISHED_STEP_VALUE} AS value, \
+                      {PUBLISHED_WORK_WITHOUT_END} AS work_without_end \
                FROM perennial.{published} pv \
                JOIN perennial.perennial_value_names vn ON vn.value_name_id = pv.value_name_id \
                {publishing_step} \
                WHERE pv.workflow_run_id = $1 AND pv.retention_class_id = $2) v \
          ORDER BY v.name",
         in_drop_order = leaves_in_drop_order(&[
+            ("perennial_task_run_ends", &leaves.task_ends),
             ("perennial_workflow_run_steps", &leaves.steps),
-            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
             ("perennial_workflow_run_signals", &leaves.signals),
             ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         published = leaves.published,
-        publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),
+        publishing_step = publishing_step_joins(&leaves.task_ends, &leaves.steps, &leaves.signals),
     )
 }
 
@@ -248,13 +253,15 @@ fn named_value(
     let name: String = decode_col(row, statement, "name")?;
     let stored: Option<Vec<u8>> = decode_col(row, statement, "stored_value")?;
     let stored_bytes: Option<i32> = decode_col(row, statement, "stored_bytes")?;
-    let form = match (stored, stored_bytes) {
-        (Some(stored), _) => StoredPublishedForm::Loaded { stored, context },
-        (None, Some(bytes)) => StoredPublishedForm::AboveAskedSize {
+    let work_without_end: Option<Uuid> = decode_col(row, statement, "work_without_end")?;
+    let form = match (work_without_end, stored, stored_bytes) {
+        (Some(task_run_id), _, _) => StoredPublishedForm::WorkEndGone { task_run_id },
+        (None, Some(stored), _) => StoredPublishedForm::Loaded { stored, context },
+        (None, None, Some(bytes)) => StoredPublishedForm::AboveAskedSize {
             stored_bytes: usize::try_from(bytes)
                 .map_err(|_| contract(format!("the value {name:?} has {bytes} stored bytes")))?,
         },
-        (None, None) => {
+        (None, None, None) => {
             return Err(contract(format!(
                 "the published value {name:?} has no stored form"
             )))

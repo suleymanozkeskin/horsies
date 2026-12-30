@@ -69,6 +69,9 @@ use perennial_core_store::broker::core_rows::{
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::step_value_home::{
+    step_value_joins, HeldStepError, HeldStepValue, SharedBytes, StepValueRead, STEP_VALUE_COLUMNS,
+};
 use perennial_core_store::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use perennial_core_store::workflow_engine::args_merge::{
     decode_step_error_envelope, encode_plain_null_bytes, encode_step_error_envelope,
@@ -80,7 +83,7 @@ use perennial_core_store::workflow_engine::engine_clock::{
 use perennial_core_store::workflow_engine::graph_runtime::{
     encode_graph_shape, encode_static_inputs, validate_graph_blueprint, ChildAtParentEnd,
     DecodedGraphShape, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuilderRegistry,
-    GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, DEFAULT_SHAPE_TRIES,
+    GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, ShapeNodeMeta, DEFAULT_SHAPE_TRIES,
 };
 use perennial_core_store::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
 use perennial_core_store::workflow_engine::hooks::input_text::EndHookInputTextError;
@@ -122,7 +125,7 @@ use perennial_core_store::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, OwedWork, StepsRecorded, WakeUpReleaseOutcome,
 };
 use perennial_core_store::workflow_engine::value_refusal::ValueRefusal;
-use root_dispatch::upstream_value_role;
+use root_dispatch::{upstream_value_role, RootStartContext};
 
 use slice::{build_in, execute_slice_in, BuiltGraph, GraphRunLeaves, SliceAnswer, SliceInput};
 use step_outcomes::StepOutcomes;
@@ -682,7 +685,25 @@ pub struct StepRow {
     /// The build writes it with the row; no slice changes it.
     limit_key_digest: Option<Uuid>,
     signal_wait: Option<StepSignalWait>,
+    /// The value that this slice gives the row; the flush writes it.
+    value: StepRowValue,
     dirty: bool,
+}
+
+/// The value of a step that the slice ends and whose value is on the step row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StepRowValue {
+    /// The slice gives the row no value: the step has none yet, or none at all, or its
+    /// row has it already, or the end row of its task run has it.
+    Unchanged,
+    Output(SharedBytes),
+    Error {
+        error_code_id: i32,
+        packed: SharedBytes,
+    },
+    TookSignal {
+        signal_seq: i64,
+    },
 }
 
 /// The static input of a node: what the graph gives it beside its bindings. It
@@ -709,12 +730,6 @@ impl StaticInput {
             }
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct StepOutcomeRow {
-    signal_seq: Option<i64>,
-    envelope: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1070,8 +1085,8 @@ async fn build_or_run_slice(
         begun.retention_class_id,
         meta,
     )?;
-    let outcomes_leaf = retention_leaf_name(
-        "perennial_workflow_run_step_outcomes",
+    let task_ends_leaf = retention_leaf_name(
+        "perennial_task_run_ends",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
@@ -1430,7 +1445,7 @@ async fn build_or_run_slice(
                 log,
                 &run_leaf,
                 &steps_leaf,
-                &outcomes_leaf,
+                &task_ends_leaf,
                 &signals_leaf,
                 &pub_leaf,
                 begun,
@@ -1505,7 +1520,7 @@ async fn build_or_run_slice(
             log,
             &run_leaf,
             &steps_leaf,
-            &outcomes_leaf,
+            &task_ends_leaf,
             &signals_leaf,
             &pub_leaf,
             begun,
@@ -1713,7 +1728,7 @@ async fn commit_stage2_build_and_dispatch_in(
     log: StatementLog,
     run_leaf: &str,
     steps_leaf: &str,
-    outcomes_leaf: &str,
+    task_ends_leaf: &str,
     signals_leaf: &str,
     pub_leaf: &str,
     begun: &BegunWakeUp,
@@ -1731,9 +1746,9 @@ async fn commit_stage2_build_and_dispatch_in(
         codec,
         begun,
         leaves: GraphRunLeaves {
+            task_ends: task_ends_leaf,
             runs: run_leaf,
             steps: steps_leaf,
-            outcomes: outcomes_leaf,
             signals: signals_leaf,
             published_values: pub_leaf,
         },
@@ -1755,7 +1770,7 @@ async fn execute_stage1_slice_in(
     log: StatementLog,
     run_leaf: &str,
     steps_leaf: &str,
-    outcomes_leaf: &str,
+    task_ends_leaf: &str,
     signals_leaf: &str,
     pub_leaf: &str,
     begun: &BegunWakeUp,
@@ -1770,9 +1785,9 @@ async fn execute_stage1_slice_in(
         codec,
         begun,
         leaves: GraphRunLeaves {
+            task_ends: task_ends_leaf,
             runs: run_leaf,
             steps: steps_leaf,
-            outcomes: outcomes_leaf,
             signals: signals_leaf,
             published_values: pub_leaf,
         },
@@ -2083,15 +2098,6 @@ enum DispatchStepResult {
 }
 
 impl DispatchStepResult {
-    /// The answer of a start that [`record_immediate_step_failure_in`] failed, or found
-    /// with no leaf of the outcomes. Pure.
-    fn of_immediate_failure(failed: LeafAnswer<()>) -> Self {
-        match failed {
-            LeafAnswer::Answered(()) => Self::FailedImmediately,
-            LeafAnswer::LeafGone => Self::LeafGone,
-        }
-    }
-
     /// The start of a step that quarantines its run with `detail`. Pure.
     const fn quarantine(detail: QuarantineDetail) -> Self {
         Self::Refused(ValueRefusal::Quarantine(detail))
@@ -2177,48 +2183,36 @@ fn build_upstream_outcome_map<'a>(
         } else {
             match step.state {
                 4 => {
-                    let stored: &'a [u8] = outcomes
-                        .of_step(node.step_seq)
-                        .and_then(|o| {
-                            if o.signal_seq.is_some() {
-                                signal_payloads.get(&node.step_seq).map(Vec::as_slice)
-                            } else {
-                                o.envelope.as_deref()
-                            }
-                        })
-                        .unwrap_or(plain_null_stored());
+                    let stored: Option<&'a [u8]> = match outcomes.of_step(node.step_seq) {
+                        Some(HeldStepValue::Succeeded(result)) => Some(result.as_slice()),
+                        Some(HeldStepValue::TookSignal { .. }) => {
+                            signal_payloads.get(&node.step_seq).map(Vec::as_slice)
+                        }
+                        Some(HeldStepValue::Failed(_)) | None => None,
+                    };
                     UpstreamOutcomeRef::Succeeded {
-                        stored_value: stored,
+                        stored_value: succeeded_node_value(node, stored)?,
                         role: upstream_value_role(shape, node.step_seq),
                     }
                 }
                 5 => {
-                    // Every writer of a failed step writes its outcome row with its
-                    // error envelope (CHECK perennial_workflow_run_step_outcomes_code_by_kind).
-                    let Some(env) = outcomes
-                        .of_step(node.step_seq)
-                        .and_then(|o| o.envelope.as_deref())
-                    else {
+                    // Every writer of a failed step stores its error.
+                    let Some(HeldStepValue::Failed(error)) = outcomes.of_step(node.step_seq) else {
                         return Err(QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
                             &format!(
-                                "failed step {} ({}) has no stored error envelope",
+                                "failed step {} ({}) has no stored error",
                                 node.step_seq, node.node_id
                             ),
                         ));
                     };
-                    let decoded = decode_step_error_envelope(env).ok();
-                    let cancel_cause = decoded
-                        .as_ref()
-                        .and_then(|e| CancelCause::from_str_code(&e.code));
-                    let deadline_cause = decoded.as_ref().and_then(|e| {
-                        perennial_core_model::catalog::DeadlineCause::from_str_code(&e.code)
-                    });
                     UpstreamOutcomeRef::Failed {
-                        error_envelope: env,
+                        error,
                         ended_at: step.ended_at,
-                        cancel_cause,
-                        deadline_cause,
+                        cancel_cause: CancelCause::from_str_code(&error.code),
+                        deadline_cause: perennial_core_model::catalog::DeadlineCause::from_str_code(
+                            &error.code,
+                        ),
                     }
                 }
                 6 => UpstreamOutcomeRef::Skipped {
@@ -2267,6 +2261,31 @@ fn build_upstream_outcome_map<'a>(
         map.insert(node.step_seq, val);
     }
     Ok(map)
+}
+
+/// The stored value of the succeeded step of `node`: `stored`, or the stored `null` of a
+/// node whose work gives no value. Pure.
+///
+/// Errors: a task, a child run or a signal wait succeeded and has no value. The value is
+/// lost, and no `null` takes its place.
+fn succeeded_node_value<'a>(
+    node: &ShapeNodeMeta,
+    stored: Option<&'a [u8]>,
+) -> Result<&'a [u8], QuarantineDetail> {
+    match (stored, &node.kind) {
+        (Some(stored), _) => Ok(stored),
+        (None, GraphNodeKind::Sleep(_) | GraphNodeKind::Join) => Ok(plain_null_stored()),
+        (
+            None,
+            GraphNodeKind::Task(_) | GraphNodeKind::ChildWorkflow(_) | GraphNodeKind::SignalWait(_),
+        ) => Err(QuarantineDetail::record_unreadable(
+            UnreadableRecord::StepOutcome,
+            &format!(
+                "succeeded step {} ({}) has no stored value",
+                node.step_seq, node.node_id
+            ),
+        )),
+    }
 }
 
 /// What the end of run `workflow_run_id` does to the child of its child step
@@ -3395,6 +3414,7 @@ async fn load_all_steps_in(
                     signal_name_ids.as_deref(),
                     match_key_digests.as_deref(),
                 )?,
+                value: StepRowValue::Unchanged,
                 dirty: false,
             },
         );
@@ -3402,71 +3422,70 @@ async fn load_all_steps_in(
     Ok(LeafAnswer::Answered(map))
 }
 
-/// The statement that reads the outcomes of some steps of a graph run.
-const LOAD_OUTCOMES: &str = "graph_steps_load_outcomes";
+/// The statement that reads the values of some steps of a graph run.
+const LOAD_STEP_VALUES: &str = "graph_steps_load_step_values";
 
-/// The stored outcomes of the steps `step_seqs`. A step with no outcome is not in
-/// the answer. A leaf that is gone is [`LeafAnswer::LeafGone`], never steps with no
-/// outcome. Reads only.
+/// The stored values of the steps `step_seqs`. A step with no value is not in the
+/// answer. A leaf that is gone is [`LeafAnswer::LeafGone`], never steps with no value.
+/// Reads only.
 ///
-/// Errors: the statement failed, or a row does not decode.
-async fn load_outcomes_in(
+/// Errors: the statement failed, or a row holds what the engine never writes.
+async fn load_step_values_in(
     tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outcomes_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
+    ctx: &RootStartContext<'_>,
     step_seqs: &[i32],
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<HashMap<i32, StepOutcomeRow>>, BrokerError> {
+) -> Result<LeafAnswer<HashMap<i32, HeldStepValue>>, BrokerError> {
     let sql = format!(
-        "SELECT step_seq, signal_seq, envelope \
-         FROM perennial.{outcomes_leaf} \
-         WHERE workflow_run_id = $1 AND retention_class_id = $2 \
-           AND step_seq = ANY($3::int4[])"
+        "SELECT s.step_seq, {STEP_VALUE_COLUMNS} \
+         FROM perennial.{steps_leaf} s \
+         {step_value} \
+         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+           AND s.step_seq = ANY($3::int4[])",
+        steps_leaf = ctx.steps_leaf,
+        step_value = step_value_joins(ctx.task_ends_leaf),
     );
-    let rows = match query_unnamed_in(
+    let read = query_unnamed_in(
         tx,
-        log,
-        LOAD_OUTCOMES,
+        ctx.log,
+        LOAD_STEP_VALUES,
         &sql,
         &[
             ParameterType::Uuid,
             ParameterType::Int2,
             ParameterType::Int4Array,
         ],
-        &[&workflow_run_id, &retention_class_id, &step_seqs],
-        deadline,
+        &[
+            &ctx.begun.workflow_run_id,
+            &ctx.begun.retention_class_id,
+            &step_seqs,
+        ],
+        ctx.deadline,
     )
-    .await
-    {
+    .await;
+    let rows = match read {
         Ok(rows) => rows,
-        // The leaf of the outcomes is gone.
+        // The leaf of the steps or of the ends of their task runs is gone.
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::Statement(err)),
     };
-
-    let mut map = HashMap::with_capacity(rows.len());
+    let mut values = HashMap::with_capacity(rows.len());
     for row in &rows {
-        let col = |name: &'static str| {
-            move |cause: tokio_postgres::Error| {
-                BrokerError::RowDecode(RowDecodeError::Column {
-                    statement: LOAD_OUTCOMES,
-                    column: name,
-                    cause,
-                })
+        let step_seq: i32 = row.try_get("step_seq").map_err(|cause| {
+            BrokerError::RowDecode(RowDecodeError::Column {
+                statement: LOAD_STEP_VALUES,
+                column: "step_seq",
+                cause,
+            })
+        })?;
+        match StepValueRead::of_row(row, LOAD_STEP_VALUES)? {
+            StepValueRead::Stored(value) => {
+                let _one_row_each = values.insert(step_seq, value.into_held());
             }
-        };
-        let step_seq: i32 = row.try_get("step_seq").map_err(col("step_seq"))?;
-        map.insert(
-            step_seq,
-            StepOutcomeRow {
-                signal_seq: row.try_get("signal_seq").map_err(col("signal_seq"))?,
-                envelope: row.try_get("envelope").map_err(col("envelope"))?,
-            },
-        );
+            // The user of the value says whether the step must have one.
+            StepValueRead::NoneStored | StepValueRead::EndRowMissing { .. } => {}
+        }
     }
-    Ok(LeafAnswer::Answered(map))
+    Ok(LeafAnswer::Answered(values))
 }
 
 /// The signal that a graph signal wait step waits for: its name and its
@@ -3600,77 +3619,12 @@ fn initial_steps(
                 static_input: StaticInput::Held(static_inputs_by_seq.get(&node.step_seq).cloned()),
                 limit_key_digest: input_field_keys.get(&node.step_seq).copied(),
                 signal_wait,
+                value: StepRowValue::Unchanged,
                 dirty: false,
             };
             Ok((node.step_seq, step))
         })
         .collect()
-}
-
-/// Inserts the outcome of the step `step_seq`, which ends. Writes in `tx`; it does not
-/// commit. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
-///
-/// Errors: the statement failed.
-#[allow(clippy::too_many_arguments)]
-async fn insert_step_outcome_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outcomes_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    step_seq: i32,
-    recorded_at: DateTime<Utc>,
-    outcome_kind: i16,
-    error_code_id: Option<i32>,
-    signal_seq: Option<i64>,
-    envelope: Option<&[u8]>,
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    // No outcome of the step can exist: a step's outcome is written once, by
-    // the transaction that ends the step (the end of its task run for a step
-    // that has one, this function for any other), and every caller ends a
-    // step that has not ended, under the run row lock and the workflow run
-    // lock.
-    let sql = format!(
-        "INSERT INTO perennial.{outcomes_leaf} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-    );
-    let inserted = execute_unnamed_in(
-        tx,
-        log,
-        "graph_steps_insert_step_outcome",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int8,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &workflow_run_id,
-            &recorded_at,
-            &signal_seq,
-            &step_seq,
-            &error_code_id,
-            &outcome_kind,
-            &retention_class_id,
-            &envelope,
-        ],
-        deadline,
-    )
-    .await;
-    match inserted {
-        Ok(()) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: the end of the step is not written.
-        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
-        Err(err) => Err(BrokerError::Statement(err)),
-    }
 }
 
 /// Owes the notice `run_change` of a run whose published value this wake-up wrote. A function of its
@@ -3741,19 +3695,16 @@ async fn upsert_published_value_in(
     }
 }
 
-/// Fails the step `step_seq` before any work of it exists: its outcome with
+/// Fails the step `step_seq` before any work of it exists, in memory: its error with
 /// `error_code` and `message`, and its end in `steps`, `outcomes` and the counters of
-/// `run`. Writes in `tx`; it does not commit. [`LeafAnswer::LeafGone`]: the leaf of the
-/// outcomes is gone, and nothing changed in memory.
+/// `run`. The flush of the slice writes the row. Registers the code in `tx` when it is
+/// new.
 ///
 /// Errors: a statement failed, or `error_code` is no error code text.
 #[allow(clippy::too_many_arguments)]
 async fn record_immediate_step_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    outcomes_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
     run: &mut WorkflowRunLeafRow,
     reg: &RegistryLookup,
     steps: &mut BTreeMap<i32, StepRow>,
@@ -3763,44 +3714,26 @@ async fn record_immediate_step_failure_in(
     message: &str,
     db_now: DateTime<Utc>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let err_id = error_code_id_in(tx, log, reg, error_code, deadline).await?;
-    let env = encode_step_error_envelope(error_code, Some(message), None);
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        2,
-        Some(err_id),
-        None,
-        Some(&env),
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    outcomes.insert(
-        step_seq,
-        StepOutcomeRow {
-            signal_seq: None,
-            envelope: Some(env),
-        },
-    );
+) -> Result<(), BrokerError> {
+    let error_code_id = error_code_id_in(tx, log, reg, error_code, deadline).await?;
+    let packed = SharedBytes::new(encode_step_error_envelope(error_code, Some(message), None));
+    let error = HeldStepError::as_stored(error_code, Some(message), None);
+    outcomes.insert_refusal(step_seq, error, packed.clone());
     if let Some(step) = steps.get_mut(&step_seq) {
         step.state = 5;
         step.started_at = None;
         step.input_rank_bound = None;
         step.ended_at = Some(db_now);
         step.ended_rank = Some(run.next_ended_rank);
+        step.value = StepRowValue::Error {
+            error_code_id,
+            packed,
+        };
         step.dirty = true;
     }
     run.next_ended_rank += 1;
     run.failed_steps += 1;
-    Ok(LeafAnswer::Answered(()))
+    Ok(())
 }
 
 async fn load_registry_lookup_in(
@@ -4129,8 +4062,8 @@ async fn error_code_id_in(
 
 /// Gives the signal `signal_seq` to the first open signal wait that takes it, and
 /// gives that step; `None` when no open wait takes the signal. Writes in `tx`; it does
-/// not commit. A leaf of the signals, of the outcomes or of the published values that is
-/// gone is [`LeafAnswer::LeafGone`].
+/// not commit. A leaf of the signals or of the published values that is gone is
+/// [`LeafAnswer::LeafGone`].
 ///
 /// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
@@ -4138,7 +4071,6 @@ async fn try_match_graph_signal_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     signals_leaf: &str,
-    outcomes_leaf: &str,
     pub_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
@@ -4289,30 +4221,10 @@ async fn try_match_graph_signal_in(
     .await?;
     open_waits.remove(&step_seq);
 
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        1,
-        None,
-        Some(signal_seq),
-        None,
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    outcomes.insert(
-        step_seq,
-        StepOutcomeRow {
-            signal_seq: Some(signal_seq),
-            envelope: None,
-        },
-    );
+    outcomes.insert(step_seq, HeldStepValue::TookSignal { signal_seq });
+    if let Some(step) = steps.get_mut(&step_seq) {
+        step.value = StepRowValue::TookSignal { signal_seq };
+    }
 
     if let Some(node) = shape.node(step_seq) {
         if let Some(pub_name) = node.kind.publish_as() {
@@ -4407,9 +4319,10 @@ fn signal_row_column_error(column: &'static str, cause: tokio_postgres::Error) -
 }
 
 /// Gives the oldest buffered signal of the name and key of `sig_spec` to the starting
-/// step `step_seq`, and says whether there was one. Writes in `tx`; it does not commit.
-/// A leaf of the signals, of the outcomes or of the published values that is gone is
-/// [`LeafAnswer::LeafGone`], never "no signal".
+/// step `step_seq`, and gives its seq; `None` when there was none. The caller gives the
+/// row of the step the signal as its value. Writes in `tx`; it does not commit. A leaf of
+/// the signals or of the published values that is gone is [`LeafAnswer::LeafGone`], never
+/// "no signal".
 ///
 /// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
@@ -4417,7 +4330,6 @@ async fn try_consume_buffered_signal_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     signals_leaf: &str,
-    outcomes_leaf: &str,
     pub_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
@@ -4429,9 +4341,9 @@ async fn try_consume_buffered_signal_in(
     outcomes: &mut StepOutcomes,
     published_value_ids: &mut Vec<i32>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<bool>, BrokerError> {
+) -> Result<LeafAnswer<Option<i64>>, BrokerError> {
     let Some(&sig_name_id) = reg.signal_ids_by_name.get(&sig_spec.signal_name) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
 
     let match_key_digest = waited_key_digest(step_seq, sig_spec.match_key)?;
@@ -4518,7 +4430,7 @@ async fn try_consume_buffered_signal_in(
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
     let signal_seq: i64 = row
         .try_get("signal_seq")
@@ -4558,7 +4470,7 @@ async fn try_consume_buffered_signal_in(
     )
     .await?;
     let Some(consumed_row) = first_row(updated_rows) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
     record_signal_consumed_event_in(
         tx,
@@ -4575,30 +4487,7 @@ async fn try_consume_buffered_signal_in(
     )
     .await?;
 
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        1,
-        None,
-        Some(signal_seq),
-        None,
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
-    outcomes.insert(
-        step_seq,
-        StepOutcomeRow {
-            signal_seq: Some(signal_seq),
-            envelope: None,
-        },
-    );
+    outcomes.insert(step_seq, HeldStepValue::TookSignal { signal_seq });
 
     if let Some(pub_name) = sig_spec.publish_as.as_deref() {
         let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name)?;
@@ -4619,7 +4508,7 @@ async fn try_consume_buffered_signal_in(
         published_value_ids.push(val_id);
     }
 
-    Ok(LeafAnswer::Answered(true))
+    Ok(LeafAnswer::Answered(Some(signal_seq)))
 }
 
 /// Loads the stored payloads of the signals `signal_seqs` of `run`, by their seqs,
@@ -4809,6 +4698,7 @@ mod upstream_outcome_tests {
             static_input: StaticInput::Held(None),
             limit_key_digest: None,
             signal_wait: None,
+            value: StepRowValue::Unchanged,
             dirty: false,
         };
         BTreeMap::from([(1, step)])
@@ -4842,7 +4732,7 @@ mod upstream_outcome_tests {
         let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
         let shape = shape();
         let steps = released_step(Some(child_run), Some(parent_ended_at));
-        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
         let empty_signals = HashMap::new();
         let empty_cancelled = HashMap::new();
         let map = outcomes_of(
@@ -4874,7 +4764,7 @@ mod upstream_outcome_tests {
         step.kind = 1;
         step.state = 5;
         step.state_in_leaf = 5;
-        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
         let empty_signals = HashMap::new();
         let empty_cancelled = HashMap::new();
         let refused = outcomes_of(
@@ -4898,6 +4788,38 @@ mod upstream_outcome_tests {
         }
     }
 
+    /// A lost value is never given to the next step as `null`.
+    #[test]
+    fn a_succeeded_task_step_without_its_value_is_an_unreadable_record_and_not_null() {
+        let ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let mut shape = shape();
+        shape.nodes[0].kind = GraphNodeKind::Task(GraphTaskNodeSpec::new("t.a"));
+        let mut steps = released_step(None, Some(ended_at));
+        let step = steps.get_mut(&1).expect("the step");
+        step.kind = 1;
+        step.state = 4;
+        step.state_in_leaf = 4;
+        let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
+        let refused = outcomes_of(
+            &shape,
+            &steps,
+            &empty_outcomes,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .expect_err("a refusal");
+        assert!(
+            matches!(
+                &refused,
+                QuarantineDetail::RecordUnreadable {
+                    record: UnreadableRecord::StepOutcome,
+                    cause,
+                } if cause.as_str().contains("succeeded step 1")
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// `build_upstream_outcome_map` borrows stored envelopes, signal payloads,
     /// and node ids directly (0 bytes copied, 0 `String` clones).
     #[test]
@@ -4915,13 +4837,7 @@ mod upstream_outcome_tests {
         payload.push(b'"');
         let expected_ptr = payload.as_ptr();
         let mut outcomes = StepOutcomes::default();
-        outcomes.insert(
-            1,
-            StepOutcomeRow {
-                signal_seq: None,
-                envelope: Some(payload),
-            },
-        );
+        outcomes.insert(1, HeldStepValue::Succeeded(payload.into()));
         let signals = HashMap::new();
         let cancelled = HashMap::new();
         let map = outcomes_of(&shape, &steps, &outcomes, &signals, &cancelled).expect("ok");
@@ -4987,7 +4903,7 @@ mod upstream_outcome_tests {
     fn a_released_step_without_its_child_run_or_release_time_is_an_unreadable_record() {
         let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
         let shape = shape();
-        let empty_outcomes = StepOutcomes::that_found_no_row_of(1);
+        let empty_outcomes = StepOutcomes::that_found_no_value_of(1);
         let empty_signals = HashMap::new();
         let empty_cancelled = HashMap::new();
         for steps in [

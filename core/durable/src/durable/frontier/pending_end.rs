@@ -102,18 +102,19 @@ impl PendingStepEnd {
             open_steps,
             failed_steps,
             ..
-        } = self.unwritten;
+        } = &self.unwritten;
         assert!(
             run.next_ended_rank <= end.ended_rank,
             "workflow run {run_id}: the rank of the pending end of step {}",
             end.step_seq
         );
-        let (steps_leaf, scope) = (
-            &self.leaves.steps_leaf,
+        let (leaves, scope) = (
+            self.leaves.step_end_leaves(),
             self.leaves.step_event_scope(&self.begun),
         );
-        write_step_ends_in(tx, log, steps_leaf, scope, &[end], ended_at, deadline).await?;
-        let counters = [open_steps, failed_steps, end.ended_rank + 1];
+        let ends = std::slice::from_ref(end);
+        write_step_ends_in(tx, log, leaves, scope, ends, *ended_at, deadline).await?;
+        let counters = [*open_steps, *failed_steps, end.ended_rank + 1];
         write_counters_in(tx, log, &self.leaves, &self.begun, counters, deadline).await?;
         Ok(LeafAnswer::Answered(()))
     }

@@ -88,7 +88,7 @@ const INSERT_RECORDS: [&str; 2] = ["INSERT", "INSERT+INIT"];
 const CONFIRM_RECORDS: [&str; 1] = ["HEAP_CONFIRM"];
 /// The tables of the build and dispatch inserts, with the rows that this
 /// build inserts into each.
-const BUILD_INSERTS: [(&str, i64); 8] = [
+const BUILD_INSERTS: [(&str, i64); 7] = [
     ("perennial_workflow_run_steps", NODES),
     ("perennial_task_runs", 2),
     ("perennial_attempt_queue", 2),
@@ -96,7 +96,6 @@ const BUILD_INSERTS: [(&str, i64); 8] = [
     ("perennial_wake_up_queue", 1),
     ("perennial_workflow_run_open_waits", 2),
     ("perennial_workflow_run_ready_steps", 3),
-    ("perennial_workflow_run_step_outcomes", 1),
 ];
 
 fn task(step: i32, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
@@ -361,8 +360,8 @@ async fn assert_side_rows(observer: &Client, run: Uuid, steps: &[BuiltStep]) {
                  WHERE workflow_run_id = $1 ORDER BY step_seq";
     let expected_ready = vec![READY_TASKS[0], READY_TASKS[1], AFTER_PAST_SLEEP];
     assert_eq!(numbers_of(observer, ready, run).await, expected_ready);
-    let outcomes = "SELECT step_seq FROM perennial.perennial_workflow_run_step_outcomes \
-                    WHERE workflow_run_id = $1 AND outcome_kind = 1";
+    let outcomes = "SELECT step_seq FROM perennial.perennial_workflow_run_steps \
+                    WHERE workflow_run_id = $1 AND envelope IS NOT NULL";
     assert_eq!(numbers_of(observer, outcomes, run).await, vec![PAST_SLEEP]);
     let counters = "SELECT unnest(ARRAY[open_steps, failed_steps, next_ended_rank]) \
                     FROM perennial.perennial_workflow_runs WHERE id = $1";
