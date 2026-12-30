@@ -18,6 +18,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::core::defaults::{STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES};
+use crate::db::read_ahead::AheadRead;
 use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 
 /// The clock and the limit in one statement. The cluster settings table holds
@@ -29,6 +30,11 @@ static READ_CLOCK_AND_STORED_VALUE_LIMIT: TypedStatement = TypedStatement::new(
          (SELECT stored_value_limit FROM perennial.perennial_cluster_settings) AS stored_value_limit",
     &[],
 );
+
+/// The read of [`read_clock_and_stored_value_limit_in`], for a transaction that reads it ahead.
+pub(crate) fn clock_and_stored_value_limit_read() -> AheadRead<'static> {
+    AheadRead::of(&READ_CLOCK_AND_STORED_VALUE_LIMIT.bind().finish())
+}
 
 /// The clock alone, for an operation under the run lock that needs no limit.
 static READ_RUN_LOCKED_CLOCK: TypedStatement = TypedStatement::new(

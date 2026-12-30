@@ -53,6 +53,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
+use crate::db::read_ahead::AheadRead;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, ChangeWaiterRegistration,
@@ -79,7 +80,7 @@ use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::signals::matching::{
     read_oldest_signals_in_tx, FirstAnswer, OpenSignalWait, UnconsumedSignal, WaitInboxItem,
 };
-use crate::workflow_engine::signals::{lock_runs_in_key_order_in, LeftInDatabase, RunLockMode};
+use crate::workflow_engine::signals::{lock_runs_and_read_on_in, LeftInDatabase, RunLockMode};
 
 const LOAD_OPEN_WAIT: &str = "durable_waits_load_open_wait";
 
@@ -144,6 +145,22 @@ fn open_wait_sql(leaves: &LeafNames) -> String {
     )
 }
 
+/// The parameters of [`open_wait_sql`].
+const OPEN_WAIT_PARAMETERS: [ParameterType; 2] = [ParameterType::Uuid, ParameterType::Int2];
+
+/// The read of the open wait of `run`, for a transaction that reads it ahead.
+pub(in crate::workflow_engine::durable) fn open_wait_read<'v>(
+    leaves: &LeafNames,
+    run: &'v WorkflowRunLocation,
+) -> AheadRead<'v> {
+    AheadRead::of_leaf(
+        LOAD_OPEN_WAIT,
+        open_wait_sql(leaves),
+        &OPEN_WAIT_PARAMETERS,
+        vec![&run.workflow_run_id, &run.retention_class_id],
+    )
+}
+
 async fn load_open_wait(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -157,7 +174,7 @@ async fn load_open_wait(
         log,
         LOAD_OPEN_WAIT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
+        &OPEN_WAIT_PARAMETERS,
         &[&run.workflow_run_id, &run.retention_class_id],
         deadline,
     )
@@ -264,6 +281,9 @@ impl LockedTargets {
 /// the leaf holds it until the transaction ends, so no later statement of
 /// phase 1 finds it gone.
 ///
+/// The reads `then` of phase 1 go to the server right behind the locks, and their calls take
+/// the answers ([`lock_runs_and_read_on_in`]).
+///
 /// Errors: a statement failed, or the open wait does not decode.
 pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase1(
     tx: &mut Transaction<'_>,
@@ -271,6 +291,7 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     leaves: &LeafNames,
     run: WorkflowRunLocation,
     look: &EarlyLook,
+    then: Vec<AheadRead<'_>>,
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
     let unlocked = match load_open_wait(tx, log, leaves, run, deadline).await {
@@ -296,7 +317,7 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
             .iter()
             .map(|target| (*target, RunLockMode::Shared)),
     );
-    lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
+    lock_runs_and_read_on_in(tx, log, &locks, then, deadline).await?;
     let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
     assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
     Ok(LeafAnswer::Answered(targets.locked))

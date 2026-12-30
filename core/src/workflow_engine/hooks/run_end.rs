@@ -15,8 +15,9 @@ use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_leaf_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_read, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
+use crate::db::read_ahead::AheadRead;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 use crate::workflow_engine::durable::{lookup_error_code_id_in, stored_error_code_of};
@@ -115,6 +116,43 @@ struct RunFacts {
     run_span_id: i64,
 }
 
+/// The parameters of [`run_facts_sql`]: the run and its retention class.
+const RUN_FACTS_PARAMETERS: [ParameterType; 2] = [ParameterType::Uuid, ParameterType::Int2];
+
+/// The read of the facts of the run `$1` of the class `$2` in `run_leaf`. Pure.
+fn run_facts_sql(run_leaf: &str) -> String {
+    format!(
+        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at, run_trace_id, \
+                run_span_id \
+         FROM perennial.{run_leaf} WHERE id = $1 AND retention_class_id = $2"
+    )
+}
+
+/// The statements that [`read_hook_owner_in`] sends for `run`, whose row is in `run_leaf` and
+/// whose version is `workflow_version_id`, in their order, for a transaction that reads them
+/// ahead.
+pub(crate) fn hook_owner_reads<'v>(
+    run: &'v WorkflowRunLocation,
+    run_leaf: &'v &'v str,
+    workflow_version_id: &'v i32,
+) -> [AheadRead<'v>; 3] {
+    [
+        hold_leaf_read(run_leaf),
+        AheadRead::of_leaf(
+            RUN_FACTS_STATEMENT,
+            run_facts_sql(run_leaf),
+            &RUN_FACTS_PARAMETERS,
+            vec![&run.workflow_run_id, &run.retention_class_id],
+        ),
+        AheadRead::of(
+            &READ_VERSION_HOOKS
+                .bind()
+                .value(workflow_version_id)
+                .finish(),
+        ),
+    ]
+}
+
 async fn read_run_facts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -124,18 +162,13 @@ async fn read_run_facts_in(
     let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
         return Ok(None);
     };
-    let sql = format!(
-        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at, run_trace_id, \
-                run_span_id \
-         FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
-        leaves.run
-    );
+    let sql = run_facts_sql(&leaves.run);
     let rows = query_leaf_in(
         tx,
         log,
         RUN_FACTS_STATEMENT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
+        &RUN_FACTS_PARAMETERS,
         &[&run.workflow_run_id, &run.retention_class_id],
         deadline,
     )

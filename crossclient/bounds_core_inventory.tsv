@@ -631,6 +631,7 @@ core/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	n
 core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
+core/src/db/read_ahead.rs	NULL_LENGTH	i32	-1	no
 core/src/db/session_lock.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/sized_value.rs	ARRAY_HEADER_BYTES	usize	20	no
 core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
