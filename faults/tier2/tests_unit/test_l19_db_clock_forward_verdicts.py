@@ -41,7 +41,6 @@ from faults.tier2.harness.faketime import (
     PostJumpSlotsReached,
     PostJumpSlotsTimedOut,
     PostJumpSlotsUnread,
-    PostJumpSlotWaitResult,
     ScheduleSlotRow,
     analyze_schedule_slots,
     count_post_jump_slots,
@@ -396,7 +395,7 @@ def _run_post_jump_slot_wait(
     read_slot_rows: Callable[..., tuple[ScheduleSlotRow, ...]],
     *,
     post_jump_floor_epoch: float,
-) -> PostJumpSlotWaitResult:
+) -> PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread:
     import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
 
     monkeypatch.setattr(l19_test_mod, 'fetch_schedule_slot_rows', read_slot_rows)

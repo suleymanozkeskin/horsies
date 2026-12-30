@@ -96,7 +96,6 @@ SCHEDULE_TASKS: Final[dict[str, str]] = {
 ALIGNED_DAYS_PERIOD: Final = 6
 START_LEAD_S: Final = 240
 PRE_BOUNDARY_LEAD_S: Final = 24
-POST_BOUNDARY_LEAD_S: Final = 25
 CLOSE_SKEW_S: Final = 300
 POLL_S: Final = 0.2
 POLL_FAST_S: Final = 0.05
