@@ -4,6 +4,11 @@ const EVENT_VALUE_TYPES
 enum EventDecodeError
 fn decode_event
 fn encode_event
+mod feed_codes
+mod feed_values
+mod held_call_codes
+mod records
+mod schema
 struct EventContract
 struct EventEncodeError
 trait UnionEvent

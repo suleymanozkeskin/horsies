@@ -21,10 +21,10 @@ use std::collections::BTreeSet;
 
 use crate::broker::core_rows::{checkout_batch, query_in, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{
+use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_db::db::{
     BoundStatement, CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::start::PreparedWorkflowStart;
 
 /// Writes the pairs of the wake-up route of the version `$2` of the workflow
 /// `$1`: one pair for each priority in `$3`, and one for the wake-up priority of

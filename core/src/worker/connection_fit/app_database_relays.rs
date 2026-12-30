@@ -22,8 +22,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, RelayWake};
-use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
+use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabases, RelayWake};
+use perennial_core_model::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
 
 /// The LISTEN connections of the relay of one app database whose relay
 /// listens: one subscription on the process listener of its URL.
@@ -90,7 +90,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::core::config::app_databases::{
+    use perennial_core_model::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, SeparateAppDatabase,
     };
 

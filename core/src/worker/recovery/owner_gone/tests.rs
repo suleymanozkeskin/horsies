@@ -11,15 +11,11 @@ use super::*;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
+use crate::broker::worker_state::{
+    write_worker_state_snapshot, HandlerChildSnapshotState, TelemetryState, WorkerStateSnapshot,
 };
 use crate::test_support::TestDatabase;
 use crate::worker::liveness::{write_worker_beat, BeatOutcome};
@@ -27,9 +23,16 @@ use crate::worker::recovery::{
     run_reaper_pass, sweep_operational_tables, ReaperPassContext, ReaperPassMemory,
     ReaperPassOptions, ReaperRelayInputs, DEFAULT_OPERATIONAL_SWEEP_BATCH,
 };
-use crate::worker::worker_state::{
-    write_worker_state_snapshot, HandlerChildSnapshotState, TelemetryState, WorkerStateSnapshot,
+use perennial_core_db::db::{
+    parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+    CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
 };
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 fn core_pool_for(url: &str) -> CorePool {
     let env = ConnectionEnvironment::isolated();
@@ -39,7 +42,7 @@ fn core_pool_for(url: &str) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -49,7 +52,7 @@ fn core_pool_for(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(5),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -75,7 +78,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -83,7 +86,8 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -148,24 +152,27 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             wake_up_priority: 50,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
-            run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
-            cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {
-                limit: 6,
-                stripes: Some(2),
-            }),
+            cluster_cap: Some(
+                perennial_core_model::core::declarations::ClusterCapDeclaration {
+                    limit: 6,
+                    stripes: Some(2),
+                },
+            ),
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -370,7 +377,7 @@ fn each_worker_is_judged_by_the_death_span_that_it_registered() {
 /// The span that a worker registered reaches the reaper through its row.
 #[tokio::test]
 async fn a_reaper_declares_a_peer_dead_after_the_span_of_the_peer_and_not_after_its_own() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let with_span = |name: &str, seconds: u64| {
@@ -449,7 +456,7 @@ fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
 
 #[tokio::test]
 async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 
@@ -564,7 +571,7 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
 
 #[tokio::test]
 async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 
@@ -648,7 +655,7 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
 
 #[tokio::test]
 async fn crash_resumable_reaping_releases_attempts_wake_ups_permits_and_workflow_versions() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 
@@ -928,7 +935,7 @@ impl DeadWorkerEntryReleaser for RecordingBegunReleaser {
 
 #[tokio::test]
 async fn dead_worker_entry_releaser_handles_begun_and_stop_requested_attempts() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 
@@ -1021,7 +1028,7 @@ async fn dead_worker_entry_releaser_handles_begun_and_stop_requested_attempts() 
 
 #[tokio::test]
 async fn a_declaration_that_fails_does_not_stop_the_next_one() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let refused = register_worker(&mut client, &minimal_worker_request("refused-peer"))
@@ -1067,7 +1074,7 @@ async fn a_declaration_that_fails_does_not_stop_the_next_one() {
 
 #[tokio::test]
 async fn a_release_that_fails_stops_no_other_release_of_its_worker_and_no_other_worker() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let failing = register_worker(&mut client, &full_worker_request("failing-reap"))
@@ -1152,7 +1159,7 @@ impl DeadWorkerEntryReleaser for RefusingBegunReleaser {
 
 #[tokio::test]
 async fn a_begun_attempt_whose_end_is_refused_keeps_no_other_attempt_begun() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let ids = register_worker(&mut client, &full_worker_request("refused-end"))
@@ -1193,7 +1200,7 @@ async fn a_begun_attempt_whose_end_is_refused_keeps_no_other_attempt_begun() {
 
 #[tokio::test]
 async fn one_pass_reaps_every_entry_of_every_dead_worker_whatever_the_size_of_a_read() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let mut workers = Vec::new();
@@ -1241,7 +1248,7 @@ async fn one_pass_reaps_every_entry_of_every_dead_worker_whatever_the_size_of_a_
 
 #[tokio::test]
 async fn the_reap_owes_one_notice_for_each_route_whose_entries_wait_again() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let ids = register_worker(&mut client, &full_worker_request("owed-notices"))
@@ -1304,7 +1311,7 @@ async fn run_worker_steps_alone(
 
 #[tokio::test]
 async fn a_release_that_fails_is_the_failed_reap_step_of_its_pass() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
@@ -1356,7 +1363,7 @@ const CUT_PASS_LIMIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
@@ -1410,7 +1417,7 @@ async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
 
 #[tokio::test]
 async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_monotonic() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
 
@@ -1586,7 +1593,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
 
 #[tokio::test]
 async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweeps() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
@@ -1701,8 +1708,8 @@ async fn purge_outcome_of_a_pass(
     now: Instant,
     options: &ReaperPassOptions,
 ) -> crate::worker::recovery::StepOutcome<
-    crate::core::history::purge::PurgePassReport,
-    crate::core::history::errors::HistoryError,
+    crate::history::purge::PurgePassReport,
+    crate::history::errors::HistoryError,
 > {
     run_reaper_pass(
         ReaperPassContext {
@@ -1730,7 +1737,7 @@ async fn purge_outcome_of_a_pass(
 async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_report() {
     use crate::worker::recovery::StepOutcome;
 
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let releaser = crate::worker::recovery::TaskEndDeadWorkerReleaser::new(
@@ -1929,7 +1936,7 @@ fn the_settle_span_counts_from_the_read_and_not_from_the_start_of_the_pass() {
 /// The declaration tells the dead worker at once, on its own channel.
 #[tokio::test]
 async fn a_declaration_owes_the_notice_to_the_dead_worker() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
     let ids = register_worker(&mut client, &minimal_worker_request("told-worker"))

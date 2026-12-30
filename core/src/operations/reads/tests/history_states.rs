@@ -11,11 +11,11 @@
 )]
 
 use crate::broker::workflow_history::StateEventRow;
-use crate::catalog::{
-    QuarantineReason, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
-};
 use crate::operations::reads::history_events::{
     end_event_seq, states_after_events, HistoryBuildError,
+};
+use perennial_core_model::catalog::{
+    QuarantineReason, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
 };
 
 fn change(seq: i64, cause: WorkflowStateChangeCause) -> StateEventRow {

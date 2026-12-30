@@ -9,10 +9,10 @@ use crate::broker::registries::{
     insert_worker_row_in_tx, ChildrenConfiguration, ModeConfiguration, StartedConfiguration,
     TurnConfiguration, TurnsConfiguration, WorkerConfiguration, WorkerIdentity,
 };
-use crate::core::config::worker_profile::{
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::worker_profile::{
     MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn configuration() -> WorkerConfiguration {
     let limits = ChildrenConfiguration {

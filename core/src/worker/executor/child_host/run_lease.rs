@@ -19,7 +19,7 @@
 //!   [`LEASE_END_LOG_BOUND`], then `libc::_exit`. A write that blocks (its
 //!   stream is a full pipe that nobody reads) is left. The exit runs no exit
 //!   handler and flushes no buffered output, whatever the child's
-//!   [`crate::process_exit::ProcessExit`].
+//!   [`perennial_core_model::process_exit::ProcessExit`].
 //! - The watch does not depend on the child's runtime or on its serve loop:
 //!   a body that holds every runtime thread cannot keep it from acting.
 //! - Across a host suspend the monotonic clock stops with the child: the
@@ -31,8 +31,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::process_exit::exit_after_within;
 use crate::worker::executor::protocol::{RunLease, RUN_LEASE_ENDED_EXIT_CODE};
+use perennial_core_model::process_exit::exit_after_within;
 
 /// How often the watch thread reads the lease.
 ///

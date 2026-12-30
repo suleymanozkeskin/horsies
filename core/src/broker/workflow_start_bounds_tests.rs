@@ -17,25 +17,31 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationError, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartItem, WorkflowStartValidationError,
-};
-use crate::catalog::RunEndKind;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::identity::uuid7::MonotonicUuid7Generator;
-use crate::core::history::periods::aligned_range_for_date;
-use crate::core::task::SendOnce;
-use crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::identity::uuid7::MonotonicUuid7Generator;
+use crate::history::periods::aligned_range_for_date;
 use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    WorkflowStartValidationError,
+};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
+};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM;
 
 /// A start item of `workflow` whose key is `key` kept for one hour.
 fn keyed_item(h: &GraphTestHarness, workflow: &str, key: &str) -> WorkflowStartItem {
@@ -260,7 +266,7 @@ fn minimal_request(
             published_value_names: Vec::new(),
         }],
         workflow_versions: versions,
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -268,7 +274,8 @@ fn minimal_request(
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -292,7 +299,7 @@ fn version_one() -> WorkflowVersionDeclaration {
 
 #[tokio::test]
 async fn a_registration_that_repeats_a_name_and_version_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = crate::test_support::connect(db.url()).await;
     let request = minimal_request(vec![version_one(), version_one()], Vec::new());
     let refused = register_worker(&mut client, &request).await;
@@ -313,7 +320,7 @@ async fn a_registration_that_repeats_a_name_and_version_is_refused() {
 
 #[tokio::test]
 async fn a_run_limit_of_less_than_one_place_is_refused() {
-    let db = TestDatabase::create().await;
+    let db = crate::test_support::installed_database().await;
     let mut client = crate::test_support::connect(db.url()).await;
     for places in [0_i32, -1] {
         let limit = RunLimitDeclaration {

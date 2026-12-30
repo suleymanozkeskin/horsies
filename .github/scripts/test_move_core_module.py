@@ -295,7 +295,7 @@ def test_every_source_file_of_the_core_is_a_file_of_the_world() -> None:
 
 
 def test_each_program_writes_a_source_path_of_the_core_in_one_text() -> None:
-    """The tool writes the new place of `core/src/db/pool.rs`. It does not see a path that a program joins from its parts."""
+    """The tool writes the new place of `core/db/src/db/pool.rs`. It does not see a path that a program joins from its parts."""
     joined = r"""['"]core['"] *(/|,) *['"]src['"]"""
     found = subprocess.run(
         ['git', 'grep', '-lE', joined, '--', '*.py', '*.mjs', '*.ts', ':!.github/scripts/test_move_core_module.py'],

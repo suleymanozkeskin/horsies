@@ -20,11 +20,10 @@ use super::{
     own_end_at_exit, slot_occupant, BlockedLoop, CloseReason, KillReason, KillSent, LoopHolder,
     SharedLoss,
 };
-use crate::catalog::SeatEndCode;
-use crate::events::LostClaimEnd;
+use crate::host::running_body::end_path::EndWork;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, EndWork, ProcessId, RunRef, TaskTimeoutMicros,
+    BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::dispatch::{AttemptEnd, AttemptLog, BodyReturn};
 use crate::worker::executor::slots::scripted::{
@@ -33,11 +32,14 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::seat_runs::{
     BodyClock, CloseCulprit, RunStopReport, RunWork, SeatRun, SharedChildKind,
 };
-use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
 use crate::worker::probation::AttemptStuck;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::BlockedWhere;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::LostClaimEnd;
 
 fn returned() -> BodyReturn {
     BodyReturn {

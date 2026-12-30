@@ -27,19 +27,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{register_test_durable, test_key};
-use crate::broker::registries::{
-    ExecutionMode, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowForm,
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest, StepRetry,
 };
-use crate::catalog::BuiltInCode;
-use crate::check::{
-    stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredDefinitions,
-    DeclaredErrorCode, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DefinitionSite, RetryCodeDeclaration,
+use crate::host::running_body::run_work::{
+    run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, RunCancelState,
 };
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
 use crate::host::{
     AppCodeParts, DatabaseStepBody, DatabaseStepCall, DatabaseStepConfig, DatabaseStepFuture,
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableContextHandle, GraphBlueprint,
@@ -48,18 +42,28 @@ use crate::host::{
     InlineStepConfig, SignalArrival, SignalMatchKey, WaitFirstAnswer, WaitMember, WaitUntil,
     WorkflowCode,
 };
-use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::{
-    run_cancel_signal, run_cancel_state, run_task_attempt, spawn_in_run, ChildStartHook,
-    RunCancelState, CHILD_MODE_ARGUMENT,
-};
+use crate::worker::executor::child_host::CHILD_MODE_ARGUMENT;
 use crate::worker::from_manifest::wake_up_seat_tests::{app_definitions, Workflow};
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::args_merge::encode_plain_json_bytes;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest, StepRetry,
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::check_words::declared::{
+    stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredDefinitions,
+    DeclaredErrorCode, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
+use perennial_core_model::check_words::inputs::RetryCodeDeclaration;
+use perennial_core_model::check_words::problem::DefinitionSite;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::{
+    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowForm,
+};
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{
+    AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks, TaskError,
+};
+use perennial_core_model::refusal::RegisteredName;
 
 /// The durable function that makes the calls of its input ([`CallsInput`]).
 pub(crate) const CALLS_FLOW: &str = "parity.flows.calls";
@@ -300,7 +304,7 @@ pub(crate) fn definitions() -> DeclaredDefinitions {
             workflow.signals = vec![SignalDeclaration {
                 name: SIGNAL.to_owned(),
                 buffer_limit: 1,
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             }];
         }
     }

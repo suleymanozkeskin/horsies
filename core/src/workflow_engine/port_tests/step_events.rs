@@ -7,20 +7,20 @@ use serde_json::json;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowRunEventRecord, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::{WorkflowEventKind, WorkflowRunState};
+use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
-use crate::workflow_engine::steps::execute_graph_wake_up;
+use perennial_core_model::catalog::{WorkflowEventKind, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
 
 /// The events of `kind` among `events`.
 fn events_of(

@@ -35,17 +35,17 @@ use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunDetail,
 };
-use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
-use crate::core::value_codec::ValueCodec;
-use crate::db::CorePool;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::catalog::{WorkflowRunState, WorkflowRunStateCode};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 mod change;
 
 pub use change::{
-    wait_workflow_run_change, ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused,
-    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, NotedReads,
-    CHANGE_TOKEN_BYTES,
+    wait_workflow_run_change, ChangeAfter, ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest,
+    ChangeWaitedFact, NotedReads,
 };
+use perennial_core_model::core::id_texts::{ChangeToken, ChangeTokenRefused};
 
 /// The slice of a wait between two reads when no notice arrives.
 pub const DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);

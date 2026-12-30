@@ -30,11 +30,7 @@ use crate::broker::outbox::{
     start_batch_in_caller_tx, start_in_caller_tx, AppOutbox, OutboxError, FIXTURE_RETENTION,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::config::app_databases::{AppDatabaseName, OutboxSchema};
-use crate::core::defaults::{LOCK_NS_WORKFLOW_RUN, RELAY_BATCH};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::send_types::SendOnce;
-use crate::db::{IsolationLevel, Transaction, TypedStatement, WorkDeadline};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{
     prepare_signal, prepare_signal_or_start, PreparedSignal, PreparedSignalOrStart, SignalDedup,
@@ -44,6 +40,10 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
     PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_db::db::{IsolationLevel, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::config::app_databases::{AppDatabaseName, OutboxSchema};
+use perennial_core_model::core::defaults::{LOCK_NS_WORKFLOW_RUN, RELAY_BATCH};
+use perennial_core_model::core::task::send_types::SendOnce;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("caller_order_tests_checkout", "SELECT 1", &[]);
@@ -198,7 +198,7 @@ fn signal_to_a_run_not_found(h: &GraphTestHarness, run: Uuid) -> PreparedSignal 
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

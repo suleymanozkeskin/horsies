@@ -132,14 +132,14 @@ fn schema_impls(
     shape: &TokenStream,
 ) -> TokenStream {
     quote! {
-        impl ::perennial_core::manifest_schema::ManifestValue for #self_type {
-            const VALUE_TYPE: ::perennial_core::manifest_schema::ValueType =
-                ::perennial_core::manifest_schema::ValueType::Named(#type_name);
+        impl ::perennial_core_model::manifest_schema::ManifestValue for #self_type {
+            const VALUE_TYPE: ::perennial_core_model::manifest_schema::ValueType =
+                ::perennial_core_model::manifest_schema::ValueType::Named(#type_name);
         }
 
-        impl ::perennial_core::manifest_schema::ManifestItem for #self_type {
-            const ITEM: ::perennial_core::manifest_schema::ManifestType =
-                ::perennial_core::manifest_schema::ManifestType {
+        impl ::perennial_core_model::manifest_schema::ManifestItem for #self_type {
+            const ITEM: ::perennial_core_model::manifest_schema::ManifestType =
+                ::perennial_core_model::manifest_schema::ManifestType {
                     type_name: #type_name,
                     doc: #doc,
                     shape: #shape,
@@ -220,7 +220,7 @@ fn record_shape(
     };
     let fields = field_list(named)?;
     Ok(quote! {
-        ::perennial_core::manifest_schema::ManifestShape::Record { fields: #fields }
+        ::perennial_core_model::manifest_schema::ManifestShape::Record { fields: #fields }
     })
 }
 
@@ -236,19 +236,21 @@ fn tagged_shape(
         let fields = match &variant.fields {
             Fields::Unit => {
                 check_unit_variant_attributes(&variant.ident, &variant.attrs)?;
-                quote!(::perennial_core::manifest_schema::VariantFields::Own(&[]))
+                quote!(::perennial_core_model::manifest_schema::VariantFields::Own(
+                    &[]
+                ))
             }
             Fields::Named(fields) => {
                 refuse_serde_attributes(&variant.attrs, "a variant")?;
                 let list = field_list(fields)?;
-                quote!(::perennial_core::manifest_schema::VariantFields::Own(#list))
+                quote!(::perennial_core_model::manifest_schema::VariantFields::Own(#list))
             }
             Fields::Unnamed(fields) => {
                 refuse_serde_attributes(&variant.attrs, "a variant")?;
                 let record = newtype_record(variant, fields)?;
-                quote!(::perennial_core::manifest_schema::VariantFields::OfRecord(
-                    ::perennial_core::manifest_schema::record_name(
-                        <#record as ::perennial_core::manifest_schema::ManifestItem>::ITEM
+                quote!(::perennial_core_model::manifest_schema::VariantFields::OfRecord(
+                    ::perennial_core_model::manifest_schema::record_name(
+                        <#record as ::perennial_core_model::manifest_schema::ManifestItem>::ITEM
                     )
                 ))
             }
@@ -258,7 +260,7 @@ fn tagged_shape(
         let tag_value = wire_name(&rust_name, names);
         let doc = doc_text(&variant.attrs);
         variants.push(quote! {
-            ::perennial_core::manifest_schema::TaggedVariant {
+            ::perennial_core_model::manifest_schema::TaggedVariant {
                 type_name: #type_name,
                 tag_value: #tag_value,
                 doc: #doc,
@@ -267,7 +269,7 @@ fn tagged_shape(
         });
     }
     Ok(quote! {
-        ::perennial_core::manifest_schema::ManifestShape::Tagged {
+        ::perennial_core_model::manifest_schema::ManifestShape::Tagged {
             tag_field: #tag,
             variants: &[#(#variants,)*],
         }
@@ -308,11 +310,11 @@ fn choice_shape(names: &VariantNames, data: &DataEnum) -> syn::Result<TokenStrea
         let value = wire_name(&variant.ident.to_string(), names);
         let doc = doc_text(&variant.attrs);
         values.push(quote! {
-            ::perennial_core::manifest_schema::ChoiceValue { value: #value, doc: #doc }
+            ::perennial_core_model::manifest_schema::ChoiceValue { value: #value, doc: #doc }
         });
     }
     Ok(quote! {
-        ::perennial_core::manifest_schema::ManifestShape::Choice { values: &[#(#values,)*] }
+        ::perennial_core_model::manifest_schema::ManifestShape::Choice { values: &[#(#values,)*] }
     })
 }
 
@@ -328,22 +330,22 @@ fn field_list(fields: &FieldsNamed) -> syn::Result<TokenStream> {
         let field_type = &field.ty;
         let value = match field_bound(&field.attrs)? {
             FieldBound::FromType => {
-                quote!(<#field_type as ::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE)
+                quote!(<#field_type as ::perennial_core_model::manifest_schema::ManifestValue>::VALUE_TYPE)
             }
             FieldBound::Named(bound) => {
-                quote!(::perennial_core::manifest_schema::bounded_int::<#field_type>(#bound))
+                quote!(::perennial_core_model::manifest_schema::bounded_int::<#field_type>(#bound))
             }
         };
         let default = match field_default(&field.attrs)? {
             FieldDefault::NoDefault => {
-                quote!(::perennial_core::manifest_schema::MemberDefault::NoDefault)
+                quote!(::perennial_core_model::manifest_schema::MemberDefault::NoDefault)
             }
             FieldDefault::Function(function) => quote!(
-                ::perennial_core::manifest_schema::MemberDefault::int(#value, #function() as u64)
+                ::perennial_core_model::manifest_schema::MemberDefault::int(#value, #function() as u64)
             ),
         };
         items.push(quote! {
-            ::perennial_core::manifest_schema::ManifestField {
+            ::perennial_core_model::manifest_schema::ManifestField {
                 name: #name,
                 doc: #doc,
                 value: #value,
@@ -529,7 +531,7 @@ fn refuse_schema_attributes(attrs: &[Attribute], place: &str) -> syn::Result<()>
 }
 
 /// The name of the function that refuses the members after the tag of a
-/// unit variant (`perennial_core::core::config::no_member_after_the_tag`).
+/// unit variant (`perennial_core_model::core::config::no_member_after_the_tag`).
 const NO_MEMBER_AFTER_THE_TAG: &str = "no_member_after_the_tag";
 
 /// The serde attribute of the unit variant `variant` of a tagged enum:
@@ -698,7 +700,7 @@ mod tests {
         .expect("the derive accepts the enum");
         assert!(
             text.contains(
-                "::perennial_core::manifest_schema::TaggedVariant{type_name:\"SchedulePatternInterval\",tag_value:\"interval\",doc:\"\",fields:::perennial_core::manifest_schema::VariantFields::OfRecord(::perennial_core::manifest_schema::record_name(<IntervalScheduleas::perennial_core::manifest_schema::ManifestItem>::ITEM)),}"
+                "::perennial_core_model::manifest_schema::TaggedVariant{type_name:\"SchedulePatternInterval\",tag_value:\"interval\",doc:\"\",fields:::perennial_core_model::manifest_schema::VariantFields::OfRecord(::perennial_core_model::manifest_schema::record_name(<IntervalScheduleas::perennial_core_model::manifest_schema::ManifestItem>::ITEM)),}"
             ),
             "{text}"
         );
@@ -738,7 +740,7 @@ mod tests {
         assert!(text.contains("forCronEnumTerm<T>{"), "{text}");
         assert!(
             text.contains(
-                "value:<Vec<T>as::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE"
+                "value:<Vec<T>as::perennial_core_model::manifest_schema::ManifestValue>::VALUE_TYPE"
             ),
             "{text}"
         );
@@ -759,7 +761,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "value:::perennial_core::manifest_schema::bounded_int::<Option<u32>>(WINDOW_SECONDS),default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
+                "value:::perennial_core_model::manifest_schema::bounded_int::<Option<u32>>(WINDOW_SECONDS),default:::perennial_core_model::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );
@@ -779,7 +781,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "value:::perennial_core::manifest_schema::bounded_int::<Duration>(INTERVAL_EVERY_SECONDS),default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
+                "value:::perennial_core_model::manifest_schema::bounded_int::<Duration>(INTERVAL_EVERY_SECONDS),default:::perennial_core_model::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );
@@ -798,7 +800,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "default:::perennial_core::manifest_schema::MemberDefault::int(::perennial_core::manifest_schema::bounded_int::<u32>(HOURLY_SECOND),default_hourly_second()asu64),"
+                "default:::perennial_core_model::manifest_schema::MemberDefault::int(::perennial_core_model::manifest_schema::bounded_int::<u32>(HOURLY_SECOND),default_hourly_second()asu64),"
             ),
             "{text}"
         );
@@ -815,7 +817,7 @@ mod tests {
         .expect("the derive accepts the struct");
         assert!(
             text.contains(
-                "name:\"time\",doc:\"\",value:<NaiveTimeas::perennial_core::manifest_schema::ManifestValue>::VALUE_TYPE,default:::perennial_core::manifest_schema::MemberDefault::NoDefault,"
+                "name:\"time\",doc:\"\",value:<NaiveTimeas::perennial_core_model::manifest_schema::ManifestValue>::VALUE_TYPE,default:::perennial_core_model::manifest_schema::MemberDefault::NoDefault,"
             ),
             "{text}"
         );

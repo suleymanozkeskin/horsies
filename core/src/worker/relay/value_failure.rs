@@ -23,8 +23,8 @@
 
 use super::RelayError;
 use crate::broker::outbox::CallRefusedAtApply;
-use crate::catalog::DeployCode;
-use crate::core::value_codec::ValueCodecError;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::value_codec::ValueCodecError;
 
 /// What a value that the relay could not read or write does to its command.
 #[derive(Debug)]

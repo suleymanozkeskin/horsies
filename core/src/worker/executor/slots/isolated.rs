@@ -95,30 +95,34 @@ use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::isolated_wake_up::serve_wake_up;
 use super::on_demand::SlotWithoutChild;
 use super::pool::{
-    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, MemoryLimit, PoolShared,
+    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, PoolShared,
     QueuedOccupant, QueuedRun, SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use crate::broker::registries::ExecutionMode;
-use crate::core::task::OutputLimit;
-use crate::events::{AttemptStart, LostClaimEnd};
-use crate::telemetry::labels::ReplaceReason;
+use crate::host::running_body::end_path::EndWork;
+use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
     AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
-    ChildAfterFrame, ChildFrame, EndWork, FailureDetail, HostSeatReport, IsolatedEndPathFrame,
-    IsolatedWork, ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
-    TaskTimeoutMicros, HOST_SEAT_START_BOUND, STUCK_REPORT_DELAY,
+    ChildFrame, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
+    ResultFrame, RunCancelledFrame, RunFrame, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
     ExitState, FrameWait, LossCause, MailboxBound, RunFenceFacts, SendFailure, CHANNEL_LOST_GRACE,
 };
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 pub(super) mod in_process;
 
@@ -130,7 +134,7 @@ pub(crate) fn cancel_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMic
     match cancel_stop {
         IsolatedCancelStop::KillAfterGrace(grace) => grace,
         IsolatedCancelStop::CooperativeOnly => {
-            CancelGraceMicros::new(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+            CancelGraceMicros::new(perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS)
                 .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds")
         }
     }

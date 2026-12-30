@@ -19,8 +19,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
-use crate::db::WorkDeadline;
+use perennial_core_db::db::WorkDeadline;
+use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 
 /// The most pieces with statements of their own that one phase takes. Engine
 /// tuning: a larger bound gives fewer wake-ups for the same work, and holds the

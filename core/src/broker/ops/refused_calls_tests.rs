@@ -5,11 +5,11 @@ use chrono::TimeDelta;
 
 use super::*;
 use crate::broker::outbox::{encode_refused_answer, CallRefusedAtApply};
-use crate::catalog::DeployCode;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::events::HeldCallReasonNotice;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::events::HeldCallReasonNotice;
 
 const LIMIT_FULL: HeldCallRefusalNotice = HeldCallRefusalNotice::Reason {
     code: HeldCallReasonNotice::RunLimitFull,

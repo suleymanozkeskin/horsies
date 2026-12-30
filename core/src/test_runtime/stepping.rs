@@ -32,17 +32,24 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::crash::{until_the_child_dies, WakeUpChildDied};
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::client::connect_stage::value_codec_of;
 use crate::client::AttemptAppFacts;
+use crate::client_calls::connect_stage::value_codec_of;
+use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
+use crate::durable::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
+use crate::durable::{
+    database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
+    RunEndNote,
+};
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{
     BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
 };
@@ -52,18 +59,13 @@ use crate::worker::executor::slots::ChildExitReport;
 use crate::worker::from_manifest::child_exits::{settle_wake_up_exit_share, Dispatched};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
 use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
-use crate::workflow_engine::durable::{
-    database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
-    RunEndNote,
-};
-use crate::workflow_engine::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
-};
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_model::core::crash_points::{until_the_child_dies, WakeUpChildDied};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::refusal::RegisteredName;
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -518,20 +520,18 @@ impl Stepper<'_> {
             max_steps_per_segment,
             codec: value_codec_of(self.code.codec()),
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
-            phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
+            phase: crate::host::running_body::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
-            work_came: crate::worker::executor::wake_up_host::WakeUpWorkBell::default(),
+            work_came: crate::host::running_body::wake_up_host::WakeUpWorkBell::default(),
             cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
-            registry_cache: Arc::new(
-                crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
-            ),
-            step_pool: crate::workflow_engine::durable::StepPool::SameAsWakeUp,
-            linger: crate::workflow_engine::durable::LingerWindow::Closed,
+            registry_cache: Arc::new(crate::durable::registry_cache::DurableRegistryCache::new()),
+            step_pool: crate::durable::StepPool::SameAsWakeUp,
+            linger: crate::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
-            kept_front: crate::workflow_engine::durable::KeptFront::default(),
+            kept_front: crate::durable::KeptFront::default(),
         }
     }
 
@@ -652,7 +652,7 @@ fn begun_of(wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
 fn code_key_of(name: &str, version: i16) -> Option<WorkflowCodeKey> {
     Some(WorkflowCodeKey {
         name: RegisteredName::new(name.to_owned()).ok()?,
-        version: crate::core::workflow::WorkflowVersionNumber::new(version).ok()?,
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(version).ok()?,
     })
 }
 

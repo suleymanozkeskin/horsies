@@ -54,20 +54,20 @@ use crate::broker::outbox::{
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::defaults::SIGNAL_OR_START_TRIES;
-use crate::core::history::partitions::call_ranges::RunOfCall;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-};
-use crate::db::{Transaction, WorkDeadline};
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::history::partitions::call_ranges::RunOfCall;
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, classify_found_signal, lock_run_exclusive_in,
     prepare_held_signal_or_start, prepare_match_key, signal_or_start_in_tx, HeldSignalParts,
     PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalApplyOutcome, SignalMatchKey,
     SignalOrStartAnswer, SignalOrStartError, SignalOrStartRefusal, SignalOrStartTry, SignalRefusal,
     SignalSendAnswer, SignalSendError, SignalTargetKnowledge,
+};
+use perennial_core_db::db::{Transaction, WorkDeadline};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 
 /// The inputs of one held signal apply.
@@ -181,7 +181,7 @@ pub(super) async fn apply_signal_command(
 async fn run_script(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
-    script: &crate::db::SqlScript,
+    script: &perennial_core_db::db::SqlScript,
 ) -> Result<(), RelayError> {
     apply.log.log_script(script);
     tx.run_script(script, apply.deadline)

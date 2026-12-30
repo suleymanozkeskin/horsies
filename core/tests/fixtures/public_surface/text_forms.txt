@@ -4,7 +4,6 @@ enum LostCallSubtag
 fn key_of_text
 fn runs_of_text
 fn subtag_of_text
-mod convert
 mod signal
 mod signal_or_start
 mod task_rerun
@@ -22,3 +21,4 @@ use TextFormError
 use TextFormKind
 use WorkerIdText
 use WorkflowRunIdText
+use convert

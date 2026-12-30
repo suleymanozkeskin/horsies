@@ -26,8 +26,9 @@ mod workflow;
 mod tests;
 
 use self::convert::{cancel_outcome, CancelDone, OnRun};
+use crate::broker::connected::Connected;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{command_site, issuer_of, open_pools};
 use crate::operations::commands::types::{
@@ -35,10 +36,11 @@ use crate::operations::commands::types::{
 };
 use crate::operations::reads::{check_task_run_target, ExpectedDefinition, ExpectedForm};
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
+    CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
-use crate::refusal::{
-    Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    Failure, RefusalCode, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
 };
 pub use workflow::{
     CancelWorkflowRun, EndRequestRecorded, FailWorkflowRun, MoveWorkflowToVersion,
@@ -72,7 +74,7 @@ pub trait RunCommand: CoreOperation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoWait<O: RunCommand>(pub O);
 
-impl<O: RunCommand> sealed::Sealed for NoWait<O> {}
+impl<O: RunCommand> perennial_core_model::core::operation_form::sealed::Sealed for NoWait<O> {}
 
 impl<O: RunCommand> CoreOperation for NoWait<O> {
     const CALL: CallName = O::CALL;
@@ -106,7 +108,7 @@ pub struct CancelTaskRun {
     pub reason: OperatorReason,
 }
 
-impl sealed::Sealed for CancelTaskRun {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for CancelTaskRun {}
 
 impl CoreOperation for CancelTaskRun {
     const CALL: CallName = CallName::CancelRun;

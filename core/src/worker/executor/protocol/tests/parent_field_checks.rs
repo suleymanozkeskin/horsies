@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::version_three::{malformed_parent_meta, run_meta, shared_run_meta, with_field};
 use super::*;
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use perennial_core_model::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 fn missing(field: &str) -> MalformedFrame {
     MalformedFrame::MissingField {
@@ -900,7 +900,7 @@ fn an_init_a_run_and_a_stop_frame_come_whole_and_in_order_at_any_read_size() {
 #[test]
 fn the_codec_root_of_a_run_frame_follows_the_owner_of_its_origin() {
     use super::super::parent_frames::codec_root_of_origin;
-    use crate::core::value_codec::CodecRoot;
+    use perennial_core_model::core::value_codec::CodecRoot;
 
     let tree = Uuid::from_u128(11);
     for origin in [1, 2, 3, 7, 8] {

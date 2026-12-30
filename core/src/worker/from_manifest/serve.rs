@@ -108,24 +108,19 @@ use super::wake_ups::{
 };
 use super::worker_telemetry::WorkerTelemetryParts;
 use super::{WorkerRunEnd, WorkerStopped};
+use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::db::WakeSubscription;
-use crate::own_frame::in_own_frame;
-use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
-use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
+use crate::broker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, UnbegunClaim};
-use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
-use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
+use crate::worker::config::DOORBELLS_TAKEN_PER_WAKE;
 use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans};
 use crate::worker::executor::slots::outcome::ReadEnd;
-use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ChildrenServeFailed, ClaimRead,
-    ClaimedTask, ExecutionMode, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter,
-    PlacementReceipt, Settlement, Submitted, TimeoutSeen,
+    ClaimedTask, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter, PlacementReceipt,
+    Settlement, Submitted, TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, EndSubject, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
@@ -136,10 +131,19 @@ use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::recovery::NextSettlement;
-use crate::worker::retry::StoredOptionsCache;
+use crate::worker::telemetry::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
+};
+use perennial_core_db::db::WakeSubscription;
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::StoredOptionsCache;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_telemetry::telemetry::labels::{
+    ClaimPassResult, ClaimReleaseReason, ListenerEvent,
 };
 
 /// What the serve loops share. A claim step clones it onto its own task; the
@@ -2195,7 +2199,7 @@ async fn stop_serving(
         own_stop,
     };
     log_unfinished_parts(&stopped);
-    crate::telemetry::hierarchy::flush();
+    perennial_core_telemetry::telemetry::hierarchy::flush();
     stopped
 }
 
@@ -2272,23 +2276,24 @@ mod settlement_log_tests {
     use uuid::Uuid;
 
     use super::log_settlement;
-    use crate::core::task::ExecutionMode;
-    use crate::events::{RunTrace, SpanEndState};
-    use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::test_support::LogCapture;
+    use crate::worker::executor::protocol::RunWorkflow;
     use crate::worker::executor::slots::{
-        ClaimedTask, RetryFacts, RunWorkflow, Settlement, TerminalState, WrittenEnd,
+        ClaimedTask, RetryFacts, Settlement, TerminalState, WrittenEnd,
     };
-    use crate::worker::retry::read_stored_options;
+    use perennial_core_model::core::task::retry::read_stored_options;
+    use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_model::core::trace_carrier::StoredTraceId;
+    use perennial_core_model::events::{RunTrace, SpanEndState};
 
     #[test]
     fn log_settlement_names_the_task_on_unwritten_ends_and_leaks_no_result() {
         let now = Utc::now();
         let task_id = Uuid::new_v4();
         let task = ClaimedTask {
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_id,
-            tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
             key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "sensitive_task".to_owned(),

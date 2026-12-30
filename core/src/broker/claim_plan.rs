@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Whether the worker runs children of one class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -15,8 +15,8 @@ use super::support::{
     begin_attempt, end_completed, id_text, invalid_call_of, publish, register_progress,
     write_chunk, LONG_WAIT_MICROS, SHORT_WAIT_MICROS,
 };
-use crate::broker::repeat::PageCursorText;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
+use perennial_core_model::core::id_texts::PageCursorText;
 
 #[tokio::test]
 async fn a_task_state_crosses_as_the_run_record_and_its_live_attempt() {

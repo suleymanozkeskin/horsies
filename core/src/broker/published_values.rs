@@ -33,18 +33,19 @@ use crate::broker::claims::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, query_in, query_unnamed_in, read_on,
-    read_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    read_unnamed_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, ValueErased,
-};
-use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
 };
 
 mod named;
@@ -112,7 +113,7 @@ pub struct PublishTaskValueRequest {
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
     /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
-    /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
+    /// tree ([`perennial_core_model::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the publish reads no statement for it.
     pub codec_root: CodecRoot,
     /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
@@ -427,7 +428,7 @@ pub async fn read_published_value(
 }
 
 fn decode_published_row(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     statement: &'static str,
     codec: Option<&dyn ValueCodec>,
     root: CodecRoot,
@@ -476,7 +477,7 @@ async fn resolve_leaf_on(
 }
 
 fn decode_col<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<T, BrokerError>
@@ -501,8 +502,8 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1030,7 +1031,8 @@ mod tests {
         use crate::broker::task_waits::{
             wait_task_run_published, TaskPublishedWaitOutcome, TaskWaitOptions,
         };
-        use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+        use perennial_core_db::db::ConnectPurpose;
+        use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
         let fx = TaskSendFixture::new().await;
         let progress_id = register_value_name(&fx, "plain_task", "progress").await;
@@ -1064,7 +1066,7 @@ mod tests {
             )
             .await
         });
-        crate::test_support::listening::until_the_wait_listens(fx.pool.url()).await;
+        perennial_core_db::db_test_support::listening::until_the_wait_listens(fx.pool.url()).await;
         assert!(!waiter.is_finished(), "nothing is published yet");
         publish_task_value(
             &fx.core,
@@ -1127,10 +1129,10 @@ mod tests {
             last_input_len: AtomicUsize::new(0),
         };
         let mut stored = Vec::with_capacity(64 * 1024 + 1);
-        stored.push(crate::core::value_codec::CODEC_HEADER_CUSTOM);
+        stored.push(perennial_core_model::core::value_codec::CODEC_HEADER_CUSTOM);
         stored.extend_from_slice(&vec![b'p'; 64 * 1024]);
 
-        let stmt = crate::db::TypedStatement::new(
+        let stmt = perennial_core_db::db::TypedStatement::new(
             "test_published_row_borrow",
             "SELECT $1::uuid AS task_run_id, \
                     now() AS published_at, \
@@ -1145,7 +1147,7 @@ mod tests {
         let deadline = fx.core.worker_parent_work_deadline();
         let mut conn = fx
             .core
-            .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+            .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
             .await
             .expect("checkout");
         let rows = conn

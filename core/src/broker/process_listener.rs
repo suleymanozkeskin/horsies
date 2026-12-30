@@ -1,4 +1,4 @@
-//! The process listener: one [`crate::db::Listener`] per process, session URL
+//! The process listener: one [`perennial_core_db::db::Listener`] per process, session URL
 //! and socket settings, shared by every broker of the process. Every LISTEN of a broker and
 //! of the modules that hold it subscribes here; none of them opens a listener
 //! connection of its own.
@@ -6,7 +6,7 @@
 //! - Brokers on the same session URL with the same socket settings share one
 //!   listener and its one connection, from every runtime of the process: the
 //!   listener task and its connection run on the runtime of the process
-//!   ([`crate::process_runtime`]). The listener stops when the last broker
+//!   ([`perennial_core_db::process_runtime`]). The listener stops when the last broker
 //!   that uses it drops.
 //! - When the runtime of the process cannot be used, each broker gets a
 //!   listener of its own that refuses every subscription with the cause. It
@@ -31,15 +31,16 @@ use uuid::Uuid;
 use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
-use crate::process_runtime::process_runtime;
+use perennial_core_db::process_runtime::process_runtime;
 
-use crate::db::{
+use perennial_core_db::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
     ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, ListenerLink,
     MaskedUrl, NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity,
-    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeEvent,
-    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
+    WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
+use perennial_core_model::core::config::socket::SocketSettings;
 
 /// The channel of task completions; the payload is the task id.
 pub const TASK_DONE_CHANNEL: &str = "task_done";
@@ -715,7 +716,7 @@ impl ProcessListener {
         let started = self.start().await.expect("the plan loads");
         let closed = started.listener.close().await;
         assert!(
-            matches!(closed, crate::db::ListenerClose::Closed),
+            matches!(closed, perennial_core_db::db::ListenerClose::Closed),
             "{closed:?}"
         );
     }
@@ -738,8 +739,9 @@ impl ProcessListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Keepalives, ListenerStartFailure, DEFAULT_SOCKET_SETTINGS};
     use crate::test_support::sql;
+    use perennial_core_db::db::ListenerStartFailure;
+    use perennial_core_model::core::config::socket::{Keepalives, DEFAULT_SOCKET_SETTINGS};
 
     fn any_channel() -> ChannelName {
         fixed_channel("perennial_listener_unit")
@@ -1030,7 +1032,7 @@ mod tests {
     /// URL and the fix; a check that the listener cut short is tried again.
     #[test]
     fn session_check_failures_follow_python_s_retry_rule() {
-        let settings = crate::db::parse_connection_url(
+        let settings = perennial_core_db::db::parse_connection_url(
             "postgresql://perennial:secret@pgbouncer:6432/perennial",
             &ConnectionEnvironment::isolated(),
         )
@@ -1049,12 +1051,12 @@ mod tests {
         }
         let unreachable = |statement: &'static str| StatementFailure::NotSent {
             statement,
-            cause: crate::db::NotSentCause::ConnectionClosed,
+            cause: perennial_core_db::db::NotSentCause::ConnectionClosed,
         };
         let statement_pooled = |statement: &'static str| StatementFailure::NotSent {
             statement,
-            cause: crate::db::NotSentCause::Checkout(
-                crate::db::CheckoutFailure::StatementPooledUrl {
+            cause: perennial_core_db::db::NotSentCause::Checkout(
+                perennial_core_db::db::CheckoutFailure::StatementPooledUrl {
                     masked_url: settings.masked_url().clone(),
                 },
             ),

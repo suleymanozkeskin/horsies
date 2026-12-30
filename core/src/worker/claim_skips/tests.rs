@@ -3,7 +3,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::*;
-use crate::broker::registries::ExecutionMode;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 #[test]
 fn skips_expire_at_span_and_refresh_when_reobserved() {

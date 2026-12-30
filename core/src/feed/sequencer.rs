@@ -28,12 +28,12 @@ use std::sync::Arc;
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::core::defaults::FEED_DOORBELL_CHANNEL;
-use crate::core::defaults::FEED_SEQUENCE_BATCH;
-use crate::db::{
+use perennial_core_db::db::{
     CheckoutClass, CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL;
+use perennial_core_model::core::defaults::FEED_SEQUENCE_BATCH;
 
 /// The most pending transactions that one sequencer call takes.
 ///
@@ -138,7 +138,7 @@ pub(crate) enum SequencerError {
     AnswerOutsideCatalog(#[from] SequencerAnswerOutsideCatalog),
     /// The answer row has no readable first column.
     #[error(transparent)]
-    AnswerUnreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    AnswerUnreadable(#[from] perennial_core_db::db::row_decode::RowDecodeError),
 }
 
 static SET_SYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(
@@ -210,7 +210,7 @@ pub(crate) async fn sequence_once(
         .map_err(|cause| {
             SequencerError::NotCommitted(StatementFailure::NotSent {
                 statement: SEQUENCE.name(),
-                cause: crate::db::NotSentCause::Checkout(cause),
+                cause: perennial_core_db::db::NotSentCause::Checkout(cause),
             })
         })?;
     let mut transaction = connection

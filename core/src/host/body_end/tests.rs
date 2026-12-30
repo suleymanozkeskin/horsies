@@ -4,13 +4,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::catalog::{InvalidCallCode, QuarantineReason};
-use crate::refusal::{CallField, DefectCause};
-use crate::workflow_engine::durable::{
-    DeferredCallCause, DurableSuspendReason, InvalidDurableCall,
-};
+use crate::durable::{DeferredCallCause, DurableSuspendReason, InvalidDurableCall};
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::signals::SignalValidationError;
+use perennial_core_model::catalog::{InvalidCallCode, QuarantineReason};
+use perennial_core_model::refusal::{CallField, DefectCause};
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {

@@ -3,7 +3,7 @@
 //! the stop of a shared pool, and the second backstop.
 
 use super::scripted::seat_end_of;
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use super::scripted::{
     process_ended, read_frame, reported, result_frame, run_ref, run_stuck, send, serving,
     shared_async_init, shared_config, shared_result, shell, short_of_descriptors, start_shared,
     started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_micros,
-    until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     due_step_reported, stuck_step_reported, BodyClock, CloseCulprit, LossSight, OutOfTurn,
@@ -32,6 +32,7 @@ use crate::worker::executor::supervisor::{
     BootFailureCause, ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
     CHILD_BOOT_ATTEMPTS,
 };
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 const SHORT_MICROS: u64 = 1_000_000;
 const GRACE_MICROS: u64 = 100_000;
@@ -335,7 +336,7 @@ async fn a_down_shared_child_counts_nothing() {
     assert_eq!(
         down[0].1.cause,
         BootFailureCause::ResourceShortage(
-            crate::worker::executor::protocol::ShortageErrno::Emfile
+            perennial_core_model::core::boot_failure::ShortageErrno::Emfile
         )
     );
     let _ = serving(&board, 0).await;

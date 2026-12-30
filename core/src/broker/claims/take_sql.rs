@@ -55,7 +55,7 @@
 //! (`crate::workflow_engine::change_waiters::confirm`): that lock keeps an end
 //! away, which deletes the entry, and hides the entry from no claim.
 
-use crate::db::{ParameterType, TypedStatement};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 
 /// The predicate that skips the task runs whose earlier attempt the claiming
 /// worker still holds. One source for the attempt claim statements and the

@@ -15,11 +15,6 @@ use super::found::Found;
 use super::parse::version_number;
 use super::references::NodeHookRules;
 use super::values::{length_code, usable_stored_value_limit};
-use crate::broker::registries::WaitTarget;
-use crate::check::declared::DeclaredRunDeadline;
-use crate::check::declared::{
-    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
-};
 use crate::check::{
     BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
 };
@@ -31,7 +26,12 @@ use crate::workflow_engine::graph_runtime::{
     GraphValidationProblem, JoinPlace,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
-use crate::workflow_engine::signals::MatchKeyRefused;
+use perennial_core_model::check_words::declared::DeclaredRunDeadline;
+use perennial_core_model::check_words::declared::{
+    DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
+};
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_model::core::keys::MatchKeyRefused;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]

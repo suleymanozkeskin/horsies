@@ -16,36 +16,43 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::body_scope::BodyScope;
-use super::end_path::BlockingLatch;
 use super::host::ChildHostFacts;
-use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
-use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
-use crate::catalog::BuiltInCode;
-use crate::client::AttemptHandle;
-use crate::core::codec::user_value::{
-    check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
-};
-use crate::core::codec::{text_shape, JsonText};
-use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
-use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
-use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
-use crate::core::task::result::TaskResult;
-use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
-use crate::core::task::AttemptLineage;
-use crate::events::{AttemptNumber, MaxRetries, QueueName};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::client_calls::process_role::as_blocking_body;
 use crate::host::returned_output::{code_of_fault, output_refused_message};
+use crate::host::running_body::end_path::BlockingLatch;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
-use crate::telemetry::logged_step::LoggedStep;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
-    TaskInputText, MAX_BODY_BYTES,
+    TaskInputText,
 };
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
+use perennial_core_model::core::codec::user_value::{
+    check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
+};
+use perennial_core_model::core::codec::{text_shape, JsonText};
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::execution::{
+    MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS,
+};
+use perennial_core_model::core::task::fencing::{
+    AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace,
+};
+use perennial_core_model::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
+use perennial_core_model::core::task::result::TaskResult;
+use perennial_core_model::core::task::result_blocks::{
+    result_over_bound_error, RefusedOutcome, ResultBlocks,
+};
+use perennial_core_model::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use perennial_core_model::core::task::AttemptLineage;
+use perennial_core_model::events::{AttemptNumber, MaxRetries, QueueName};
 
 /// Who holds the claims of the runs of a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +84,7 @@ pub(super) struct HostContext {
     /// task attempts only.
     pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
     /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
-    pub(super) body_hosting: crate::worker::executor::wake_up_host::BodyHosting,
+    pub(super) body_hosting: crate::host::running_body::wake_up_host::BodyHosting,
     /// Who holds the claims of the runs.
     pub(super) claimed_by: ClaimHolder,
 }
@@ -162,7 +169,7 @@ impl RunFacts {
 
 /// The text of the envelope of a task error.
 fn error_envelope_text(failed: &TaskResult<serde_json::Value>) -> String {
-    crate::core::codec::task_result_to_json_string(failed)
+    perennial_core_model::core::codec::task_result_to_json_string(failed)
         .expect("a task error holds only JSON values, so its envelope encodes")
 }
 
@@ -370,7 +377,7 @@ pub(super) fn checked_stop_return(
 /// ([`crate::host::current_attempt`]), and they run on `runtime`, the runtime
 /// of the child.
 pub(super) fn run_blocking_body(
-    task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
+    task: &Arc<dyn perennial_core_model::core::task::fn_trait::BlockingTaskFn>,
     input: &[u8],
     task_name: &str,
     module: TaskModule,
@@ -398,7 +405,7 @@ pub(super) fn run_blocking_body(
 /// Drops `input` immediately after `task.execute(&input)` builds the body
 /// future so the plain input buffer is not retained across `.await` points.
 pub(super) fn async_body_in(
-    task: Arc<dyn crate::core::task::fn_trait::AsyncTaskFn>,
+    task: Arc<dyn perennial_core_model::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
     span: tracing::Span,
     calls: AttemptHandle,
@@ -432,10 +439,10 @@ mod async_input_lifetime_tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::client::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
-    use crate::core::task::fn_trait::AsyncTaskFn;
+    use crate::client_calls::attempt::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
     use crate::operations::wire::WireCall;
-    use crate::test_support::allocator::held_bytes_of_this_thread;
+    use perennial_core_model::core::task::fn_trait::AsyncTaskFn;
+    use perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread;
 
     struct NoCalls;
     impl RelayCalls for NoCalls {

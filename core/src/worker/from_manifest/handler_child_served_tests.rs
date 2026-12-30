@@ -25,8 +25,7 @@ use super::handler_child_boot::HandlerChildEnd;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::{core_test_child_command, recorded_handler_events, DURABLE_FLOW};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
-    END_WAIT,
+    definitions, ended_run, registered_class, send_when_open, until, worker_document_on, END_WAIT,
 };
 use super::wake_up_tests::{
     assert_nothing_left, durable_definitions, ended_workflow_run, start_when_open, workflow_class,
@@ -34,11 +33,12 @@ use super::wake_up_tests::{
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{RunEndKind, WorkflowRunState};
+use crate::broker::worker_state::{read_latest_worker_states, HandlerChildSnapshotState};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::handler_child::HandlerChildStopped;
-use crate::worker::executor::slots::scripted::TestDir;
-use crate::worker::worker_state::{read_latest_worker_states, HandlerChildSnapshotState};
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The manifest document of a worker whose app has one event handler of the
 /// type `FeedNotice`.

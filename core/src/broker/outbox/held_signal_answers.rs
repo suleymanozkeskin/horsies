@@ -20,10 +20,10 @@ use super::{
     write_opt_timestamp, AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode,
     OutboxError, ANSWER_DETAIL_VERSION,
 };
-use crate::broker::repeat::BinaryReader;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::COMMAND_ANSWER_DETAIL_MAXIMUM;
 use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
+use perennial_core_model::core::defaults::COMMAND_ANSWER_DETAIL_MAXIMUM;
+use perennial_core_model::core::id_texts::BinaryReader;
 
 pub(super) const ANSWER_TAG_SIGNAL_SENT: u8 = 9;
 pub(super) const ANSWER_TAG_RUN_STARTED_WITH_SIGNAL: u8 = 10;

@@ -9,7 +9,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::spawner::{ChildCommand, SpawnError, SpawnedChild, SpawnerHandle};
+use super::spawner::{SpawnError, SpawnedChild, SpawnerHandle};
+use perennial_core_model::core::child_command::ChildCommand;
 
 /// The future of one spawn.
 pub type SpawnFuture<'a> =

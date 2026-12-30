@@ -59,9 +59,9 @@ from tests.e2e.scenarios.programs.common import (
 )
 
 CHILD_KILL_WAIT: Final = timedelta(seconds=5)
-"""`CHILD_KILL_WAIT_MICROS` of `core/src/core/defaults.rs` (5 s), the child-kill wait of the liveness timing."""
+"""`CHILD_KILL_WAIT_MICROS` of `core/model/src/core/defaults.rs` (5 s), the child-kill wait of the liveness timing."""
 REAPER_PASS_INTERVAL: Final = timedelta(seconds=30)
-"""The default `check_interval` of a worker's recovery pass (`core/src/core/config/recovery.rs`, 30 s)."""
+"""The default `check_interval` of a worker's recovery pass (`core/model/src/core/config/recovery.rs`, 30 s)."""
 DEATH_SPAN: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
 """`WorkerLivenessTiming::death_span` of `core/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s."""
 RECOVERY_SPAN: Final = DEATH_SPAN + BEAT_INTERVAL + CHILD_KILL_WAIT
@@ -75,7 +75,7 @@ RECOVERY_BOUND: Final = IDLE_IN_TRANSACTION_TIMEOUT + RECOVERY_SPAN + 3 * REAPER
 """From SIGSTOP to the recovered attempts: the server idle-transaction timeout, the death and settle spans, three
 recovery passes, and the boot allowance of W2."""
 LOCK_NS_WORKFLOW_RUN: Final = 1_213_354_823
-"""`LOCK_NS_WORKFLOW_RUN` of `core/src/core/defaults.rs`: the advisory lock namespace of workflow run serialization."""
+"""`LOCK_NS_WORKFLOW_RUN` of `core/model/src/core/defaults.rs`: the advisory lock namespace of workflow run serialization."""
 RELEASE_WAKE_UP_QUERY: Final = "SELECT a.pid, a.state FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
 WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.classid::bigint = %s AND l.granted \
   AND a.datname = current_database() AND a.pid <> pg_backend_pid() \

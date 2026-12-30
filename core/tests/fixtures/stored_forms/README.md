@@ -135,13 +135,13 @@ Encoders:
   (`clients/rust/macros/src/codegen.rs`, `input_struct`), encoded by
   `encode_send_input` (`clients/rust/perennial/src/task/body.rs`): `{}` for a task
   with no parameters (the input `()`), else `encode_read_back` through the
-  core's `JsonText::of` (`core/src/core/codec/json_text.rs`);
+  core's `JsonText::of` (`core/model/src/core/codec/json_text.rs`);
   the send path is `clients/rust/perennial/src/send/function.rs` (`encoded_input`). A
   schedule without input stores `{}` (`schedule_input_text`,
   `clients/rust/perennial/src/config/scheduler_manifest.rs`).
 - Core: none. The send checks the text with the strict read rule
-  (`core/src/core/history/enqueue.rs:198`, `check_json_text` at
-  `core/src/core/codec/strict_read.rs:131`) and stores it as
+  (`core/src/history/enqueue.rs:198`, `check_json_text` at
+  `core/model/src/core/codec/strict_read.rs:131`) and stores it as
   written.
 
 Decoders:
@@ -170,7 +170,7 @@ A vector holds an `ok` typed value (the notation above) or an `err` task error
 The history storage envelope of a result (`result_envelope_version` 1, codec
 `json-utf8`, a SHA-256 digest) wraps this text byte for byte. Its vectors are
 `task_history/python-v052-codec-vectors.json` (`result_envelopes`), tested by
-`core/src/core/history/tests.rs`
+`core/src/history/tests.rs`
 (`result_vectors_match_python_bytes`).
 
 Encoders:
@@ -179,10 +179,10 @@ Encoders:
   (`clients/python/perennial/core/codec/typed.py:862`), `encode_task_result` for a
   library error (`:798`), the error object by `encode_task_error` (`:1053`),
   then `dumps_json`.
-- Core: `TaskResult`'s `Serialize` (`core/src/core/task/result.rs:42`)
-  and `TaskError`'s (`core/src/core/task/error.rs:781`), written
+- Core: `TaskResult`'s `Serialize` (`core/model/src/core/task/result.rs:42`)
+  and `TaskError`'s (`core/model/src/core/task/error.rs:781`), written
   through `task_result_to_json_string`
-  (`core/src/core/codec/mod.rs:99`). The child host puts the
+  (`core/model/src/core/codec/mod.rs:99`). The child host puts the
   text of a task body's ok value in the envelope as it is (`result_end`,
   `core/src/worker/executor/child_host/run.rs:380`) and writes a
   task error with `error_envelope` (`:325`).
@@ -195,9 +195,9 @@ Decoders:
 - Python: `loads_json`, `validate_task_result_envelope`
   (`clients/python/perennial/core/codec/typed.py:1133`), `decode_task_result` (`:1183`),
   `decode_task_error` (`:1078`).
-- Core: `TaskResult`'s `Deserialize` (`core/src/core/task/result.rs:67`),
+- Core: `TaskResult`'s `Deserialize` (`core/model/src/core/task/result.rs:67`),
   `read_task_result_text` (`:123`), `TaskError::from_stored_text`
-  (`core/src/core/task/error.rs:678`); the `ok` value and the
+  (`core/model/src/core/task/error.rs:678`); the `ok` value and the
   error `data` decode from their own text. A result read keeps the
   stored text (`StoredEnvelopeText::parse`,
   `core/src/broker/result_types.rs:146`). The child host
@@ -236,7 +236,7 @@ the vector was made, and the core writer is the only writer.
 | `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
 | `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/perennial/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
 | `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/perennial/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
-| `RESULT_TOO_LARGE`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/perennial/core/worker/child_runner.py`, `over_bound_result`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
+| `RESULT_TOO_LARGE`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/perennial/core/worker/child_runner.py`, `over_bound_result`) | `core/model/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
 The core's tests call `refusal_end`; the generic test pins the encoding of each
 vector.
@@ -265,7 +265,7 @@ Encoders:
   `clients/python/perennial/core/workflows/child_build.py:574` and
   `clients/python/perennial/core/workflows/engine.py:464`.
 - Core: `TaskOptions::stored_options_text`
-  (`core/src/core/task/options.rs`); a send with a deadline,
+  (`core/model/src/core/task/options.rs`); a send with a deadline,
   `TaskOptions::stored_send_options_text`; `merge_good_until_into_options`
   for a node (`core/src/workflow_engine/mod.rs`).
 - Rust client: its send stores `send_options_text`
@@ -279,9 +279,9 @@ Decoders:
 
 - Python: `stored_retry_policy` (`clients/python/perennial/core/codec/task_options.py:85`),
   `stored_max_retries` (`:112`), `stored_execution` (`:147`).
-- Core: `prepare_enqueue_facts` (`core/src/core/history/enqueue.rs:101`,
+- Core: `prepare_enqueue_facts` (`core/src/history/enqueue.rs:101`,
   the execution class), `stored_max_retries`
-  (`core/src/worker/retry.rs:481`), `read_stored_options`
+  (`core/model/src/core/task/retry.rs:481`), `read_stored_options`
   (`:222`, the timeout and the policy at dispatch).
 
 ## Trace carrier (`trace_carrier.json`)
@@ -299,7 +299,7 @@ Rows: `vectors` (`name`, `carrier`, `trace_id` as hex, `text`) and `refused`
 refused carrier is not an error of the send: the row stores no carrier.
 
 - Core: the one encoder. `check_carrier` checks the bounds and
-  `carrier_text` writes the text (`core/src/telemetry/trace_carrier.rs`).
+  `carrier_text` writes the text (`core/model/src/core/trace_carrier.rs`).
 - Python and the Rust client: no encoder. Each hands the core the map and
   the trace id of the producer span, so neither has a test of this file.
 

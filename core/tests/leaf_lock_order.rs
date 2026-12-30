@@ -1,6 +1,6 @@
 //! Source scan: a statement that names two or more leaves of a run takes them in the order
 //! in which the drop of an id range takes them (`ALL_FACT_TABLES` in
-//! `core/src/core/history/names.rs`).
+//! `core/src/history/names.rs`).
 //!
 //! In another order the read and the drop can each hold the leaf that the other waits for
 //! (`40P01`). PostgreSQL locks the tables of a statement in this order when it reads the
@@ -43,45 +43,21 @@ const ORDERED_BY_ITS_WITH_PART: &str = "{in_drop_order}";
 
 /// The functions whose statement meets no drop: `(file, function, reason)`.
 const NO_DROP_BESIDE_IT: [(&str, &str, &str); 10] = [
+    ("durable/inline_step.rs", "begin_new_step_sql", LIVE),
+    ("durable/inline_step.rs", "read_committed_begin_in", LIVE),
+    ("durable/inline_step.rs", "folded_end_success_sql", LIVE),
+    ("durable/inline_step.rs", "success_writes_sql", LIVE),
+    ("durable/inline_step.rs", "failure_writes_sql", LIVE),
+    ("durable/linger.rs", "read_linger_sql", LIVE),
+    ("durable/database_step.rs", "insert_started_step_in", LIVE),
     (
-        "workflow_engine/durable/inline_step.rs",
-        "begin_new_step_sql",
-        LIVE,
-    ),
-    (
-        "workflow_engine/durable/inline_step.rs",
-        "read_committed_begin_in",
-        LIVE,
-    ),
-    (
-        "workflow_engine/durable/inline_step.rs",
-        "folded_end_success_sql",
-        LIVE,
-    ),
-    (
-        "workflow_engine/durable/inline_step.rs",
-        "success_writes_sql",
-        LIVE,
-    ),
-    (
-        "workflow_engine/durable/inline_step.rs",
-        "failure_writes_sql",
-        LIVE,
-    ),
-    ("workflow_engine/durable/linger.rs", "read_linger_sql", LIVE),
-    (
-        "workflow_engine/durable/database_step.rs",
-        "insert_started_step_in",
-        LIVE,
-    ),
-    (
-        "core/history/purge/family_one.rs",
+        "history/purge/family_one.rs",
         "eligible_tasks_statement",
         PURGE,
     ),
-    ("core/history/purge/tree_sql.rs", "members_statement", PURGE),
+    ("history/purge/tree_sql.rs", "members_statement", PURGE),
     (
-        "core/history/purge/tree_sql.rs",
+        "history/purge/tree_sql.rs",
         "eligible_roots_statement",
         PURGE,
     ),
@@ -462,7 +438,7 @@ fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
 
 #[test]
 fn the_order_is_the_one_of_the_fact_tables() {
-    let names = place_in_the_core("core/history/names.rs");
+    let names = place_in_the_core("history/names.rs");
     let source = fs::read_to_string(names).expect("read names.rs");
     let tables = source
         .split("pub const TASK_FACT_TABLES")

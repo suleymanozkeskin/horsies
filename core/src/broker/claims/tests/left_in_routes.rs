@@ -5,7 +5,7 @@
 use tokio::time::Instant;
 
 use super::*;
-use crate::core::history::enqueue::TaskSendDue;
+use crate::history::enqueue::TaskSendDue;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 

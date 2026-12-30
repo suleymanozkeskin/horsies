@@ -2,10 +2,11 @@
 //! blocks, and the ok envelope that wraps them.
 
 use super::result_blocks::StoredValueBlocks;
-use crate::core::task::result_blocks::{
+use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
+use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
+use perennial_core_model::core::task::result_blocks::{
     ResultBlocks, ResultOverBound, MAX_RESULT_VALUE_BYTES, RESULT_BLOCK_BYTES,
 };
-use crate::worker::executor::protocol::{ReportedResult, ReportedValue, MAX_BODY_BYTES};
 use std::sync::Arc;
 
 const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;

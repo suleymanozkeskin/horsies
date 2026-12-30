@@ -39,12 +39,12 @@ use super::{error_summary, walk_plan};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::db::step_gate::SessionIndex;
-use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport};
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
 };
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::step_gate::SessionIndex;
 
 const SESSIONS: &[&str] = &["worker", "reaper"];
 const WORKER_SESSION: SessionIndex = SessionIndex(0);

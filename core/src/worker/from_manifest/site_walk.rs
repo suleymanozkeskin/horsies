@@ -3,7 +3,7 @@
 //!
 //! A scenario is one piece of work of a worker: tasks, a durable function, a
 //! graph, a cancel. The walk runs it once and records each statement that the
-//! worker and its children send ([`crate::db::statement_sites`]). Then it runs
+//! worker and its children send ([`perennial_core_db::db::statement_sites`]). Then it runs
 //! the scenario again for each site and each act: it holds the task that got
 //! the reply of a commit while every other task goes on, it loses the
 //! connection before the statement, it loses the reply of a statement that the

@@ -37,10 +37,10 @@ use super::run::{run_once, Served, WorkStop};
 use super::scenarios::{completed, run_completed, Flow, Scenario, CHILD_PROCESSES};
 use super::sites::Order;
 use super::{END_BOUND, RUNS_AT_ONCE};
-use crate::catalog::QuarantineReason;
-use crate::db::statement_sites::{SiteEffect, WatchWork};
-use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::test_child::PAUSE_TASK;
+use perennial_core_db::db::statement_sites::{SiteEffect, WatchWork};
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The longest pause of the task beside a refused run: shorter than the time
 /// limit of 30 s that a task on a shared seat has in the walk.

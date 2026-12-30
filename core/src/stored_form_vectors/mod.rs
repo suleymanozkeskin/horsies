@@ -17,9 +17,9 @@ mod workflow_ends;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::core::codec::StrictJsonError;
-use crate::core::task::error::ExceptionRecord;
-use crate::core::{
+use perennial_core_model::core::codec::StrictJsonError;
+use perennial_core_model::core::task::error::ExceptionRecord;
+use perennial_core_model::core::{
     BuiltInTaskCode, CustomCode, SubWorkflowFailure, SubWorkflowSummary, TaskError, TaskErrorCode,
     TaskErrorKind,
 };
@@ -81,8 +81,11 @@ pub(crate) fn task_error_of(
         },
     };
     let data = data_value.map(|value| {
-        crate::core::codec::JsonText::of(value, crate::core::codec::TextRule::Stored)
-            .unwrap_or_else(|refused| panic!("{name}: the data does not write: {refused}"))
+        perennial_core_model::core::codec::JsonText::of(
+            value,
+            perennial_core_model::core::codec::TextRule::Stored,
+        )
+        .unwrap_or_else(|refused| panic!("{name}: the data does not write: {refused}"))
     });
     let exception = match &notation["exception"] {
         Value::Null => None,

@@ -19,24 +19,26 @@ use super::board::{PoolBoard, PoolHealth, SlotPhase};
 #[cfg(test)]
 use super::budgets::SlotService;
 use super::defects::run_slot_task;
-use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
+use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, NotRunCause};
 use super::isolated::run_slot;
 use super::on_demand::{OnDemandChild, OnDemandSeat};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
-use crate::core::task::OutputLimit;
-use crate::events::QueueName;
 use crate::worker::cancel_router::{HeldChildControl, LiveDispatches, LiveWakeUps, SeatLease};
 use crate::worker::executor::placement::ChildCpus;
-pub use crate::worker::executor::protocol::MemoryLimit;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText, WakeUpFrame,
 };
 use crate::worker::executor::supervisor::{
-    ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, LeaseRenewal, RunLeaseLine,
-    SpawnerHandle, WorkerKillMark, CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
+    ChildChannel, ChildId, ChildSource, ExitState, LeaseRenewal, RunLeaseLine, SpawnerHandle,
+    WorkerKillMark, CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
 use crate::worker::held_ends::{EndHandOver, EndSubject, HandOverSlotGuard, HeldEnds};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
+use perennial_core_model::events::QueueName;
 
 /// Monotonic + wall-clock timestamp recorded when a claim result was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

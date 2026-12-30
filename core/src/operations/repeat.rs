@@ -30,13 +30,14 @@ pub mod call;
 
 pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, RepeatedCall};
 
-use crate::client::Connected;
+use crate::broker::connected::Connected;
 use crate::operations::operation::EarlierCall;
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
+    CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
     OperationFuture,
 };
-use crate::refusal::{RefusalCode, RunId, SubjectTarget};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{RefusalCode, RunId, SubjectTarget};
 
 /// The repair of a lost call (v9 `repeat`).
 #[derive(Debug, Clone)]
@@ -72,7 +73,7 @@ impl Repeat {
     }
 }
 
-impl sealed::Sealed for Repeat {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for Repeat {}
 
 impl NoWaitOperation for Repeat {}
 

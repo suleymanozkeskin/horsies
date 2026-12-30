@@ -35,15 +35,15 @@ use uuid::Uuid;
 use super::fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows, FRESH_RULE_PROBE_DEPTH};
 use super::{
     is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
-    RetentionClassMeta, LOAD_RETENTION_CLASSES,
+    LOAD_RETENTION_CLASSES,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, read_leaf_on, read_unnamed_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
-use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_model::catalog::SeatEndCode;
 
 /// The name of the probe statement in logs and decode errors.
 const PROBE_STATEMENT: &str = "claims_read_replaced_wake_ups_leaf";
@@ -395,7 +395,7 @@ async fn note_wake_ups_without_code(
 
 /// The column `column` of a row of `statement`.
 fn decoded<'a, T>(
-    row: &'a crate::db::Row,
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column: &'static str,
 ) -> Result<T, BrokerError>
@@ -414,10 +414,10 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::catalog::EndingTaskPolicy;
     use crate::test_support::broken_rows::{change_one_row, lift_checks};
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_model::catalog::EndingTaskPolicy;
 
     const RUN: Uuid = Uuid::from_u128(7);
 

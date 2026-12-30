@@ -41,19 +41,14 @@ use super::{
     apply_schedule_fire_item_on_tx, build_prepared_fire_send, first_row,
     load_family_retention_classes_in_tx, load_task_fire_metadata_in_tx,
     probe_existing_fire_run_in_tx, query_in, BrokerError, ExistingFireRun, FireTargetKind,
-    FiredRun, RetentionClassMeta, ScheduleError, ScheduleFireLineage, ScheduleRefusalCause,
-    SendItemOutcome, SendTaskError, StatementLog, StoredScheduleDefRow, TaskFireMetadata,
-    Transaction, WorkDeadline, RELEASE_SAVEPOINT_FIRE_SLOT, ROLLBACK_SAVEPOINT_FIRE_SLOT,
-    SAVEPOINT_FIRE_SLOT,
+    FiredRun, ScheduleError, ScheduleFireLineage, SendItemOutcome, SendTaskError, StatementLog,
+    StoredScheduleDefRow, TaskFireMetadata, Transaction, WorkDeadline, RELEASE_SAVEPOINT_FIRE_SLOT,
+    ROLLBACK_SAVEPOINT_FIRE_SLOT, SAVEPOINT_FIRE_SLOT,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
-use crate::broker::registries::{RetentionFamily, RunLimitScope};
-use crate::catalog::WorkflowOrigin;
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::periods::aligned_range_for_date;
-use crate::core::task::TaskRunOrigin;
-use crate::db::{ParameterType, TypedStatement};
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::periods::aligned_range_for_date;
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue,
 };
@@ -61,6 +56,12 @@ use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartLineage, StartMode, StartWorkflowError,
     StartWorkflowItemOutcome,
 };
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::{ParameterType, TypedStatement};
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::declarations::{RetentionFamily, RunLimitScope};
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 /// The version of a workflow that the schedule declares, and its run limit
 /// facts.
@@ -363,7 +364,7 @@ pub(super) async fn load_fire_target_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     def: &StoredScheduleDefRow,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<FireTarget, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
@@ -402,7 +403,7 @@ async fn load_target_runs_in_tx(
     log: StatementLog,
     def: &StoredScheduleDefRow,
     kind: FireTargetKind,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<TargetRuns, ScheduleError> {
     let runs = match (
@@ -445,7 +446,7 @@ async fn load_workflow_fire_target_in_tx(
     log: StatementLog,
     def: &StoredScheduleDefRow,
     (workflow_id, declared_version): (i32, i16),
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<WorkflowFireTarget, ScheduleError> {
     let statement = LOAD_WORKFLOW_FIRE_TARGET
@@ -501,7 +502,7 @@ fn declared_fire_limit(
     limit_name: Option<String>,
     key_field: Option<&str>,
     (schedule_name, stored_input): (&str, &[u8]),
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<Option<DeclaredRunLimitBinding>, ScheduleError> {
     let target = format!("version {version} of workflow {workflow_name:?}");
     let (scope, limit_name) = match (scope, limit_name) {
@@ -543,14 +544,16 @@ fn declared_fire_limit(
 /// synthetic root. The field value must be a JSON string or a signed 64-bit
 /// integer. Pure.
 pub(super) fn schedule_input_field_key_json(
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     schedule_name: &str,
     stored_input: &[u8],
     field: &str,
 ) -> Result<Vec<u8>, ScheduleError> {
-    use crate::core::history::identity::fingerprint::schedule_codec_root;
-    use crate::core::history::identity::key_text::canonical_key_text;
-    use crate::core::value_codec::{decode_stored_bytes_borrowed, CodecContext, CodecRole};
+    use crate::history::identity::fingerprint::schedule_codec_root;
+    use perennial_core_model::core::keys::key_text::canonical_key_text;
+    use perennial_core_model::core::value_codec::{
+        decode_stored_bytes_borrowed, CodecContext, CodecRole,
+    };
     let context = CodecContext::new(
         CodecRole::StoredScheduleInput,
         schedule_codec_root(schedule_name),
@@ -560,7 +563,7 @@ pub(super) fn schedule_input_field_key_json(
     let plain_text = std::str::from_utf8(&plain).map_err(|_| ScheduleError::InvalidInput {
         reason: format!("the stored input of schedule {schedule_name:?} is not valid UTF-8"),
     })?;
-    crate::core::codec::check_json_text(plain_text).map_err(|refusal| {
+    perennial_core_model::core::codec::check_json_text(plain_text).map_err(|refusal| {
         ScheduleError::InvalidInput {
             reason: refusal.to_string(),
         }
@@ -963,7 +966,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
     log: StatementLog,
     def: &StoredScheduleDefRow,
     slot: &SlotToFire,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<CommandFired, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
@@ -996,7 +999,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
 async fn run_script(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    script: &'static crate::db::SqlScript,
+    script: &'static perennial_core_db::db::SqlScript,
     deadline: WorkDeadline,
 ) -> Result<(), ScheduleError> {
     log.log_script(script);
@@ -1090,7 +1093,7 @@ mod pure_tests {
     #[test]
     fn a_fire_declares_the_whole_or_creating_run_limit_and_keys_an_input_field_limit_from_the_stored_input(
     ) {
-        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
         let mut stored = vec![CODEC_HEADER_PLAIN];
         stored.extend_from_slice(br#"{"tenant":"acme","amount":2}"#);
         assert!(matches!(
@@ -1153,7 +1156,7 @@ mod pure_tests {
 
     #[test]
     fn an_input_field_value_that_is_not_a_canonical_key_text_refuses_the_fire() {
-        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
         for text in [
             r#"{"tenant":null}"#,
             r#"{"tenant":1.5}"#,
@@ -1203,7 +1206,7 @@ mod pure_tests {
 
     #[test]
     fn a_stored_schedule_input_with_duplicate_keys_is_refused() {
-        use crate::core::value_codec::CODEC_HEADER_PLAIN;
+        use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
         let mut dup = vec![CODEC_HEADER_PLAIN];
         dup.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
         let refused = declared_fire_limit(

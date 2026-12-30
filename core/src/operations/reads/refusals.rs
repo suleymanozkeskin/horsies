@@ -13,7 +13,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
 
 /// Every code of the `TransientError` class.
 pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
@@ -178,7 +178,7 @@ pub(super) const fn join_codes<const N: usize>(parts: &[&[RefusalCode]]) -> [Ref
 macro_rules! refusal_set {
     ($($part:expr),+ $(,)?) => {
         &$crate::operations::reads::refusals::join_codes::<{ 0 $(+ $part.len())+ }>(
-            &[$(&$part as &[$crate::refusal::RefusalCode]),+],
+            &[$(&$part as &[perennial_core_model::refusal::RefusalCode]),+],
         )
     };
 }

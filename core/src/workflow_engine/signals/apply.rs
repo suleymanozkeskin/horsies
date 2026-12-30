@@ -16,21 +16,14 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, read_on, RowDecodeError, StatementLog,
+    column, first_row, query_in, query_unnamed_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
-use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::durable::expected_run::DefinitionFit;
 use crate::workflow_engine::engine_clock::{read_run_locked_clock_and_limit_in, ClusterValueLimit};
+use crate::workflow_engine::expected_run::DefinitionFit;
 use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
 };
@@ -41,6 +34,16 @@ use crate::workflow_engine::signals::target_run::{
 use crate::workflow_engine::signals::{
     PreparedMatchKey, PreparedSignal, SignalDelivery, SignalNameKind, SignalRefusal,
     SignalSendError, SignalSender,
+};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
+use perennial_core_model::core::defaults::MATCH_KEY_STORED_MAXIMUM;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 
 /// The provisional sequence of the signal being sent: it is matched last. The
@@ -398,7 +401,9 @@ pub(super) async fn probe_dedup_row(
     Ok(Some(decode_stored_signal(&row)?))
 }
 
-fn decode_stored_signal(row: &crate::db::Row) -> Result<StoredSignalRequest, RowDecodeError> {
+fn decode_stored_signal(
+    row: &perennial_core_db::db::Row,
+) -> Result<StoredSignalRequest, RowDecodeError> {
     let accept_answer: i16 = stored_value(row, "accept_answer")?;
     let delivery = SignalDelivery::from_db_code(accept_answer).ok_or(RowDecodeError::Shape {
         statement: "signals_probe_dedup_row",
@@ -435,7 +440,7 @@ fn decode_stored_signal(row: &crate::db::Row) -> Result<StoredSignalRequest, Row
 }
 
 fn stored_value<'row, T: tokio_postgres::types::FromSql<'row>>(
-    row: &'row crate::db::Row,
+    row: &'row perennial_core_db::db::Row,
     name: &'static str,
 ) -> Result<T, RowDecodeError> {
     row.try_get(name).map_err(|cause| RowDecodeError::Column {

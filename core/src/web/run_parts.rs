@@ -21,12 +21,12 @@ use serde::Serialize;
 
 use crate::broker::ops::workflow_view::{OpenWaitFacts, SignalFacts};
 use crate::broker::published_values::{NamedPublishedValue, StoredPublishedForm};
-use crate::core::value_codec::{
-    decode_stored_bytes, ValueCodec, ValueCodecError, VALUE_CODEC_HEADER_LENGTH,
-};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::hooks::outcomes::{HookTargetName, RunHook, RunHookOutcome};
 use crate::workflow_engine::signals::SignalDelivery;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, ValueCodec, ValueCodecError, VALUE_CODEC_HEADER_LENGTH,
+};
 
 use super::ops_routes::RunKindView;
 use super::time_text::{optional_utc, utc, RunIdView};
@@ -249,7 +249,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::value_codec::{
+    use perennial_core_model::core::value_codec::{
         encode_stored_bytes, CodecContext, CodecRole, CodecRoot, NoValueCodec,
     };
 

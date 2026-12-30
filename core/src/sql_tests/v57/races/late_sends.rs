@@ -32,11 +32,11 @@ use crate::broker::repeat::{
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, NotWritten, OneStatementRequest, OneStatementSend, StatementForm,
 };
-use crate::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, PreparedTaskSendBatch, TaskSendBatch,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS};
 
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;

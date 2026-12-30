@@ -2,12 +2,12 @@
 
 use std::fmt;
 
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::ExitFacts;
 use crate::worker::executor::protocol::{
     ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
     RUN_LEASE_ENDED_EXIT_CODE,
 };
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::ExitFacts;
 
 /// What the text of a reaped exit adds after the code of a child whose
 /// run lease ended ([`ChildExitCode::RunLeaseEnded`]). The crash end of

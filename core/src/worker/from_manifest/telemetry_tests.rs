@@ -23,17 +23,19 @@ use super::metrics_scrape::{free_port, get};
 use super::serve_tests::{send_owed_notices, RunningWorker, ANSWER};
 use super::test_child::{core_test_child_command, hold_the_later_boots, recorded_child_pids};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
-    BOOT_WAIT, END_WAIT, TASK_NAME,
+    definitions, ended_run, registered_class, send_when_open, until, worker_document_on, BOOT_WAIT,
+    END_WAIT, TASK_NAME,
 };
 use super::wake_up_seat_tests::counter_total;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker::worker_state::{
+use crate::broker::worker_state::{
     read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
 };
+use crate::test_support::TestDatabase;
+use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The longest that the probes may take to show the stop of a worker.
 const ANSWER_BOUND: Duration = Duration::from_secs(5);
@@ -280,7 +282,7 @@ async fn install_fail_first_snapshot_trigger(database: &TestDatabase) {
 /// snapshot loop: the next interval writes a snapshot row.
 #[tokio::test]
 async fn a_failed_snapshot_write_is_logged_and_the_next_interval_writes_again() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     install_fail_first_snapshot_trigger(&database).await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");

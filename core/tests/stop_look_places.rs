@@ -6,7 +6,7 @@
 //! (`StopCheck::BeforeTheCall`, or `advance_with_input`, which looks itself). The record of an
 //! answer that the body has already is written also after a stop (`StopCheck::AnswerIsKnown`).
 //!
-//! Each function of `src/workflow_engine/durable/` that names one of these is in a list
+//! Each function of `src/durable/` that names one of these is in a list
 //! below. A function that is new there, or that changes its place, makes the scan red, and
 //! its author decides: a call that begins a step belongs into [`LOOKS_WITH_THE_LOCK`]; a look
 //! before the call needs a reason, because a stop can commit between that look and the lock
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::core_crates::place_in_the_core;
 
 /// The folder of the durable context, from the source folder of its crate.
-const FOLDER: &str = "workflow_engine/durable";
+const FOLDER: &str = "durable";
 
 /// How deep the scan follows folders below [`FOLDER`]. The folder has 3 levels today. A
 /// folder below the bound fails the scan; it is not left out.

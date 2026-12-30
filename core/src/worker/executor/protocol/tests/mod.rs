@@ -36,14 +36,14 @@ use uuid::Uuid;
 use self::python_vectors::*;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::core::codec::StrictJsonError;
-use crate::core::config::socket::{
+use perennial_core_model::core::codec::StrictJsonError;
+use perennial_core_model::core::config::socket::{
     KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
     TcpUserTimeoutMicros,
 };
-use crate::core::config::{PostgresConfig, PostgresConfigError};
-use crate::core::task::error::OutcomeCode;
-use crate::events::{AttemptNumber, QueueName};
+use perennial_core_model::core::config::{PostgresConfig, PostgresConfigError};
+use perennial_core_model::core::task::error::OutcomeCode;
+use perennial_core_model::events::{AttemptNumber, QueueName};
 
 const T1: &str = "0190f5a2-7b1c-7d3e-8f00-000000000001";
 const T2: &str = "0190f5a2-7b1c-7d3e-8f00-000000000002";
@@ -228,8 +228,8 @@ fn start_time() -> DateTime<Utc> {
 }
 
 /// A start that the child reported, at [`start_time`].
-fn reported() -> crate::events::AttemptStart {
-    crate::events::AttemptStart::Reported {
+fn reported() -> perennial_core_model::events::AttemptStart {
+    perennial_core_model::events::AttemptStart::Reported {
         started_at: start_time(),
     }
 }
@@ -500,11 +500,12 @@ fn the_init_frame_of_a_host_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts:
+                perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind: isolated_kind(),
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-            ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         }),
         &framed_at_this_version(
             concat!(
@@ -545,7 +546,8 @@ fn the_init_frame_of_a_python_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
-            sends_and_starts: crate::client::SendsAndStarts::Allowed,
+            sends_and_starts:
+                perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
             child_kind: ChildKind::SharedAsync(SharedAsyncChild {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
@@ -559,8 +561,8 @@ fn the_init_frame_of_a_python_child() {
                         .expect("0 is a database step pool size"),
             }),
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-            ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         }),
         &framed_at_this_version(
             concat!(
@@ -596,7 +598,8 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
@@ -608,8 +611,8 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
             recycle_above,
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     })
 }
 
@@ -685,7 +688,7 @@ fn transaction_mode_connection() -> ChildConnection {
     ChildConnection {
         tcp_keepalives: TcpKeepalivesConfig::Off,
         tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
-        pool_idle_close: crate::manifest::PoolIdleClose::Never,
+        pool_idle_close: perennial_core_model::manifest::PoolIdleClose::Never,
         server_sessions: ServerSessions::PgBouncerTransactionMode {
             session_database_url: DatabaseUrl::new("postgresql://u@direct/db".to_owned()),
         },
@@ -707,11 +710,12 @@ fn init_with(connection: ChildConnection) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -748,7 +752,7 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
         tcp_user_timeout: TcpUserTimeoutConfig::After {
             microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).unwrap(),
         },
-        pool_idle_close: crate::manifest::PoolIdleClose::after_micros(90_000_000),
+        pool_idle_close: perennial_core_model::manifest::PoolIdleClose::after_micros(90_000_000),
         server_sessions: ServerSessions::Kept,
         statement_log: StatementLog::Off,
     };
@@ -860,9 +864,10 @@ fn the_connection_of_a_config_is_its_tcp_settings_its_server_sessions_and_its_st
     );
     let mut config =
         PostgresConfig::from_pgbouncer_urls("postgresql://u@pooler/db", "postgresql://u@direct/db");
-    config.tcp_keepalives = crate::core::config::TcpKeepalivesConfig::Off;
-    config.tcp_user_timeout = crate::core::config::TcpUserTimeoutConfig::SystemDefault;
-    config.pool_idle_close = crate::manifest::PoolIdleClose::Never;
+    config.tcp_keepalives = perennial_core_model::core::config::TcpKeepalivesConfig::Off;
+    config.tcp_user_timeout =
+        perennial_core_model::core::config::TcpUserTimeoutConfig::SystemDefault;
+    config.pool_idle_close = perennial_core_model::manifest::PoolIdleClose::Never;
     config.echo = true;
     assert_eq!(
         ChildConnection::of_config(&config),
@@ -889,23 +894,23 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 task_name: "app.tasks.add".to_owned(),
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7008),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run {
                     cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                     )
                     .expect("default grace"),
                 },
-                trace: crate::events::RunTrace::NoCarrier,
+                trace: perennial_core_model::events::RunTrace::NoCarrier,
                 input: TaskInputText::new(r#"{"a":1,"b":2}"#.to_owned()),
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -933,20 +938,20 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 task_name: "app.tasks.add".to_owned(),
                 queue_name: default_queue(),
                 attempt: AttemptNumber::SMALLEST,
-                max_retries: crate::events::MaxRetries::SMALLEST,
+                max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
                 worker_id: 1,
                 claim_generation: 7,
                 begun_at: whole_second_claim_time(),
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
                     RefusalReason::new("timeout_micros is below 1000".to_owned()).unwrap(),
                 )),
-                trace: crate::events::RunTrace::NoCarrier,
+                trace: perennial_core_model::events::RunTrace::NoCarrier,
                 input: TaskInputText::new("null".to_owned()),
             },
             run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -975,18 +980,18 @@ fn the_shared_run_frame_carries_the_seat_work() {
             task_name: "app.tasks.fetch".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: whole_second_claim_time(),
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work,
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -1041,7 +1046,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
 #[test]
 fn the_result_frame_carries_a_closed_run_end() {
     let frame = |end: RunEnd,
-                 started_at: crate::events::AttemptStart,
+                 started_at: perennial_core_model::events::AttemptStart,
                  rss_reading: RssReading,
                  task_loop: NoLeftWork| {
         ChildFrame::Result(ResultFrame {
@@ -1148,7 +1153,7 @@ fn a_result_frame_names_a_child_that_ends_itself() {
         &ChildFrame::Result(ResultFrame {
             task_id: task_id(T5),
             end: RunEnd::WorkerFailure(FailureDetail::new("core stopped".to_owned()).unwrap()),
-            started_at: crate::events::AttemptStart::NotReported,
+            started_at: perennial_core_model::events::AttemptStart::NotReported,
             rss: RssReading::Unreadable,
             task_loop: NoLeftWork::NoTaskLoop,
             child: ChildAfterFrame::EndsItself,
@@ -1288,7 +1293,7 @@ fn a_worker_failure_keeps_its_text_and_stopped_before_running_is_refused() {
         let frame = ChildFrame::Result(ResultFrame {
             task_id: task_id(T1),
             end: RunEnd::WorkerFailure(FailureDetail::new(detail.to_owned()).unwrap()),
-            started_at: crate::events::AttemptStart::NotReported,
+            started_at: perennial_core_model::events::AttemptStart::NotReported,
             rss: RssReading::Unreadable,
             task_loop: NoLeftWork::NoTaskLoop,
             child: ChildAfterFrame::ServesOn,
@@ -1315,23 +1320,23 @@ fn the_begun_at_timestamp_round_trips_exactly() {
             task_name: "t".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at,
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
@@ -1627,11 +1632,12 @@ fn metadata_over_its_bound_is_not_sent() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     });
     assert!(matches!(
         encode_parent_frame(&frame),
@@ -1972,23 +1978,23 @@ fn a_run_frame_gives_the_body_the_operation_key_of_the_chain_root_of_its_claim()
         task_name: "app.tasks.add".to_owned(),
         queue_name: default_queue(),
         attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
+        max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
         worker_id: 1,
         claim_generation: 7,
         begun_at: claim_time(),
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
         operation_chain_root: root,
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
         work: IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
         input: TaskInputText::new("{}".to_owned()),
     };
     let encoded = encode_parent_frame(&ParentFrame::Run {

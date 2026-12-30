@@ -24,18 +24,20 @@ use super::registry_refresh::{refresh_registrations, RegistryRefresh};
 use super::test_child::ECHO_TASK;
 use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
-use super::AppDefinitions;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
 use crate::broker::registries::refresh::{RefreshDone, ScheduleSetWrite, WrittenRows};
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
-    WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1,
+    REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{QueueDeclaration, TaskOptionsSpec};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The stored options of the task in the registration of the other worker:
 /// they differ from the serving worker's.
@@ -109,7 +111,7 @@ fn other_declaration(serving: &AppDefinitions) -> RegistrationRequest {
         tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings,
     }
 }
@@ -196,7 +198,7 @@ const NO_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// does not grow with the tasks of the worker.
 #[tokio::test]
 async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_registry_lock() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let tasks = [
         ("first", ExecutionMode::Isolated),
         ("second", ExecutionMode::Isolated),
@@ -250,7 +252,7 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
 /// one server connection. The refresh writes the declaration on the session pool.
 #[tokio::test]
 async fn a_refresh_that_writes_takes_the_session_pool() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
     let serving = app_definitions(&tasks, Vec::new());
     let declaration = other_declaration(&serving);

@@ -18,12 +18,10 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::enqueue_task::{send_task, send_task_batch};
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
-use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::enqueue::{
+use crate::history::commands::{CloseOptions, DropOptions};
+use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
-use crate::core::task::SendOnce;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
@@ -32,6 +30,10 @@ use crate::workflow_engine::start::{
     WorkflowStartBatch, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, start_workflow_batch};
+use perennial_core_model::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind,
+};
+use perennial_core_model::core::task::SendOnce;
 
 const LOG: StatementLog = StatementLog::Off;
 const NO_DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;

@@ -788,6 +788,8 @@ def _move_declarations(world: World, moves: Moves, editors: dict[str, SourceEdit
         crosses = old.crate != new.crate
         if world.modules[old].public or crosses:
             visibility = 'pub '
+        elif visibility.strip() == 'pub' or old.path[:-1] != new.path[:-1]:
+            visibility = 'pub(crate) '
         _declare(world, moves, editors, new, f'{before}{visibility}mod {new.path[-1]};')
 
 

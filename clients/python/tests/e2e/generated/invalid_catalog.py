@@ -4,7 +4,7 @@ The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
 - `CheckProblemCode` (all codes): the Python enum `perennial.CheckProblemCode`; the origin of each code (core static rules,
-  a client check, or the live check): `core/src/check/origin.rs`.
+  a client check, or the live check): `core/model/src/check_words/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
 `NOT_MET_CHECK_CODES`). `unmet_*` and the test of `test_invalid.py` make each refusal either met or listed, never both,
@@ -23,7 +23,7 @@ from tests.e2e.generated.invalid_definitions import DEFINITION_MUTATIONS, Accept
 
 REPOSITORY: Final = pathlib.Path(__file__).resolve().parents[5]
 GRAPH_RUNTIME: Final = REPOSITORY / 'core/src/workflow_engine/graph_runtime.rs'
-CHECK_ORIGIN: Final = REPOSITORY / 'core/src/check/origin.rs'
+CHECK_ORIGIN: Final = REPOSITORY / 'core/model/src/check_words/origin.rs'
 
 VARIANT_LINE: Final = re.compile(r'^    ([A-Z][A-Za-z]+)(?: \{|,)', re.MULTILINE)
 CODE_ARM: Final = re.compile(r'Self::([A-Z][A-Za-z]+)(?: \{ \.\. \})? =>\s*\{?\s*"([A-Z_]+)"', re.MULTILINE)

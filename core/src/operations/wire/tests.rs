@@ -10,7 +10,7 @@ mod time_bounds;
 use serde_json::json;
 
 use super::test_support::{answered, refused, slot_bytes, WireFixture};
-use crate::client::CallForm;
+use crate::client_calls::call_form::CallForm;
 use crate::operations::wire::{run, AppCall, WireCall};
 
 #[tokio::test]
@@ -61,11 +61,14 @@ async fn a_member_that_the_shape_lacks_raises_call_shape_refused_with_its_path()
     ))
     .await;
     let payload = raised.expect_err("a shape error is a defect");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
-        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+        perennial_core_model::refusal::DefectSubject::Component(
+            perennial_core_model::refusal::CoreComponent::Dispatch,
+        ),
     );
-    let crate::refusal::DefectCause::CallShapeRefused { path } = &defect.cause else {
+    let perennial_core_model::refusal::DefectCause::CallShapeRefused { path } = &defect.cause
+    else {
         panic!("expected CallShapeRefused, got {:?}", defect.cause);
     };
     assert!(path.as_str().starts_with("args.run"), "{}", path.as_str());
@@ -100,11 +103,14 @@ async fn a_negative_give_up_after_raises_call_shape_refused_with_its_path() {
     ))
     .await;
     let payload = raised.expect_err("a negative bound is a defect");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
-        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+        perennial_core_model::refusal::DefectSubject::Component(
+            perennial_core_model::refusal::CoreComponent::Dispatch,
+        ),
     );
-    let crate::refusal::DefectCause::CallShapeRefused { path } = &defect.cause else {
+    let perennial_core_model::refusal::DefectCause::CallShapeRefused { path } = &defect.cause
+    else {
         panic!("expected CallShapeRefused, got {:?}", defect.cause);
     };
     assert!(
@@ -161,7 +167,7 @@ const READING_OPERATIONS: &[&str] = &[
 
 #[test]
 fn an_operation_is_a_read_exactly_when_it_only_reads() {
-    use crate::operations::list::OPERATION_SCHEMAS;
+    use crate::client::operation_list::OPERATION_SCHEMAS;
     use crate::operations::wire::WireCallKind;
     for schema in OPERATION_SCHEMAS {
         let expected = match READING_OPERATIONS.contains(&schema.name) {
@@ -208,11 +214,14 @@ fn the_kind_of_a_call_of_an_unknown_operation_is_the_defect_call_shape_refused()
     let call = call_of(&json!({"op": "no_such_operation", "args": {}}));
     let payload = std::panic::catch_unwind(|| AppCall::read(call).kind())
         .expect_err("an unknown operation is a defect");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
-        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+        perennial_core_model::refusal::DefectSubject::Component(
+            perennial_core_model::refusal::CoreComponent::Dispatch,
+        ),
     );
-    let crate::refusal::DefectCause::CallShapeRefused { path } = &defect.cause else {
+    let perennial_core_model::refusal::DefectCause::CallShapeRefused { path } = &defect.cause
+    else {
         panic!("expected CallShapeRefused, got {:?}", defect.cause);
     };
     assert!(path.as_str().starts_with("meta.op"), "{}", path.as_str());

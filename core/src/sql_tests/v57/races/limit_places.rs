@@ -34,11 +34,11 @@ use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
 use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendDeadline};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::DeadlineScope;
-use crate::db::IsolationLevel;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendDeadline};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// The largest batch of one pass in these races.
 const PASS_BATCH: i32 = 64;
@@ -296,7 +296,7 @@ async fn a_deadline_pass_that_waits_for_a_held_reaper_end_expires_the_promoted_w
         run_deadline_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
     )
@@ -365,7 +365,7 @@ async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting
         run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            perennial_core_model::core::config::bounded::PassBatchSize::try_from(PASS_BATCH)
                 .expect("positive batch"),
         ),
     )

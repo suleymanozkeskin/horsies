@@ -22,7 +22,7 @@ use crate::broker::ops::worker_configuration::{
 use crate::broker::registries::{
     ModeConfiguration, StartedConfiguration, TurnsConfiguration, WorkerConfiguration,
 };
-use crate::core::config::worker_profile::{MemoryLimitSetting, TaskLimitSetting};
+use perennial_core_model::core::config::worker_profile::{MemoryLimitSetting, TaskLimitSetting};
 
 use super::app::WebState;
 use super::common::{parse_whole, ApiCode, ApiError};

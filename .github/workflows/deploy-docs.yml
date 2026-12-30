@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
-      - 'core/src/telemetry/catalog_snapshot.txt'
+      - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
       - '.github/workflows/deploy-docs.yml'
   # A push whose diff has more than 300 files starts no run when none of the
   # first 300 files matches a path above (a release merge is such a push).
@@ -16,7 +16,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
-      - 'core/src/telemetry/catalog_snapshot.txt'
+      - 'core/telemetry/src/telemetry/catalog_snapshot.txt'
       - '.github/workflows/deploy-docs.yml'
 
 concurrency:

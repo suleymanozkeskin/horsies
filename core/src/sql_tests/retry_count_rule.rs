@@ -10,18 +10,18 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::catalog::{BuiltInCode, RetryCondition, RunEndKind, SeatEndCode};
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
-use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
-use crate::core::task::DeadlineScope;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::retry::{
+use perennial_core_model::catalog::{BuiltInCode, RetryCondition, RunEndKind, SeatEndCode};
+use perennial_core_model::core::lifecycle::MAX_TASK_ATTEMPTS;
+use perennial_core_model::core::task::retry::{
     evaluate_retry_with_jitter, read_stored_options, retry_condition_is_transient, RetryDecision,
     RetryRejection, RECLAIM_FLOOR,
 };
+use perennial_core_model::core::task::DeadlineScope;
 
 async fn seed_retry_codes(fx: &TaskSendFixture) {
     for (idx, code) in [

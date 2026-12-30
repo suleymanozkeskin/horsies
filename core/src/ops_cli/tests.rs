@@ -12,10 +12,10 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
 use crate::broker::installation::{read_installation_on, RecordedInstallation};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::PostgresConfig;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::PostgresConfig;
 
 fn inputs(url: &str) -> ConnectInputs {
     ConnectInputs::parse_config(

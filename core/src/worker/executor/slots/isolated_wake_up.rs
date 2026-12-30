@@ -45,25 +45,27 @@ use super::board::PoolBoard;
 use super::booting::lost_after_kill;
 use super::child_exit::{ChildExitReport, LossTrigger, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
-use super::dispatch::{ExecutionMode, NotRunCause};
+use super::dispatch::NotRunCause;
 use super::isolated::{first_answer, AfterRun, FirstAnswer};
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork};
-use crate::telemetry::labels::ReplaceReason;
+use crate::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
+};
 use crate::worker::cancel_router::{
     CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey, WakeUpSignal,
 };
 use crate::worker::executor::child_host::CHILD_POOL_CHECKOUT_WAIT_SECONDS;
-use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
-    WakeUpEndedFrame, WakeUpFrame, WakeUpStuckFrame,
-};
+use crate::worker::executor::protocol::{ChildFrame, ParentFrame, ProcessId, WakeUpFrame};
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildExit, ChildLost, FrameWait, LossCause, SendFailure,
 };
 use crate::worker::probation::{ChildExitTrigger, WakeUpStuck};
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_telemetry::telemetry::labels::ReplaceReason;
 
 /// The time past the time limit and the cancel grace of a wake-up that the
 /// worker waits for its report: the child's last transaction may wait for a

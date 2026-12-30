@@ -1,6 +1,3 @@
-durable host -> worker telemetry::otlp::OtlpBodySpans
-durable host -> worker telemetry::otlp::OtlpEndedSpanMaker
-durable host -> worker telemetry::otlp::OtlpTraceError
 durable host -> worker worker::executor::child_host::args::CHILD_MODE_ARGUMENT
 durable host -> worker worker::executor::child_host::args::ChildArgs
 durable host -> worker worker::executor::child_host::args::ChildArgsError
@@ -39,4 +36,12 @@ durable host -> worker worker::executor::child_host::host_core::HostCoreState
 durable host -> worker worker::executor::child_host::host_core::HostCoreStop
 durable host -> worker worker::executor::child_host::host_core::HostCoreWatch
 durable host -> worker worker::executor::protocol::run_workflow::RunWorkflow
-model refusal -> operations refusal::convert::RefusalOf
+durable host -> worker worker::otlp::OtlpBodySpans
+durable host -> worker worker::otlp::OtlpEndedSpanMaker
+durable host -> worker worker::otlp::OtlpTraceError
+operations client_calls::refusal_of -> worker worker::start_refusals
+operations operations -> core client::operation_list
+operations operations::ops -> core live_check::call
+operations operations::ops -> core live_check::replay_test
+operations operations::wire -> durable durable::wire_context
+store text_forms -> operations client_calls::refusal_of::text_form

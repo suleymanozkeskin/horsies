@@ -4,9 +4,9 @@
 
 use std::ops::Range;
 
-use crate::core::task::result_blocks::ResultBlocks;
-use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::worker::executor::protocol::HeldValue;
+use perennial_core_model::core::task::result_blocks::ResultBlocks;
+use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
 
 /// The blocks of the plain stored form of a value: the header byte, then the
 /// value of the task in the blocks where it lies.
