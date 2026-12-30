@@ -605,7 +605,7 @@ fn child_host_probe(fast_return: bool) {
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
             host_core: HostCoreWatch::NoHostCore,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         },
     };
     let args = ChildArgs {
@@ -641,7 +641,7 @@ fn probe_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).expect("a min_size"),
@@ -651,7 +651,7 @@ fn probe_init() -> InitFrame {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 

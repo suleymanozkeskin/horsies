@@ -10,30 +10,33 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::event_loop::{HostCulprit, HostLoopWatched, WatchPasses};
-use super::link::{read_frame, start_control_thread, FrameWriter, QueuedFrames, ReadEnd};
+use super::link::{read_frame, start_control_thread, ReadEnd};
 use super::run::{error_end_under, refusal_end, result_end};
 use super::seats::{
     end_seat_run, end_seat_run_blocking, BodyStart, DeadlineFire, GateCancel, GateEnd,
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
+use crate::core::bounded_values::MAX_BODY_BYTES;
 use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
 use crate::core::codec::{JsonText, MAX_JSON_DEPTH};
+use crate::core::reported_work::{DispatchNumber, RssReading};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
 use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
 use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::events::AttemptStart;
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::allocator::{
     held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
 };
+use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
-    encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
-    LoopCulprit, ParentFrame, RefusalReason, ReportedError, RssReading, RunEnd, RunRef, SeatEnd,
-    SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
-    MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
+    encode_parent_frame, CancelRunCause, ChildFrame, FrameReader, LoopCulprit, ParentFrame,
+    RefusalReason, ReportedError, RunEnd, RunRef, SeatEnd, SharedResultFrame, StoredOptionsRefusal,
+    BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
 };
 
 /// The polls of a wait for a seat to free its run, and the time between two.
@@ -721,7 +724,7 @@ fn millis_after(epoch: Instant) -> u64 {
 /// leaves the watch when it ends, so a later read reports nothing.
 #[test]
 fn a_blocked_poll_of_a_wake_up_body_is_reported_once_with_its_wake_up() {
-    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    use crate::host::running_body::wake_up_host::{TimedBodies, WakeUpBodyDecision};
     const HELD: Duration = Duration::from_millis(600);
     const LIMIT: Duration = Duration::from_millis(100);
     let watch = PollWatch::without_thread(Instant::now());
@@ -851,7 +854,7 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
 /// another workflow run or for a task run with the same id.
 #[test]
 fn a_host_loop_frame_names_the_wake_up_in_flight_of_the_held_workflow_run() {
-    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    use crate::host::running_body::wake_up_host::{TimedBodies, WakeUpBodyDecision};
     let watch = PollWatch::without_thread(Instant::now());
     let dispatch = DispatchNumber::new(6).unwrap();
     let workflow_run_id = Uuid::from_u128(6);

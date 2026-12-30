@@ -32,24 +32,27 @@ use crate::broker::outbox::{
     call_answer_perennial, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
+use crate::durable::waits::{
+    ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
+};
+use crate::durable::wake_up::{
+    begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, YieldWakeUpRequest,
+};
+use crate::durable::{
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableTurnOutcome,
+};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
-use crate::workflow_engine::durable::waits::{
-    ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
-};
-use crate::workflow_engine::durable::{
-    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
-    DurableTurnOutcome,
-};
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -59,10 +62,7 @@ use crate::workflow_engine::signals::{
     SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
-};
+use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
 
 /// A durable function with no hooks.
 const PLAIN: &str = "dur.fault";
@@ -214,7 +214,7 @@ async fn claim_one(h: &GraphTestHarness, workflow: &str) -> BeginWakeUpRequest {
         &ClaimWakeUpsRequest {
             worker_id: h.ids.worker_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         },
     )
@@ -556,7 +556,7 @@ async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
     let prepared = prepare_signal(
         SignalSendRequest {
             target: receiver,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 REPLIER.to_owned(),
             ),
             signal_name: ASK.to_owned(),

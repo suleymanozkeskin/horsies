@@ -36,6 +36,7 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -43,7 +44,6 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
 
 /// The graph of one thousand nodes.
 const THOUSAND_NODES: &str = "wf.measure.build_1000";

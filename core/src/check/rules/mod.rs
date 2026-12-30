@@ -36,17 +36,17 @@ pub(crate) use wait_cycle::closing_limit_edges;
 #[cfg(test)]
 pub(crate) use config::database_problem_code as database_problem_code_for_test;
 
-use crate::broker::client_family::ClientFamily;
-use crate::check::declared::DeclaredDefinitions;
 use crate::check::{
     BuiltBlueprint, CheckProblem, CheckSeverity, DurableBodyScan, RecordUnionDeclaration,
     WakeUpTimeLimit,
 };
-use crate::client::config::CheckedWorker;
+use crate::check_words::declared::DeclaredDefinitions;
 use crate::client::{ClientConfigData, ConnectInputs};
+use crate::client_calls::config::CheckedWorker;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::declarations::AppDefinitions;
 use crate::host::AppCode;
-use crate::worker::from_manifest::AppDefinitions;
 
 /// What the definition rules read.
 pub(crate) struct DefinitionsUnderCheck<'a> {

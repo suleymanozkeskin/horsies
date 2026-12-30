@@ -28,22 +28,22 @@ mod deploy_names_tests;
 #[cfg(feature = "metrics-endpoint")]
 pub mod endpoint;
 pub mod exposition;
-pub mod fleet;
+pub use crate::cluster_gauges::fleet;
 pub(crate) mod hierarchy;
 pub mod labels;
-pub mod listen;
-pub(crate) mod logged_step;
+pub use crate::core::listen_address as listen;
+
 #[cfg(test)]
 mod logged_step_tests;
 pub mod logs;
 #[cfg(test)]
 mod logs_tests;
-pub mod otlp;
+pub use crate::worker::otlp;
 pub mod registry;
 #[cfg(test)]
 mod registry_tests;
 #[cfg(test)]
 mod span_tests;
-pub mod trace_carrier;
-pub mod worker;
+pub use crate::core::trace_carrier;
+pub use crate::worker::telemetry as worker;
 pub mod worker_registry;

@@ -29,8 +29,8 @@ use crate::db::{
     starts_with_words, AbortedBy, CommandCount, FirstRows, NotSentCause, ParameterType,
     StatementFailure,
 };
+use crate::durable::database_step::{DatabaseStepTx, StepStopCause};
 use crate::own_frame::EntryFuture;
-use crate::workflow_engine::durable::database_step::{DatabaseStepTx, StepStopCause};
 
 /// The most rows that one statement answers over the wire. Reason: the
 /// answer crosses to a host thread whole. The core holds no more rows of an

@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};
 use crate::catalog::InvalidCallCode;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::config::app_databases::AppDatabaseLocation;
 use crate::operations::sends::keyed::{
     CallAnswer, CallAnswerSource, SeparateOutbox, TaskRunForKey, WorkflowRunForKey,
@@ -51,7 +52,7 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::{CallName, CoreOperation, NoWaitOperation};
-use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, SubjectTarget};
+use crate::refusal::{CallField, Failure, RefusalKind, SubjectTarget};
 use build::CallContract;
 use requests::{
     CallAnswerRequest, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,

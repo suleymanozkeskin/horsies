@@ -10,11 +10,11 @@
     clippy::unused_result_ok
 )]
 
-use super::super::codes::{Code, WireCode};
 use crate::broker::output_chunks::OutputChunkKind;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::operations::wire::shape::{WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::wire::code::{Code, WireCode};
+use crate::wire::shape::{WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
 
 /// The texts that the stored codes `1..` of a column give, until the first
 /// code that names no variant.

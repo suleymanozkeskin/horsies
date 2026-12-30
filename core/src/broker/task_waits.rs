@@ -37,11 +37,9 @@ use crate::broker::published_values::{
 use crate::broker::wait_limit::WaitLimit;
 use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::catalog::{RunEndKind, TaskRunStateCode};
-use crate::core::history::reads::{
-    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
-};
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::CorePool;
+use crate::history::reads::{TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord};
 
 /// Default bounded internal repoll slice while awaiting a listener wake.
 pub const DEFAULT_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);
@@ -624,11 +622,12 @@ mod tests {
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::catalog::RunEndKind;
-    use crate::core::history::commands::{CloseOptions, DropOptions};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::core::history::identity::uuid7::mint_task_id;
-    use crate::core::history::reads::DecodedValue;
-    use crate::db::{ConnectPurpose, TypedStatement, DEFAULT_SOCKET_SETTINGS};
+    use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+    use crate::db::{ConnectPurpose, TypedStatement};
+    use crate::history::commands::{CloseOptions, DropOptions};
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::identity::uuid7::mint_task_id;
+    use crate::history::reads::DecodedValue;
     use crate::test_support::listening::{last_listen_statement, until_the_wait_listens};
     use crate::test_support::silent_server::SilentServer;
     use crate::test_support::sql;

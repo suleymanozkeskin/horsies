@@ -17,11 +17,11 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::WorkflowForm;
-use crate::client::CallForm;
+use crate::client_calls::call_form::CallForm;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::identity::uuid7::mint_task_id_at;
+use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
 use crate::operations::wire::families::sends::test_support::{
@@ -494,7 +494,7 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
 async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_found_at_apply() {
     let h = harness().await;
     let client = client_on(h.db.url());
-    let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
+    let run = crate::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let payload = b"\"yes\"";
     let args = on_perennial(json!({
         "run": run.to_string(),
@@ -635,7 +635,9 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_perenn
 
 #[tokio::test]
 async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_roll_back() {
-    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    use crate::broker::caller_transaction::rollback_only::tests::{
+        fixture_with_rows_table, insert, rows,
+    };
     let fixture = fixture_with_rows_table().await;
     let client = client_on(fixture.pool.url());
     let input = b"{}";
@@ -660,7 +662,9 @@ async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_r
 
 #[tokio::test]
 async fn a_call_that_the_client_refused_leaves_the_callers_transaction_able_only_to_roll_back() {
-    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    use crate::broker::caller_transaction::rollback_only::tests::{
+        fixture_with_rows_table, insert, rows,
+    };
     let fixture = fixture_with_rows_table().await;
     let client = client_on(fixture.pool.url());
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
@@ -698,7 +702,9 @@ fn caller_cause_of(record: &Value) -> (String, String) {
 #[tokio::test]
 async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transaction_already_aborted(
 ) {
-    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    use crate::broker::caller_transaction::rollback_only::tests::{
+        fixture_with_rows_table, insert, rows,
+    };
     let fixture = fixture_with_rows_table().await;
     let client = client_on(fixture.pool.url());
     let input = b"{}";
@@ -744,7 +750,9 @@ async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transact
 #[tokio::test]
 async fn a_lock_wait_timeout_on_the_callers_connection_answers_caller_transaction_failed_with_that_code(
 ) {
-    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    use crate::broker::caller_transaction::rollback_only::tests::{
+        fixture_with_rows_table, insert, rows,
+    };
     let fixture = fixture_with_rows_table().await;
     let client = client_on(fixture.pool.url());
     let input = b"{}";

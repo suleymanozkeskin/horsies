@@ -13,8 +13,8 @@
 use serde_json::json;
 
 use super::*;
-use crate::broker::client_family::ClientFamily;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::core::client_family::ClientFamily;
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::refusal::tests::one_of_each_domain_class;
 use crate::refusal::WhyUnknown;

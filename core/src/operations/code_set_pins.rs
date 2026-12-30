@@ -30,8 +30,8 @@ use std::sync::LazyLock;
 
 use crate::broker::outbox::DeferredVerb;
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
-use crate::feed::refusal_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
-use crate::operations::list::OPERATION_SCHEMAS;
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use crate::events::held_call_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::schema::WireEntry;
 use crate::refusal::{ApplyRefusedCause, Refusal, RefusalCode, RefusalKind};

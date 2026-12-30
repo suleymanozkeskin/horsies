@@ -19,21 +19,22 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::tests::{client_from, worker_document_on};
+use crate::broker::registries::register_worker;
 use crate::broker::registries::tests::empty_request;
-use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    SegmentStepLimit, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration,
-};
 use crate::catalog::DeployCode;
 use crate::client::client_core::tests::{empty_definitions, small_config};
 use crate::core::config::PostgresConfig;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::{
+    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskDeclaration,
+    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use crate::core::task::execution::ExecutionMode;
 use crate::refusal::{Refusal, RefusalCode, RefusalKind};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{idle_child_recording_pid, TestDir};
-use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::tests::parsed;
 
 /// The most time a refused start takes: it ends before any child starts.
@@ -140,7 +141,7 @@ fn queued_task(name: &str, queue_name: &str) -> TaskDeclaration {
             queue_name: queue_name.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
+            retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
         },
         options: options(),
         published_value_names: Vec::new(),
@@ -176,7 +177,7 @@ fn version(name: &str, body: WorkflowVersionBody) -> WorkflowVersionDeclaration 
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
-        retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
+        retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
     }
 }
 

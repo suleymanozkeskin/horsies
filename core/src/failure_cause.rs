@@ -25,8 +25,8 @@
 
 use crate::broker::process_listener::ListenError;
 use crate::broker::BrokerError;
-use crate::core::history::errors::HistoryError;
-pub use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
+use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
+use crate::history::errors::HistoryError;
 
 impl ListenError {
     /// The cause of a refused subscription on the broker's listener. A

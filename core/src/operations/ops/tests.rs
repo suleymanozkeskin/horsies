@@ -241,7 +241,7 @@ async fn the_registered_versions_of_a_workflow_are_read_and_a_name_or_version_th
 
 #[test]
 fn the_default_decode_sample_is_a_valid_sample_of_one_hundred() {
-    use crate::broker::ops::check_live::{DecodeSample, DEFAULT_DECODE_SAMPLE};
+    use crate::live_check::findings::{DecodeSample, DEFAULT_DECODE_SAMPLE};
     assert_eq!(DEFAULT_DECODE_SAMPLE, 100);
     assert_eq!(
         DecodeSample::new(DEFAULT_DECODE_SAMPLE).map(DecodeSample::values),

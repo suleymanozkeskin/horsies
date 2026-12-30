@@ -14,11 +14,12 @@ use super::scripted::{
     ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::core::reported_work::{LeftoverName, LoopHoldsTasks, RssReading};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BodyEnd, BodyReturnedFrame, ChildAfterFrame, ChildFrame, IsolatedWork,
-    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverName, LoopHoldsTasks, NoLeftWork,
-    ParentFrame, ReportedResult, ResultFrame, RssReading, RunEnd, TaskInputText,
-    CORE_STOPPED_EXIT_CODE,
+    encode_child_frame, BodyEnd, BodyReturnedFrame, ChildFrame, IsolatedWork, LeftWorkEnd,
+    LeftWorkEndedFrame, LeftWorkStuckFrame, NoLeftWork, ParentFrame, ReportedResult, ResultFrame,
+    RunEnd, TaskInputText, CORE_STOPPED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::Spawner;
 
@@ -82,7 +83,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
     let first = task(1, ExecutionMode::Isolated);
-    let rss = RssReading::Mb(crate::worker::executor::protocol::RssMb::new(42.5).unwrap());
+    let rss = RssReading::Mb(crate::core::reported_work::RssMb::new(42.5).unwrap());
     let result = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
         end: RunEnd::Result(ok_envelope(1)),

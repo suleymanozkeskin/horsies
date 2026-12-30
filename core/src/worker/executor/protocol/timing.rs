@@ -4,10 +4,6 @@
 
 use std::time::Duration;
 
-pub use crate::host::running_body::end_path::END_WORK_PER_BYTE;
-pub use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
-pub use crate::host::running_body::reported_work::STUCK_REPORT_DELAY;
-
 /// A loop that has not turned, or a runtime thread held in one poll, for
 /// this long is blocked: the child reports it, and the parent kills the
 /// child (Python `LOOP_BLOCK_LIMIT_MICROS`). A Rust child does not time the

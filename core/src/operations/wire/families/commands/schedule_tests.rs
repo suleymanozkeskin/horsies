@@ -14,9 +14,9 @@
 use serde_json::{json, Value};
 
 use super::test_support::{invalid_call_of, shape_refused_path, REASON};
+use crate::core::schedule_times::parse_schedule_pattern;
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::test_support::sql;
-use crate::worker::scheduler::calculator::parse_schedule_pattern;
 
 /// The input of the schedules of the tests, in its value slot.
 const INPUT: &[u8] = br#"{"k":"v"}"#;

@@ -20,8 +20,9 @@ use std::fmt;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, RowDecodeError};
+use crate::broker::core_rows::column;
 use crate::broker::pools::PoolSettingsError;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, StatementFailure, Transience, TypedStatement};
 
 #[cfg(test)]

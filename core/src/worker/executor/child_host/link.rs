@@ -16,9 +16,6 @@ use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::thread;
 
-#[cfg(test)]
-pub(super) use super::frame_writer::QueuedFrames;
-pub(super) use super::frame_writer::{Flushed, FrameWriter};
 use std::time::Instant;
 
 use tokio::sync::mpsc;

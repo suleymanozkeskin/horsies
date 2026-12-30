@@ -19,8 +19,8 @@ use std::any::Any;
 use std::fmt;
 
 use crate::catalog::CodeEnum;
-use crate::core::history::rerun::SqlStateCode;
-use crate::operations::CallName;
+use crate::core::call_name::CallName;
+use crate::core::sql_state::SqlStateCode;
 use crate::refusal::code::RefusalCode;
 use crate::refusal::subject::RegisteredName;
 use crate::refusal::text::BoundedText;

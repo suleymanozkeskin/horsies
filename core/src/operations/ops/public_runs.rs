@@ -25,9 +25,9 @@ use crate::broker::ops::limits::{LimitRunsCursor, LimitRunsPage, LimitStanding, 
 use crate::broker::ops::list_runs::{
     RunForm, RunListCursor, RunPage, RunState, RunSubject, RunSummary,
 };
-use crate::broker::repeat::FeedPositionText;
+use crate::broker::public_state::PublicQuarantine;
 use crate::catalog::{PauseReason, RunEndKind};
-use crate::operations::reads::public_state::PublicQuarantine;
+use crate::core::id_texts::FeedPositionText;
 
 /// One run of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]

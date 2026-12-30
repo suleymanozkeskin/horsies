@@ -114,8 +114,8 @@ mod tests {
     use super::{write_own_stop, OwnStopWrite};
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::db::WorkDeadline;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::liveness::{write_worker_beat, BeatOutcome};
     use crate::worker::recovery::owner_gone::{declare_stalled_workers_dead, OwnerDeathTracker};

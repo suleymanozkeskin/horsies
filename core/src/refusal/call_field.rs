@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::client_family::ClientFamily;
+use crate::core::client_family::ClientFamily;
 
 /// The argument of a call that failed its boundary check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

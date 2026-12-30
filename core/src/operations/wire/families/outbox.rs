@@ -16,8 +16,8 @@ use crate::operations::ops::OutboxInstallAnswer;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
-use crate::operations::wire::scalars::Text;
 use crate::refusal::{CallField, SubjectTarget};
+use crate::wire::scalars::Text;
 use crate::{wire_request, wire_union_rw};
 
 /// The members of an `install_outbox` call.

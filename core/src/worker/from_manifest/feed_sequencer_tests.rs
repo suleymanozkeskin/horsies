@@ -17,8 +17,9 @@ use crate::broker::pools::{
 };
 use crate::catalog::{WorkflowEventKind, WorkflowOrigin};
 use crate::core::task::TaskRunOrigin;
+use crate::events::feed_codes::FeedEventKind;
 use crate::feed::health::{PendingGroups, PendingSnapshot};
-use crate::feed::packed::{FeedEventKind, PackedEvent};
+use crate::feed::packed::PackedEvent;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, write_group,

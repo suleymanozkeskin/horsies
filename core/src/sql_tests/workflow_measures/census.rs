@@ -40,21 +40,18 @@ use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_start::{
-    prepare_workflow_start, prepare_workflow_start_batch, start_workflow, start_workflow_batch,
-    PrepareWorkflowStartConfig, StartMode, StartWorkflowItemOutcome, WorkflowStartBatch,
-    WorkflowStartItem,
-};
-use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::test_support::{CapturedEvent, LogCapture};
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{
+use crate::core::declarations::WorkflowForm;
+use crate::durable::graph_steps::execute_graph_wake_up;
+use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::history::commands::CoverageOptions;
+use crate::history::enqueue::TaskSendItem;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
@@ -62,10 +59,14 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
-use crate::workflow_engine::steps::execute_graph_wake_up;
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
+use crate::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    WorkflowStartBatch, WorkflowStartItem,
 };
+use crate::workflow_engine::start_statement::{
+    start_workflow, start_workflow_batch, StartMode, StartWorkflowItemOutcome,
+};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The graph workflow of the census.
 const GRAPH: &str = "wf.census";
@@ -179,7 +180,7 @@ async fn begin(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
     let claim = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, LOG, &claim)
@@ -276,7 +277,7 @@ async fn signal_go(h: &GraphTestHarness, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             DURABLE.to_owned(),
         ),
         signal_name: GO.to_owned(),

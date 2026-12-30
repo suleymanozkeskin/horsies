@@ -64,24 +64,26 @@ pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE perennial.perennial_worke
      SET booted_at = perennial.perennial_now(), alive_at = perennial.perennial_now()";
 
 /// The app key horizon of the tests' app configs: one day.
-pub(crate) const TEST_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
-    Ok(horizon) => horizon,
-    Err(_) => panic!("one day is a key horizon"),
-};
+pub(crate) const TEST_KEY_HORIZON: crate::core::keys::key_horizon::KeyHorizon =
+    match crate::core::keys::key_horizon::KeyHorizon::from_days(1) {
+        Ok(horizon) => horizon,
+        Err(_) => panic!("one day is a key horizon"),
+    };
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio_postgres::AsyncMessage;
 
-use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
+use crate::core::client_family::ClientFamily;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::core::PostgresConfig;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    WorkDeadline,
 };
 
 /// The time that a test gives one unit of work on a healthy test database.

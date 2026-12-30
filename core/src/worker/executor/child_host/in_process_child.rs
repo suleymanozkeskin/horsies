@@ -49,6 +49,8 @@ use super::seats::{
     POLL_WATCH_INTERVAL, SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::WakeUpDatabase;
+use crate::core::task::execution::ExecutionMode;
+use crate::host::running_body::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
 use crate::host::AppCode;
 use crate::process_exit::ProcessExit;
 use crate::process_runtime::{build_runtime, ProcessRuntimeRefusal};
@@ -57,8 +59,6 @@ use crate::worker::executor::supervisor::relay::{Accepted, ChannelRelay, ReplyLi
 use crate::worker::executor::supervisor::{
     Admissions, AttemptRoute, MailboxBound, CHILD_STOP_TIMEOUT,
 };
-use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
-use crate::ExecutionMode;
 
 /// The seats of an in-process child: it runs one attempt at a time.
 const SEATS: NonZeroUsize = NonZeroUsize::MIN;
@@ -367,7 +367,7 @@ fn context_of(code: Arc<AppCode>, writer: FrameWriter, relay: ChildRelay) -> Hos
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         }),
         body_scope: BodyScope::NoScope,
         writer,

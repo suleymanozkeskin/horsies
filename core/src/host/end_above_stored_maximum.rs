@@ -17,8 +17,8 @@
 )]
 
 use crate::catalog::BuiltInCode;
-use crate::workflow_engine::durable::frontier::RESULT_TOO_LARGE_MESSAGE;
-use crate::workflow_engine::durable::DurableBodyResult;
+use crate::durable::frontier::RESULT_TOO_LARGE_MESSAGE;
+use crate::durable::DurableBodyResult;
 
 /// Which value of the end of a durable body is above the stored maximum.
 #[derive(Debug, Clone, PartialEq, Eq)]

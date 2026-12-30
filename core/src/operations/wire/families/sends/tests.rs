@@ -32,8 +32,8 @@ use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
 };
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::db::{CorePool, IsolationLevel};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 use crate::operations::CallName;
@@ -669,7 +669,8 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
 #[tokio::test]
 async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     use crate::catalog::DeployCode;
-    use crate::client::{CallForm, CallGiveUp};
+    use crate::client_calls::call_form::CallForm;
+    use crate::client_calls::give_up::CallGiveUp;
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::sends::task_send::SendTask;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
@@ -678,8 +679,8 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
     use crate::refusal::{NameKind, RefusalKind, RegisteredName, SubjectTarget};
+    use crate::wire::scalars::{Int, SmallInt, UserJson};
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let missing_task = SendTaskRequest {
@@ -822,7 +823,7 @@ async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_tha
 async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_still_commit() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
-    let absent = crate::core::history::identity::uuid7::mint_task_id().expect("an id");
+    let absent = crate::history::identity::uuid7::mint_task_id().expect("an id");
     let record = refused(call(&client, "rerun_task_run", rerun_args(absent), &[]).await);
     // The id is new, so its id window is still open.
     assert_eq!(record["class"], "RunNotFoundMayStillCommit", "{record}");

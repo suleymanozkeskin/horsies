@@ -30,7 +30,7 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
@@ -43,6 +43,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, ValueErased,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
@@ -813,8 +814,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 

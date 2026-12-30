@@ -14,11 +14,11 @@
 
 use crate::broker::outbox::OutboxError;
 use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::client_calls::refusal_of::database::defect;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::CallSite;
-use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf,
-    StoredWhat,
+    CallField, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
 };
 
 /// The defect of a stored record of the kind `what` that does not read.

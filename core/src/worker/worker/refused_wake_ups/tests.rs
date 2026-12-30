@@ -7,9 +7,9 @@ use tokio_postgres::Client;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::ClaimLimit;
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::QuarantineReason;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::task::execution::ExecutionMode;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;

@@ -334,9 +334,7 @@ async fn a_down_shared_child_counts_nothing() {
     assert!(down[0].0 >= 1, "the down slot is {}", down[0].0);
     assert_eq!(
         down[0].1.cause,
-        BootFailureCause::ResourceShortage(
-            crate::worker::executor::protocol::ShortageErrno::Emfile
-        )
+        BootFailureCause::ResourceShortage(crate::core::boot_failure::ShortageErrno::Emfile)
     );
     let _ = serving(&board, 0).await;
     assert_eq!(shared_capacity(&shared.service()), 5);

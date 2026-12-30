@@ -9,6 +9,7 @@ use std::io::{self, Read};
 use std::ops::Range;
 
 use crate::catalog::BuiltInCode;
+use crate::core::bounded_values::MAX_BODY_BYTES;
 use crate::core::codec::{
     check_json_bytes_with, check_json_reader_with, check_user_value_text,
     task_result_to_json_string, JsonText, ReaderCheckError, StrictJsonError, TextRule,
@@ -16,7 +17,6 @@ use crate::core::codec::{
 };
 use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
-use crate::host::running_body::bounded_values::MAX_BODY_BYTES;
 
 /// The size of a block: a block is full at this many bytes, and the next
 /// append starts a new block. A full block is never written again.

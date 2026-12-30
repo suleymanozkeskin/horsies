@@ -28,7 +28,7 @@ use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::{CodeScheduleDeclaration, RegistrationError};
+use crate::broker::registries::RegistrationError;
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, fire_schedule_slot_in_tx, get_schedule,
     remove_data_schedule, CreateDataScheduleOutcome, CreateDataScheduleRequest,
@@ -36,6 +36,7 @@ use crate::broker::schedules::{
     ScheduleError, ScheduleOwner, ScheduleTarget,
 };
 use crate::core::config::{IntervalSchedule, SchedulePattern};
+use crate::core::declarations::CodeScheduleDeclaration;
 use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 

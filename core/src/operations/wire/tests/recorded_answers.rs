@@ -18,12 +18,12 @@ use serde_json::{json, Value};
 
 use super::answer_fixtures::fixture_path;
 use super::request_round_trip::resolved;
-use crate::broker::repeat::decode_base64url_nopad;
 use crate::client::app_code;
-use crate::operations::list::OPERATION_SCHEMAS;
+use crate::client::operation_list::OPERATION_SCHEMAS;
+use crate::core::id_texts::decode_base64url_nopad;
 use crate::operations::wire::families::{caller, commands, feed_ops, outbox, reads, repeat, sends};
 use crate::operations::wire::schema::Rewrite;
-use crate::operations::wire::shape::{WireField, WireType};
+use crate::wire::shape::{WireField, WireType};
 
 /// One line of the record: an answer of `operation` with its value bytes.
 struct RecordedAnswer {

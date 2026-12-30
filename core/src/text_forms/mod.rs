@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-pub mod convert;
+pub use crate::client_calls::refusal_of::text_form as convert;
 pub mod signal;
 pub mod signal_or_start;
 pub mod task_rerun;
@@ -23,19 +23,20 @@ pub mod workflow_rerun;
 
 // The text forms of the ids, positions, tokens and cursors of v9 (`to_text`,
 // `parse`), and the error of a text form.
-pub use crate::broker::repeat::{
+pub use crate::core::id_texts::{
     ChangeTokenText, ChildProcessIncidentIdText, DeferredCallText, FeedPositionText,
     FeedPositionWithin, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError,
     TextFormKind, WorkerIdText, WorkflowRunIdText, TEXT_FORM_FORMAT_VERSION,
 };
 
 use crate::broker::outbox::RunDefinition;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart,
+    OutcomeUnknownWorkflowStartBatch,
 };
-use crate::core::history::rerun::RerunKey;
+use crate::core::declarations::WorkflowForm;
+use crate::core::id_texts::decode_text_form;
+use crate::history::rerun::RerunKey;
 use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::workflow_engine::signals::{PreparedSignal, SignalDedupOrigin};
 use crate::workflow_engine::start::PreparedWorkflowStart;
@@ -354,7 +355,7 @@ mod tests {
     #[test]
     fn runs_of_text_decodes_text_form_once_for_text_forms_subtags() {
         use super::{runs_of_text, task_rerun::OutcomeUnknownTaskRerun, LostCallRuns};
-        use crate::core::history::rerun::TaskRerunRequest;
+        use crate::history::rerun::TaskRerunRequest;
         use crate::test_support::allocator::alloc_count_of_this_thread;
         use uuid::Uuid;
 

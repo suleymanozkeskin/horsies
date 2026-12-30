@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::tests::{seed_error_codes, send_and_begin};
 use super::*;
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// A payload size large enough to distinguish value bytes from empty items.

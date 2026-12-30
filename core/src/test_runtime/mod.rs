@@ -36,13 +36,13 @@ mod attempts;
 pub mod bodies;
 mod clock;
 mod connection;
-mod crash;
+
 mod day_ranges;
 mod engine;
 #[cfg(test)]
 mod failed_step_tests;
 mod faults;
-mod faults_not_met;
+
 #[cfg(test)]
 mod feed_tests;
 mod guard;
@@ -58,18 +58,21 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use crate::operations::CallName;
+use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
+pub(crate) use crate::core::crash_points::{
+    crash_site, current_crash_plan, is_crash_payload, with_crash_plan,
+};
+pub use crate::core::crash_points::{CrashPlan, CrashPoint, CrashUnwind};
+use crate::operations::CallName;
 pub use bodies::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
     StandIns,
 };
-pub(crate) use clock::INSTALL_TEST_CLOCK_SQL;
 use clock::TEST_SCHEMA_MARKER;
 pub use clock::{ClockError, TestClock};
-pub(crate) use crash::{crash_site, current_crash_plan, is_crash_payload, with_crash_plan};
-pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
 pub use stepping::StepError;
 
+pub use crate::core::faults_not_met::{FaultNotMet, FaultsNotMet};
 use bodies::{overridable_task, OverridableDatabaseStep};
 pub use connection::ConnectionRefused;
 use connection::{plan_of, DirectConnection};
@@ -78,16 +81,13 @@ use engine::{BootInputs, Worker};
 use faults::{
     BootFacts, EngineState, LostReplyReach, LostReplyTable, RuntimeShared, LOST_REPLY_NOT_ARMABLE,
 };
-pub use faults_not_met::{FaultNotMet, FaultsNotMet};
 pub use guard::GuardRefusal;
 use guard::{hold_database, read_schema_state, DatabaseGuard, SchemaState};
 
-use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::SchemaInstallError;
 use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
-use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DeclaredDefinitions,
     DurableBodyScan, InvalidConfig, RecordUnionDeclaration,
@@ -97,19 +97,21 @@ use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsEndpoint,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
+use crate::core::child_start::ChildStartHook;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
+use crate::core::declarations::{AppCodec, AppDefinitions};
+use crate::core::declarations::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, LoopWork, PERENNIAL_SCHEMA};
 use crate::host::{
     AppCode, AppCodeParts, DatabaseStepBody, StoredValueOwner, StoredValueTypeCheck, WorkflowCode,
     WorkflowCodeKey,
 };
-use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
+use crate::live_check::replay_test::{ReplayReport, ReplayTest};
 use crate::own_frame::EntryFuture;
 use crate::refusal::{Refusal, RegisteredName};
-use crate::worker::executor::child_host::ChildStartHook;
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.
@@ -642,7 +644,9 @@ impl TestRuntime {
             shared: &self.shared,
             app_facts: self.app.attempt_app_facts(),
         };
-        let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
+        let outcome =
+            crate::core::crash_points::run_with_plan(self.shared.crash.clone(), stepper.step())
+                .await;
         match outcome {
             Ok(Ok(work)) => Ok(work == stepping::StepWork::Ran),
             Ok(Err(error)) => Err(StepFailure::Engine(error)),

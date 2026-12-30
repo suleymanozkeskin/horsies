@@ -107,7 +107,7 @@ fn core_pool_for(url: &str, timeout: Duration) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -117,7 +117,7 @@ fn core_pool_for(url: &str, timeout: Duration) -> CorePool {
         checkout_wait: timeout,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: crate::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))

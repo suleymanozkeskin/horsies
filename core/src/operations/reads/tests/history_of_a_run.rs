@@ -18,11 +18,13 @@ use uuid::Uuid;
 
 use super::support::{connect_app, refusal_of, run, ErasableCodec};
 use super::workflow_world::{completes, durable_turn, run_id, world, yields};
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::catalog::{CancelCause, RunEndKind, WorkflowRunStateCode, WorkflowStateChangeCause};
-use crate::client::Connected;
+use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
+use crate::durable::DurableBodyResult;
 use crate::events::{
     EndRequestReasonNotice, FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
 };
@@ -31,14 +33,11 @@ use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::PageSize;
 use crate::refusal::RefusalKind;
-use crate::workflow_engine::durable::waits::{
-    SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
-};
-use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
-use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
+use crate::workflow_engine::signals::{request_end, EndRequestCommand};
 
 /// The name of the event kind of `event`, as a test compares it.
 fn label(event: &HistoryEventRead) -> &'static str {
@@ -65,7 +64,7 @@ fn label(event: &HistoryEventRead) -> &'static str {
     }
 }
 
-fn page(size: usize, after: Option<crate::broker::repeat::PageCursorText>) -> PageAsked {
+fn page(size: usize, after: Option<crate::core::id_texts::PageCursorText>) -> PageAsked {
     PageAsked {
         size: PageSize(size),
         after,
@@ -103,8 +102,7 @@ async fn the_history_of_a_run_lists_every_source_in_time_order_each_event_typed(
                 retention_class_id: h.workflow_class_id,
             },
             window: Duration::from_secs(3_600),
-            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
-                .expect("a command id"),
+            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("a command id"),
             operator_reason: "typed history".to_owned(),
             issuer: EndRequestIssuer::Operator,
         },
@@ -287,8 +285,7 @@ async fn a_run_that_ends_by_its_end_request_in_one_step_has_an_ended_event_with_
                 retention_class_id: h.workflow_class_id,
             },
             window: Duration::from_secs(3_600),
-            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
-                .expect("a command id"),
+            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("a command id"),
             operator_reason: "release the slot".to_owned(),
             issuer: EndRequestIssuer::Operator,
         },
@@ -352,8 +349,7 @@ async fn an_end_request_with_an_erased_key_says_so_and_the_history_stays_readabl
                 retention_class_id: h.workflow_class_id,
             },
             window: Duration::from_secs(3_600),
-            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
-                .expect("a command id"),
+            command_id: crate::history::identity::uuid7::mint_workflow_id().expect("a command id"),
             operator_reason: "encoded end request".to_owned(),
             issuer: EndRequestIssuer::Operator,
         },

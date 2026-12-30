@@ -23,7 +23,7 @@ use std::time::Duration;
 #[cfg(feature = "metrics-endpoint")]
 use std::sync::Arc;
 
-use crate::worker::worker_state::TelemetryState;
+use crate::broker::worker_state::TelemetryState;
 
 #[cfg(feature = "metrics-endpoint")]
 mod serve;
@@ -50,7 +50,7 @@ impl WorkerEndpoint {
             crate::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => Self::NoMetricsEndpoint,
             #[cfg(feature = "metrics-endpoint")]
             crate::worker_manifest::MetricsEndpoint::ListenAddress { host, port } => {
-                let address = crate::telemetry::listen::ListenAddress::new(host.clone(), *port);
+                let address = crate::core::listen_address::ListenAddress::new(host.clone(), *port);
                 Self::Listen(Arc::new(ListenEndpoint::new(address)))
             }
             #[cfg(not(feature = "metrics-endpoint"))]

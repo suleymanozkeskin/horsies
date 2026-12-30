@@ -35,8 +35,8 @@ use super::test_child::{
     SEAT_NOTIFY_FLOW,
 };
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, until,
-    worker_document_on, worker_manifest_on, END_WAIT,
+    definitions, ended_run, registered_class, send_item_when_open, until, worker_document_on,
+    worker_manifest_on, END_WAIT,
 };
 use super::wake_up_seat_tests::{manifest_of, Children};
 use super::wake_up_tests::{
@@ -45,15 +45,16 @@ use super::wake_up_tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{TaskOptionsSpec, WorkflowDeclaration, WorkflowForm};
 use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::history::enqueue::TaskSendItem;
+use crate::core::declarations::{TaskOptionsSpec, WorkflowDeclaration, WorkflowForm};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::history::enqueue::TaskSendItem;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, isolated_child_dying_at_its_run, TestDir,
 };
-use crate::worker::executor::slots::ExecutionMode;
+use crate::worker_manifest::tests::parsed;
 
 /// The definitions of [`durable_definitions`] with [`SEAT_NOTIFY_FLOW`].
 fn definitions_with_the_seat_notify_flow() -> AppDefinitions {

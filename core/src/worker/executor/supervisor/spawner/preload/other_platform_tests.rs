@@ -29,7 +29,7 @@ fn init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -39,7 +39,7 @@ fn init() -> InitFrame {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 

@@ -25,6 +25,7 @@ use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutp
 use crate::catalog::{CodeEnum, WorkflowRunState};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::AttemptHandle;
+use crate::core::declarations::AppCodec;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
@@ -32,7 +33,6 @@ use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject,
 use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -486,8 +486,8 @@ async fn create_answers_its_expected_refusals() {
 /// time, as a durable function, before the graph: one name under two forms,
 /// and the durable form has no body.
 fn definitions_with_a_name_under_two_forms() -> TestRuntimeInputs {
-    use crate::broker::registries::WorkflowForm;
     use crate::check::DeclaredWorkflow;
+    use crate::core::declarations::WorkflowForm;
     let mut inputs = definitions();
     inputs.definitions.workflows.insert(
         0,

@@ -21,10 +21,12 @@ use tokio_postgres::Transaction;
 use uuid::Uuid;
 
 use super::conflicts::{stored_wait_edge, TaskRunLimitBinding, READ_VERSION_WAIT_EDGES_SQL};
-use super::{
-    next_int_id, ExecutionMode, RegisteredIds, RegistrationError, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, WaitEdgeSpec, WaitTarget, WorkflowForm, WorkflowVersionDeclaration,
+use super::{next_int_id, RegisteredIds, RegistrationError};
+use crate::core::declarations::{
+    TaskDeclaration, TaskKind, TaskOptionsSpec, WaitEdgeSpec, WaitTarget, WorkflowForm,
+    WorkflowVersionDeclaration,
 };
+use crate::core::task::execution::ExecutionMode;
 
 /// `count` new ids of `column` of `table`, ascending from its highest id.
 ///

@@ -24,16 +24,16 @@ use super::{
     SignalSendRequest,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::workflow_engine::change_waiters::{SeenToken, WatchedFact, WorkflowRunFact};
-use crate::workflow_engine::durable::recorded_calls::RecordedSignal;
-use crate::workflow_engine::durable::waits::{
+use crate::durable::recorded_calls::RecordedSignal;
+use crate::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::change_waiters::{SeenToken, WatchedFact, WorkflowRunFact};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 
 /// The durable function whose waits these tests answer: it takes `approval`
@@ -161,7 +161,7 @@ async fn asks(
     let recorded = ctx
         .signal(SignalSendRequest {
             target: peer,
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 PEER.to_owned(),
             ),
             signal_name: "ask".to_owned(),

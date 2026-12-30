@@ -19,11 +19,10 @@ use futures::FutureExt;
 
 use uuid::Uuid;
 
-use super::link::{FrameWriter, QueuedFrames};
 use super::relay::ChildRelay;
-use crate::broker::client_family::ClientFamily;
 use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::client_family::ClientFamily;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
@@ -33,6 +32,7 @@ use crate::operations::CallName;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind, TaskRunId,
 };
+use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -580,7 +580,7 @@ async fn a_typed_app_operation_on_a_relayed_attempt_reads_the_refusal_of_the_par
 /// that the parent wrote: the value of a direct attempt.
 #[tokio::test]
 async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_parent_wrote() {
-    use crate::operations::reads::public_state::tests::{
+    use crate::broker::public_state::tests::{
         task_facts_with_every_fact, task_state_live_with_every_fact,
     };
     use crate::operations::reads::{ExpectedDefinition, ReadTaskState};

@@ -14,9 +14,9 @@
 use tokio::task::JoinHandle;
 use tokio_postgres::Client;
 
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    DEFAULT_SOCKET_SETTINGS,
 };
 
 /// Why a connection plan or a connection did not come. The text names the

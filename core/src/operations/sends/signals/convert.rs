@@ -15,16 +15,17 @@ use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefused
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode, WorkflowRunState};
+use crate::client_calls::refusal_of::database::{database_failure, defect};
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
 use crate::operations::sends::signals::refused_run::{
     location_of_refused_run, read_refused_run_facts, RefusedRunReadError,
 };
 use crate::operations::{CallSite, LostReplyRepair};
-use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, Failure, NameKind, NamedTarget,
-    RefusalKind, RefusalOf, RegisteredName, StoredWhat, WorkflowRunId,
+    RefusalKind, RegisteredName, StoredWhat, WorkflowRunId,
 };
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendError, SignalValidationError};
 use chrono::{DateTime, Utc};

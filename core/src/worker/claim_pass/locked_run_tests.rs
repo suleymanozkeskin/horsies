@@ -16,14 +16,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions, WakeUpClaimPassOutcome};
-use crate::broker::claims::{ClaimLimit, ClaimWakeUpsRequest};
+use crate::broker::claims::ClaimWakeUpsRequest;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};
+use crate::workflow_engine::unbegun_wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};
 
 const WORKFLOW: &str = "dur.locked";
 

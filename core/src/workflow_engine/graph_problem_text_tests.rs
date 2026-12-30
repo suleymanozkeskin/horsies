@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::broker::registries::{EndHookDeadline, StoredLengthError};
+use crate::core::declarations::{EndHookDeadline, StoredLengthError};
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphValidationProblem as P,

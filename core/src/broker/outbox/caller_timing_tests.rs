@@ -21,21 +21,21 @@ use super::{
     CallerSendOutcome, DeferredCallRecord, DeferredVerb, HeldCallOrigin, Keying,
     OutcomeUnknowableReason, CALLER_TRANSACTION_STATUS,
 };
+use crate::broker::caller_transaction::runner::CallerRun;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
-use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::WorkflowRunDeadline;
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::{
+use crate::core::task::send_types::{DeadlineScope, SendOnce};
+use crate::db::{IsolationLevel, SqlScript, Transaction, TypedStatement, WorkDeadline};
+use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
     TaskSendItem,
 };
-use crate::core::history::identity::uuid7::{mint_task_id, mint_task_id_at};
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::task::send_types::{DeadlineScope, SendOnce};
-use crate::db::{IsolationLevel, SqlScript, Transaction, TypedStatement, WorkDeadline};
-use crate::operations::caller::runner::CallerRun;
+use crate::history::identity::uuid7::{mint_task_id, mint_task_id_at};
+use crate::history::rerun::caller::OwnTransaction;
 use crate::test_support::overtaken::overtaken_before;
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::port_tests::support::{
@@ -133,7 +133,7 @@ fn signal_of(h: &GraphTestHarness, id: Uuid) -> PreparedSignal {
             workflow_run_id: mint_task_id().expect("a run id"),
             retention_class_id: h.workflow_class_id,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             WORKFLOW.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

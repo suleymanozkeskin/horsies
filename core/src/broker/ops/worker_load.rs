@@ -20,8 +20,9 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
 /// The buckets of every window, so the most points of one read. Engine tuning:

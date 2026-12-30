@@ -13,12 +13,12 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::board::{ChildBaseline, PoolBoard, PoolFailure, StartEnd};
-use super::dispatch::ExecutionMode;
-use super::pool::MemoryLimit;
+use crate::core::child_start::MemoryLimit;
+use crate::core::reported_work::RssReading;
+use crate::core::task::execution::ExecutionMode;
 use crate::worker::executor::placement::{
     place_worker_threads, CpuPlacement, WorkerNotPlaced, WorkerThreads,
 };
-use crate::worker::executor::protocol::RssReading;
 
 /// A baseline at or above this share of its limit leaves little room for
 /// the working set of a task: the start logs a warning.

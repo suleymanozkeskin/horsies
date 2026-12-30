@@ -14,22 +14,22 @@ use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
-use crate::workflow_engine::change_waiters::TaskRunLocation;
-use crate::workflow_engine::durable::database_step::{
+use crate::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
-use crate::workflow_engine::durable::inline_step::{InlineStepBodyError, InlineStepConfig};
-use crate::workflow_engine::durable::recorded_calls::{
+use crate::durable::inline_step::{InlineStepBodyError, InlineStepConfig};
+use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedReadTarget, RecordedReadWhat, RecordedSend,
 };
-use crate::workflow_engine::durable::waits::WaitFirstAnswer;
-use crate::workflow_engine::durable::{
+use crate::durable::waits::WaitFirstAnswer;
+use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
+use crate::history::enqueue::TaskSendItem;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     retrying_task_options, DurableBodyFuture, GraphTestHarness,
@@ -293,10 +293,9 @@ fn calls_other_runs(
             let _signalled = ctx
                 .signal(SignalSendRequest {
                     target: peer,
-                    expected:
-                        crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-                            PEER.to_owned(),
-                        ),
+                    expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
+                        PEER.to_owned(),
+                    ),
                     signal_name: GO.to_owned(),
                     payload: b"1".to_vec(),
                     match_key: SignalMatchKey::NoKey,

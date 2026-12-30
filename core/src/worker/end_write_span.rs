@@ -98,6 +98,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry};
 use crate::catalog::BuiltInCode;
 use crate::core::config::ByteSize;
+use crate::durable::inline_step::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
 use crate::events::SpanEndState;
 use crate::worker::executor::slots::outcome::retry_after_refused_result;
 use crate::worker::executor::slots::ClaimedTask;
@@ -111,9 +112,6 @@ use crate::worker::held_ends::{
 };
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
-pub use crate::workflow_engine::durable::inline_step::{
-    END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT,
-};
 
 mod storable_end;
 #[cfg(test)]

@@ -17,6 +17,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskAnswer, SendTaskError,
@@ -27,23 +29,24 @@ use crate::broker::repeat::{
     OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
-use crate::client::{Connected, ConnectedScope, FaultSeam};
-use crate::core::history::commands::CloseOptions;
-use crate::core::history::enqueue::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::fault_seam::FaultSeam;
+use crate::core::value_codec::NoValueCodec;
+use crate::core::SendOnce;
+use crate::history::commands::CloseOptions;
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
     TaskSendBatch, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::Uuid7Error;
-use crate::core::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
-use crate::core::value_codec::NoValueCodec;
-use crate::core::SendOnce;
+use crate::history::identity::uuid7::Uuid7Error;
+use crate::history::rerun::{TaskRerunAnswer, TaskRerunRequest};
 use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
 use crate::refusal::WhyUnknown;
 use crate::refusal::{CallField, Failure};
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, TaskRunId};
+use crate::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
@@ -553,7 +556,7 @@ async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_que
     // the entry to state 1, and the repair still answers ArrivesWhenDue.
     let mut delayed = item(&fixture, "wait_delayed_task", b"{\"delayed\":1}");
     delayed.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_delayed"));
-    delayed.due = crate::core::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(60));
+    delayed.due = crate::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(60));
     delayed.once = Some(SendOnce::new("k-delayed-first-answer", 60).expect("a key"));
     let delayed = SendTask::prepare(&delayed, &config()).expect("delayed send prepares");
     let delayed_id = delayed.task_run_id().uuid();
@@ -838,7 +841,7 @@ async fn a_rerun_of_a_run_that_has_not_ended_is_refused_source_not_ended() {
 async fn a_rerun_of_a_run_that_does_not_exist_is_refused_run_not_found_or_may_still_commit() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
-    let missing = crate::core::history::identity::uuid7::mint_task_id().expect("an id");
+    let missing = crate::history::identity::uuid7::mint_task_id().expect("an id");
     let request = TaskRerunRequest::new(missing, fixture.period_14d_class, "missing");
     let kind = refused_kind(run_rerun(&on, request).await);
     assert!(
@@ -873,7 +876,7 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
     request.queue_override = Some("secondary".to_owned());
     request.priority = Some(10);
     request.once = Some(SendOnce::new("k", 5).expect("a key"));
-    request.due = crate::core::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
+    request.due = crate::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
     let text = OutcomeUnknownTaskRerun {
         request: request.clone(),
         task_name: "billing_task".to_owned(),
@@ -897,7 +900,7 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
 
 #[test]
 fn a_text_over_the_byte_cap_is_refused_before_it_is_decoded() {
-    let cap = crate::broker::repeat::TextFormKind::OutcomeUnknown.max_bytes();
+    let cap = crate::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes();
     let text = format!("ou_{}", "A".repeat(cap));
     assert!(OutcomeUnknownTaskRerun::parse(&text).is_err());
 }

@@ -443,7 +443,7 @@ fn the_handlers_and_the_span_switch_parse() {
     assert_eq!(
         manifest.worker_ended_spans,
         WorkerEndedSpans::MakeSpans {
-            endpoint: crate::client::OtlpEndpointText::new(
+            endpoint: crate::client_settings::app_settings::OtlpEndpointText::new(
                 "http://collector:4318/v1/traces".to_owned()
             )
             .expect("valid endpoint"),
@@ -685,7 +685,10 @@ fn the_worker_process_pool_is_the_resolved_pool_of_the_profile() {
         config.database_url,
         "postgresql://user:secret@localhost:5432/db"
     );
-    assert_eq!(config.socket_settings(), crate::db::DEFAULT_SOCKET_SETTINGS);
+    assert_eq!(
+        config.socket_settings(),
+        crate::core::config::socket::DEFAULT_SOCKET_SETTINGS
+    );
 }
 
 #[test]
@@ -698,10 +701,13 @@ fn keepalives_off_and_the_system_timeout_reach_the_worker_process_config() {
         .selected_profile()
         .expect("batch is a valid profile");
     let settings = manifest.worker_process_config(&selected).socket_settings();
-    assert_eq!(settings.keepalives, crate::db::Keepalives::Off);
+    assert_eq!(
+        settings.keepalives,
+        crate::core::config::socket::Keepalives::Off
+    );
     assert_eq!(
         settings.tcp_user_timeout,
-        crate::db::TcpUserTimeout::SystemDefault
+        crate::core::config::socket::TcpUserTimeout::SystemDefault
     );
 }
 
@@ -847,10 +853,7 @@ fn wake_up_crash_limit_not_set_and_bounds() {
 /// to 1,825 days is refused.
 #[test]
 fn a_retention_value_outside_its_bounds_is_refused() {
-    for days in [
-        0,
-        u32::from(crate::core::history::periods::MAX_RETENTION_DAYS) + 1,
-    ] {
+    for days in [0, u32::from(crate::core::periods::MAX_RETENTION_DAYS) + 1] {
         let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
         document["retention"]["retention_periods"] = json!([days]);
         assert!(
@@ -1010,9 +1013,12 @@ fn the_key_horizon_maps_to_the_config_and_refuses_each_bound() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
     assert_eq!(
         parsed(&document).idempotency_key_horizon,
-        crate::KeyHorizon::from_days(1).expect("one day is a horizon"),
+        crate::core::keys::key_horizon::KeyHorizon::from_days(1).expect("one day is a horizon"),
     );
-    for refused in [0_u64, crate::KEY_HORIZON_MAX_MICROS + 1] {
+    for refused in [
+        0_u64,
+        crate::core::keys::key_horizon::KEY_HORIZON_MAX_MICROS + 1,
+    ] {
         document["idempotency_key_horizon"] = json!(refused);
         assert_eq!(
             refused_path(&document),

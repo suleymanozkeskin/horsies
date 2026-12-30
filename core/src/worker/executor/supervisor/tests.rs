@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use super::channel::KillMark;
 use super::*;
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::bounded_values::BoundedText;
+use crate::core::reported_work::RssReading;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildExitCode,
-    ChildFrame, ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading,
-    ShortageErrno,
+    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
+    ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause,
 };
 
 fn pid() -> ProcessId {
@@ -1440,7 +1442,7 @@ async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
         },
         rss: RssReading::Unreadable,
         task_loop: crate::worker::executor::protocol::NoLeftWork::NoTaskLoop,
-        child: crate::worker::executor::protocol::ChildAfterFrame::ServesOn,
+        child: crate::host::running_body::wake_up_report::ChildAfterFrame::ServesOn,
     });
     assert_frame_wins_with_delayed_reader(result, 0).await;
 }

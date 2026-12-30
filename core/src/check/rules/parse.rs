@@ -20,30 +20,31 @@ use std::time::Duration;
 
 use super::found::Found;
 use super::parse_task::checked_task;
-use crate::broker::registries::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
-    EndHookDeadline, HookTargetSpec, PlaceReuse, QueueDeclaration, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitDeclaration, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, WorkflowDeclaration,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM,
-    DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY,
-    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
-    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
-};
-use crate::check::declared::{
+use crate::broker::registries::MAX_PERMIT_STRIPES;
+use crate::check::{CheckProblemCode, DefinitionSite};
+use crate::check_words::declared::{
     DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules,
     DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue,
     DeclaredQueueCap, DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit,
     DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
     DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
-use crate::check::defaults::effective_default_retention;
-use crate::check::{CheckProblemCode, DefinitionSite};
+use crate::check_words::defaults::effective_default_retention;
 use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::TaskDeclaration;
+use crate::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
+    EndHookDeadline, HookTargetSpec, PlaceReuse, QueueDeclaration, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitDeclaration, ScheduleSetDeclaration,
+    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, WorkflowDeclaration,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM,
+    DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
+    MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM, STORED_VALUE_MIN_BYTES,
+};
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
-use crate::worker::from_manifest::AppDefinitions;
-use crate::TaskDeclaration;
 
 /// The bound of a workflow version number: 1 to 32,767.
 const VERSION_BOUND: (i64, i64) = (MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64);
@@ -267,10 +268,10 @@ fn checked_task_entry(
     found: &mut Found,
 ) -> Option<TaskDeclaration> {
     let retention = match &task.placement {
-        crate::check::declared::DeclaredTaskPlacement::Queued { retention, .. } => {
+        crate::check_words::declared::DeclaredTaskPlacement::Queued { retention, .. } => {
             Some(retention.as_ref())
         }
-        crate::check::declared::DeclaredTaskPlacement::DatabaseStep => None,
+        crate::check_words::declared::DeclaredTaskPlacement::DatabaseStep => None,
     };
     let resolved_retention = checked_definition_retention(
         found,
@@ -283,7 +284,7 @@ fn checked_task_entry(
         classes_valid,
     );
     let mut declaration = checked_task(task, found)?;
-    if let crate::broker::registries::TaskPlacement::Queued { retention, .. } =
+    if let crate::core::declarations::TaskPlacement::Queued { retention, .. } =
         &mut declaration.placement
     {
         *retention = resolved_retention;
@@ -769,9 +770,8 @@ fn checked_schedule(
         CATCH_UP_BOUND,
     );
     let target = checked_schedule_target(found, &owner, &schedule.site, &schedule.target);
-    let pattern = match crate::worker::scheduler::calculator::parse_schedule_pattern(
-        &schedule.pattern_text,
-    ) {
+    let pattern = match crate::core::schedule_times::parse_schedule_pattern(&schedule.pattern_text)
+    {
         Ok(pattern) => Some(pattern),
         Err(cause) => {
             found.add(

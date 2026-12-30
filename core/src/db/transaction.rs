@@ -985,7 +985,7 @@ impl Transaction<'_> {
                 }
                 if result.is_ok() {
                     if let Some(rows) = span_rows {
-                        crate::telemetry::hierarchy::commit::submit_commit_spans(&rows);
+                        crate::db::commit_spans::submit_commit_spans(&rows);
                     }
                 }
                 result
@@ -1090,7 +1090,7 @@ impl Transaction<'_> {
     async fn read_span_rows(
         &mut self,
         deadline: WorkDeadline,
-    ) -> Option<crate::telemetry::hierarchy::commit::CommitSpanRows> {
+    ) -> Option<crate::db::commit_spans::CommitSpanRows> {
         let (run_id, class) = self.span_watch?;
         if !crate::telemetry::hierarchy::has_sink() {
             return None;
@@ -1098,10 +1098,7 @@ impl Transaction<'_> {
         let TransactionState::Open = self.state else {
             return None;
         };
-        match crate::telemetry::hierarchy::commit::read_commit_span_rows_in(
-            self, run_id, class, deadline,
-        )
-        .await
+        match crate::db::commit_spans::read_commit_span_rows_in(self, run_id, class, deadline).await
         {
             Ok(rows) => Some(rows),
             Err(error) => {

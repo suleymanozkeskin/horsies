@@ -9,7 +9,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::terminalization::truncate_utf8_to_bytes;
+use crate::core::cut_text::truncate_utf8_to_bytes;
 use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 
 /// The most bytes of the detail of a refusal.

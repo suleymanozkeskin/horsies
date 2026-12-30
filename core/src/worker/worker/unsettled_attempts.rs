@@ -26,7 +26,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
-use crate::telemetry::logged_step::LoggedStep;
+use crate::core::logged_step::LoggedStep;
 use crate::worker::held_claims::ClaimKey;
 use crate::worker::recovery::{
     read_begun_attempts_of_runs, DeadWorkerBegunAttempt, DeadWorkerEntryReleaser,

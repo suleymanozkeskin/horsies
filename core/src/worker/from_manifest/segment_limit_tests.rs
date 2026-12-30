@@ -15,26 +15,26 @@ use uuid::Uuid;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::segment_bodies::{segment_child_command, SEGMENT_FLOW};
 use super::test_child::FLOW_OUTPUT;
-use super::tests::{parsed, until, worker_document_on, BOOT_WAIT};
+use super::tests::{until, worker_document_on, BOOT_WAIT};
 use super::wake_up_seat_tests::{app_definitions, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, steps_of, workflow_class};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ExecutionMode, SegmentStepLimit, WorkflowForm, WorkflowVersionBody,
-};
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
 use crate::catalog::{QuarantineReason, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::core::declarations::{SegmentStepLimit, WorkflowForm, WorkflowVersionBody};
+use crate::core::id_texts::QuarantineId;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
+use crate::worker_manifest::tests::parsed;
 use crate::workflow_engine::lifecycle::{
-    run_workflow_run_command, CommandIssuer, QuarantineId, WorkflowRunCommand,
-    WorkflowRunCommandAction,
+    run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 
 /// The segment limit of the version before the deploy.
@@ -146,8 +146,7 @@ async fn a_segment_full_run_unblocked_after_a_raised_limit_goes_on() {
             workflow_run_id: run,
             retention_class_id: class,
         },
-        command_id: crate::core::history::identity::uuid7::mint_workflow_id()
-            .expect("a command id"),
+        command_id: crate::history::identity::uuid7::mint_workflow_id().expect("a command id"),
         operator_reason: "the raised limit is deployed".to_owned(),
         issuer: CommandIssuer::Operator,
         action: WorkflowRunCommandAction::Unblock {

@@ -6,12 +6,13 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
 use super::*;
-use crate::broker::registries::{ClusterCapDeclaration, QueueDeclaration};
 use crate::broker::PoolProfile;
-use crate::client::worker_settings::SharedProcessSettings;
-use crate::client::{ConnectInputs, LogFormat, OtlpEndpointText};
+use crate::client::ConnectInputs;
+use crate::client_settings::app_settings::{LogFormat, OtlpEndpointText};
+use crate::client_settings::worker_settings::SharedProcessSettings;
+use crate::core::declarations::{ClusterCapDeclaration, QueueDeclaration};
+use crate::core::listen_address::ListenAddress;
 use crate::manifest::core_database_url;
-use crate::telemetry::listen::ListenAddress;
 use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The settings of a worker of two isolated child processes, one shared

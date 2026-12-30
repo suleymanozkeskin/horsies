@@ -20,7 +20,7 @@ use super::task_table::{EndOfBody, Release, Stop, TaskAnswer};
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, read_task_run_inputs, release_attempt,
     release_attempt_to_isolated_route, release_begun_attempt, release_unreached_attempt,
-    renew_attempt_leases, BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest, ClaimLimit,
+    renew_attempt_leases, BeginAttemptItem, BeginAttemptOutcome, ClaimAttemptsRequest,
     ClaimRouteInput, ReleaseAttemptOutcome, ReleaseBegunAttemptOutcome, ReleaseDue,
     ReleaseUnreachedAttemptOutcome, SkippedTaskNameIds, TaskRunInputKey,
 };
@@ -30,6 +30,7 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode, TASK_CANCELLED_CODE};
+use crate::core::config::bounded::ClaimLimit;
 use crate::core::lifecycle::attempt::AttemptFence;
 use crate::db::CorePool;
 use crate::worker::recovery::{

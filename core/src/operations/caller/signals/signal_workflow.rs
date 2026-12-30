@@ -15,12 +15,14 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, HeldCallOrigin};
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::caller::OwedAtCommit;
-use crate::core::history::rerun::{CallerCommit, CallerTransaction};
+use crate::core::operation_form::sealed;
+use crate::history::rerun::caller::OwedAtCommit;
+use crate::history::rerun::{CallerCommit, CallerTransaction};
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{
     hold_signal_in_outbox, hold_signal_on_perennial, HeldSignal,
@@ -29,9 +31,9 @@ use crate::operations::caller::workflow_start::answer::held_failure;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::SignalWorkflow;
 use crate::operations::{
-    sealed, CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
+    CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal::{Refusal, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
 use crate::workflow_engine::signals::{PreparedSignal, SignalSendRequest, SignalTargetKnowledge};
 
@@ -194,7 +196,7 @@ impl SignalWorkflowInCaller {
     }
 }
 
-impl sealed::Sealed for SignalWorkflowInCaller {}
+impl crate::core::operation_form::sealed::Sealed for SignalWorkflowInCaller {}
 
 impl CallerOperation for SignalWorkflowInCaller {
     const CALL: CallName = CallName::Signal;

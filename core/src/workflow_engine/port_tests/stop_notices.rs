@@ -15,10 +15,10 @@
 use std::sync::Arc;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WaitTarget;
+use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::catalog::{AttemptEndedBy, EndingTaskPolicy};
-use crate::worker::cancel_router::CANCEL_CHANNEL;
-use crate::workflow_engine::durable::{
+use crate::core::declarations::WaitTarget;
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome,
 };

@@ -13,9 +13,9 @@ use crate::catalog::SeatEndCode;
 use crate::core::task::ExecutionMode;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::executor::protocol::ProcessId;
+use crate::worker::telemetry::WorkerTelemetry;
 
 fn task() -> ClaimedTask {
     ClaimedTask {
@@ -37,9 +37,9 @@ fn task() -> ClaimedTask {
             retry_count: 0,
             max_retries: 2,
         },
-        options: crate::worker::retry::read_stored_options(None),
+        options: crate::core::task::retry::read_stored_options(None),
         trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 

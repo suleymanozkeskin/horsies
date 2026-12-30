@@ -22,13 +22,13 @@ use serde_json::{json, Value};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::host::WorkflowCode;
-use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall};
-use crate::worker::executor::child_host::{run_cancel_signal, run_cancel_state, RunCancelState};
-use crate::worker::from_manifest::test_child::register_test_durable;
-use crate::workflow_engine::durable::{
+use crate::durable::{
     DurableBodyResult, DurableStepOutcome, DurableTaskRequest, InlineStepConfig, StepRetry,
 };
+use crate::host::running_body::run_work::{run_cancel_signal, run_cancel_state, RunCancelState};
+use crate::host::WorkflowCode;
+use crate::host::{DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall};
+use crate::worker::from_manifest::test_child::register_test_durable;
 
 use super::{input_value, pause_of, succeeded, ABORT_ONCE_TASK, FLOW_OUTPUT};
 

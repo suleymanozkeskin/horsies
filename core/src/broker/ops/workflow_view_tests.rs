@@ -15,8 +15,8 @@ use crate::broker::workflow_reads::{
     WorkflowStepState,
 };
 use crate::core::value_codec::{decode_stored_bytes, CodecRole, CodecRoot};
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
-use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
+use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
@@ -73,7 +73,7 @@ async fn view_with(h: &GraphTestHarness, run: Uuid, bounds: WorkflowViewBounds) 
 async fn order_rounds(
     ctx: &mut DurableContext,
     rounds: usize,
-) -> Result<DurableBodyResult, crate::workflow_engine::durable::DurableBodyError> {
+) -> Result<DurableBodyResult, crate::durable::DurableBodyError> {
     let approval = WaitMember::Signal(SignalArrival::Declared {
         name: "approval".to_owned(),
         match_key: SignalMatchKey::NoKey,
@@ -129,7 +129,7 @@ async fn order_after(h: &GraphTestHarness, rounds: usize) -> Uuid {
 /// The first segment of a run: it publishes twice and goes on in a new one.
 async fn two_stages_and_a_new_segment(
     ctx: &mut DurableContext,
-) -> Result<DurableBodyResult, crate::workflow_engine::durable::DurableBodyError> {
+) -> Result<DurableBodyResult, crate::durable::DurableBodyError> {
     for stage in ["\"packed\"", "\"sent\""] {
         ctx.publish("stage", stage.as_bytes()).await?;
     }
@@ -259,7 +259,7 @@ fn order_graph() -> GraphBlueprint {
                 "approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(HOUR),
                     publish_as: Some("decision".to_owned()),

@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
@@ -22,6 +22,7 @@ use crate::broker::registries::{
 use crate::core::config::worker_profile::{
     MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

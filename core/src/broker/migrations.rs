@@ -62,14 +62,12 @@ use sha2::{Digest, Sha256, Sha384};
 use tokio::time::{sleep, Instant};
 use tokio_postgres::error::SqlState;
 
-use crate::broker::client_family::{
-    recorded_family_from, ClientFamily, RecordedFamily, RECORD_CLIENT_FAMILY,
-};
-use crate::broker::core_rows::{
-    column, execute_in, one_row, query_in, read_on, RowDecodeError, StatementLog,
-};
+use crate::broker::client_family::{recorded_family_from, RecordedFamily, RECORD_CLIENT_FAMILY};
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::{BrokerError, InstallLockFailure};
+use crate::core::client_family::ClientFamily;
 use crate::core::length::postgres_millis_setting;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
     IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,

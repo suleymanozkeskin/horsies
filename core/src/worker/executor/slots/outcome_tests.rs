@@ -10,8 +10,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::dispatch::{
-    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts, RetryPlacement,
-    RunWorkflow, Settlement, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
+    AttemptEnd, CancelledEnd, ClaimedTask, NotRunCause, RetryFacts, RetryPlacement, Settlement,
+    TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
 use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
@@ -21,19 +21,21 @@ use crate::broker::history_reads::read_task_run_attempts;
 use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, RunEndKind};
 use crate::core::config::payload::PayloadPolicy;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::retry::read_stored_options;
+use crate::core::trace_carrier::StoredTraceId;
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::events::{AttemptStart, RunTrace};
 use crate::feed::event::TaskRunEndCause;
-use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::test_support::partitions::covered_task_range;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::ReportedResult;
+use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::held_ends::test_held_ends_with;
 use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::retry::read_stored_options;
 
 pub(super) async fn seed_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();

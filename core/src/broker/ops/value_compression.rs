@@ -87,7 +87,7 @@ fn compression_of(server_has_lz4: bool, columns_without_lz4: u64) -> ValueCompre
 /// Reads how the schema compresses its long stored values.
 ///
 /// Errors: [`BrokerError`] for a failed read or a row outside the statement.
-pub(super) async fn read_value_compression(
+pub(crate) async fn read_value_compression(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<ValueCompression, BrokerError> {

@@ -114,7 +114,7 @@ pub(crate) enum FeedHealthError {
     #[error("the feed lag read failed: {0}")]
     Statement(#[source] StatementFailure),
     #[error(transparent)]
-    Unreadable(#[from] crate::broker::core_rows::RowDecodeError),
+    Unreadable(#[from] crate::db::row_decode::RowDecodeError),
     #[error(transparent)]
     StoredPositionNegative(#[from] NegativePosition),
 }

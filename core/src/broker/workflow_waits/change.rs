@@ -52,7 +52,7 @@ use crate::broker::workflow_reads::{
     WorkflowRunLocation,
 };
 use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
-pub use crate::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused, CHANGE_TOKEN_BYTES};
+use crate::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -484,9 +484,9 @@ async fn read_state_once(watch: &Watch<'_>, sql: &str) -> Result<Read, ChangeWai
 fn column_of<'r, T: tokio_postgres::types::FromSql<'r>>(
     row: &'r crate::db::Row,
     name: &'static str,
-) -> Result<T, crate::broker::core_rows::RowDecodeError> {
+) -> Result<T, crate::db::row_decode::RowDecodeError> {
     row.try_get(name)
-        .map_err(|cause| crate::broker::core_rows::RowDecodeError::Column {
+        .map_err(|cause| crate::db::row_decode::RowDecodeError::Column {
             statement: READ_STATE,
             column: name,
             cause,

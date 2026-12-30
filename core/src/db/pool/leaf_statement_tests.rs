@@ -6,10 +6,8 @@
 //! nothing.
 
 use super::*;
-use crate::db::{
-    parse_connection_url, ConnectPurpose, ConnectionEnvironment, ParameterType,
-    DEFAULT_SOCKET_SETTINGS,
-};
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::db::{parse_connection_url, ConnectPurpose, ConnectionEnvironment, ParameterType};
 use crate::test_support::TestDatabase;
 
 /// The checkout wait of the test pools, and the bound of each unit of work.
@@ -53,7 +51,7 @@ pub(super) fn pool_on_url(url: &str, protocol: StatementProtocol) -> CorePool {
             checkout_wait: CHECKOUT_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::db::IdleClose::Never,
+            idle_close: crate::core::config::idle_close::IdleClose::Never,
             protocol,
         },
         Arc::new(connect),

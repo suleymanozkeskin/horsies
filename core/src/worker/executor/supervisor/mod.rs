@@ -36,6 +36,7 @@ mod reply_line_tests;
 #[cfg(test)]
 mod tests;
 
+use crate::core::child_command::ChildCommand;
 pub use boot::{
     boot_end_of, slot_down_delay, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, CauseKind, LastRecord, PoolAtFailure, CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
@@ -69,6 +70,6 @@ pub use source::{ChildSource, SpawnFuture};
 #[cfg(test)]
 pub use spawner::KillOutcome;
 pub use spawner::{
-    wait_for_exit, ChildCommand, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError,
-    SpawnedChild, Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
+    wait_for_exit, ChildId, PreloadMode, PreloadPlan, PreloadStart, SpawnError, SpawnedChild,
+    Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
 };

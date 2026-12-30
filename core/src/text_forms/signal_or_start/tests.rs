@@ -4,9 +4,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::repeat::TextFormKind;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::id_texts::TextFormKind;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
@@ -37,7 +37,7 @@ fn signal_for(start: &PreparedWorkflowStart) -> PreparedSignal {
                 workflow_run_id: start.workflow_run_id,
                 retention_class_id: start.retention_class_id,
             },
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 start.workflow_name.clone(),
             ),
             signal_name: "ask".to_owned(),
@@ -58,7 +58,7 @@ fn a_lost_signal_or_start_text_round_trips() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     assert_eq!(
@@ -75,7 +75,7 @@ fn a_lost_signal_or_start_text_of_a_start_with_no_deadline_round_trips() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
@@ -112,7 +112,7 @@ fn a_lost_signal_text_is_not_a_lost_signal_or_start_text() {
 fn a_lost_signal_or_start_text_keeps_the_key_field_of_an_input_field_limit() {
     let mut start = start();
     start.declared_run_limit = Some(
-        crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+        crate::history::enqueue::DeclaredRunLimitBinding::input_field(
             "per_tenant",
             "tenant",
             br#""acme""#,
@@ -122,7 +122,7 @@ fn a_lost_signal_or_start_text_keeps_the_key_field_of_an_input_field_limit() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::broker::registries::WorkflowForm::Graph,
+        form: crate::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
@@ -133,11 +133,11 @@ fn a_lost_signal_or_start_text_keeps_the_key_field_of_an_input_field_limit() {
             .declared_run_limit
             .as_ref()
             .and_then(|limit| match &limit.keying {
-                crate::core::history::enqueue::RunLimitKeying::InputField { key_field } => {
+                crate::history::enqueue::RunLimitKeying::InputField { key_field } => {
                     Some(key_field.as_str())
                 }
-                crate::core::history::enqueue::RunLimitKeying::WholeLimit
-                | crate::core::history::enqueue::RunLimitKeying::CreatingRun => None,
+                crate::history::enqueue::RunLimitKeying::WholeLimit
+                | crate::history::enqueue::RunLimitKeying::CreatingRun => None,
             }),
         Some("tenant")
     );

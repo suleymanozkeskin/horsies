@@ -2,7 +2,6 @@ mod attempt_scope
 mod body_end
 mod call_name
 mod callback_bound
-mod callback_mark
 mod code
 mod context_calls
 mod context_handle
@@ -325,6 +324,7 @@ use WorkflowStartItem
 use WorkflowStartTrace
 use WorkflowVersionNumber
 use answer_step_statement
+use callback_mark
 use canonical_key_text
 use child_command
 use child_mode

@@ -15,6 +15,7 @@ use super::call_answer::stored_refusal_kind;
 use super::call_answer::{applied_within_verb, held_refusals, within_verb};
 use super::run_for_key::{task_key_failure, workflow_key_failure};
 use super::*;
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
@@ -25,10 +26,10 @@ use crate::broker::outbox::{
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::fault_seam::FaultSeam;
 use crate::core::task::SendOnce;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::{
     dispatch, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess,
 };

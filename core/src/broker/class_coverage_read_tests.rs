@@ -10,10 +10,10 @@ use crate::broker::class_coverage_reads::{
 use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::ExecutionMode;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
-use crate::core::history::enqueue::TaskSendDue;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::execution::ExecutionMode;
+use crate::history::enqueue::TaskSendDue;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use std::time::Duration;
 
@@ -301,7 +301,7 @@ async fn a_row_that_is_not_due_and_a_claimed_row_are_not_pending() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),

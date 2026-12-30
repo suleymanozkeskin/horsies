@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::caller_transaction::runner::CallerTxError;
-use crate::core::history::rerun::{
+use crate::history::rerun::{
     CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, RowBound, RowShape,
     StatementValue, CALLER_ROWS_MAXIMUM,
 };

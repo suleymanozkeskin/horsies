@@ -23,9 +23,7 @@ use crate::broker::enqueue_task::{
     SendTaskError,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::expiry_and_orphans::{
-    run_arrival_pass, run_deadline_pass, run_lease_expiry_pass,
-};
+use crate::broker::expiry_and_orphans::{run_deadline_pass, run_lease_expiry_pass};
 use crate::broker::history_reads::{
     read_task_run_detail, read_task_run_end, read_task_run_for_key, KeyedTaskRunRead,
 };
@@ -42,7 +40,8 @@ use crate::broker::published_values::{
     publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData,
 };
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::{CodeScheduleDeclaration, ExecutionMode, RegistrationError};
+use crate::broker::registries::RegistrationError;
+use crate::broker::run_limits::run_arrival_pass;
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, get_schedule, pause_schedule,
     CreateDataScheduleRequest, FireScheduleSlotOutcome, PauseScheduleRequest, ScheduleError,
@@ -57,24 +56,27 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode};
+use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+use crate::core::call_name::CallName;
 use crate::core::config::schedule::{IntervalSchedule, SchedulePattern};
-use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
-    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem,
-};
-use crate::core::history::reads::{TaskEndRead, TaskReadOutcome};
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::core::declarations::CodeScheduleDeclaration;
 use crate::core::lifecycle::AttemptFence;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::CodecRoot;
 use crate::db::{
     parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
     ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
     PoolPlan, PoolRole, PoolSizing, Reserve, StatementFailure, StatementProtocol, TypedStatement,
-    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    WorkDeadline,
 };
-use crate::operations::CallName;
-use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+use crate::history::commands::{CloseOptions, DropOptions};
+use crate::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
+    TaskSendBatch, TaskSendDeadline, TaskSendDue, TaskSendItem,
+};
+use crate::history::reads::{TaskEndRead, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -137,7 +139,7 @@ fn single_conn_pool(url: &str, checkout_wait: Duration) -> CorePool {
         checkout_wait,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: crate::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -420,7 +422,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -461,7 +463,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
     let report = run_deadline_pass(
         &fx.core,
         StatementLog::Off,
-        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        crate::core::config::bounded::PassBatchSize::from_constant(64),
     )
     .await
     .expect("run deadline pass");
@@ -545,7 +547,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(2),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -586,7 +588,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -739,7 +741,7 @@ async fn claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, crate::broker::claim
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -863,7 +865,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -938,7 +940,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -979,7 +981,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(15),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1033,7 +1035,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(10),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1047,7 +1049,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     let returned = run_lease_expiry_pass(
         &fx.core,
         StatementLog::Off,
-        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(16),
+        crate::core::config::bounded::PassBatchSize::from_constant(16),
     )
     .await
     .expect("expire claim lease");
@@ -1073,7 +1075,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: worker2_id,
             routes,
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1527,7 +1529,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
             }],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1574,7 +1576,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                     execution_mode: ExecutionMode::SharedAsync,
                 },
             ],
-            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),

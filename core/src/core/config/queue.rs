@@ -235,12 +235,12 @@ mod tests {
     fn no_dispatch_path_holds_its_own_default_priority() {
         for (path, source) in [
             (
-                "workflow_engine/steps.rs",
-                include_str!("../../workflow_engine/steps.rs"),
+                "durable/graph_steps.rs",
+                include_str!("../../durable/graph_steps.rs"),
             ),
             (
-                "workflow_engine/durable/frontier.rs",
-                include_str!("../../workflow_engine/durable/frontier.rs"),
+                "durable/frontier.rs",
+                include_str!("../../durable/frontier.rs"),
             ),
         ] {
             assert!(

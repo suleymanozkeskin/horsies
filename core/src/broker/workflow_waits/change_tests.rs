@@ -27,18 +27,17 @@ use crate::broker::process_listener::ProcessListener;
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use crate::core::declarations::WorkflowForm;
 use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::db::{
-    CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
-};
+use crate::db::{CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline};
+use crate::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
+use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::listening::until_the_wait_listens;
 use crate::test_support::silent_server::SilentServer;
-use crate::workflow_engine::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -239,7 +238,7 @@ fn single_conn_pool(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(2),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: crate::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))

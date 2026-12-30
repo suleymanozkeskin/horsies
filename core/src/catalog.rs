@@ -33,12 +33,15 @@ pub use closed_codes::{
     TIMEOUT_CODES,
 };
 
+use crate::catalog::database_error_code::DatabaseErrorCode;
+use crate::core::client_family::ClientFamily;
+use crate::core::error::EngineErrorCode;
+use crate::core::rerun_error_code::RerunErrorCode;
+use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode};
+use crate::core::task::send_types::TaskSendErrorCode;
 use crate::core::task::SeatRelayCode;
-use crate::{
-    ClientFamily, ContractCode, DatabaseErrorCode, EngineErrorCode, OperationalCode, OutcomeCode,
-    RerunErrorCode, RunState, TaskAttemptOutcome, TaskSendErrorCode, TaskStatus,
-    WorkflowNodeStatus,
-};
+use crate::core::types::status::{TaskAttemptOutcome, TaskStatus};
+use crate::core::workflow::status::{RunState, WorkflowNodeStatus};
 
 /// What the value of a member of a catalog is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,10 +157,10 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <EngineErrorCode as CodeEnum>::CATALOG,
     // The v9 catalogs: the call names, the flat refusal codes, the causes of a
     // defect and the check problem codes.
-    <crate::operations::CallName as CodeEnum>::CATALOG,
+    <crate::core::call_name::CallName as CodeEnum>::CATALOG,
     <crate::refusal::RefusalCode as CodeEnum>::CATALOG,
     <crate::refusal::DefectCauseCode as CodeEnum>::CATALOG,
-    <crate::check::CheckProblemCode as CodeEnum>::CATALOG,
+    <crate::check_words::problem_code::CheckProblemCode as CodeEnum>::CATALOG,
 ];
 
 #[cfg(test)]

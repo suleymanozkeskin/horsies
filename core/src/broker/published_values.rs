@@ -33,7 +33,7 @@ use crate::broker::claims::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, query_in, query_unnamed_in, read_on,
-    read_unnamed_on, roll_back, RowDecodeError, StatementLog,
+    read_unnamed_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -43,6 +43,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, ValueErased,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
 };
@@ -501,8 +502,8 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1030,7 +1031,8 @@ mod tests {
         use crate::broker::task_waits::{
             wait_task_run_published, TaskPublishedWaitOutcome, TaskWaitOptions,
         };
-        use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+        use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+        use crate::db::ConnectPurpose;
 
         let fx = TaskSendFixture::new().await;
         let progress_id = register_value_name(&fx, "plain_task", "progress").await;

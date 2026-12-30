@@ -31,12 +31,12 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::ExecutionMode;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::parity_app::{
@@ -641,7 +641,7 @@ impl Side {
     async fn signal(&self, run: Uuid) {
         let request = SignalSendRequest {
             target: self.workflow_run(run),
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 CALLS_FLOW.to_owned(),
             ),
             signal_name: SIGNAL.to_owned(),

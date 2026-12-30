@@ -18,12 +18,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, query_in, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowReadError, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, SizedValue, Transaction, TypedStatement,
     WorkDeadline,

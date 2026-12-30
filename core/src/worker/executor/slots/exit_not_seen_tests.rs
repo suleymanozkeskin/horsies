@@ -30,16 +30,18 @@ use super::scripted::{
 use super::RetryPlacement;
 use super::*;
 use crate::catalog::{ChildProcessExitKind, SeatEndCode};
+use crate::core::boot_failure::ShortageErrno;
 use crate::core::lifecycle::ExitFacts;
+use crate::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use crate::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, CancelGraceMicros, ChildFrame, InitFrame,
-    IsolatedWork, LeftoverName, LoopCulprit, LoopHoldsTasks, ShortageErrno,
+    IsolatedWork, LoopCulprit,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
-use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
 
 /// The kill wait of the pools of these tests, in place of the one of a
 /// worker.
@@ -221,7 +223,7 @@ fn deadline(micros: u64) -> IsolatedDeadline {
 async fn a_task_of_a_lost_child_ends_only_once_the_exit_of_the_child_is_seen() {
     let first = task(1, ExecutionMode::Isolated);
     let unsendable = ClaimedTask {
-        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
+        task_name: "x".repeat(crate::operations::wire::frame_bounds::MAX_META_BYTES as usize + 1),
         ..task(1, ExecutionMode::Isolated)
     };
     let bad_frame = format!(

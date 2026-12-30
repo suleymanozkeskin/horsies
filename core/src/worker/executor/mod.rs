@@ -23,5 +23,3 @@ pub mod placement;
 pub mod protocol;
 pub mod slots;
 pub mod supervisor;
-
-pub use crate::host::running_body::wake_up_host;

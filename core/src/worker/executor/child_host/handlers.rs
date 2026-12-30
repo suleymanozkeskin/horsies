@@ -30,8 +30,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use super::ended_spans::{EndedSpanScope, HandlerSpanSource};
-use super::host::ChildStartHook;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
+use crate::core::child_start::ChildStartHook;
 use crate::core::error::EngineErrorCode;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::worker::executor::protocol::{

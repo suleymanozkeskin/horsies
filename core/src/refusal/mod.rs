@@ -19,9 +19,9 @@
 
 pub mod call_field;
 pub mod code;
-pub mod convert;
+pub use crate::client_calls::refusal_of as convert;
 pub mod defect;
-mod failure;
+pub(crate) mod failure;
 pub mod ids;
 pub mod kind;
 mod panic_hook;
@@ -36,7 +36,7 @@ pub(crate) mod tests;
 
 pub use call_field::CallField;
 pub use code::RefusalCode;
-pub(crate) use convert::RefusalOf;
+
 pub use defect::{
     defect_of_panic, AbortNotConfirmed, ContractDefect, CoreComponent, DefectCause,
     DefectCauseCode, DefectSubject, PerennialDefect, StoredWhat, UnclassifiedSqlState, WirePath,

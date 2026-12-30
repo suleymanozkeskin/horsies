@@ -16,11 +16,13 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::SendItemOutcome;
-use crate::client::give_up::RepairCounts;
-use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::RepairCounts;
+use crate::core::fault_seam::FaultSeam;
 use crate::db::CheckoutClass;
+use crate::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::operations::repair::{dispatch_within_bound, CallBound};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallMode;

@@ -42,7 +42,6 @@ use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
@@ -53,6 +52,7 @@ use crate::worker::relay::{
 use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::WorkerCoordinator;
 
 /// Whether the worker runs the scheduler, with its settings. Read from the

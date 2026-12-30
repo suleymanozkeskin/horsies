@@ -13,7 +13,6 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::from_feed::{notice_of, NoticeRefusal};
 use super::*;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode, QuarantineReason,
@@ -21,16 +20,18 @@ use crate::catalog::{
     WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::boot_failure::ShortageErrno;
+use crate::core::bounded_values::BoundedText;
 use crate::core::config::bounded::BoundedU32;
+use crate::core::frame_values::ProcessId;
 use crate::core::task::ExecutionMode;
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     FeedEvent, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, TaskRunEndCause, TaskRunEvent, WorkflowRunEvent,
 };
+use crate::feed::notices::{notice_of, NoticeRefusal};
 use crate::telemetry::labels::ReplaceReason;
-use crate::worker::executor::protocol::{BoundedText, ProcessId};
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// The largest text bound that a field of the contract may have.
 const MOST_TEXT_CHARS: usize = MAX_EVENT_TRACE_CARRIER_CHARS;
@@ -1316,7 +1317,7 @@ const LARGEST_WIRE_EVENT_BYTES: usize = 65_708;
 fn the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_set_from_it() {
     let largest = largest_wire_event_bytes();
     assert_eq!(largest, LARGEST_WIRE_EVENT_BYTES);
-    let bound = crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES;
+    let bound = crate::core::frame_bounds::MAX_EVENT_WIRE_BYTES;
     assert!(largest <= bound, "{largest} over {bound}");
     assert!(
         bound - largest < 2 * 1024,
@@ -1331,12 +1332,12 @@ fn the_largest_event_of_the_contract_is_inside_the_frame_bound_and_the_bound_is_
 /// the stored payload.
 #[test]
 fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound() {
+    use crate::broker::incident_suspects::{
+        IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
+    };
     use crate::feed::incident_suspects::suspect_groups_of;
     use crate::worker::executor::protocol::WireEvent;
-    use crate::worker::probation::{
-        encode_incident_suspects, IncidentSuspectGroup, IncidentSuspectsPayload,
-        WakeUpIncidentSuspectGroup,
-    };
+    use crate::worker::probation::encode_incident_suspects;
     let ids = |first: u128, count: usize| -> Vec<Uuid> {
         (0..count)
             .map(|at| Uuid::from_u128(first + at as u128))

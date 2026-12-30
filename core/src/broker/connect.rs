@@ -45,8 +45,9 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::{
-    admit_family_on, ClientFamily, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
+    admit_family_on, FamilyCheckError, FamilyCheckFailure, FamilyMismatch,
 };
+use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
@@ -64,7 +65,7 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ListenProbeFailure, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
-use crate::client::ConnectInputs;
+use crate::core::client_family::ClientFamily;
 use crate::core::{PostgresConfig, SessionDatabase};
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,

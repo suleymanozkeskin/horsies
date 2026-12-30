@@ -24,25 +24,25 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::WorkflowRunState;
+use crate::core::declarations::WorkflowForm;
 use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
-use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::value_codec::ValueCodec;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::apply::{
     apply_signal_with_target_in_tx, wait_for_replication, LockedSignalTarget, SignalApplyOutcome,
 };
@@ -104,7 +104,7 @@ static SET_LIMIT_WAITER_DEADLINE: TypedStatement = TypedStatement::new(
 );
 
 /// Who issues an end request: the issuer of every command on a run.
-pub use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 
 /// One end request command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,8 +196,8 @@ pub enum EndRequestError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::broker::core_rows::RowDecodeError> for EndRequestError {
-    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+impl From<crate::db::row_decode::RowDecodeError> for EndRequestError {
+    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }

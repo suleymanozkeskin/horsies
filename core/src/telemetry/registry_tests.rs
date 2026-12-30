@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::catalog::BuiltInCode;
+use crate::core::task::error::{DeclaredErrorCodes, UNDECLARED_LABEL};
+use crate::core::task::execution::ExecutionMode;
 use crate::telemetry::catalog::{MetricId, MetricKind, Recorder, COMPACT_BUCKET_BOUNDS};
 use crate::telemetry::declared::{
     warn_folded_names, CauseCodeValue, DeclaredLookup, DeclaredNames, DeclaredValue,
@@ -21,7 +23,6 @@ use crate::telemetry::registry::{
     MAX_SERIES_PER_METRIC,
 };
 use crate::test_support::LogCapture;
-use crate::{DeclaredErrorCodes, ExecutionMode, UNDECLARED_LABEL};
 
 /// The labels of `perennial.task.retries`.
 type RetryLabels = (

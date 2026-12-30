@@ -24,11 +24,12 @@ use crate::worker::executor::slots::scripted::TestDir;
 use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
 use crate::worker::from_manifest::serve_tests::{assert_stopped_clean, RunningWorker};
 use crate::worker::from_manifest::test_child::{core_test_child_command, ECHO_TASK, PAUSE_TASK};
-use crate::worker::from_manifest::tests::{parsed, registered_class, POLL};
+use crate::worker::from_manifest::tests::{registered_class, POLL};
 use crate::worker::from_manifest::wake_up_seat_tests::manifest_document_of;
 use crate::worker::from_manifest::wake_up_tests::{
     assert_nothing_left, start_when_open, workflow_class,
 };
+use crate::worker_manifest::tests::parsed;
 
 /// How long the worker is idle before the work, to learn the statements of
 /// its loops.

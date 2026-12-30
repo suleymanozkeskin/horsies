@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::operations::CallName;
-use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+use crate::core::call_name::CallName;
 
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;

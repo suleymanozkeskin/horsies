@@ -10,6 +10,7 @@ pub mod options;
 pub mod output_limit;
 pub mod result;
 pub(crate) mod result_blocks;
+pub(crate) mod retry;
 pub mod seat_relay;
 pub mod send_types;
 pub(crate) mod unstorable_result;

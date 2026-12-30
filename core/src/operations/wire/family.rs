@@ -145,7 +145,7 @@ macro_rules! wire_caller_family {
 
         /// Runs the operation `name` for the call, on the caller's
         /// transaction `caller`.
-        pub(crate) async fn run<T: $crate::client::CallerTransaction>(
+        pub(crate) async fn run<T: $crate::history::rerun::caller::CallerTransaction>(
             name: Name,
             call: $crate::operations::wire::run::CallerWireRequest<'_>,
             caller: &mut T,
@@ -162,7 +162,7 @@ macro_rules! wire_caller_family {
         pub(crate) async fn run_in_database_step(
             name: Name,
             args: &serde_json::Value,
-            area: $crate::operations::wire::read::ValueArea<'_>,
+            area: $crate::wire::read::ValueArea<'_>,
             step: $crate::operations::caller::step_call::StepCall<'_, '_>,
         ) -> Result<
             $crate::operations::wire::operation::WireAnswer,

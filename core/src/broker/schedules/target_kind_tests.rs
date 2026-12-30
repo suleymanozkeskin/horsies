@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::core::config::IntervalSchedule;
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 const TASK: &str = "t.scheduled";

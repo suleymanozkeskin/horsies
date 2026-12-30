@@ -13,9 +13,9 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::BrokerError;
-use crate::core::history::partitions::lost_rows::loss_reaches;
-use crate::core::history::reads::{absence_of_ranges, RangeAbsenceObservation, TaskAbsenceReason};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::history::partitions::lost_rows::loss_reaches;
+use crate::history::reads::{absence_of_ranges, RangeAbsenceObservation, TaskAbsenceReason};
 
 /// The columns that [`RangeSeen::of_row`] reads from the range `p`: the one list for
 /// each statement that asks why a run is absent.

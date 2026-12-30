@@ -187,7 +187,7 @@ async fn an_outputless_child_completes_its_parent_step_with_a_null_value() {
     use crate::broker::workflow_reads::{
         StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
     };
-    use crate::core::history::reads::DecodedValue;
+    use crate::history::reads::DecodedValue;
     use crate::workflow_engine::graph_runtime::GraphChildNodeSpec;
 
     let mut h = GraphTestHarness::default_harness().await;

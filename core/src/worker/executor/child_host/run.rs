@@ -16,36 +16,37 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::body_scope::BodyScope;
-use super::end_path::BlockingLatch;
 use super::host::ChildHostFacts;
-use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::StoredValueBlocks;
-use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
 use crate::catalog::BuiltInCode;
-use crate::client::AttemptHandle;
+use crate::client_calls::attempt::AttemptHandle;
+use crate::client_calls::process_role::as_blocking_body;
+use crate::core::bounded_values::MAX_BODY_BYTES;
 use crate::core::codec::user_value::{
     check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
 };
 use crate::core::codec::{text_shape, JsonText};
+use crate::core::logged_step::LoggedStep;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
+use crate::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::returned_output::{code_of_fault, output_refused_message};
+use crate::host::running_body::end_path::BlockingLatch;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
-use crate::telemetry::logged_step::LoggedStep;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
-    TaskInputText, MAX_BODY_BYTES,
+    TaskInputText,
 };
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// Who holds the claims of the runs of a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +78,7 @@ pub(super) struct HostContext {
     /// task attempts only.
     pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
     /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
-    pub(super) body_hosting: crate::worker::executor::wake_up_host::BodyHosting,
+    pub(super) body_hosting: crate::host::running_body::wake_up_host::BodyHosting,
     /// Who holds the claims of the runs.
     pub(super) claimed_by: ClaimHolder,
 }
@@ -432,7 +433,7 @@ mod async_input_lifetime_tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::client::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+    use crate::client_calls::attempt::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
     use crate::core::task::fn_trait::AsyncTaskFn;
     use crate::operations::wire::WireCall;
     use crate::test_support::allocator::held_bytes_of_this_thread;

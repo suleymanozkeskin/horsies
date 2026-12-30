@@ -20,10 +20,17 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::core::child_command::ChildCommand;
+use crate::core::child_start::ChildStartHook;
+use crate::core::declarations::AppCodec;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::core::workflow::WorkflowVersionNumber;
+use crate::durable::{
+    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskRequest,
+};
 use crate::events::{encode_event, AnyEvent, FeedNotice};
 use crate::host::{
     AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, WorkflowCode,
@@ -33,15 +40,9 @@ use crate::process_exit::ProcessExit;
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
-    ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreState, HostCoreStop, HostCoreWatch, CHILD_MODE_ARGUMENT,
-};
-use crate::worker::executor::supervisor::ChildCommand;
-use crate::worker::from_manifest::AppCodec;
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableSleepRequest, DurableStepOutcome,
-    DurableTaskRequest,
+    ChildLogSetup, ChildMode, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet,
+    EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreState, HostCoreStop,
+    HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphChildNodeSpec, GraphEdge,
@@ -333,7 +334,7 @@ fn test_app() -> ChildApp {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: host_core(),
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         },
     }
 }

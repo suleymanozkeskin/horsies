@@ -46,14 +46,13 @@ use self::batch_statement::{
     answer_of_rows, broken_answer, BatchAnswer, BatchArguments, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    column, query_in, query_leaf_in, query_on, read_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, query_in, query_leaf_in, query_on, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
-pub use crate::core::cut_text::truncate_utf8_to_bytes;
+use crate::core::cut_text::truncate_utf8_to_bytes;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM,
 };
@@ -63,8 +62,9 @@ use crate::core::lifecycle::{
 };
 use crate::core::value_codec::{
     encode_plain_stored, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, PlainStoredValue,
-    ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
+    ValueCodec, ValueCodecError, STORED_WRAPPER_MAXIMUM,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -1821,13 +1821,13 @@ mod tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
     use crate::catalog::ChildProcessExitKind;
-    use crate::core::history::enqueue::{
-        prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
-    };
-    use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::task::{DeadlineScope, SendOnce};
     use crate::core::value_codec::decode_stored_bytes;
     use crate::db::IsolationLevel;
+    use crate::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
+    };
+    use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -3297,7 +3297,7 @@ mod tests {
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
         };
-        use crate::broker::registries::ExecutionMode;
+        use crate::core::task::execution::ExecutionMode;
 
         let fx = TaskSendFixture::new().await;
         let capped_qid = fx.ids.queues["capped"];
@@ -3333,7 +3333,7 @@ mod tests {
                     queue_priority: 30,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(60),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
                 runs_held_by_worker: Vec::new(),

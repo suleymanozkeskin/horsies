@@ -17,10 +17,10 @@ use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
-use crate::telemetry::worker::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
 use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
+use crate::worker::telemetry::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -42,7 +42,7 @@ fn registry() -> Arc<Registry> {
     )
 }
 
-fn telemetry_with_queue() -> (WorkerTelemetry, crate::telemetry::worker::EventQueue) {
+fn telemetry_with_queue() -> (WorkerTelemetry, crate::worker::telemetry::EventQueue) {
     let (telemetry, queue, _registry) = telemetry_with_queue_and_registry();
     (telemetry, queue)
 }
@@ -50,14 +50,14 @@ fn telemetry_with_queue() -> (WorkerTelemetry, crate::telemetry::worker::EventQu
 /// As [`telemetry_with_queue`], with the registry that holds its metrics.
 fn telemetry_with_queue_and_registry() -> (
     WorkerTelemetry,
-    crate::telemetry::worker::EventQueue,
+    crate::worker::telemetry::EventQueue,
     Arc<Registry>,
 ) {
     let registry = registry();
     let (on, queue) = TelemetryOn::with_event_queue(
         Arc::clone(&registry),
         NonZeroUsize::new(16).unwrap(),
-        crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
+        crate::worker::telemetry::EVENT_QUEUE_BYTE_BOUND,
         SentEventTypes::all(),
     )
     .unwrap();

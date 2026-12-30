@@ -44,14 +44,15 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::core_rows::{column, RowDecodeError};
+use crate::broker::core_rows::column;
 use crate::caught_future::{caught, Panicked};
-use crate::core::history::rerun::caller::CallerTransactionId;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
+use crate::history::rerun::caller::CallerTransactionId;
 use crate::process_runtime::spawn_on_process_runtime;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 
 /// The most bytes that the notices of one drain hold in the backend's
 /// memory until its commit.

@@ -10,8 +10,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::model::{
-    EndHookList, HookIndex, HookNotStartedCause, HookOwnerRun, HookRun, HookStart, HookSubject,
-    HookTargetId,
+    EndHookList, HookIndex, HookOwnerRun, HookRun, HookStart, HookSubject, HookTargetId,
 };
 use super::read::{read_end_hooks, EndHooksRead, EndHooksSubject};
 use super::reference::EndHookReference;
@@ -24,25 +23,24 @@ use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowForm;
-use crate::broker::registries::{EndHookDeadline, WorkflowRunDeadline};
-use crate::broker::registries::{
-    HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartItem,
-};
 use crate::catalog::QuarantineReason;
 use crate::catalog::{EndingTaskPolicy, RunEndKind, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::WorkflowForm;
+use crate::core::declarations::{EndHookDeadline, WorkflowRunDeadline};
+use crate::core::declarations::{
+    HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
 use crate::db::{IsolationLevel, TypedStatement};
-use crate::workflow_engine::durable::{
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DatabaseStepConfig, DatabaseStepTarget, DurableBodyError,
     DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome, InlineStepConfig,
 };
+use crate::events::feed_codes::HookNotStartedCause;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -53,8 +51,12 @@ use crate::workflow_engine::port_tests::dropped_leaf::drop_leaf;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDeadline, WorkflowStartItem,
+};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("hooks_tests_checkout", "SELECT 1", &[]);
 
@@ -452,11 +454,11 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
 
 pub(super) async fn begin_durable(
     h: &GraphTestHarness,
-) -> crate::workflow_engine::wake_up::BegunWakeUp {
+) -> crate::workflow_engine::unbegun_wake_up::BegunWakeUp {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -892,7 +894,7 @@ async fn end_hooks_answers_not_recorded_for_a_durable_step_and_absent_for_an_unk
         read(&h, run, by_node).await,
         EndHooksRead::NodeIdOnDurableFunctionRun
     );
-    let unknown = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
+    let unknown = crate::history::identity::uuid7::mint_workflow_id().expect("id");
     assert!(matches!(
         read(&h, unknown, EndHooksSubject::Run).await,
         EndHooksRead::Absent(_)
@@ -929,7 +931,7 @@ async fn absent_answers(
     absent: Uuid,
 ) -> (
     crate::broker::workflow_reads::WorkflowAbsenceReason,
-    crate::workflow_engine::durable::recorded_calls::RecordedRead,
+    crate::durable::recorded_calls::RecordedRead,
     crate::workflow_engine::change_waiters::MemberFactRead,
 ) {
     (
@@ -949,14 +951,14 @@ async fn signal_answer(
     };
     let request = SignalSendRequest {
         target: at(h, absent),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             "wf.plain".to_owned(),
         ),
         signal_name: "ping".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,
         dedup: SignalDedup::ByRequestId,
-        request_id: crate::core::history::identity::uuid7::mint_workflow_id().expect("id"),
+        request_id: crate::history::identity::uuid7::mint_workflow_id().expect("id"),
     };
     let prepared = prepare_signal(request, SignalSender::Caller).expect("valid signal");
     match send_signal(&h.pool, StatementLog::Off, None, None, &prepared).await {
@@ -968,8 +970,8 @@ async fn signal_answer(
 async fn recorded_read_answer(
     h: &GraphTestHarness,
     absent: Uuid,
-) -> crate::workflow_engine::durable::recorded_calls::RecordedRead {
-    use crate::workflow_engine::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
+) -> crate::durable::recorded_calls::RecordedRead {
+    use crate::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
     let seen = Arc::new(std::sync::Mutex::new(None));
     let seen_in_body = Arc::clone(&seen);
     let target = RecordedReadTarget::WorkflowRun {
@@ -1031,11 +1033,11 @@ async fn member_answer(
 async fn an_absent_id_in_an_open_range_answers_may_still_commit_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
     use crate::broker::workflow_reads::WorkflowAbsenceReason;
+    use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
-    use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunNotFoundMayStillCommit);
     assert_eq!(
@@ -1053,11 +1055,11 @@ async fn an_absent_id_in_an_open_range_answers_may_still_commit_on_the_signal_th
 async fn an_absent_id_in_a_closed_range_answers_run_not_found_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
     use crate::broker::workflow_reads::WorkflowAbsenceReason;
+    use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
-    use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
     set_covering_range(&h, absent, 2).await;
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunNotFound);
@@ -1076,11 +1078,11 @@ async fn an_absent_id_in_a_closed_range_answers_run_not_found_on_the_signal_the_
 async fn an_absent_id_in_a_dropped_range_answers_dropped_by_retention_on_the_signal_the_recorded_read_and_the_change_member(
 ) {
     use crate::broker::workflow_reads::WorkflowAbsenceReason;
+    use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, MemberFactRead};
-    use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
     let h = harness().await;
     let _reader = h.start_graph("dur.main", 1, b"{}").await;
-    let absent = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
+    let absent = crate::history::identity::uuid7::mint_workflow_id().expect("id");
     set_covering_range(&h, absent, 4).await;
     let (signal, recorded, member) = absent_answers(&h, absent).await;
     assert_eq!(signal, WorkflowAbsenceReason::RunDroppedByRetention);
@@ -1109,12 +1111,12 @@ async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chro
 #[tokio::test]
 async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_a_time_with_nothing_recorded(
 ) {
-    use crate::core::history::enqueue::TaskSendItem;
-    use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
-    use crate::workflow_engine::durable::DurableTurnOutcome;
+    use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+    use crate::durable::DurableTurnOutcome;
+    use crate::history::enqueue::TaskSendItem;
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
-    let now_id = crate::core::history::identity::uuid7::mint_task_id().expect("id");
+    let now_id = crate::history::identity::uuid7::mint_task_id().expect("id");
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
@@ -1569,7 +1571,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("name"),
-        ids: crate::client::IdClock::Wall,
+        ids: crate::core::fault_seam::IdClock::Wall,
     };
     let _report = run_durable_wake_up(
         Arc::clone(&h.pool),

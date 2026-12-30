@@ -15,9 +15,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::catalog::{EndingTaskPolicy, WorkflowEventKind, WorkflowRunState};
-use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
-};
+use crate::durable::{DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec,

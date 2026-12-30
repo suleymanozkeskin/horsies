@@ -19,14 +19,14 @@ use super::scripted::{
 };
 use super::*;
 const CHILD_PROCESS_NAME: &str = "perennial-child";
+use crate::core::boot_failure::ShortageErrno;
+use crate::core::child_command::ChildCommand;
 use crate::worker::cancel_router::LiveDispatches;
-use crate::worker::executor::protocol::{
-    InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
-};
+use crate::worker::executor::protocol::{InitFrame, IsolatedWork, ReportedBootCause};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
-    wait_for_exit, BootFailure, BootFailureCause, ChildCommand, ChildExit, ChildSource, LossCause,
-    ReapedExit, SpawnFuture, Spawner, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
+    wait_for_exit, BootFailure, BootFailureCause, ChildExit, ChildSource, LossCause, ReapedExit,
+    SpawnFuture, Spawner, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
 };
 
 /// Wait until the pools fail, and give the failure.

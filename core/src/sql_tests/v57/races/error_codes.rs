@@ -18,9 +18,9 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::BuiltInCode;
 use crate::db::IsolationLevel;
-use crate::workflow_engine::durable::lookup_engine_error_code_id_in;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::lookup_engine_error_code_id_in;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 
 /// Registers `first` in a transaction that commits when the registration of
 /// `second` in another transaction waits for it. Returns the id of `first`

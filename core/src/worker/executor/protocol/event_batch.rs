@@ -10,9 +10,9 @@ use std::ops::Range;
 
 use serde_json::value::RawValue;
 
-use super::bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
 use super::metadata::{text_body, MalformedFrame};
 use crate::core::codec::{check_json_text, to_json_bytes};
+use crate::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
 use crate::events::{encode_event, AnyEvent, EventEncodeError};
 
 /// One event in its wire form: the compact JSON text of [`encode_event`],

@@ -18,7 +18,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
+use crate::core::declarations::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::workflow_engine::graph_runtime::{

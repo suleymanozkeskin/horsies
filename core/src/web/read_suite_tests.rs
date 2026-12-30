@@ -15,7 +15,7 @@ use super::{Actions, WebHandlerConfig, WebUiConfig};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::cut_output_for_test;
 use crate::broker::output_chunks::tests::send_and_begin;
-use crate::feed::packed::FeedEventKind;
+use crate::events::feed_codes::FeedEventKind;
 use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
 use crate::feed::support::{event_of, write_group};
 use crate::operations::wire::families::sends::test_support::client_on;
@@ -116,7 +116,7 @@ async fn the_task_list_read_lists_a_sent_run_with_its_state() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["entries"][0]["task_run_id"],
-        crate::text_forms::TaskRunIdText(id)
+        crate::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("the API text")
     );
@@ -138,7 +138,7 @@ async fn the_task_detail_read_answers_a_sent_run_and_404_for_an_unknown_id() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(
         detail["run"]["task_run_id"],
-        crate::text_forms::TaskRunIdText(id)
+        crate::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("the API text")
     );
@@ -377,7 +377,7 @@ async fn the_task_run_list_shows_a_sent_run_by_its_name_and_state() {
     let run = &body["entries"][0];
     assert_eq!(
         run["run_id"],
-        crate::text_forms::TaskRunIdText(id)
+        crate::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("the API text")
     );
@@ -442,7 +442,7 @@ async fn the_holders_of_an_unknown_limit_answer_404_and_a_bad_key_400() {
 /// bytes `field_bytes` of its `tenant` field.
 async fn send_keyed_task(fx: &TaskSendFixture, field_bytes: &[u8], tag: &str) -> Uuid {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::core::history::enqueue::{
+    use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
     let mut item = TaskSendItem::new(
@@ -499,7 +499,7 @@ async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field()
     assert_eq!(text["entries"].as_array().map(Vec::len), Some(1), "{text}");
     assert_eq!(
         text["entries"][0]["run"]["run_id"],
-        crate::text_forms::TaskRunIdText(acme)
+        crate::core::id_texts::TaskRunIdText(acme)
             .to_text()
             .expect("the API text"),
         "{text}"
@@ -510,7 +510,7 @@ async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field()
     assert_eq!(int_status, StatusCode::OK, "{int}");
     assert_eq!(
         int["entries"][0]["run"]["run_id"],
-        crate::text_forms::TaskRunIdText(number)
+        crate::core::id_texts::TaskRunIdText(number)
             .to_text()
             .expect("the API text"),
         "{int}"
@@ -803,7 +803,7 @@ async fn a_waiting_stream_window_wakes_at_the_feed_doorbell_before_its_poll_inte
 async fn a_stream_asked_above_the_feed_answers_409_and_a_bad_position_400() {
     let fx = TaskSendFixture::new().await;
     let handler = handler_on(fx.pool.url());
-    let ahead = crate::broker::repeat::FeedPositionText::end_of_group(1_000_000)
+    let ahead = crate::core::id_texts::FeedPositionText::end_of_group(1_000_000)
         .to_text()
         .expect("a position text");
 

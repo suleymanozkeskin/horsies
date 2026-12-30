@@ -23,8 +23,8 @@ use super::tests::{app_call, idle, runtime_on, workflow_state, SEGMENT_FLOW, TAS
 use super::*;
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
 use crate::catalog::WorkflowRunState;
-use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::outcomes::RangeDropOutcome;
+use crate::history::commands::{CloseOptions, DropOptions};
+use crate::history::outcomes::RangeDropOutcome;
 use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;

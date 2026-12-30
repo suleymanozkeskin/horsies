@@ -23,10 +23,11 @@
 use std::collections::HashSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use crate::broker::registries::{QueueDeclaration, QUEUE_NAME_MAX_BYTES};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::queue::{Cap, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-pub use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use crate::core::declarations::QueueDeclaration;
+use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::worker_manifest::{CustomQueueManifest, QueueConcurrency, QueuePriority, Queues};
 
 #[cfg(test)]

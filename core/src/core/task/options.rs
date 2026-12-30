@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn the_stored_text_is_what_the_dispatch_reader_accepts() {
         use super::super::error::{CustomCode, TaskErrorCode};
-        use crate::worker::retry::{
+        use crate::core::task::retry::{
             read_stored_options, StoredCancelGrace, StoredOptions, StoredRetry, StoredTimeout,
         };
 
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn a_shared_async_task_stores_its_class_and_its_grace() {
         use crate::core::task::execution::stored_execution;
-        use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
+        use crate::core::task::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
         let options = options_of(ExecutionMode::SharedAsync, Some(500_000), Some(3_000_000));
         let stored = stored_object(&options);
@@ -923,7 +923,7 @@ mod tests {
     #[test]
     fn an_isolated_task_stores_its_grace() {
         use crate::core::task::execution::stored_execution;
-        use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
+        use crate::core::task::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
         let options = options_of(ExecutionMode::Isolated, Some(2_000_000), Some(30_000_000));
         let stored = stored_object(&options);
@@ -1036,7 +1036,7 @@ mod tests {
     /// reader gives the same length back.
     #[test]
     fn a_length_with_a_part_below_one_millisecond_is_stored_and_read_back() {
-        use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
+        use crate::core::task::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
         let options = options_of(ExecutionMode::SharedAsync, Some(1_500), Some(2_000_500));
         let stored = stored_object(&options);
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(stored["cancel_grace_micros"], 1_500);
         match read_stored_options(Some(&options.stored_options_text())) {
             StoredOptions::Readable {
-                timeout: crate::worker::retry::StoredTimeout::Limit(limit),
+                timeout: crate::core::task::retry::StoredTimeout::Limit(limit),
                 cancel_grace: StoredCancelGrace::Grace(grace),
                 ..
             } => {

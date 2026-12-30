@@ -16,6 +16,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::support::{started_attempt, StartedAttempt};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
@@ -25,7 +27,8 @@ use crate::broker::published_values::{
     read_published_value, PublishedValueData, ReadPublishedValueOutcome,
 };
 use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT};
-use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::operations::attempts::{
     OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
@@ -78,7 +81,7 @@ async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
             fence: attempt.fence,
             tree_root: tree_root(),
             output_limit: crate::core::task::OutputLimit::Unlimited,
-            step: crate::telemetry::logged_step::LoggedStep::NotAStep,
+            step: crate::core::logged_step::LoggedStep::NotAStep,
         }),
         connected,
         FaultSeam::Production,

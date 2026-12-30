@@ -40,6 +40,7 @@ pub(crate) mod claim_of_call;
 mod connect;
 #[cfg(test)]
 pub(crate) use connect::connections_opened_in_this_process;
+pub(crate) mod commit_spans;
 mod ddl;
 mod deadline;
 mod environment;
@@ -75,10 +76,13 @@ mod tls;
 mod transaction;
 mod url;
 
+pub use crate::core::config::socket::{
+    Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
+    DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
+    DEFAULT_TCP_USER_TIMEOUT,
+};
 pub use connect::{
-    open_connection, ConnectPlan, ConnectPlanError, ConnectPurpose, DriverConnection, Keepalives,
-    SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE, DEFAULT_KEEPALIVES_INTERVAL,
-    DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS, DEFAULT_TCP_USER_TIMEOUT,
+    open_connection, ConnectPlan, ConnectPlanError, ConnectPurpose, DriverConnection,
 };
 pub use ddl::{
     LeafStorageProfile, PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES,
@@ -99,6 +103,8 @@ pub use schema::PERENNIAL_SCHEMA;
 pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
+pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+pub use crate::core::config::idle_close::IdleClose;
 #[cfg(test)]
 pub(crate) use environment::PASSWORD_FILE_NAME;
 pub(crate) use failure::IN_FAILED_SQL_TRANSACTION;
@@ -127,10 +133,10 @@ pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
 pub use pool::{
-    CheckoutClass, ConnectionAge, CorePool, IdleClose, IdlePing, KeptOpen, PoolPlan, PoolRole,
-    PoolSizing, PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
+    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
+    PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
     DEFAULT_IDLE_PING_AFTER, IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL,
-    POSTGRES_MAX_BACKENDS, WORKER_RESERVED_CONNECTIONS,
+    POSTGRES_MAX_BACKENDS,
 };
 pub(crate) use pool::{Followed, FollowerEnd};
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;

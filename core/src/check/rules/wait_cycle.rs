@@ -28,9 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::found::Found;
-use crate::broker::registries::{RunLimitScope, WaitEdgeKind, WaitTarget};
-use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
 use crate::check::CheckProblemCode;
+use crate::check_words::declared::{DeclaredDefinitions, DeclaredNumber};
+use crate::core::declarations::{RunLimitScope, WaitEdgeKind, WaitTarget};
 
 /// A definition whose runs can wait or be waited for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

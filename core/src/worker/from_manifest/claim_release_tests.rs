@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::serve_tests::{assert_stopped_clean, RunningWorker, ANSWER};
 use super::test_child::{core_test_child_command, LEAF_FLOW};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, send_when_open, until,
+    definitions, ended_run, registered_class, send_item_when_open, send_when_open, until,
     worker_document_on, worker_manifest_on, END_WAIT, TASK_NAME,
 };
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
@@ -31,17 +31,19 @@ use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records,
 use super::*;
 use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode, WorkflowRunState};
+use crate::core::child_command::ChildCommand;
 use crate::core::config::recovery::RecoveryConfig;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::core::declarations::WorkflowForm;
+use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
+use crate::history::enqueue::TaskSendItem;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::worker_manifest::tests::parsed;
 
 /// The longest a run takes that met a fault between its claim and its begin:
 /// half the claim lease of the manifest (60 s), so a run that ends within it did

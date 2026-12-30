@@ -12,8 +12,8 @@
 use serde_json::{json, Value};
 
 use super::support::{id_text, invalid_call_of, publishes_one, WorkflowWorld, SHORT_WAIT_MICROS};
-use crate::broker::repeat::ChangeTokenText;
-use crate::broker::workflow_waits::ChangeToken;
+use crate::core::id_texts::ChangeToken;
+use crate::core::id_texts::ChangeTokenText;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 
 /// The arguments of a page read of `run`: `size` items after `after`.

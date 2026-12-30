@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::broker::core_rows::StatementLog;
+use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
@@ -28,7 +29,6 @@ use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::execute_graph_wake_up;
 
 const GRAPH: &str = "wf.main";
 const CONSUMER: &str = "t.b";
@@ -195,7 +195,7 @@ fn a_consumer_of_the_payloads_of_signals() -> GraphBlueprint {
         .map(|step| {
             let spec = GraphSignalWaitNodeSpec {
                 signal_name: GO.to_owned(),
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                 match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                 publish_as: None,

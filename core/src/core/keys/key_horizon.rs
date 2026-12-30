@@ -279,8 +279,10 @@ impl EffectiveKeyHorizon {
 pub fn retention_cap(retention: EnqueueRetention) -> KeyHorizon {
     let days = match retention {
         EnqueueRetention::Default => {
-            let default_days = u16::try_from(crate::check::DEFAULT_DEFINITION_RETENTION_DAYS)
-                .expect("DEFAULT_DEFINITION_RETENTION_DAYS fits in u16");
+            let default_days = u16::try_from(
+                crate::check_words::generated_defaults::DEFAULT_DEFINITION_RETENTION_DAYS,
+            )
+            .expect("DEFAULT_DEFINITION_RETENTION_DAYS fits in u16");
             default_days.min(KEY_HORIZON_MAX_DAYS)
         }
         EnqueueRetention::Period(days) => days.get().min(KEY_HORIZON_MAX_DAYS),
@@ -476,7 +478,7 @@ impl From<KeyHorizon> for KeyKeepWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::periods::RetentionDays;
+    use crate::core::periods::RetentionDays;
 
     fn days(count: u64) -> KeyHorizon {
         KeyHorizon::from_days(count).expect("the test horizon is inside the bounds")

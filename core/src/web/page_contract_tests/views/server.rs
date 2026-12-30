@@ -16,7 +16,7 @@ use crate::core::config::worker_profile::{
     MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
 };
 use crate::core::task::ExecutionMode;
-use crate::feed::packed::FeedEventKind;
+use crate::events::feed_codes::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;

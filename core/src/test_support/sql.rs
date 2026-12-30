@@ -40,10 +40,10 @@ use tokio_postgres::types::{FromSqlOwned, ToSql, Type};
 use tokio_postgres::{AsyncMessage, Client, Notification, Row, SimpleQueryMessage};
 use uuid::Uuid;
 
+use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     open_connection, parse_connection_url, ConnectError, ConnectPlan, ConnectPlanError,
     ConnectPurpose, ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError,
-    DEFAULT_SOCKET_SETTINGS,
 };
 
 /// The sessions of a pool when the test names no bound (sqlx's default,
@@ -147,7 +147,7 @@ pub(crate) enum CallError {
     /// The server refused the statement, or the session failed.
     Database(Error),
     /// The function answered outside the vocabulary of its client.
-    Contract(crate::core::history::errors::HistoryError),
+    Contract(crate::history::errors::HistoryError),
 }
 
 /// A value that a test binds. Its declared PostgreSQL type follows from its

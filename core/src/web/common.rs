@@ -358,10 +358,10 @@ pub(crate) fn parse_run_id(raw: &str) -> Result<Uuid, ApiError> {
     if let Ok(id) = Uuid::parse_str(raw) {
         return Ok(id);
     }
-    if let Ok(id) = crate::text_forms::TaskRunIdText::parse(raw) {
+    if let Ok(id) = crate::core::id_texts::TaskRunIdText::parse(raw) {
         return Ok(id.0);
     }
-    if let Ok(id) = crate::text_forms::WorkflowRunIdText::parse(raw) {
+    if let Ok(id) = crate::core::id_texts::WorkflowRunIdText::parse(raw) {
         return Ok(id.0);
     }
     Err(ApiError::invalid(format!("{raw:?} is not a run id")))
@@ -429,10 +429,10 @@ mod tests {
         let id = Uuid::parse_str("0190a3c0-0000-7000-8000-000000000001").expect("a uuid");
         assert!(parse_run_id("not-a-uuid").is_err());
         assert_eq!(parse_run_id(&id.to_string()).ok(), Some(id));
-        let task = crate::text_forms::TaskRunIdText(id)
+        let task = crate::core::id_texts::TaskRunIdText(id)
             .to_text()
             .expect("a task run text form");
-        let workflow = crate::text_forms::WorkflowRunIdText(id)
+        let workflow = crate::core::id_texts::WorkflowRunIdText(id)
             .to_text()
             .expect("a workflow run text form");
         assert_eq!(parse_run_id(&task).ok(), Some(id));

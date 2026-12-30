@@ -27,23 +27,25 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredVerb, HeldCallOrigin, Keying, OutboxError, PayloadBound,
     RunDefinition,
 };
-use crate::broker::registries::{
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::{
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitDeclaration, TaskDeclaration, TaskPlacement, WorkflowForm,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::KEY_TEXT_STORED_MAXIMUM;
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
-    TaskSendBatch, TaskSendItem, TaskSendTrace,
-};
-use crate::core::history::identity::key_horizon::KeyKeepWindow;
-use crate::core::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
-use crate::core::history::rerun::steps::TaskRerunRequest;
-use crate::core::history::rerun::{TaskRerunError, WorkflowRerunError};
+use crate::core::keys::key_horizon::KeyKeepWindow;
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodecError,
 };
+use crate::history::enqueue::{
+    DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
+    TaskSendBatch, TaskSendItem, TaskSendTrace,
+};
+use crate::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
+use crate::history::rerun::steps::TaskRerunRequest;
+use crate::history::rerun::{TaskRerunError, WorkflowRerunError};
 use crate::operations::caller::workflow_start::{
     StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
@@ -65,9 +67,8 @@ use crate::operations::wire::families::sends::resolve::{
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
-use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RefusalOf, RunId, SubjectTarget};
-use crate::worker::from_manifest::AppDefinitions;
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RunId, SubjectTarget};
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{SignalSendRequest, SignalSender};
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
@@ -194,7 +195,7 @@ fn check_run_limit(
 fn workflow_version_declaration<'a>(
     defs: &'a AppDefinitions,
     target: &WorkflowTarget,
-) -> Result<&'a crate::broker::registries::WorkflowVersionDeclaration, Failure> {
+) -> Result<&'a crate::core::declarations::WorkflowVersionDeclaration, Failure> {
     let Some(workflow) = defs
         .workflows
         .iter()
@@ -695,14 +696,13 @@ pub(crate) fn task_rerun(
         TaskRerunRequest::new(request.source.uuid(), 1, request.reason.as_str().to_owned());
     rerun.command_id = request.run.map(|run| run.uuid());
     rerun.once = request.key.as_ref().map(|key| key.0.clone());
-    rerun.trace =
-        request
-            .trace
-            .as_ref()
-            .map(|trace| crate::core::history::enqueue::TaskSendTrace {
-                trace_id: trace.trace_id,
-                trace_carrier: trace.carrier.clone(),
-            });
+    rerun.trace = request
+        .trace
+        .as_ref()
+        .map(|trace| crate::history::enqueue::TaskSendTrace {
+            trace_id: trace.trace_id,
+            trace_carrier: trace.carrier.clone(),
+        });
     let (_command_id, new_id) = crate::operations::sends::task_send::rerun::assigned_ids(&rerun)
         .map_err(|error| BuildFailure::Failed(error.failure(&build_site(CallName::Rerun))))?;
     let once = rerun

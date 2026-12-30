@@ -23,16 +23,17 @@ use super::{
     decode_col, decode_value_with_codec, probe_with_savepoint, row_shape, LeafQueryOutcome,
     TaskReadError,
 };
-use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::claims::{is_undefined_table, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::catalog::RunEndKind;
-use crate::core::history::reads::{DecodedValue, TaskRunEndRecord};
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
+use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::{ParameterType, PooledConnection, Transaction, WorkDeadline};
+use crate::history::reads::{DecodedValue, TaskRunEndRecord};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 
 /// The name of the statement that reads the outcome row of a step.

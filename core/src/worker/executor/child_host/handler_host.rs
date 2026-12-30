@@ -39,19 +39,21 @@ use super::handlers::{
 };
 use super::host::{
     boot_failed, log_no_spans, run_start_hook, shortage_or, start_child_runtime, start_hook_failed,
-    AfterHookFailure, ChildHostExit, ChildStartFacts, CHILD_START_HOOK_BOUND,
+    AfterHookFailure, ChildHostExit, CHILD_START_HOOK_BOUND,
 };
-use super::link::{start_control_thread, Flushed, FrameWriter, LeaseIntake};
+use super::link::{start_control_thread, LeaseIntake};
 use super::relay::ReplyIntake;
 use super::rss::read_rss;
 use super::seats::ServeEnd;
+use crate::core::child_start::ChildStartFacts;
 use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
 use crate::process_exit::ProcessExit;
-use crate::telemetry::otlp::OtlpTraceError;
+use crate::worker::executor::child_host::frame_writer::{Flushed, FrameWriter};
 use crate::worker::executor::protocol::{
     ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
     ReportedBootCause,
 };
+use crate::worker::otlp::OtlpTraceError;
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The runtime threads of a handler child: the dispatch of the events, the

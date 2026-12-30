@@ -22,16 +22,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_command_answer, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
     OutboxError,
 };
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::events::held_call_codes::code_text;
 use crate::events::HeldCallRefusalNotice;
 use crate::feed::held_call_refused::notice_of;
-use crate::feed::refusal_codes::code_text;
 
 /// The window of the counts. Engine tuning: a longer window shows an older
 /// refusal; a shorter one forgets a refusal of the last deploy sooner. No

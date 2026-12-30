@@ -14,13 +14,15 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::workflow_history::{read_run_history, RunHistory};
 use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::catalog::DeployCode;
-use crate::client::Connected;
-use crate::events::from_feed::notice_of;
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::core::operation_form::sealed;
 use crate::feed::decode::{decode_event, needs_of, read_facts, FactsReadError, NameCache};
 use crate::feed::event::FeedEvent;
+use crate::feed::notices::notice_of;
 use crate::operations::reads::answers::{HistoryEventRead, HistoryPage, Page};
 use crate::operations::reads::context::{
     codec_of, read_contract_broken, read_failure, read_site, until_closed, ReadContext,
@@ -34,10 +36,7 @@ use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
     check_workflow_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
-use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
-use crate::refusal::convert::RefusalOf;
+use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
 use crate::refusal::{Failure, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId};
 
 /// `history`: one page of the events of a workflow run.
@@ -94,7 +93,7 @@ async fn decode_page(
     .await
     .map_err(|error| match error {
         FactsReadError::Statement(failure) => {
-            crate::refusal::convert::database::database_failure(&failure, &site)
+            crate::client_calls::refusal_of::database::database_failure(&failure, &site)
         }
         FactsReadError::Unreadable(row) => RefusalOf::failure(row, &site),
         FactsReadError::IncidentSuspects(_) => read_contract_broken(),
@@ -167,7 +166,7 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
     Ok(Page { items, next })
 }
 
-impl sealed::Sealed for ReadHistory {}
+impl crate::core::operation_form::sealed::Sealed for ReadHistory {}
 
 impl CoreOperation for ReadHistory {
     const CALL: CallName = CallName::History;

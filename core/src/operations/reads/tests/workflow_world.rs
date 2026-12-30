@@ -14,14 +14,14 @@ use std::sync::Arc;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
-use crate::client::Connected;
-use crate::operations::reads::ExpectedDefinition;
-use crate::refusal::{RegisteredName, WorkflowRunId};
-use crate::workflow_engine::durable::{
+use crate::core::declarations::WorkflowForm;
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
 };
+use crate::operations::reads::ExpectedDefinition;
+use crate::refusal::{RegisteredName, WorkflowRunId};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };

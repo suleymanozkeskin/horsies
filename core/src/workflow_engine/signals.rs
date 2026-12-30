@@ -35,7 +35,7 @@ pub(crate) mod matching;
 #[cfg(test)]
 mod refused_recorded_calls_tests;
 mod replies;
-mod signal_or_start;
+pub(crate) mod signal_or_start;
 #[cfg(test)]
 mod taken_signal_count_tests;
 pub(crate) mod target_run;
@@ -57,19 +57,20 @@ use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::{InvalidCallCode, RunEndKind};
+use crate::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 use crate::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
-use crate::core::history::identity::uuid7::is_client_uuid7;
-pub use crate::core::keys::{MatchKeyRefused, MatchKeyRule};
+use crate::core::keys::MatchKeyRule;
 use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
 };
+use crate::history::identity::uuid7::is_client_uuid7;
 use crate::refusal::{CallField, RegisteredName};
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 
+use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 pub(crate) use apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
 };
@@ -79,7 +80,7 @@ pub(crate) use end_request::{
 };
 pub use end_request::{
     request_end, validate_end_request, EndRequestAnswer, EndRequestCommand, EndRequestError,
-    EndRequestIssuer, EndRequestRefusal, EndRequestValidationError, EndRequested, EndRunCancelled,
+    EndRequestRefusal, EndRequestValidationError, EndRequested, EndRunCancelled,
 };
 pub(crate) use replies::{
     read_reply_fact_in_tx, read_reply_facts_in_tx, LeftInDatabase, ReplyFact,
@@ -620,8 +621,8 @@ pub enum SignalSendError {
     Broker(#[from] BrokerError),
 }
 
-impl From<crate::broker::core_rows::RowDecodeError> for SignalSendError {
-    fn from(error: crate::broker::core_rows::RowDecodeError) -> Self {
+impl From<crate::db::row_decode::RowDecodeError> for SignalSendError {
+    fn from(error: crate::db::row_decode::RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
     }
 }

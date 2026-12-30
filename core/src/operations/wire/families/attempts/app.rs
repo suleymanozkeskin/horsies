@@ -26,7 +26,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::client::{AttemptApp, AttemptHandle};
+use crate::client_calls::attempt::{AttemptApp, AttemptHandle};
 use crate::operations::commands::{
     CancelTaskRun, CancelWorkflowRun, FailWorkflowRun, MoveWorkflowToVersion, PauseWorkflowRun,
     RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,

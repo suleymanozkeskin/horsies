@@ -12,13 +12,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::Duration;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
-use crate::check::DEFAULT_DEFINITION_RETENTION_DAYS;
+use crate::check_words::generated_defaults::DEFAULT_DEFINITION_RETENTION_DAYS;
 use crate::core::defaults::{
     CLUSTER_WINDOW_MAX_DAYS, DEFAULT_INCIDENT_RECORD_DAYS, DEFAULT_REQUEST_RECORD_DAYS,
     DEFAULT_WORKER_SNAPSHOT_DAYS,
 };
-use crate::core::history::ddl::classes::FOREVER_CLASS_KEY;
-use crate::core::history::periods::{
+use crate::core::periods::FOREVER_CLASS_KEY;
+use crate::core::periods::{
     PeriodRefused, RetentionDays, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PERIOD_CLASS_PREFIX,
 };
 

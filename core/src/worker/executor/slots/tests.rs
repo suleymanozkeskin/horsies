@@ -10,17 +10,20 @@ use uuid::Uuid;
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
 use super::*;
+use crate::core::child_command::ChildCommand;
+use crate::core::reported_work::RssReading;
+use crate::core::task::retry::{read_stored_options, StoredOptions};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildAfterFrame,
-    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame,
-    IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
-    ReadyFrame, ReportedResult, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
+    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildFrame, ChildKind,
+    ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame, IsolatedChild, IsolatedWork,
+    NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ReportedResult,
+    ResultFrame, RunEnd, RunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
+    TaskTimeoutMicros,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
-use crate::worker::retry::{read_stored_options, StoredOptions};
+use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 
 const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000aa";
 
@@ -50,7 +53,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
         },
         options: options(stored),
         trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -589,7 +592,7 @@ fn init_frame() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -599,7 +602,7 @@ fn init_frame() -> InitFrame {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        served_app: crate::core::served_app::ServedApp::NoClient,
     }
 }
 

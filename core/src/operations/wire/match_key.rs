@@ -17,11 +17,12 @@
 use serde_json::{json, Value};
 
 use crate::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
-use crate::operations::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::Text;
-use crate::operations::wire::shape::{WireField, WireShape, WireType};
-use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::workflow_engine::signals::{MatchKeyRule, SignalMatchKey};
+use crate::core::keys::MatchKeyRule;
+use crate::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::Text;
+use crate::wire::shape::{WireField, WireShape, WireType};
+use crate::wire::write::{WireOut, WriteWire};
+use crate::workflow_engine::signals::SignalMatchKey;
 
 /// The text of a match key.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
@@ -105,7 +106,7 @@ impl From<MatchKeyWire> for SignalMatchKey {
 mod tests {
     use super::*;
     use crate::catalog::InvalidCallCode;
-    use crate::operations::wire::read::ValueArea;
+    use crate::wire::read::ValueArea;
 
     fn read(value: &Value) -> Result<MatchKeyWire, ReadFailure> {
         MatchKeyWire::read(&Reader::root(value, ValueArea::new(&[])))

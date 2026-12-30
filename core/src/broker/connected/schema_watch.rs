@@ -31,10 +31,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::broker::core_rows::{column, first_row, StatementLog};
+use crate::broker::schema_admission::{SchemaRead, SchemaStop};
 use crate::db::{
     CheckoutClass, CheckoutFailure, CorePool, NotSentCause, StatementFailure, TypedStatement,
 };
-use crate::worker::liveness::{SchemaRead, SchemaStop};
 
 /// The shortest time between two reads of the schema chain by one client.
 pub(crate) const SCHEMA_CHECK_INTERVAL: Duration = Duration::from_secs(30);

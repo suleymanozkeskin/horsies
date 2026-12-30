@@ -179,7 +179,7 @@ fn end_of_a_stop(end: Settlement) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry::logged_step::LoggedStep;
+    use crate::core::logged_step::LoggedStep;
     use crate::test_support::LogCapture;
 
     const RUN: Uuid = Uuid::from_u128(7);

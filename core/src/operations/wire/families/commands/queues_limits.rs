@@ -23,10 +23,10 @@ use crate::broker::ops::limits::{
     LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsRequest,
     LimitRunsRequestError, LimitStanding,
 };
-use crate::broker::registries::RunLimitWhenFull;
-use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
+use crate::core::declarations::RunLimitWhenFull;
 use crate::core::defaults::{PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
+use crate::core::id_texts::FeedPositionText;
 use crate::operations::commands::support::page_field;
 use crate::operations::commands::types::{CommandEffect, MaxOpen, OperatorReason};
 use crate::operations::commands::{
@@ -40,14 +40,14 @@ use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
-use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
-use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::shared::{count_of_text, count_text, cursor_text, INT8_MAXIMUM};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId, SubjectTarget,
 };
+use crate::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Decimal, Items, Text, UserJson};
+use crate::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
 impl WireOperation for ReadQueueState {

@@ -78,12 +78,12 @@ pub fn worker_registry(names: WorkerNames<'_>, facts: WorkerFacts) -> WorkerRegi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::task::execution::ExecutionMode;
     use crate::telemetry::catalog::MetricId;
     use crate::telemetry::declared::{FoldReason, FoldedName, MAX_DECLARED_NAMES};
     use crate::telemetry::labels::DeclaredSource;
     use crate::telemetry::registry::{Recorded, SampleValue};
     use crate::test_support::telemetry::series_of;
-    use crate::ExecutionMode;
 
     fn facts() -> WorkerFacts {
         WorkerFacts {

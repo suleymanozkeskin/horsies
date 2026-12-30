@@ -23,11 +23,10 @@ use super::scripted::{
 };
 use super::*;
 use crate::catalog::RunEndKind;
+use crate::core::reported_work::{LeftoverName, LoopHoldsTasks};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{
-    BodyEnd, BodyReturnedFrame, ChildFrame, LeftoverName, LoopHoldsTasks,
-};
+use crate::worker::executor::protocol::{BodyEnd, BodyReturnedFrame, ChildFrame};
 use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 
 // ---------------------------------------------------------------------------
@@ -52,8 +51,9 @@ fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
 fn the_leftover_backstop_is_the_longest_child_end_and_the_margin() {
     use super::isolated::{isolated_leftover_backstop, longest_leftover_end};
     use super::seat_runs::SHARED_BACKSTOP_MARGIN;
+    use crate::core::reported_work::STUCK_REPORT_DELAY;
     use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
-    use crate::worker::executor::protocol::{CancelGraceMicros, STUCK_REPORT_DELAY};
+    use crate::worker::executor::protocol::CancelGraceMicros;
 
     for micros in [DEFAULT_CANCEL_GRACE_MICROS, 3_000_000, 5_000_000] {
         let grace = CancelGraceMicros::new(micros).unwrap();

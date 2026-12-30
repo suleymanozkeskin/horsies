@@ -60,6 +60,7 @@ use crate::core::codec::JsonText;
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::error::TaskError;
+use crate::core::task::retry::{admit_retry, RetryAdmission};
 use crate::core::value_codec::{PlainStoredValue, ValueCodec};
 use crate::db::CorePool;
 use crate::telemetry::labels::ClaimReleaseReason;
@@ -73,7 +74,6 @@ use crate::worker::end_write_span::{
 use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::{EndSubject, HeldEnds};
-use crate::worker::retry::{admit_retry, RetryAdmission};
 
 /// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
 const DEFAULT_OUTCOME_FLUSHERS: usize = 4;
@@ -817,13 +817,14 @@ mod unit_tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::core::task::execution::ExecutionMode;
+    use crate::core::trace_carrier::StoredTraceId;
     use crate::events::{AttemptStart, RunTrace};
-    use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::worker::executor::protocol::{
         FailureDetail, ReportedResult, RunEnd, RunWorkflow, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
-        ExecutionMode, ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
+        ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
     };
 
     fn sample_task() -> ClaimedTask {
@@ -846,7 +847,7 @@ mod unit_tests {
                 retry_count: 0,
                 max_retries: 0,
             },
-            options: crate::worker::retry::read_stored_options(None),
+            options: crate::core::task::retry::read_stored_options(None),
             trace: RunTrace::NoCarrier,
             trace_id: StoredTraceId::NoTraceId,
         }

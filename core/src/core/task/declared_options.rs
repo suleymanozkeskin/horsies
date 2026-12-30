@@ -44,7 +44,7 @@ pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyErr
     }
 }
 use crate::core::error::EngineErrorCode;
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+use crate::core::task::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// A length in whole microseconds that a task declares, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,7 +410,7 @@ fn checked_grace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::retry::MAX_TASK_TIMEOUT_MICROS;
+    use crate::core::task::retry::MAX_TASK_TIMEOUT_MICROS;
 
     /// The declaration of an `ISOLATED` task with no options.
     fn declared() -> DeclaredTaskOptions {

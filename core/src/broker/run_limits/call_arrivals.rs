@@ -25,8 +25,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::ArrivalStatus;
-use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 
 /// Arrives each due entry of the limit keys (`$1[i]`, `$2[i]`) at its limit, in

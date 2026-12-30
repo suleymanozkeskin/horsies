@@ -17,20 +17,19 @@ use std::path::Path;
 
 use super::loss_tests::until_begun;
 use super::serve_tests::RunningWorker;
-use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
-};
+use super::tests::{definitions, ended_run, registered_class, send_when_open, worker_document_on};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_holding_its_first_run, process_ended, TestDir,
 };
 use crate::worker::executor::slots::PoolStopReport;
+use crate::worker_manifest::tests::parsed;
 
 /// The worker row that the booted worker registered.
 async fn worker_id_of(database: &TestDatabase) -> i32 {

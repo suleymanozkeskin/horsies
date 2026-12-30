@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use super::live_call::CodeAtStep;
 use crate::catalog::{DeployCode, QuarantineReason};
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
-use crate::core::history::rerun::SqlStateCode;
+use crate::core::sql_state::SqlStateCode;
 use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::value_codec::ValueCodecError;
 

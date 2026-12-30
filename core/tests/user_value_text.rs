@@ -152,7 +152,7 @@ struct Known {
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/src/durable/journal_state.rs",
         item: "ObservedFactMeta",
         kind: SiteKind::DeserializeField,
         count: 7,
@@ -161,7 +161,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/src/durable/journal_state.rs",
         item: "RecordedReadMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -170,7 +170,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/src/durable/journal_state.rs",
         item: "TaskStateMeta",
         kind: SiteKind::DeserializeField,
         count: 5,
@@ -179,7 +179,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/src/durable/journal_state.rs",
         item: "WorkflowEndMeta",
         kind: SiteKind::DeserializeField,
         count: 3,
@@ -188,7 +188,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
+        file: "core/src/durable/journal_state.rs",
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
@@ -225,7 +225,7 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the retention config"),
     },
     Known {
-        file: "core/src/core/history/enqueue.rs",
+        file: "core/src/history/enqueue.rs",
         item: "parse_optional_object",
         kind: SiteKind::ValueDeserialize,
         count: 1,
@@ -243,7 +243,7 @@ const KNOWN_SITES: &[Known] = &[
         ),
     },
     Known {
-        file: "core/src/core/history/rerun/input_envelope.rs",
+        file: "core/src/history/rerun/input_envelope.rs",
         item: "decode_input_envelope",
         kind: SiteKind::TypedLetParse,
         count: 1,

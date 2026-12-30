@@ -18,9 +18,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::core::value_codec::ValueCodecError;
-use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::workflow_engine::quarantine::QuarantineDetail;
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// How long a graph run waits after a failed codec: the delay of every release
 /// whose cause can still hold at the next claim.

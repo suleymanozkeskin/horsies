@@ -15,11 +15,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::broker::registries::WaitTarget;
 use crate::catalog::SeatEndCode;
-use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
-};
+use crate::core::declarations::WaitTarget;
+use crate::durable::{DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };

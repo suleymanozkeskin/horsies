@@ -17,6 +17,7 @@ use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
+use crate::core::child_command::ChildCommand;
 use crate::events::FeedNotice;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
@@ -24,7 +25,6 @@ use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
 };
-use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::RegistrationRefused;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use crate::worker_manifest::tests::{manifest, named, parsed};
@@ -90,7 +90,7 @@ fn client_with_worker(url: &str, command: &ChildCommand) -> ClientCore {
 pub(super) fn client_from(
     config: crate::core::config::PostgresConfig,
     manifest: crate::worker_manifest::WorkerManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    definitions: crate::core::declarations::AppDefinitions,
 ) -> ClientCore {
     client_from_with_exit(config, manifest, definitions, ProcessExit::default())
 }
@@ -100,7 +100,7 @@ pub(super) fn client_from(
 fn client_from_with_exit(
     config: crate::core::config::PostgresConfig,
     manifest: crate::worker_manifest::WorkerManifest,
-    definitions: crate::worker::from_manifest::AppDefinitions,
+    definitions: crate::core::declarations::AppDefinitions,
     process_exit: ProcessExit,
 ) -> ClientCore {
     let data = ClientConfigData {
@@ -117,7 +117,7 @@ fn client_from_with_exit(
             metrics: crate::client::MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: crate::client::OtlpEndpoint::Off,
         },
-        codec: crate::worker::from_manifest::AppCodec::PlainValues,
+        codec: crate::core::declarations::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit,
         give_up_after: crate::client::GiveUpAfter::default(),
@@ -126,7 +126,7 @@ fn client_from_with_exit(
     let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
-        crate::broker::client_family::ClientFamily::Rust,
+        crate::core::client_family::ClientFamily::Rust,
         ClientConfig::of_checked(
             data,
             connect,
@@ -568,8 +568,8 @@ fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_names_the_cycle(
 #[test]
 fn a_lost_reply_of_the_worker_registration_is_a_transient_refusal_and_no_defect() {
     use crate::catalog::TransientCode;
+    use crate::client_calls::refusal_of::RefusalOf;
     use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
-    use crate::refusal::convert::RefusalOf;
 
     let lost = StatementFailure::OutcomeUnknown {
         statement: "register_worker",

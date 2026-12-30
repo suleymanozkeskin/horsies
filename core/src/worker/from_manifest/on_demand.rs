@@ -18,10 +18,10 @@ use tokio::time::Instant;
 use super::claimed::QueueNames;
 use super::step_rest::{ClaimTurn, StepRest};
 use crate::broker::claims::{LeftInRoutes, NextDue};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::worker::children::{OnDemandIsolated, WorkerChildren};
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::on_demand::{RouteLook, WaitingWork};
-use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::worker::{WaitingIsolatedRoute, WorkerCoordinator};
 
 /// Looks at the isolated routes of a worker whose isolated child starts on

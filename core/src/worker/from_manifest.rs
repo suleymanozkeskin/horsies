@@ -188,7 +188,7 @@ mod wake_ups;
 mod worker_telemetry;
 mod workflows;
 
-pub use crate::core::declarations::{AppCodec, AppDefinitions};
+use crate::core::declarations::{AppCodec, AppDefinitions};
 pub use notices::HeldCommandRelayEnd;
 pub(crate) use serve::log_settlement;
 #[cfg(test)]
@@ -206,18 +206,23 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::ProcessConnectError;
+use crate::broker::connect_inputs::ConnectInputsRefused;
 use crate::broker::installation::InstallationId;
 use crate::broker::outbox::AppDatabaseInstallationCheck;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::RegistrationError;
-use crate::client::{AttemptApp, ConnectInputsRefused};
+use crate::broker::schema_admission::SchemaStop;
+use crate::client_calls::attempt::AttemptApp;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::worker_profile::ProfileSelectionRefused;
-use crate::core::history::errors::HistoryError;
+use crate::core::served_app::ServedApp;
+use crate::core::worker_liveness::LivenessTimingError;
 use crate::core::PostgresConfigError;
 use crate::db::CheckoutFailure;
+use crate::durable::wake_up::WakeUpPolicyError;
+use crate::history::errors::HistoryError;
 use crate::worker::backoff::{DatabaseStartFailed, StartRetrySchedule};
 use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
@@ -226,15 +231,12 @@ use crate::worker::executor::placement::PlacementRefused;
 use crate::worker::executor::slots::{ChildrenServeFailed, ChildrenStartFailed};
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
-use crate::worker::liveness::{LivenessTimingError, SchemaStop};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
-use crate::worker::served_app::ServedApp;
 use crate::worker::worker::CoordinatorStopped;
 use crate::worker_manifest::WorkerManifest;
-use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
 /// The log target of the boot step records: the worker logger of the clients.
 pub const WORKER_BOOT: &str = "perennial.worker";
@@ -352,8 +354,8 @@ pub enum WorkerStartRefused {
     /// outside the bounds of `perennial_cluster_settings.stored_value_limit`.
     #[error(
         "the stored value limit {bytes} of the cluster settings is outside {}..={} bytes",
-        crate::broker::registries::STORED_VALUE_MIN_BYTES,
-        crate::broker::registries::STORED_VALUE_MAXIMUM
+        crate::core::declarations::STORED_VALUE_MIN_BYTES,
+        crate::core::defaults::STORED_VALUE_MAXIMUM
     )]
     StoredValueLimit { bytes: i64 },
     /// The scheduler settings are outside the bounds of the scheduler.

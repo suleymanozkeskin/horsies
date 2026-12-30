@@ -39,14 +39,17 @@ use super::*;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
-    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
-use crate::core::history::commands::CoverageOptions;
+use crate::core::declarations::WorkflowRunDeadline;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use crate::core::task::execution::ExecutionMode;
+use crate::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
@@ -104,12 +107,12 @@ fn version_keyed_by_tenant() -> super::resolve::VersionRow {
         meta: super::resolve::RegisteredVersionMeta {
             workflow_version_id: 11,
             version: 1,
-            form: crate::broker::registries::WorkflowForm::Graph,
+            form: crate::core::declarations::WorkflowForm::Graph,
             wake_up_priority: 50,
             run_limit: Some(crate::workflow_engine::limit_keying::RegisteredRunLimit {
                 run_limit_id: 7,
                 limit_name: "per_tenant".to_owned(),
-                keying: crate::core::history::enqueue::RunLimitKeying::InputField {
+                keying: crate::history::enqueue::RunLimitKeying::InputField {
                     key_field: "tenant".to_owned(),
                 },
             }),
@@ -126,7 +129,7 @@ fn resolve_start_keyed_by(
 ) -> Result<Vec<super::resolve::ResolvedWorkflowItem>, StartWorkflowError> {
     let mut item = WorkflowStartItem::new("per_tenant.graph", Some(1), 1, br#"{}"#.to_vec());
     item.declared_run_limit = Some(
-        crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
+        crate::history::enqueue::DeclaredRunLimitBinding::input_field(
             "per_tenant",
             field,
             br#""acme""#,
@@ -246,7 +249,7 @@ async fn start_fixture() -> StartFixture {
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 30 }),
         }],
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,

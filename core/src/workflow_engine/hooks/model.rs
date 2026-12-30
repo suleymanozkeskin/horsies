@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
-pub use crate::events::feed_codes::HookNotStartedCause;
+use crate::events::feed_codes::HookNotStartedCause;
 
 /// The id of one registered hook target (`perennial_hook_targets.hook_target_id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

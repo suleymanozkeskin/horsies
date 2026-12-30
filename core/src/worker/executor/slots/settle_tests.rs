@@ -14,17 +14,17 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::read_task_run_attempts;
 use crate::catalog::RunEndKind;
 use crate::core::config::payload::PayloadPolicy;
-use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
+use crate::core::task::retry::read_stored_options;
 use crate::events::AttemptStart;
+use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ReportedResult, SharedWork, StoredOptionsRefusal,
 };
-use crate::worker::retry::read_stored_options;
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -258,7 +258,7 @@ fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(999_999).is_none());
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000).is_some());
     assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(
-        crate::worker::retry::MAX_TASK_TIMEOUT_MICROS + 1
+        crate::core::task::retry::MAX_TASK_TIMEOUT_MICROS + 1
     )
     .is_none());
 }

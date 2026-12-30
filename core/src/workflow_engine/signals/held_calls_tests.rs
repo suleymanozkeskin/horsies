@@ -21,19 +21,19 @@ use crate::broker::outbox::{
     SignalRefusedAtApply,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
 use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::core::task::send_types::SendOnce;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands, RelayPassReport};
 use crate::workflow_engine::port_tests::support::{
@@ -1048,8 +1048,8 @@ const LOCK_NS_ID_RANGE: i32 = 1_213_354_825;
 async fn fixture_with_classes_below() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_workflow(durable("dur.sig").with_signal("approval", 2))
-        .with_workflow_class_below(crate::broker::registries::RetentionKind::Period { days: 7 })
-        .with_workflow_class_below(crate::broker::registries::RetentionKind::Forever)
+        .with_workflow_class_below(crate::core::declarations::RetentionKind::Period { days: 7 })
+        .with_workflow_class_below(crate::core::declarations::RetentionKind::Forever)
         .observing_all_definitions();
     GraphTestHarness::new(cfg).await
 }

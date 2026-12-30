@@ -35,7 +35,7 @@ use crate::broker::ops::refused_calls::RefusedHeldCalls;
 use crate::broker::ops::worker_facts::read_listed_workers;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
-use crate::feed::refusal_codes::{code_text, HeldCallRefusalKind};
+use crate::events::held_call_codes::{code_text, HeldCallRefusalKind};
 use crate::operations::commands::ListLimitMembers;
 use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};

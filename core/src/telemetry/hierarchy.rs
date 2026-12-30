@@ -32,8 +32,6 @@ use uuid::Uuid;
 
 use crate::telemetry::logs::{FieldForm, IdField};
 
-pub(crate) mod commit;
-
 /// The most span events one span carries. Source: the OpenTelemetry SDK
 /// span limit default (`OTEL_SPAN_EVENT_COUNT_LIMIT` = 128).
 pub const SPAN_EVENT_MAXIMUM: usize = 128;
@@ -488,16 +486,21 @@ mod tests {
     use serial_test::serial;
 
     use crate::broker::core_rows::StatementLog;
-    use crate::broker::registries::WorkflowForm;
     use crate::broker::workflow_reads::WorkflowRunLocation;
     use crate::catalog::SeatEndCode;
-    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::core::declarations::WorkflowForm;
+    use crate::core::keys::MatchKeyRule;
+    use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+    use crate::durable::wake_up::{
+        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    };
+    use crate::durable::{
+        run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
+    };
+    use crate::history::identity::uuid7::mint_workflow_id;
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
     use crate::telemetry::logs_tests::SharedBuffer;
     use crate::test_support::own_process::OwnProcess;
-    use crate::workflow_engine::durable::{
-        run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
-    };
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
         GraphTaskNodeSpec, GraphTimerTarget,
@@ -506,14 +509,10 @@ mod tests {
         GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
     };
     use crate::workflow_engine::signals::{
-        prepare_signal, send_signal, MatchKeyRule, SignalDedup, SignalMatchKey, SignalSendAnswer,
+        prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer,
         SignalSendRequest, SignalSender, WaitMatchKey,
     };
-    use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-    use crate::workflow_engine::wake_up::{
-        record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
-        WakeUpFailureKind, WakeUpReleaseOutcome,
-    };
+    use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 
     const OWN_PROCESS: OwnProcess = OwnProcess::of_module("telemetry::hierarchy::tests", "hs_");
 
@@ -637,7 +636,7 @@ mod tests {
                 workflow_run_id: run,
                 retention_class_id: harness.workflow_class_id,
             },
-            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
                 workflow.to_owned(),
             ),
             signal_name: signal_name.to_owned(),
@@ -1259,7 +1258,7 @@ mod tests {
                         "wait",
                         GraphSignalWaitNodeSpec {
                             signal_name: "approval".to_owned(),
-                            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
                             match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                             until: GraphTimerTarget::after_duration(
                                 std::time::Duration::from_secs(3_600),
@@ -1393,7 +1392,7 @@ mod tests {
         let mut harness = GraphTestHarness::new(cfg).await;
         harness.register_builder("wf.late", 1, |_| {
             let mut spec = GraphTaskNodeSpec::new("t.echo");
-            spec.deadline = Some(crate::core::history::enqueue::TaskSendDeadline::At {
+            spec.deadline = Some(crate::history::enqueue::TaskSendDeadline::At {
                 instant: chrono::DateTime::from_timestamp(1, 0).expect("a past time"),
                 scope: crate::core::task::DeadlineScope::BeforeFirstAttempt,
             });

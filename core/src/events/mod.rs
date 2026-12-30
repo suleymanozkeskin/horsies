@@ -32,11 +32,11 @@
 //! never positions, so a new type changes no existing tag.
 
 pub(crate) mod feed_codes;
-mod feed_values;
-pub(crate) mod from_feed;
+pub(crate) mod feed_values;
+
 pub(crate) mod held_call_codes;
-mod records;
-mod schema;
+pub(crate) mod records;
+pub(crate) mod schema;
 mod values;
 mod worker_causes;
 

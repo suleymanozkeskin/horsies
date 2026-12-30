@@ -32,23 +32,26 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{core_pool_for_test_url, open_pools_with_held_pump_for_test_url};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_SETTLE_SPAN,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
+use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 use crate::catalog::engine_written_error_codes;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+};
 use crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS;
-use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::{
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::{DeadlineScope, SendOnce};
+use crate::db::CorePool;
+use crate::history::commands::CoverageOptions;
+use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDeadline, TaskSendDue,
     TaskSendItem,
 };
-use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::task::{DeadlineScope, SendOnce};
-use crate::db::CorePool;
-use crate::test_runtime::INSTALL_TEST_CLOCK_SQL;
+use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 
@@ -402,7 +405,7 @@ fn registration(pid: i32) -> RegistrationRequest {
         tasks: vec![task(PLAIN_TASK, None), task(LIMITED_TASK, Some(one_place))],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

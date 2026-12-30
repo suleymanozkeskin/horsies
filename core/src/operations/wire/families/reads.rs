@@ -82,8 +82,8 @@ macro_rules! wire_read {
                 crate::operations::CoreOperation::target(request)
             }
 
-            fn connect_wait(request: &Self) -> crate::client::ConnectWait {
-                crate::client::ConnectWait::of_wait(request.max_wait.get())
+            fn connect_wait(request: &Self) -> crate::client_calls::connect_stage::ConnectWait {
+                crate::client_calls::connect_stage::ConnectWait::of_wait(request.max_wait.get())
             }
 
             fn build<'a>(

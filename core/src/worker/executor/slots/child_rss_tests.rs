@@ -9,7 +9,8 @@ use std::num::NonZeroU32;
 use chrono::Utc;
 
 use super::*;
-use crate::worker::executor::protocol::{ProcessId, RssMb, RssReading};
+use crate::core::reported_work::{RssMb, RssReading};
+use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::supervisor::BootFailureCause;
 
 fn pid(value: u32) -> ProcessId {

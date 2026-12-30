@@ -10,7 +10,7 @@ mod time_bounds;
 use serde_json::json;
 
 use super::test_support::{answered, refused, slot_bytes, WireFixture};
-use crate::client::CallForm;
+use crate::client_calls::call_form::CallForm;
 use crate::operations::wire::{run, AppCall, WireCall};
 
 #[tokio::test]
@@ -161,7 +161,7 @@ const READING_OPERATIONS: &[&str] = &[
 
 #[test]
 fn an_operation_is_a_read_exactly_when_it_only_reads() {
-    use crate::operations::list::OPERATION_SCHEMAS;
+    use crate::client::operation_list::OPERATION_SCHEMAS;
     use crate::operations::wire::WireCallKind;
     for schema in OPERATION_SCHEMAS {
         let expected = match READING_OPERATIONS.contains(&schema.name) {

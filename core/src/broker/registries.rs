@@ -18,15 +18,15 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
-use crate::check::CheckProblemCode;
+use crate::check_words::problem_code::CheckProblemCode;
+use crate::core::keys::MatchKeyRule;
+use crate::core::schedule_times::{canonical_pattern_text, parse_timezone};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
-use crate::worker::scheduler::calculator::{canonical_pattern_text, parse_timezone};
 use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
-use crate::workflow_engine::signals::MatchKeyRule;
 use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -41,22 +41,21 @@ pub use worker_configuration::{
     TurnsConfiguration, WorkerConfiguration,
 };
 
-pub(crate) use crate::core::declarations::{stored_length_micros, wait_edges_of};
+use crate::core::declarations::wait_edges_of;
 #[cfg(test)]
-pub(crate) use crate::core::declarations::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
+use crate::core::declarations::{test_durable_body, TEST_DURABLE_SEGMENT_STEPS};
 /// The declarations that a registration reads.
-pub use crate::core::declarations::{
+use crate::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
     EndHookDeadline, HookTargetSpec, PlaceReuse, PlaceReuseStart, QueueDeclaration,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RetentionPeriodOutOfRange,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
-    ScheduleTargetSpec, SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration,
-    StoredDeadlineError, StoredLengthError, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, UnknownStoredCode, WaitEdgeKind, WaitEdgeSpec, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY,
-    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RESERVED_END_REQUEST_SIGNAL,
-    RETENTION_LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
+    ScheduleTargetSpec, SignalDeclaration, StoredDeadlineError, TaskDeclaration, TaskKind,
+    TaskOptionsSpec, TaskPlacement, UnknownStoredCode, WaitEdgeSpec, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM,
+    MAX_CLUSTER_WINDOW_DAYS, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY,
+    RESERVED_END_REQUEST_SIGNAL, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
     STORED_VALUE_MIN_BYTES,
 };
 
@@ -88,12 +87,12 @@ pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
 /// Upper bound on `perennial_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
-pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Maximum number of counter stripes in one queue or cluster permit pool.
 pub const MAX_PERMIT_STRIPES: i16 = 64;
 
-pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
+use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 
 /// Maximum UTF-8 byte length of general registry names: the bound of a
 /// definition name.
@@ -109,7 +108,7 @@ pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The execution mode declared on tasks, workflow versions and claim routes
 /// (`execution_mode`): the one execution mode type of the core.
-pub use crate::core::task::ExecutionMode;
+use crate::core::task::ExecutionMode;
 
 /// The execution mode of a stored `execution_mode` code of a registry row.
 ///
@@ -957,7 +956,7 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,
-            crate::worker::scheduler::calculator::SCHEDULE_TIMEZONE_MAX_BYTES,
+            crate::core::schedule_times::SCHEDULE_TIMEZONE_MAX_BYTES,
         )?;
         parse_timezone(&sched.time_zone).map_err(|err| {
             RegistrationError::InvalidDeclaration(format!(

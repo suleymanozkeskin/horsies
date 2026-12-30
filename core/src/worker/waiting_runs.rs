@@ -37,8 +37,8 @@ use crate::broker::run_limits::{
 };
 use crate::broker::BrokerError;
 use crate::db::{CorePool, TypedStatement};
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::recovery::{ReaperPassReport, StepOutcome};
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
 /// The waiting runs that a round looks for.
@@ -366,10 +366,10 @@ mod tests {
     use crate::broker::outbox::send_in_caller_tx;
     use crate::broker::pools::open_pools_with_held_pump_for_test_url;
     use crate::core::config::app_databases::AppDatabaseName;
-    use crate::core::history::enqueue::{
+    use crate::db::IsolationLevel;
+    use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
-    use crate::db::IsolationLevel;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
     static TEST_CHECKOUT: TypedStatement =

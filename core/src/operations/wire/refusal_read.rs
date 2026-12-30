@@ -20,14 +20,12 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::broker::repeat::FeedPositionText;
 use crate::catalog::{
     CodeEnum, DeployCode, InvalidCallCode, RunEndKind, TaskRunStateCode, TransientCode,
     WorkflowRunStateCode,
 };
-use crate::operations::wire::read::{
-    ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
-};
+use crate::core::id_texts::FeedPositionText;
+use crate::core::id_texts::QuarantineId;
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
@@ -36,7 +34,7 @@ use crate::refusal::{
     RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, RunStateCode,
     RunsToReconcile, SchemaVersions, SubjectTarget, WorkflowRunId,
 };
-use crate::workflow_engine::quarantine::QuarantineId;
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
 
 /// Why a refusal record is not the record of a refusal.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

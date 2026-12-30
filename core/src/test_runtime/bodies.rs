@@ -39,13 +39,13 @@ use crate::core::task::{
     AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
     RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
 };
+use crate::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 use crate::events::AttemptNumber;
-use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
-use crate::refusal::RunId;
-use crate::worker::executor::child_host::{
+use crate::host::running_body::run_work::{
     run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
 };
-use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
+use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
+use crate::refusal::RunId;
 
 /// What a stand-in body sees of its attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]

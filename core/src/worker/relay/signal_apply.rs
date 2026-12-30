@@ -56,12 +56,12 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::SIGNAL_OR_START_TRIES;
-use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::db::{Transaction, WorkDeadline};
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::history::partitions::call_ranges::RunOfCall;
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, classify_found_signal, lock_run_exclusive_in,
     prepare_held_signal_or_start, prepare_match_key, signal_or_start_in_tx, HeldSignalParts,

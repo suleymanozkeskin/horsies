@@ -29,13 +29,14 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_reserved, column, first_row, query_in, query_unnamed_in, read_on, roll_back,
-    RowDecodeError, StatementLog,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::failed_rows::FailedRows;
 use crate::broker::pass_scan::{reads_on, MissingPartitions, PartitionOutlook, ScanStart};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,

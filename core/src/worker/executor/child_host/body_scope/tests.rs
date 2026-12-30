@@ -14,13 +14,13 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::super::cancel_tests::{begun_attempt, WORKER_ID};
-use super::super::end_path::BlockingLatch;
 use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts, RunLog};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
 use super::super::seats::isolated_body;
 use super::*;
+use crate::core::logged_step::LoggedStep;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fencing::TaskAttempt;
@@ -29,7 +29,7 @@ use crate::core::task::fn_trait::{
 };
 use crate::core::task::ResultBlocks;
 use crate::events::{MaxRetries, QueueName, TraceCarrierText};
-use crate::telemetry::logged_step::LoggedStep;
+use crate::host::running_body::end_path::BlockingLatch;
 use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
 
 /// The task name of the row that `seed_claimed` writes.
@@ -803,8 +803,10 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
 
 /// A relayed attempt whose link answers nothing: for a body that makes no
 /// attempt call.
-fn no_relay_attempt() -> crate::client::AttemptHandle {
-    use crate::client::{AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+fn no_relay_attempt() -> crate::client_calls::attempt::AttemptHandle {
+    use crate::client_calls::attempt::{
+        AttemptHandle, RelayCalls, RelayFuture, RelayLink, RelayOutcome,
+    };
     use crate::operations::wire::WireCall;
     struct NoCalls;
     impl RelayCalls for NoCalls {

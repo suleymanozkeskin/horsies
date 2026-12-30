@@ -16,14 +16,16 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::RerunLineage;
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::task_caller::{outbox_rerun_with_origin, rerun_in_caller_with_origin};
 use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
-use crate::client::Connected;
+use crate::client_calls::refusal_of::RefusalOf;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::{
+use crate::core::operation_form::sealed;
+use crate::history::rerun::{
     prepare_task_rerun_on_pool, rerun_send_config, to_rerun_command_payload, CallerCommit,
     CallerRerunOutcome, CallerTransaction, PrepareTaskRerunOutcome,
 };
@@ -34,8 +36,8 @@ use crate::operations::caller::task_send::send::{caller_site, prelude_site, queu
 use crate::operations::caller::workflow_start::answer::held_failure;
 use crate::operations::sends::task_send::convert::rerun_refusal_failure;
 use crate::operations::sends::task_send::RerunTaskRun;
-use crate::operations::{sealed, CallCopy, CallName, CallerOperation, OperationFuture};
-use crate::refusal::{RefusalCode, RefusalOf, RunId, SubjectTarget, TaskRunId};
+use crate::operations::{CallCopy, CallName, CallerOperation, OperationFuture};
+use crate::refusal::{RefusalCode, RunId, SubjectTarget, TaskRunId};
 
 /// The task rerun of a caller's transaction: prepared on the Perennial
 /// database, or an outbox row with names that the relay resolves.
@@ -169,9 +171,9 @@ impl RerunTaskRunInCaller {
         codec: &dyn crate::core::value_codec::ValueCodec,
         deadline: crate::db::WorkDeadline,
     ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
-        use crate::core::history::rerun::caller::OwnTransaction;
-        use crate::core::history::rerun::rerun_in::prepare_task_rerun_in_tx;
-        use crate::core::history::rerun::steps::rerun_send_config;
+        use crate::history::rerun::caller::OwnTransaction;
+        use crate::history::rerun::rerun_in::prepare_task_rerun_in_tx;
+        use crate::history::rerun::steps::rerun_send_config;
 
         let site = caller_site(CallName::Rerun);
         let RerunSource::Prepared(rerun) = self.source else {
@@ -231,7 +233,7 @@ impl RerunTaskRunInCaller {
 fn ready_rerun(
     outcome: PrepareTaskRerunOutcome,
     rerun: &RerunTaskRun,
-) -> Result<Box<crate::core::history::rerun::PreparedTaskRerun>, crate::refusal::Failure> {
+) -> Result<Box<crate::history::rerun::PreparedTaskRerun>, crate::refusal::Failure> {
     match outcome {
         PrepareTaskRerunOutcome::Ready(prepared) => Ok(prepared),
         PrepareTaskRerunOutcome::Refused(refusal) => Err(rerun_refusal_failure(
@@ -246,7 +248,7 @@ fn ready_rerun(
 /// database: inline when it has no key, held when it has one.
 async fn write_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    prepared: &crate::core::history::rerun::PreparedTaskRerun,
+    prepared: &crate::history::rerun::PreparedTaskRerun,
     app_database: AppDatabaseName,
     origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
@@ -267,7 +269,7 @@ async fn write_on_perennial<T: CallerTransaction>(
     .map_err(|error| error.failure(&caller_site(CallName::Rerun)))
 }
 
-impl sealed::Sealed for RerunTaskRunInCaller {}
+impl crate::core::operation_form::sealed::Sealed for RerunTaskRunInCaller {}
 
 impl CallerOperation for RerunTaskRunInCaller {
     const CALL: CallName = CallName::Rerun;

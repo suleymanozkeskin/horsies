@@ -27,21 +27,23 @@ use super::loss_tests::{
 use super::own_stop_served_tests::until_serving;
 use super::serve_tests::RunningWorker;
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, until, worker_document_on, BOOT_WAIT,
+    definitions, ended_run, registered_class, until, worker_document_on, BOOT_WAIT,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimLimit, SkippedTaskNameIds,
+    ClaimAttemptsRequest, SkippedTaskNameIds,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::catalog::RunEndKind;
+use crate::core::config::bounded::ClaimLimit;
 use crate::core::config::recovery::RecoveryConfig;
+use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
-use crate::worker::liveness::WorkerLivenessTiming;
+use crate::worker_manifest::tests::parsed;
 
 /// The recovery config of the live test that found the long wait: a claim
 /// lease of 3 s, a beat every second, a self-stop after 3 s and a margin of

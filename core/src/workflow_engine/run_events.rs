@@ -167,7 +167,7 @@ pub(crate) async fn insert_durable_workflow_event_in(
         .into());
     };
     row.try_get("seq").map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::RowDecode(crate::db::row_decode::RowDecodeError::Column {
             statement: "durable_insert_workflow_event_with_feed",
             column: "seq",
             cause,

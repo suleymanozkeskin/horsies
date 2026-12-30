@@ -28,10 +28,11 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
+use crate::core::task::execution::ExecutionMode;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_pass::ClaimedAheadAttempt;
-use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
+use crate::worker::executor::slots::FreeCapacity;
 
 /// One claim-ahead attempt with the instant the worker began holding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +233,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::broker::claims::{ClaimedAttempt, ReplacedAttempt};
-    use crate::broker::registries::ExecutionMode;
+    use crate::core::task::execution::ExecutionMode;
     use crate::worker::claim_pass::ReadAttempt;
     use crate::worker::held_claims::HeldClaims;
 

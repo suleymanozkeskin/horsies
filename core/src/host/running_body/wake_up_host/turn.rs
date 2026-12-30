@@ -53,11 +53,11 @@ use super::{
     WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome, WakeUpWorkBell,
 };
 use crate::catalog::SeatEndCode;
-use crate::host::running_body::reported_work::{LeftoverName, RssReading, StuckWork};
+use crate::core::reported_work::{LeftoverName, RssReading, StuckWork};
+use crate::durable::wake_up::{end_of_waiting_wake_up, EngineStopCause};
 use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
-use crate::workflow_engine::wake_up::{end_of_waiting_wake_up, EngineStopCause};
 
 /// How one run of the body ended.
 enum StepExit {

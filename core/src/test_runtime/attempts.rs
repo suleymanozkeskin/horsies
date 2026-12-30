@@ -29,15 +29,15 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::crash::{crash_pending, crash_site};
 use super::faults::AttemptFaults;
 use super::stepping::{broker_error, StepError, Stepper};
 use super::CrashPoint;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::client::connect_stage::value_codec_of;
-use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, Connected, FaultSeam};
+use crate::client_calls::connect_stage::value_codec_of;
+use crate::core::crash_points::{crash_pending, crash_site};
 use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::worker::cancel_router::PoolAttemptStopPoller;
 use crate::worker::claim_pass::{BegunForChild, PreparedBegunAttempt};

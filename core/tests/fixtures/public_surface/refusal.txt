@@ -1,6 +1,5 @@
 mod call_field
 mod code
-mod convert
 mod defect
 mod ids
 mod kind
@@ -51,4 +50,5 @@ use UnclassifiedSqlState
 use WhyUnknown
 use WirePath
 use WorkflowRunId
+use convert
 use defect_of_panic

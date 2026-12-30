@@ -24,29 +24,32 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::history_reads::read_task_run_end;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{
-    ClusterSettingsDeclaration, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-};
 use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::client::AttemptApp;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
-use crate::core::history::reads::result::TaskEndRead;
+use crate::client_calls::attempt::AttemptApp;
+use crate::core::child_command::ChildCommand;
+use crate::core::declarations::{
+    ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use crate::core::task::execution::ExecutionMode;
+use crate::core::task::retry::StoredOptions;
 use crate::db::CorePool;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::reads::detail::{DecodedValue, TaskReadOutcome};
+use crate::history::reads::result::TaskEndRead;
 use crate::test_support::LogCapture;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
 };
-use crate::worker::executor::slots::{PoolStopReport, RunWorkflow};
-use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
-use crate::worker::retry::StoredOptions;
+use crate::worker::executor::slots::PoolStopReport;
+use crate::worker::executor::supervisor::SpawnerStopReport;
 use crate::worker::runner_beats::FnSelfStopHook;
 use crate::worker::worker::EndsAtStop;
-pub(super) use crate::worker_manifest::tests::parsed;
+use crate::worker_manifest::tests::parsed;
 use crate::worker_manifest::tests::{manifest, named};
 
 /// The longest wait for the worker to register and open its partitions.
@@ -144,7 +147,7 @@ pub(super) fn definitions() -> AppDefinitions {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -217,7 +220,7 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
 pub(super) async fn ended_run(
     pool: &CorePool,
     task_run_id: Uuid,
-) -> crate::core::history::reads::detail::TaskRunEndRecord {
+) -> crate::history::reads::detail::TaskRunEndRecord {
     tokio::time::timeout(END_WAIT, async {
         loop {
             let read = read_task_run_end(pool, StatementLog::Off, task_run_id, None, None, None)
@@ -564,9 +567,10 @@ mod span_sink_tests {
         let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
         let mut manifest =
             worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
-        let endpoint =
-            crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
-                .expect("an endpoint");
+        let endpoint = crate::client_settings::app_settings::OtlpEndpointText::new(
+            "http://127.0.0.1:1/v1/traces".to_owned(),
+        )
+        .expect("an endpoint");
         manifest.worker_ended_spans = crate::worker_manifest::WorkerEndedSpans::MakeSpans {
             endpoint: endpoint.clone(),
         };
@@ -1119,11 +1123,11 @@ async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> Str
         .get(0);
     let today = chrono::NaiveDate::parse_from_str(&today_text, "%Y-%m-%d")
         .expect("parse the database date");
-    let (lower_date, _) = *crate::core::history::periods::aligned_ranges_ahead(today, 1, 2)
+    let (lower_date, _) = *crate::history::periods::aligned_ranges_ahead(today, 1, 2)
         .last()
         .expect("a coverage window");
-    crate::core::history::ddl::runtime_names::period_leaf_name(
-        crate::core::history::names::TASK_FACT_TABLES[0].table_name,
+    crate::history::ddl::runtime_names::period_leaf_name(
+        crate::history::names::TASK_FACT_TABLES[0].table_name,
         1,
         lower_date,
     )
@@ -1373,7 +1377,7 @@ async fn a_start_stopped_while_children_boot_stops_its_spawned_children() {
 /// options cache parses `task_options` once and shares the retry rule slices.
 #[test]
 fn dispatching_100_attempts_with_one_options_id_parses_task_options_once() {
-    use crate::worker::retry::{
+    use crate::core::task::retry::{
         reset_top_level_parse_count, top_level_parse_count, StoredOptions, StoredOptionsCache,
         StoredRetry,
     };

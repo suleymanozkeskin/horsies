@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::broker::registries::CodeScheduleDeclaration;
 use crate::core::config::IntervalSchedule;
+use crate::core::declarations::CodeScheduleDeclaration;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::scheduler::state::read_due_schedules;

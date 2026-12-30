@@ -41,23 +41,24 @@ use super::permit_return_tests::{
     claim_one_attempt, each_of, locked_stripes, use_of_each_pool, with_two_due_steps,
 };
 use crate::broker::claims::{
-    begin_attempt_batch, read_task_run_inputs, BeginAttemptItem, BeginAttemptOutcome, ClaimLimit,
+    begin_attempt_batch, read_task_run_inputs, BeginAttemptItem, BeginAttemptOutcome,
     ClaimedAttempt, TaskRunInputKey,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::EndingTaskPolicy;
-use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
+use crate::core::fault_seam::IdClock;
 use crate::db::{
     IsolationLevel, ParameterType, PooledConnection, RefusalCause, SqlScript, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::workflow_engine::durable::database_step::{
-    run_script_after_a_body, scripts_around_a_body,
-};
-use crate::workflow_engine::durable::{
+use crate::durable::database_step::{run_script_after_a_body, scripts_around_a_body};
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use crate::durable::wake_up::BeginWakeUpOutcome;
+use crate::durable::{
     run_durable_wake_up, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
     DatabaseStepTx, DurableBodyResult, DurableContext, DurableRunOptions, DurableStepOutcome,
     DurableTaskRequest, DurableTurnOutcome,
@@ -66,8 +67,7 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::{BeginWakeUpOutcome, BegunWakeUp};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// A graph with an end hook: the end of its run sends more statements after the
 /// function that returns the permit of the wake-up.

@@ -19,26 +19,26 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::check::CheckedApp;
-use crate::client::checked_settings::CheckedSettings;
-use crate::client::client_calls::app_call::{CallTerms, OperationOfCall, OperationSource};
-use crate::client::client_calls::ClientCalls;
 use crate::client::{CallForm, CallGiveUp, ClientCore, ConnectWait, Connected};
+use crate::client_calls::calls::app_call::{CallTerms, OperationOfCall, OperationSource};
+use crate::client_calls::calls::ClientCalls;
+use crate::client_calls::checked_settings::CheckedSettings;
+use crate::live_check::call::CheckLive;
+use crate::live_check::replay_test::ReplayTest;
 use crate::operations::call_list::AppCodeName;
 use crate::operations::operation::EarlierCall;
-use crate::operations::ops::check_live::CheckLive;
-use crate::operations::ops::replay_test::ReplayTest;
 use crate::operations::wire::families::feed_ops::{NoArguments, ReplayTestRequest};
 use crate::operations::wire::operation::{
     BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
 };
-use crate::operations::wire::read::{ReadWire, ValueArea};
 use crate::operations::wire::run::{encode_answer, read_back, read_request, refusal_of_build};
 use crate::operations::wire::schema::{OperationSchema, WireEntry};
-use crate::operations::wire::shape::WireShape;
-use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallCopy, CoreOperation};
 use crate::own_frame::in_own_frame;
 use crate::refusal::{Failure, Refusal, SubjectTarget};
+use crate::wire::read::{ReadWire, ValueArea};
+use crate::wire::shape::WireShape;
+use crate::wire::write::WriteWire;
 
 /// An operation of the app that is made from the checked settings of the client and
 /// the code of the app.

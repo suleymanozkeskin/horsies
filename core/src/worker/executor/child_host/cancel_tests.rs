@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use super::host::{ChildHostFacts, ChildLogSetup};
 use super::host_core::{HostCoreState, HostCoreStop, HostCoreWatch};
-use super::link::{read_frame, FrameWriter};
+use super::link::read_frame;
 use super::run::HostContext;
 use super::run_work::{
     current_run, run_cancel_signal, run_cancel_state, CancelCause, HostStopState, HostWork,
@@ -40,17 +40,20 @@ use super::seats::{
     BodyStart, PollWatch, RunAfter, RunGate, TaskServeEnd,
 };
 use crate::core::registry::task::TaskRegistry;
+use crate::core::reported_work::DispatchNumber;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
 };
 use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
+use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::process_exit::ProcessExit;
+use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
-    CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, IsolatedWork,
-    LeftWorkEnd, NoLeftWork, ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame,
-    SharedWork, TaskInputText, TaskTimeoutMicros,
+    CancelledLoop, ChildFrame, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork, ParentFrame,
+    RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
+    TaskTimeoutMicros,
 };
 
 /// Test worker id for Protocol v11 begun-attempt fixtures.
@@ -370,7 +373,7 @@ impl AsyncTaskFn for ReturnsWhenReleased {
 }
 
 /// The names of the work that a report names.
-fn names_of(names: &[crate::worker::executor::protocol::LeftoverName]) -> Vec<&str> {
+fn names_of(names: &[crate::core::reported_work::LeftoverName]) -> Vec<&str> {
     names.iter().map(|name| name.as_str()).collect()
 }
 
@@ -462,14 +465,14 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: crate::core::served_app::ServedApp::NoClient,
         }),
         body_scope: super::BodyScope::NoScope,
         relay: super::relay::ChildRelay::new(writer.clone()),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
-        body_hosting: crate::worker::executor::wake_up_host::BodyHosting::RuntimeTasks,
+        body_hosting: crate::host::running_body::wake_up_host::BodyHosting::RuntimeTasks,
         claimed_by: super::run::ClaimHolder::Worker,
     };
     (context, ChildFrames::start(theirs))

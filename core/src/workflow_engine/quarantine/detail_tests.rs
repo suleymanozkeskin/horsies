@@ -4,7 +4,7 @@
 use super::super::live_call::{CodeAtStep, LiveCall, LiveCallNames, LIVE_CALL_STEPS_KEPT};
 use super::*;
 use crate::core::value_codec::{CodecOperation, CodecRole, CodecRoot};
-use crate::workflow_engine::durable::DurableStepKind;
+use crate::workflow_engine::stored_run::DurableStepKind;
 
 /// A detail of each reason, with facts that differ per field.
 pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {

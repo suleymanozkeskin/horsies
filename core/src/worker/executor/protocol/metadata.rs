@@ -7,10 +7,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
-use super::values::{BoundedCount, BoundedText, DispatchNumber, RssMb, RssReading};
 use super::PROTOCOL_VERSION;
+use crate::core::bounded_values::{BoundedCount, BoundedText};
 use crate::core::codec::{check_json_bytes, StrictJsonError};
+use crate::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
+use crate::core::reported_work::{DispatchNumber, RssMb, RssReading};
 
 /// The longest text of an unknown kind that an error repeats.
 const MAX_KIND_ECHO_CHARS: usize = 64;

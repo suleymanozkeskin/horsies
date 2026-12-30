@@ -21,26 +21,27 @@ use uuid::Uuid;
 use super::dispatch::{settle, AllowedRefusals, Applied, ReadySettleMeta, SettleMeta};
 use super::operation::EarlierCall;
 use super::*;
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{DeployCode, TransientCode};
-use crate::client::{
-    AnyAnswer, AttemptHandle, Connected, ConnectedScope, CrashOr, FaultSeam, HeldFence,
-    LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
-};
-use crate::core::history::rerun::caller::OwedAtCommit;
-use crate::core::history::rerun::{
-    CallerCommit, CallerResult, CallerStatement, CallerTransaction, SqlStateOf,
+use crate::client_calls::attempt::{AttemptHandle, HeldFence};
+use crate::core::crash_points::CrashPoint;
+use crate::core::fault_seam::{
+    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 use crate::core::lifecycle::AttemptFence;
+use crate::core::sql_state::SqlStateOf;
 use crate::core::value_codec::NoValueCodec;
+use crate::history::rerun::caller::OwedAtCommit;
+use crate::history::rerun::{CallerCommit, CallerResult, CallerStatement, CallerTransaction};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     Failure, PerennialDefect, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, RunId,
     SubjectTarget, TaskRunId,
 };
-use crate::test_runtime::CrashPoint;
 
 /// A URL that no server answers: the pools connect on the first checkout,
 /// and these tests never check one out.
@@ -111,7 +112,7 @@ impl ScriptedOp {
     }
 }
 
-impl sealed::Sealed for ScriptedOp {}
+impl crate::core::operation_form::sealed::Sealed for ScriptedOp {}
 
 impl CoreOperation for ScriptedOp {
     const CALL: CallName = CallName::Send;
@@ -190,7 +191,7 @@ impl Hooks {
     }
 }
 
-impl sealed::Sealed for Hooks {}
+impl crate::core::operation_form::sealed::Sealed for Hooks {}
 
 impl TestFaultHooks for Hooks {
     fn guard_crash<'a>(
@@ -414,7 +415,7 @@ struct ScriptedCallerOp {
     script: Script,
 }
 
-impl sealed::Sealed for ScriptedCallerOp {}
+impl crate::core::operation_form::sealed::Sealed for ScriptedCallerOp {}
 
 impl CallerOperation for ScriptedCallerOp {
     const CALL: CallName = CallName::Send;

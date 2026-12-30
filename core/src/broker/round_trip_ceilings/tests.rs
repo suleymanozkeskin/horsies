@@ -34,8 +34,9 @@ use crate::broker::claims::{
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
     ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey,
 };
-use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::owed_notices::PumpPool;
@@ -43,7 +44,6 @@ use crate::broker::pools::transaction_mode_core_pool_for_test_url;
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::registries::{ExecutionMode, RetentionKind};
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
@@ -51,37 +51,41 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_start::{
-    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
-    StartWorkflowItemOutcome, WorkflowStartItem,
-};
 use crate::catalog::{AttemptEndedBy, SeatEndCode};
-use crate::client::connected::ConnectedScope;
-use crate::client::{Connected, FaultSeam};
-use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
-};
+use crate::core::call_site::CallMode;
+use crate::core::client_family::ClientFamily;
+use crate::core::declarations::RetentionKind;
+use crate::core::fault_seam::FaultSeam;
 use crate::core::lifecycle::AttemptFence;
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
 use crate::operations::commands::run_commands::{PauseWorkflowRun, WorkflowCommandFacts};
 use crate::operations::commands::types::{CommandId, OperatorReason};
-use crate::operations::reads::{
-    ExpectedDefinition, ExpectedForm, ReadRunEndHooks, WaitTaskRun, WaitWorkflowRun,
-};
+use crate::operations::reads::{ExpectedDefinition, ReadRunEndHooks, WaitTaskRun, WaitWorkflowRun};
 use crate::operations::wire::families::sends::test_support as wire;
 use crate::operations::wire::WireReply;
-use crate::operations::{dispatch, CallMode, CoreOperation};
+use crate::operations::{dispatch, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::workflow_engine::expected_run::ExpectedForm;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{
     start_in_one_statement, ClassCompare, OneStatementStart, StartLineage,
 };
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::workflow_engine::start_statement::{
+    start_workflow, StartMode, StartWorkflowItemOutcome,
+};
 
 /// The statement log of the counted calls: it names the statements in the
 /// report of each count.
@@ -169,7 +173,7 @@ fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
         worker_id,
         routes: vec![route],
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),
@@ -874,14 +878,16 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
 
 /// A client scope on the test database, as the app opens it.
 async fn connect_plain(url: &str) -> Connected {
-    let settings = crate::client::DatabaseSettings {
+    let settings = crate::client_settings::app_settings::DatabaseSettings {
         pool_size: 4,
         log_statements: true,
         ..crate::client::DatabaseSettings::with_defaults(crate::manifest::core_database_url(url))
     };
-    let inputs =
-        crate::client::ConnectInputs::parse(&settings, crate::broker::PoolProfile::Producer)
-            .expect("the settings of the test database parse");
+    let inputs = crate::broker::connect_inputs::ConnectInputs::parse(
+        &settings,
+        crate::broker::PoolProfile::Producer,
+    )
+    .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
         .await
         .expect("an app connects to the migrated test database");
@@ -1279,7 +1285,7 @@ fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
     ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     }
 }
@@ -1484,7 +1490,7 @@ async fn claimed_step_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
         &ClaimAttemptsRequest {
             worker_id: h.ids.worker_id,
             routes: h.all_attempt_routes(),
-            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1696,12 +1702,12 @@ async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_i
     let run = send_item(&fx, &item).await;
     let _ = fx.end_task_run_completed(run, fx.period_30d_class).await;
     let reading_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
-    let other_class = crate::broker::retention_class_cache::CachedClass {
-        family: crate::broker::registries::RetentionFamily::Task,
-        meta: crate::broker::claims::RetentionClassMeta::Period { leaf_days: 1 },
+    let other_class = crate::db::retention_class_cache::CachedClass {
+        family: crate::core::declarations::RetentionFamily::Task,
+        meta: crate::db::retention_class_cache::RetentionClassMeta::Period { leaf_days: 1 },
     };
     reading_pool.retention_class_cache().remember_family(
-        crate::broker::registries::RetentionFamily::Task,
+        crate::core::declarations::RetentionFamily::Task,
         &[(fx.period_14d_class, other_class)],
     );
     let read =
@@ -1710,9 +1716,7 @@ async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_i
             .expect("read");
     assert!(matches!(
         read,
-        crate::core::history::reads::TaskReadOutcome::Found(
-            crate::core::history::reads::TaskEndRead::Ended(_)
-        )
+        crate::history::reads::TaskReadOutcome::Found(crate::history::reads::TaskEndRead::Ended(_))
     ));
     reading_pool.close();
 }

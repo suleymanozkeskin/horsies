@@ -41,13 +41,19 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::client::SendsAndStarts;
+use crate::broker::claim_plan::ClaimPlan;
+use crate::broker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
+use crate::client_settings::app_settings::SendsAndStarts;
+use crate::core::child_command::ChildCommand;
+use crate::core::child_start::MemoryLimit;
+use crate::core::child_start::{AsyncSeats, ThreadSeats};
 use crate::core::config::worker_profile::{
     ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
     ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
     TaskLimitSetting, WorkerProfile,
 };
-use crate::telemetry::worker::WorkerTelemetry;
+use crate::core::served_app::ServedApp;
+use crate::core::task::execution::ExecutionMode;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::ChildCpus;
@@ -55,17 +61,16 @@ use crate::worker::executor::placement::{
     plan_own_core, CpuPlacement, PlacementRefused, WorkerThreads,
 };
 use crate::worker::executor::protocol::{
-    AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMicros,
-    NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
-    StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
+    ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseStepConnections,
+    ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMicros, NoticeForwarding, PoolMaxSize,
+    PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild, StartHookLimit,
+    StoredValueLimitBytes, WakeUpFrame,
 };
 use crate::worker::executor::slots::board::{
     DrainClockRun, DrainingChild, OnDemandSlot, SlotChildren,
 };
 use crate::worker::executor::slots::on_demand::{OnDemandSeat, WaitingWork};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
-use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 #[cfg(test)]
 use crate::worker::executor::slots::ChildRss;
@@ -75,19 +80,18 @@ use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
     children_failure_while_serving, dispatch_route, start_children, AttemptConfirmationRun,
     AttemptEnd, BaselineLimits, BeginOnReady, ChildLayout, ChildOfRun, ChildrenServeFailed,
-    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, ExecutionMode, FreeCapacity,
-    IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch,
-    PoolBoard, PoolService, PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit, WaitWithoutChild,
+    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, FreeCapacity, IsolatedPool,
+    IsolatedPoolConfig, IsolatedRunPlan, NotRunCause, PlacementWatch, PoolBoard, PoolService,
+    PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase,
+    Submitted, TaskLimit, WaitWithoutChild,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
-    ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
+    PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
-use crate::worker::served_app::ServedApp;
-use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker_manifest::WorkerEndedSpans;
 
 #[cfg(test)]

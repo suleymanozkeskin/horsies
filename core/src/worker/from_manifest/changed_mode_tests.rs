@@ -26,12 +26,14 @@ use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::PAUSE_TASK;
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, manifest_of, Children, TestWorker};
-use super::AppDefinitions;
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationRequest,
-    WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::catalog::RunEndKind;
+use crate::core::declarations::AppDefinitions;
+use crate::core::declarations::QueueDeclaration;
+use crate::core::task::execution::ExecutionMode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::idle_child_recording_pid;
 
@@ -69,7 +71,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         tasks: definitions.tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
         cluster_settings: definitions.cluster_settings,
     };
     let ids = register_worker(&mut client, &request)
@@ -98,7 +100,7 @@ async fn claimed_modes(
     let plan = plan_of(
         &manifest,
         &definitions,
-        &crate::worker::served_app::ServedApp::NoClient,
+        &crate::core::served_app::ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let ids = register_a_build(&database, definitions.clone()).await;

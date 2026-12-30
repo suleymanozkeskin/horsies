@@ -34,22 +34,24 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, ClaimedAttempt,
-    ReplacedAttempt, SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
+    SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
-use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::EndBatchOptions;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::core::config::bounded::ClaimLimit;
+use crate::core::config::bounded::PassBatchSize;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::ByteSize;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::execution::ExecutionMode;
 use crate::core::task::AttemptLineage;
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CheckoutClass, CorePool};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::registry::SampleValue;

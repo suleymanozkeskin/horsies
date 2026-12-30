@@ -17,26 +17,30 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use crate::broker::client_family::ClientFamily;
+use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::ClusterSettingsDeclaration;
-use crate::broker::repeat::{FeedPositionText, WorkerIdText};
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::SchedulerSettings;
-use crate::client::{
-    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat,
-    MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
+use crate::client_settings::app_settings::{
+    LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
 };
+use crate::client_settings::worker_settings::SchedulerSettings;
+use crate::core::client_family::ClientFamily;
 use crate::core::config::app_databases::AppDatabases;
+use crate::core::declarations::AppCodec;
+use crate::core::declarations::ClusterSettingsDeclaration;
+use crate::core::id_texts::{FeedPositionText, WorkerIdText};
 use crate::events::{decode_event, AnyEvent};
 use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
-use crate::worker::from_manifest::AppCodec;
+use crate::worker_manifest::MetricsEndpoint;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 /// The live check codes that the settings of the test server decide, not
@@ -472,7 +476,7 @@ fn fixture_cluster_settings() -> ClusterSettingsDeclaration {
 fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: crate::client::DatabaseSettings::with_defaults(
+        database: crate::client_settings::app_settings::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
         app_databases: BTreeMap::new(),
@@ -486,8 +490,8 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
-        give_up_after: crate::client::GiveUpAfter::default(),
-        sites: crate::client::ConfigSites::not_captured(),
+        give_up_after: crate::client_calls::give_up::GiveUpAfter::default(),
+        sites: crate::client_settings::app_settings::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

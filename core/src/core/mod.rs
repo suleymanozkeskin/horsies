@@ -9,18 +9,34 @@ pub(crate) mod cut_text;
 pub(crate) mod declarations;
 pub mod defaults;
 pub mod error;
-pub(crate) mod history;
+
+pub(crate) mod bounded_values;
+pub mod call_name;
+pub mod call_site;
+pub(crate) mod child_start;
+pub(crate) mod crash_points;
+pub mod fault_seam;
+pub(crate) mod faults_not_met;
+pub(crate) mod frame_bounds;
+pub(crate) mod frame_values;
 pub(crate) mod id_texts;
 pub(crate) mod keys;
 pub(crate) mod length;
 pub mod lifecycle;
+pub mod listen_address;
+pub(crate) mod logged_step;
 pub(crate) mod operation_form;
 pub(crate) mod periods;
 pub mod python_text;
 pub mod registry;
+pub(crate) mod reported_work;
 pub(crate) mod rerun_error_code;
+pub(crate) mod schedule_digest;
+pub(crate) mod schedule_times;
+pub(crate) mod served_app;
 pub(crate) mod sql_state;
 pub mod task;
+pub mod trace_carrier;
 pub mod types;
 pub mod value_codec;
 pub(crate) mod wake_up_fence;
@@ -30,6 +46,7 @@ pub mod worker_liveness;
 pub mod workflow;
 
 // Re-exports for convenience.
+pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
 pub use config::{
     mask_database_url, AppConfig, AppConfigError, ByteSize, Cap, CapError, ClusterCapSetting,
     CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomQueueConfig,
@@ -58,8 +75,8 @@ pub use value_codec::{
     CodecContext, CodecOperation, CodecRole, CodecRoot, NoValueCodec, ValueCodec, ValueCodecError,
     ValueErased, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM,
     KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MATCH_KEY_STORED_MAXIMUM,
-    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
-    STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM, VALUE_CODEC_HEADER_LENGTH,
+    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN,
+    STORED_WRAPPER_MAXIMUM, VALUE_CODEC_HEADER_LENGTH,
 };
 pub use workflow::{
     JoinType, NodeKey, RunState, SubWorkflowParameters, SubWorkflowSummary, WorkflowCancelGrace,

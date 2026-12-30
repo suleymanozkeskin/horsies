@@ -23,7 +23,7 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::call_names::{OutboxRetention, OutboxStartItem, OutboxTaskItem};
-use crate::broker::registries::{RetentionFamily, RetentionKind};
+use crate::core::declarations::{RetentionFamily, RetentionKind};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
 

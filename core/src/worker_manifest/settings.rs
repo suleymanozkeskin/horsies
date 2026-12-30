@@ -47,14 +47,16 @@ use super::{
     WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
     WorkerProfileManifest,
 };
-use crate::broker::registries::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
-use crate::client::worker_settings::{
+use crate::client_settings::app_settings::{
+    DatabaseSettings, OtlpEndpoint, SessionConnection, TelemetrySettings,
+};
+use crate::client_settings::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
     IsolatedProcessesSettings, PreloadImports, PreloadSettings, RecycleAboveMemory,
     RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
     SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
-use crate::client::{DatabaseSettings, OtlpEndpoint, SessionConnection, TelemetrySettings};
+use crate::core::child_command::ChildCommand;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::child_sizing::{
@@ -65,10 +67,10 @@ use crate::core::config::worker_profile::{
     ParentCpu, PoolConnectionCount, ProfileRequest, MAX_MEMORY_LIMIT_BYTES,
 };
 use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig};
+use crate::core::declarations::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MICROS;
-use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
+use crate::core::keys::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::manifest::{SendManifest, SessionDatabase};
-use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
 
 /// The pool of an isolated child process: no connection kept open, at most

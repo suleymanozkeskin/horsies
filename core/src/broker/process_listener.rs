@@ -33,12 +33,13 @@ use crate::broker::error::is_retryable_statement_failure;
 use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
 
+use crate::core::config::socket::SocketSettings;
 use crate::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
     ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, ListenerLink,
     MaskedUrl, NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity,
-    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeEvent,
-    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
+    WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
@@ -738,7 +739,8 @@ impl ProcessListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Keepalives, ListenerStartFailure, DEFAULT_SOCKET_SETTINGS};
+    use crate::core::config::socket::{Keepalives, DEFAULT_SOCKET_SETTINGS};
+    use crate::db::ListenerStartFailure;
     use crate::test_support::sql;
 
     fn any_channel() -> ChannelName {

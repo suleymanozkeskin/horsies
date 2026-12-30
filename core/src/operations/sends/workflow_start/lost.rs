@@ -10,13 +10,13 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    CheckedTextForm, LeftOutOptions, NotCommittedCause, OutcomeUnknownWorkflowStart,
-    OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
-    NOT_COMMITTED_AND_OPTIONS_DIFFER,
+    LeftOutOptions, NotCommittedCause, OutcomeUnknownWorkflowStart,
+    OutcomeUnknownWorkflowStartBatch, RepeatOutcome, NOT_COMMITTED_AND_OPTIONS_DIFFER,
 };
 use crate::catalog::InvalidCallCode;
+use crate::core::declarations::WorkflowForm;
+use crate::core::id_texts::{CheckedTextForm, TextFormError};
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, NonEmptyRunIds, RefusalKind, RunId, RunsToReconcile,
@@ -111,7 +111,7 @@ pub(crate) fn repeat_answer<A>(
         )),
         RepeatOutcome::OutcomeUnknowable { .. } => {
             let run_ids = NonEmptyRunIds::new(record.new_runs().ids().to_vec()).map_err(|_| {
-                crate::refusal::convert::database::defect(
+                crate::client_calls::refusal_of::database::defect(
                     crate::refusal::DefectCause::ContractBroken {
                         what: crate::refusal::ContractDefect::RepeatRecordHasNoRun,
                     },

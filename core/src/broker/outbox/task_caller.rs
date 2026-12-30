@@ -23,6 +23,9 @@
 
 use uuid::Uuid;
 
+use crate::broker::caller_transaction::call_error::CallerCallError;
+use crate::broker::caller_transaction::runner::CallerRun;
+use crate::broker::caller_transaction::values::{read, read_opt};
 use crate::broker::enqueue_task::{
     apply_send_in_caller, load_class_kinds, resolve_period_ranges, RerunLineage, SendMode,
 };
@@ -36,16 +39,11 @@ use crate::broker::outbox::{
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::history::enqueue::resolve::{
-    check_sizes_and_skew, period_requests, stored_limit_of,
-};
-use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
-use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
-use crate::core::history::rerun::{CallerCommit, CallerTransaction};
-use crate::operations::caller::call_error::CallerCallError;
-use crate::operations::caller::runner::CallerRun;
-use crate::operations::caller::values::{read, read_opt};
+use crate::history::enqueue::resolve::{check_sizes_and_skew, period_requests, stored_limit_of};
+use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
+use crate::history::identity::uuid7::is_client_uuid7;
+use crate::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::history::rerun::{CallerCommit, CallerTransaction};
 
 /// The rows of a held command: one entry for each run that the call creates.
 fn run_entries(items: &[PreparedTaskSend]) -> Vec<DeferredRunEntry> {
@@ -125,12 +123,10 @@ async fn hold_command<T: CallerTransaction>(
     let not_open_set = refused_range_ids(not_open.as_deref())?
         .into_iter()
         .collect();
-    Err(crate::core::history::enqueue::resolve::range_not_open(
-        items,
-        &item_range_ids,
-        &not_open_set,
+    Err(
+        crate::history::enqueue::resolve::range_not_open(items, &item_range_ids, &not_open_set)
+            .into(),
     )
-    .into())
 }
 
 /// Inserts the call into the outbox of the separate app database on the

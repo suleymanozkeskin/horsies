@@ -31,9 +31,9 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::catalog::WorkflowOrigin;
-use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot};
+use crate::history::identity::fingerprint::schedule_codec_root;
 
 /// The first segment of a durable function run; a graph run has none.
 const FIRST_SEGMENT: i32 = 1;

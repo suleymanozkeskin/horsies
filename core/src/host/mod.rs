@@ -19,8 +19,8 @@ pub mod attempt_scope;
 pub mod body_end;
 pub mod call_name;
 pub mod callback_bound;
-pub mod callback_mark;
-pub(crate) mod child_start;
+pub use crate::client_calls::callback_mark;
+
 pub mod code;
 pub mod context_calls;
 pub mod context_handle;
@@ -33,6 +33,7 @@ pub mod task_body_built_in_end;
 pub mod unhandled_failed_outcome;
 pub mod unhandled_maybe_outcome;
 
+pub use crate::client_calls::callback_mark::{in_host_callback, with_host_callback_mark};
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
     GraphBuilder, GraphInputUnreadable,
@@ -45,7 +46,6 @@ pub use call_name::{ContextCallName, RefusalOfCall};
 pub use callback_bound::{
     run_bounded_host_callback, HostCallbackGate, HostCallbackTimedOut, HOST_CALLBACK_BOUND,
 };
-pub use callback_mark::{in_host_callback, with_host_callback_mark};
 pub use code::{
     AppCode, AppCodeParts, CodeRegistrationRefused, DatabaseStepBody, DatabaseStepFuture,
     DurableBody, DurableBodyFuture, DurableCode, StoredValueOwner, StoredValueTypeCheck,
@@ -99,22 +99,23 @@ pub use crate::core::task::{
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).
-pub use crate::worker::from_manifest::AppCodec;
+pub use crate::core::declarations::AppCodec;
 
 // The child entries: the program of a worker child checks child mode first
 // and serves the worker with the app's code.
-pub use crate::telemetry::otlp::{OtlpBodySpans, OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
     child_command, child_mode, child_runtime_shape, default_child_runtime_shape, run_child_host,
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans, ChildApp,
     ChildArgs, ChildArgsError, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode,
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused, EventHandlerSet,
     EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreRead, HostCoreState,
-    HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, RunWorkflow, CHILD_MODE_ARGUMENT,
+    HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, CHILD_MODE_ARGUMENT,
     CHILD_START_HOOK_BOUND,
 };
+pub use crate::worker::executor::protocol::RunWorkflow;
+pub use crate::worker::otlp::{OtlpBodySpans, OtlpEndedSpanMaker, OtlpTraceError};
 // The scope of a running body, and the start hooks of a child.
-pub use child_start::{
+pub use crate::core::child_start::{
     ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook, NamedChildStartHook,
 };
 pub use running_body::run_work::{
@@ -125,9 +126,9 @@ pub use running_body::run_work::{
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
+pub use crate::core::child_command::ChildCommand;
+pub use crate::core::served_app::{ServedApp, ServedDefinitions};
 pub use crate::worker::executor::child_host::LoopSpanDefect;
-pub use crate::worker::executor::supervisor::ChildCommand;
-pub use crate::worker::served_app::{ServedApp, ServedDefinitions};
 pub use running_body::end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use running_body::run_work::{
     end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathLatch,
@@ -144,54 +145,57 @@ pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
 
 // What a durable body answers, and the requests and answers of the methods of
 // its context.
-pub use crate::workflow_engine::durable::database_step::DatabaseStepTx;
-pub use crate::workflow_engine::durable::recorded_calls::{
+pub use crate::durable::database_step::DatabaseStepTx;
+pub use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, KeptUntil, RecordedEndRequest, RecordedLimit, RecordedRead,
     RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat, RecordedRunRefusal, RecordedSend,
     RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal,
     RecordedStart, RecordedStartWithSignalRefusal, RecordedTaskRunCancel, RecordedWorkflowCommand,
     ReplayedRunState,
 };
-pub use crate::workflow_engine::durable::waits::{
+pub use crate::durable::waits::{
     ChangeAnswer, ChangeOfMember, OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer,
     WaitAllMemberAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
 };
-pub use crate::workflow_engine::durable::{
-    CallCandidates, CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult,
-    DurableChildRequest, DurableHandle, DurableSleepRequest, DurableStepOutcome,
-    DurableSuspendReason, DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem,
-    DurableTaskRequest, HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError,
-    InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun, RecordComputed, RecordSlot,
-    StepHandleArgument, StepStopCause, WorkflowRunOrigin,
+pub use crate::durable::{
+    CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult, DurableChildRequest,
+    DurableHandle, DurableSleepRequest, DurableStepOutcome, DurableSuspendReason,
+    DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
+    HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError, InvalidDurableCall, NewSegmentError,
+    RecordBegun, RecordComputed, RecordSlot, StepHandleArgument, StepStopCause,
 };
+pub use crate::workflow_engine::call_candidates::CallCandidates;
+pub use crate::workflow_engine::run_origin::WorkflowRunOrigin;
+pub use crate::workflow_engine::version_move::MoveDifference;
 
 // The nodes of a graph that a builder gives.
+pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 pub use crate::workflow_engine::graph_runtime::{
-    ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinMember, GraphJoinRule,
-    GraphJoinTree, GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget, GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES,
+    ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeKind,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
+    GraphTimerTarget,
 };
+pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 
 // The requests and answers of the calls of a durable context that send,
 // start, signal, command, wait and read, the configs of its hosted steps,
 // and the detail of a quarantine of its run.
 pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
-pub use crate::core::history::enqueue::{TaskSendItem, TaskSendTrace};
-pub use crate::core::history::identity::key_text::{
+pub use crate::core::keys::key_text::{
     canonical_key_text, input_field_key_text, CanonicalKeyText, InputFieldKeyRefusal, KeyTextKind,
     KeyTextRefusal,
 };
+pub use crate::core::keys::MatchKeyRule;
 pub use crate::core::task::error::{
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
 };
 pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
+pub use crate::durable::{DatabaseStepConfig, DeferredCallCause, InlineStepConfig};
+pub use crate::history::enqueue::{TaskSendItem, TaskSendTrace};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
 pub use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndFailure,
     TaskEndOutcome, TaskRunFact, TaskRunLocation, TokenMismatch, WatchedFact, WorkflowRunFact,
-};
-pub use crate::workflow_engine::durable::{
-    DatabaseStepConfig, DeferredCallCause, DurableStepKind, HookSubject, InlineStepConfig,
 };
 pub use crate::workflow_engine::graph_blueprint_data::{
     parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFailure,
@@ -206,9 +210,11 @@ pub use crate::workflow_engine::quarantine::{
     QuarantineDetail, QuarantineDetailUnreadable, ReturnFault, SentCall, StepCallKind,
     StepDefinitionMiss, UnreadableRecord,
 };
+pub use crate::workflow_engine::run_origin::HookSubject;
 pub use crate::workflow_engine::signals::{
-    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, MatchKeyRule, SignalDedup,
+    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, SignalDedup,
     SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
     SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge, WaitMatchKey,
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
+pub use crate::workflow_engine::stored_run::DurableStepKind;

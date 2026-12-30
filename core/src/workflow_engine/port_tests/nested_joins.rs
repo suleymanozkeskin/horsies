@@ -19,11 +19,11 @@ use crate::broker::workflow_reads::{
     StepSelector, WorkflowRunFailureCause, WorkflowStepReadOutcome, WorkflowStepState,
 };
 use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::core::history::reads::DecodedValue;
+use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphJoinMember, GraphJoinTree, GraphNodeSpec,
-    GraphTaskNodeSpec,
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 
 fn root_task(seq: i32, id: &str, task_name: &str) -> GraphNodeSpec {

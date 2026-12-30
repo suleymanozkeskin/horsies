@@ -17,11 +17,12 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::kit::raise_unwritable;
-use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     FEED_PAGE_EVENTS_MAXIMUM, FEED_READER_MIN_LAG_SECS, TEXT_FORM_MAX_FEED_POSITION,
 };
+use crate::core::frame_bounds::MAX_EVENT_WIRE_BYTES;
+use crate::core::id_texts::FeedPositionText;
 use crate::events::{decode_event, encode_event, AnyEvent, FeedNotice};
 use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, READER_NAME_MAX_BYTES};
 use crate::operations::feed::{
@@ -29,14 +30,11 @@ use crate::operations::feed::{
     FeedWindow, ReadFeed, ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
 use crate::operations::wire::families::reads::MaxWait;
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Items, Text};
-use crate::operations::wire::shape::{
-    WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
-};
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::CallField;
-use crate::worker::executor::protocol::MAX_EVENT_WIRE_BYTES;
+use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::wire::scalars::{Items, Text};
+use crate::wire::shape::{WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM};
+use crate::wire::write::{WireOut, WriteWire};
 use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 impl WireShape for FeedReaderName {

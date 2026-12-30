@@ -17,11 +17,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::repeat::{
-    decode_text_form, read_deadline, read_due, read_trace, write_deadline, write_due,
-    write_len_prefixed, write_trace, BinaryReader, CheckedTextForm, TextFormError, TextFormKind,
+    read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed, write_trace,
 };
-use crate::core::history::rerun::TaskRerunRequest;
+use crate::core::id_texts::{
+    decode_text_form, BinaryReader, CheckedTextForm, TextFormError, TextFormKind,
+};
 use crate::core::SendOnce;
+use crate::history::rerun::TaskRerunRequest;
 use crate::text_forms::LostCallSubtag;
 
 /// The request of a lost task rerun, as its text form holds it.
@@ -291,8 +293,8 @@ impl OutcomeUnknownTaskRerun {
 mod tests {
     use super::*;
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::history::enqueue::TaskSendDue;
-    use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
+    use crate::history::enqueue::TaskSendDue;
+    use crate::history::rerun::{RerunKey, WorkflowRerunRequest};
     use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 
     #[test]
@@ -345,7 +347,7 @@ mod tests {
             definition: crate::broker::outbox::WorkflowDefinition {
                 workflow_name: "wf.rerun".to_owned(),
                 version: 1,
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: crate::core::declarations::WorkflowForm::Graph,
             },
         };
         let encoded_wf = wf_rerun.to_text().expect("encode workflow rerun");
