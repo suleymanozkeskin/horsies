@@ -88,7 +88,7 @@ class SelectionTests(unittest.TestCase):
         suites = {"body-ends-python", "body-ends-typescript", "body-ends-rust"}
         for path in (
             "core/durable/src/host/running_body/run_work.rs",
-            "core/src/worker/executor/slots/shared_slot.rs",
+            "core/worker/src/worker/executor/slots/shared_slot.rs",
             "core/durable/src/durable/inline_step.rs",
             "core/durable/src/host/context_handle.rs",
             "core/tests/fixtures/body_ends/cases.toml",

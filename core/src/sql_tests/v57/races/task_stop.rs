@@ -23,9 +23,6 @@ use super::task_support::{
     end_row, entry_state, plain_item, register_built_in_codes, retry_on_worker_loss, sent,
     take_entry, EndRow,
 };
-use crate::worker::recovery::{
-    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
-};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
 use perennial_core_model::core::lifecycle::{AttemptFence, AttemptQueueState};
@@ -40,6 +37,9 @@ use perennial_core_store::broker::terminalization::{
     EndTaskRunRetry,
 };
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
+};
 
 /// The end of an attempt that a stop request reached: cancelled by the task
 /// run cancel, with no result, whoever writes it; `ended_how` names how its

@@ -24,9 +24,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::support::print_measure;
-use crate::worker::relay::{
-    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
-};
 use perennial_core_db::db::{CorePool, IsolationLevel};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::RELAY_BATCH;
@@ -39,6 +36,9 @@ use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfi
 use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayLockMeeting,
+};
 
 /// The rows that each window relays.
 const OUTBOX_ROWS: usize = 256;

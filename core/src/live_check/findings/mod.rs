@@ -86,10 +86,10 @@ use perennial_core_store::broker::registries::RegistrationRequest;
 #[cfg(test)]
 pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 
-use crate::worker::connection_fit::{
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_worker::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
-use perennial_core_model::core::keys::MatchKeyRule;
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.

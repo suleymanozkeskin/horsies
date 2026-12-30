@@ -11,11 +11,6 @@
 )]
 
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
-use crate::worker::connection_fit::{
-    connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
-    ServerAddress, ServerConnectionFit,
-};
-use crate::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
 use perennial_core_db::db::{CorePool, TypedStatement};
 use perennial_core_model::core::config::worker_profile::checked_worker_profiles;
 use perennial_core_model::core::defaults::{
@@ -30,6 +25,11 @@ use perennial_core_store::broker::ops::worker_facts::{
 use perennial_core_store::broker::outbox::{
     outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
 };
+use perennial_core_worker::worker::connection_fit::{
+    connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
+    ServerAddress, ServerConnectionFit,
+};
+use perennial_core_worker::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
 
 /// The lock entries of one live worker's end batch: 64 workflow run locks and
 /// 64 limit key locks, and 2 more.
@@ -268,7 +268,6 @@ mod tests {
 
     use super::*;
     use crate::live_check::findings::DecodeSample;
-    use crate::worker::connection_fit::WorkerWorkloadKind;
     use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
@@ -287,6 +286,7 @@ mod tests {
     use perennial_core_store::broker::registries::{
         RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
+    use perennial_core_worker::worker::connection_fit::WorkerWorkloadKind;
 
     fn unreachable_pool(url: &str) -> CorePool {
         let timeout = Duration::from_millis(250);

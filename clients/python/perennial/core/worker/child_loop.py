@@ -120,7 +120,7 @@ def set_executor_and_task_factory(loop: asyncio.AbstractEventLoop) -> None:
 
 @final
 class LoopOfTheChild:
-    """What the core asks about the event loop of a child (`HostLoopProgram` of `core/src/worker/executor/child_host/event_loop.rs`)."""
+    """What the core asks about the event loop of a child (`HostLoopProgram` of `core/worker/src/worker/executor/child_host/event_loop.rs`)."""
 
     __slots__ = ('_loop', '_thread_id')
 

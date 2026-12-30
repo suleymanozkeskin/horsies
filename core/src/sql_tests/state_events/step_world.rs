@@ -30,7 +30,6 @@ use super::task_calls::{cancel_a_task_run, TWENTY_MINUTES};
 use super::task_table::{Canceller, EndOfBody, Release, Stop, TaskAnswer};
 use super::task_world::one_place_limit;
 use super::walk::Machine;
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_durable::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
@@ -53,6 +52,7 @@ use perennial_core_store::workflow_engine::lifecycle::{
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
     StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_worker::worker::recovery::TaskEndDeadWorkerReleaser;
 
 /// The durable function that owns the step.
 const OWNER: &str = "walk.owner";

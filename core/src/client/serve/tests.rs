@@ -14,11 +14,6 @@ use super::*;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
 use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
-use crate::worker::executor::slots::scripted::{
-    idle_child_recording_pid, idle_child_until_its_boots_fail,
-};
-use crate::worker::from_manifest::RegistrationRefused;
-use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::core::child_command::ChildCommand;
 use perennial_core_model::events::FeedNotice;
@@ -29,6 +24,11 @@ use perennial_core_model::refusal::RefusalCode;
 use perennial_core_store::broker::migrations::BASELINE_MIGRATION_VERSION;
 use perennial_core_store::broker::registries::RegistrationError;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::executor::slots::scripted::{
+    idle_child_recording_pid, idle_child_until_its_boots_fail,
+};
+use perennial_core_worker::worker::from_manifest::RegistrationRefused;
+use perennial_core_worker::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 
 fn one_isolated_child() -> Value {
     json!({
@@ -372,7 +372,8 @@ async fn child_of_the_serving_worker(database: &TestDatabase, pid_file: &str) ->
 /// cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_answers_the_refusal_of_its_children_when_none_can_start_again_while_it_runs() {
-    let hook_failed = crate::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
+    let hook_failed =
+        perennial_core_worker::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
     for (boot_exit, code) in [
         (3, RefusalCode::ChildBootAttemptsExhausted),
         (hook_failed, RefusalCode::ChildStartHookFailed),

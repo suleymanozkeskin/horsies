@@ -35,15 +35,6 @@ use uuid::Uuid;
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::client::AttemptAppFacts;
-use crate::worker::claim_pass::{
-    BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
-};
-use crate::worker::executor::slots::child_exit::{trigger_of_loss, WakeUpSlotOccupant};
-use crate::worker::executor::slots::in_process::child_ended_by_signal;
-use crate::worker::executor::slots::ChildExitReport;
-use crate::worker::from_manifest::child_exits::{settle_wake_up_exit_share, Dispatched};
-use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
 use perennial_core_durable::durable::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
 };
@@ -68,6 +59,23 @@ use perennial_core_store::feed::sequencer::{sequence_once, SequenceBatch, Sequen
 use perennial_core_store::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use perennial_core_store::workflow_engine::hooks::HookTargetCache;
 use perennial_core_store::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_worker::worker::claim_pass::{
+    BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
+};
+use perennial_core_worker::worker::executor::slots::child_exit::{
+    trigger_of_loss, WakeUpSlotOccupant,
+};
+use perennial_core_worker::worker::executor::slots::in_process::child_ended_by_signal;
+use perennial_core_worker::worker::executor::slots::ChildExitReport;
+use perennial_core_worker::worker::from_manifest::child_exits::{
+    settle_wake_up_exit_share, Dispatched,
+};
+use perennial_core_worker::worker::scheduler::service::{
+    SchedulerConfig, SchedulerService, SchedulerStop,
+};
+use perennial_core_worker::worker::worker::{
+    ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError,
+};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -333,7 +341,7 @@ impl Stepper<'_> {
                 .begin_claimed_confirmation(claimed)
                 .await
                 .map_err(|error| coordinator_error("wake-up confirmation", &error))?;
-            if let crate::worker::worker::KeptWakeUpBegin::Begun(wake_up) = kept {
+            if let perennial_core_worker::worker::worker::KeptWakeUpBegin::Begun(wake_up) = kept {
                 begun.push(wake_up);
             }
         }
@@ -384,7 +392,7 @@ impl Stepper<'_> {
             Vec::new(),
             vec![WakeUpSlotOccupant {
                 workflow_run_id: run,
-                stuck: crate::worker::probation::WakeUpStuck::NotStuck,
+                stuck: perennial_core_worker::worker::probation::WakeUpStuck::NotStuck,
                 own_time_limit_passed: false,
             }],
             &lost,
@@ -586,7 +594,9 @@ impl Stepper<'_> {
                 .begin_attempt_confirmation(&confirmation.read)
                 .await
                 .map_err(|error| confirmation_error(&error))?;
-            if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
+            if let perennial_core_worker::worker::worker::AttemptConfirmationBegin::Begun(attempt) =
+                began
+            {
                 begun.push(BegunForChild {
                     attempt: *attempt,
                     input: confirmation.input.into_bytes(),

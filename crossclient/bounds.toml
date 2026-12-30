@@ -455,7 +455,7 @@ unit = "seconds"
 kind = "TIMING"
 status = "reasoned"
 reason = "How long a forked Python child waits until its parent is the worker (the middle process exits first). At the bound the child exits with `reparent_failed_exit_code`. It is the time that the worker waits for the answer to one fork request: a child that needs longer has no worker that waits for it."
-reason_source = "`PRELOAD_FORK_TIMEOUT` in core/src/worker/executor/supervisor/spawner/preload.rs"
+reason_source = "`PRELOAD_FORK_TIMEOUT` in core/worker/src/worker/executor/supervisor/spawner/preload.rs"
 uses = [
   { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "5.0" },
 ]
@@ -467,7 +467,7 @@ unit = "seconds"
 kind = "TIMING"
 status = "reasoned"
 reason = "How long the preload process waits for the first frame of its worker, which the worker writes directly after the start. At the bound it exits with `bad_parent_frame_exit_code`, and the children start with exec. A child waits as long for the same frame."
-reason_source = "`INIT_FRAME_TIMEOUT` in core/src/worker/executor/child_host/host.rs"
+reason_source = "`INIT_FRAME_TIMEOUT` in core/worker/src/worker/executor/child_host/host.rs"
 uses = [
   { language = "python", file = "clients/python/perennial/core/worker/preload_main.py", name = "_INIT_FRAME_TIMEOUT_SECONDS", expr = "30.0" },
 ]
@@ -617,7 +617,7 @@ status = "open"
 question = "How long the worker waits for a killed child to be gone: 5 s, one constant of the core that the liveness check and the executor supervisor channel read. Give the reason for 5 s."
 uses = [
   { language = "core", file = "core/model/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
-  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "perennial_core_model::core::worker_liveness::CHILD_KILL_WAIT" },
+  { language = "core", file = "core/worker/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "perennial_core_model::core::worker_liveness::CHILD_KILL_WAIT" },
 ]
 
 [[bound]]

@@ -178,11 +178,11 @@ pub struct WorkerIdentity {
     pub capabilities: Vec<u8>,
     /// How long the beat count of this worker may stand still before another
     /// worker declares it dead
-    /// ([`WorkerLivenessTiming::death_span`](perennial_core::worker::liveness::WorkerLivenessTiming::death_span)).
+    /// ([`WorkerLivenessTiming::death_span`](perennial_core_worker::worker::liveness::WorkerLivenessTiming::death_span)).
     pub death_span: Duration,
     /// How long after the declaration of its death the begun work of this worker
     /// stays with it
-    /// ([`WorkerLivenessTiming::settle_span`](perennial_core::worker::liveness::WorkerLivenessTiming::settle_span)).
+    /// ([`WorkerLivenessTiming::settle_span`](perennial_core_worker::worker::liveness::WorkerLivenessTiming::settle_span)).
     pub settle_span: Duration,
     /// How long a claimed wake-up that this worker never began stays claimed after
     /// the later of its claim and the last beat of the worker.

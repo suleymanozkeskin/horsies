@@ -26,7 +26,6 @@ use super::task_table::{
     Row, Stop, TaskAnswer, TaskAt, TaskEvent, TaskState,
 };
 use super::walk::Machine;
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::engine_written_error_codes;
 use perennial_core_model::core::declarations::{
@@ -58,6 +57,7 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::history::identity::uuid7::mint_task_id;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::recovery::TaskEndDeadWorkerReleaser;
 
 const QUEUE: &str = "walk";
 const QUEUE_PRIORITY: i16 = 50;

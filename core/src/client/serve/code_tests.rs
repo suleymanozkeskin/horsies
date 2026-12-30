@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::tests::{client_from, worker_document_on};
 use crate::client::client_core::tests::{empty_definitions, small_config};
-use crate::worker::executor::slots::scripted::idle_child_recording_pid;
 use perennial_core_model::catalog::DeployCode;
 use perennial_core_model::core::config::PostgresConfig;
 use perennial_core_model::core::declarations::AppDefinitions;
@@ -37,6 +36,7 @@ use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind};
 use perennial_core_store::broker::registries::register_worker;
 use perennial_core_store::test_support::registries::empty_request;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::executor::slots::scripted::idle_child_recording_pid;
 
 /// The most time a refused start takes: it ends before any child starts.
 const REFUSED_START_BOUND: Duration = Duration::from_secs(60);

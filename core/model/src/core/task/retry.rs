@@ -57,7 +57,7 @@ pub const MAX_JITTER_PERCENT: u8 = crate::core::task::options::MAX_JITTER_PERCEN
 /// The least wait before a row that went back to its queue is claimed
 /// again. It is the floor of a charged retry's delay (applied after cap and
 /// jitter), the wait after the release of an unstarted attempt
-/// (`perennial_core::worker::unstarted_reclaim`), and the floor of the wait after
+/// (`perennial_core_worker::worker::unstarted_reclaim`), and the floor of the wait after
 /// the return of an unregistered claim (`perennial_core_store::broker::claims`): a turn
 /// that charges no attempt never comes back sooner than a charged retry.
 pub const RECLAIM_FLOOR: Duration = Duration::from_secs(1);

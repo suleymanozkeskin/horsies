@@ -25,19 +25,6 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::connection::{ConnectionRefused, DirectConnection};
-use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{
-    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
-};
-use crate::worker::executor::slots::in_process::InProcessSlots;
-use crate::worker::executor::slots::OutcomeWriter;
-use crate::worker::from_manifest::claimed::QueueNames;
-use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
-use crate::worker::liveness::LivenessState;
-use crate::worker::reconnect_flush::LockRegains;
-use crate::worker::recovery::ReaperPassOptions;
-use crate::worker::relay::AppOutboxRelays;
-use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::HistoryError;
 use perennial_core_db::db::{ConnectPlan, CorePool, LoopWork};
 use perennial_core_durable::durable::wake_up::WakeUpPolicy;
@@ -57,6 +44,19 @@ use perennial_core_store::broker::registries::{
 };
 use perennial_core_store::broker::terminalization::EndBatchOptions;
 use perennial_core_store::history::commands::CoverageOptions;
+use perennial_core_worker::worker::cancel_router::LiveWakeUps;
+use perennial_core_worker::worker::claim_pass::{
+    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
+};
+use perennial_core_worker::worker::executor::slots::in_process::InProcessSlots;
+use perennial_core_worker::worker::executor::slots::OutcomeWriter;
+use perennial_core_worker::worker::from_manifest::claimed::QueueNames;
+use perennial_core_worker::worker::held_ends::{HeldEnds, HeldEndsCapacity};
+use perennial_core_worker::worker::liveness::LivenessState;
+use perennial_core_worker::worker::reconnect_flush::LockRegains;
+use perennial_core_worker::worker::recovery::ReaperPassOptions;
+use perennial_core_worker::worker::relay::AppOutboxRelays;
+use perennial_core_worker::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -337,7 +337,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
-        crate::worker::telemetry::WorkerTelemetry::Off,
+        perennial_core_worker::worker::telemetry::WorkerTelemetry::Off,
     )
 }
 

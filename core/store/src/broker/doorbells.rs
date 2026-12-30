@@ -10,7 +10,7 @@
 //! - The same channel carries the notice for a wake-up that a worker holds
 //!   claimed ([`HELD_WAKE_UP_PAYLOAD`]). No claim can take that entry, so the
 //!   notice rings no claim loop; the linger wake router reads it
-//!   ([`perennial_core::worker::linger_wakes`]).
+//!   ([`perennial_core_worker::worker::linger_wakes`]).
 //! - Each subscription knows which claim turns its ring asks for
 //!   ([`RingDemand`]): the doorbell of a route tells that an attempt or a
 //!   wake-up of the budget that claims the route waits. The claim loop keeps
@@ -37,8 +37,8 @@
 //! - A listener that stopped (it was closed) rings no doorbell again; the
 //!   claim loop then claims at its safety poll alone.
 //!
-//! [`DOORBELLS_TAKEN_PER_WAKE`]: perennial_core::worker::config::DOORBELLS_TAKEN_PER_WAKE
-//! [`CLAIM_POLL_INTERVAL`]: perennial_core::worker::config::CLAIM_POLL_INTERVAL
+//! [`DOORBELLS_TAKEN_PER_WAKE`]: perennial_core_worker::worker::config::DOORBELLS_TAKEN_PER_WAKE
+//! [`CLAIM_POLL_INTERVAL`]: perennial_core_worker::worker::config::CLAIM_POLL_INTERVAL
 
 #![deny(
     clippy::too_many_lines,

@@ -36,7 +36,6 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
-use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport};
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_durable::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
@@ -45,6 +44,9 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::pools::core_pool_for_test_url;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_worker::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport,
+};
 
 const SESSIONS: &[&str] = &["worker", "reaper"];
 const WORKER_SESSION: SessionIndex = SessionIndex(0);

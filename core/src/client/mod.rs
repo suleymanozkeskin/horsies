@@ -76,7 +76,6 @@ pub use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The process-exit choice of a self-stopping worker on `ClientConfigData`.
 pub use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
-pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connected::Connected;
 pub use perennial_core_model::client_settings::defaults::{
     CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, QueueDefaults,
@@ -95,6 +94,7 @@ pub use perennial_core_operations::client_calls::guards::{
     check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread,
 };
 use perennial_core_store::broker::connected::{ConnectedScope, ListenerAccess};
+pub use perennial_core_worker::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
 

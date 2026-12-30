@@ -18,9 +18,6 @@ use super::{
     check_live, DecodeSample, LiveCheckAnswer, LiveCheckInputs, LiveFinding, RegistryConflict,
     SeparateAppDatabaseConnection, TaskReference, DECODE_SAMPLE_MAXIMUM,
 };
-use crate::worker::connection_fit::{
-    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
-};
 use perennial_core_db::db::{CorePool, SessionSetup};
 use perennial_core_durable::durable_test_support::graph_harness::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -65,6 +62,9 @@ use perennial_core_store::test_support::TestDatabase;
 use perennial_core_store::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
+};
+use perennial_core_worker::worker::connection_fit::{
+    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
 
 mod samples;

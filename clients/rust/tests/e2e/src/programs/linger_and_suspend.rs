@@ -9,7 +9,7 @@
 //!
 //! The workers keep the default liveness of Perennial. A statement of a worker may wait one `beat_interval` for a lock
 //! (30 s, core/db/src/db/deadline.rs), and a silent worker is declared dead only after the death span of 185 s
-//! (core/src/worker/liveness.rs: self_stop_after 120 s + beat_interval 30 s + child kill wait 5 s + liveness_margin
+//! (core/worker/src/worker/liveness.rs: self_stop_after 120 s + beat_interval 30 s + child kill wait 5 s + liveness_margin
 //! 30 s). Both are far above the holds and the bounds of the scenario.
 
 use std::time::Duration;

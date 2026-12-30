@@ -341,7 +341,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "panic-hook-cuts-the-panic-text"
-file = "core/src/worker/executor/child_host/panic.rs"
+file = "core/worker/src/worker/executor/child_host/panic.rs"
 find = '''text: cut(payload_text(info.payload()), ExceptionTextBound::Text),'''
 replace = '''text: payload_text(info.payload()),'''
 command = '''cargo test -p perennial-core --lib -- child_host::panic::tests::the_hook_cuts_a_long_panic_text_with_the_mark_inside_the_bound'''
@@ -350,7 +350,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "panic-backtrace-is-cut"
-file = "core/src/worker/executor/child_host/panic.rs"
+file = "core/worker/src/worker/executor/child_host/panic.rs"
 find = '''PanicBacktrace::Captured(cut(text, ExceptionTextBound::Traceback))'''
 replace = '''PanicBacktrace::Captured(text)'''
 command = '''cargo test -p perennial-core --lib -- child_host::panic::tests::a_long_backtrace_keeps_its_head_with_the_mark_inside_the_bound'''
@@ -359,7 +359,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "over-bound-error-keeps-the-refused-code"
-file = "core/src/worker/executor/child_host/run.rs"
+file = "core/worker/src/worker/executor/child_host/run.rs"
 find = '''result_over_bound_end(task_name, &RefusedOutcome::Error { code })'''
 replace = '''result_over_bound_end(task_name, &RefusedOutcome::Value)'''
 command = '''cargo test -p perennial-core --lib -- child_host::tests::an_error_above_the_bound_keeps_its_code_in_the_over_bound_data child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
@@ -728,7 +728,7 @@ find = '''                 next_ended_rank = r.next_ended_rank + 1 \
 replace = '''                 next_ended_rank = r.next_ended_rank + 1 \
              FROM ended \
              WHERE r.id = $27 AND r.retention_class_id = $28 \'''
-command = 'cargo test -p perennial-core --lib -- worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::durable_tests::step_attempt::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -745,7 +745,7 @@ replace = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
             next_attempt: _,
             ..
         } = end_res'''
-command = 'cargo test -p perennial-core --lib -- worker::durable_tests::step_attempt::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::durable_tests::step_attempt::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1178,10 +1178,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-stopped-thread-body-reports-its-deadline"
-file = "core/src/worker/executor/child_host/seats.rs"
+file = "core/worker/src/worker/executor/child_host/seats.rs"
 find = ") => DeadlineFire::AfterStop,"
 replace = ") => DeadlineFire::Lost,"
-command = 'cargo test -p perennial-core --lib -- worker::executor::child_host::cancel_tests::a_shared_thread_body_that_does_not_return_after_a_cancel_reports_its_deadline --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::child_host::cancel_tests::a_shared_thread_body_that_does_not_return_after_a_cancel_reports_its_deadline --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1200,10 +1200,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-stopped-thread-run-with-no-deadline-report-kills-its-child"
-file = "core/src/worker/executor/slots/seat_runs.rs"
+file = "core/worker/src/worker/executor/slots/seat_runs.rs"
 find = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),"
 replace = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported() || matches!(report, RunStopReport::CancelReported { .. }),"
-command = 'cargo test -p perennial-core --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1224,23 +1224,23 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-kill-request-to-an-ended-spawner-is-refused"
-file = "core/src/worker/executor/supervisor/spawner.rs"
+file = "core/worker/src/worker/executor/supervisor/spawner.rs"
 find = "            queue.intake = Intake::Ended;\n            std::mem::take(&mut queue.requests)"
 replace = "            let _kept = &mut queue;\n            VecDeque::<Request>::new()"
-command = 'cargo test -p perennial-core --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "a-call-whose-run-ended-first-gets-a-reply"
-file = "core/src/worker/executor/supervisor/relay.rs"
+file = "core/worker/src/worker/executor/supervisor/relay.rs"
 find = """                     nothing ran, and the child got a parent defect",
                 );
                 AttemptReply::ParentDefect"""
 replace = """                     nothing ran, and the child got a parent defect",
                 );
                 return;"""
-command = 'cargo test -p perennial-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1264,10 +1264,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "an-end-of-a-held-run-waits-for-the-lock-with-its-first-send"
-file = "core/src/worker/finalize_batch.rs"
+file = "core/worker/src/worker/finalize_batch.rs"
 find = "            RowBatching::AfterHeldLock => Self::OnlyTry,"
 replace = "            RowBatching::AfterHeldLock => Self::WaitShortly,"
-command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::many_ends_of_a_held_run_hold_up_no_end_of_another_run --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::end_write_span::tests::many_ends_of_a_held_run_hold_up_no_end_of_another_run --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2259,7 +2259,7 @@ id = "a-send-whose-second-statement-is-refused-is-claimed-at-the-poll"
 file = "core/db/src/db/pool.rs"
 find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
 replace = "            || self.connect.first_attempt().get_dbname().is_none()"
-command = 'cargo test -p perennial-core --lib -- worker::from_manifest::claim_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::claim_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2621,70 +2621,70 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-wake-up-claim-whose-give-back-failed-is-kept-for-its-next-try"
-file = "core/src/worker/worker.rs"
+file = "core/worker/src/worker/worker.rs"
 find = '''                self.kept_claims
                     .keep_until(claim, StdInstant::now() + delay);
 '''
 replace = ''
-command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_run_wakes_up --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_claim_whose_give_back_failed_is_given_back_after_its_delay_and_its_run_wakes_up --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "the-stop-of-a-worker-releases-a-kept-wake-up-claim"
-file = "core/src/worker/from_manifest/serve.rs"
+file = "core/worker/src/worker/from_manifest/serve.rs"
 find = "    if !(reconcile_needed || coordinator.keeps_a_wake_up_claim()) {"
 replace = "    if !reconcile_needed {"
-command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::the_stop_of_a_worker_releases_a_claim_whose_give_back_failed --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::kept_claim_tests::the_stop_of_a_worker_releases_a_claim_whose_give_back_failed --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "each-claim-step-gives-the-kept-wake-up-claims-back"
-file = "core/src/worker/from_manifest/serve.rs"
+file = "core/worker/src/worker/from_manifest/serve.rs"
 find = '''    serving
         .coordinator
         .give_back_kept_wake_up_claims(stop)
         .await;
 '''
 replace = ''
-command = 'cargo test -p perennial-core --lib -- worker::from_manifest::kept_claim_tests::a_served_worker_gives_a_kept_claim_back_while_no_seat_is_free --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::kept_claim_tests::a_served_worker_gives_a_kept_claim_back_while_no_seat_is_free --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "the-sends-of-an-end-ask-whether-the-same-send-can-work"
-file = "core/src/worker/end_write_span.rs"
+file = "core/worker/src/worker/end_write_span.rs"
 find = " error.database_answered_and_same_send_can_work(),"
 replace = " error.send_waited(),"
-command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::what_a_failed_send_says_of_the_database_follows_its_error --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::end_write_span::tests::what_a_failed_send_says_of_the_database_follows_its_error --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "the-sends-of-a-held-statement-ask-if-the-same-send-can-work"
-file = "core/src/worker/end_write_span.rs"
+file = "core/worker/src/worker/end_write_span.rs"
 find = " failure.database_answered_and_same_send_can_work(),"
 replace = " failure.waited_in_the_server(),"
-command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::end_write_span::tests::a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "a-deadlock-of-an-end-batch-starts-the-self-stop-time-again"
-file = "core/src/worker/finalize_batch.rs"
+file = "core/worker/src/worker/finalize_batch.rs"
 find = "Some(SqlState::T_R_DEADLOCK_DETECTED.code())"
 replace = "Some(SqlState::LOCK_NOT_AVAILABLE.code())"
-command = 'cargo test -p perennial-core --lib -- worker::finalize_batch::tests::the_same_send_of_a_batch_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::finalize_batch::tests::the_same_send_of_a_batch_can_work_after_a_wait_in_the_server_or_a_conflict --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "a-deadlock-of-an-end-batch-is-an-answer-for-the-ends-behind-it"
-file = "core/src/worker/finalize_batch.rs"
+file = "core/worker/src/worker/finalize_batch.rs"
 find = "            if error.database_answered_and_same_send_can_work() {"
 replace = "            if error.send_waited() {"
-command = 'cargo test -p perennial-core --lib -- worker::end_write_span::tests::an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::end_write_span::tests::an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2709,7 +2709,7 @@ replace = '''        IF v_has_permits THEN
 
         -- Re-enqueue retrying attempts in a subsequent command ID (after DELETE) while keeping
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for_each_other --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2724,7 +2724,7 @@ replace = '''        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending_order --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending_order --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2746,7 +2746,7 @@ replace = '''        PERFORM perennial_release_attempt(p_task_run_id, p_worker_i
 
     RETURN 'RELEASED';
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::permit_return_tests::the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_the_route_priority --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::permit_return_tests::the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_the_route_priority --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2758,7 +2758,7 @@ find = '''    "SELECT perennial.perennial_lease_expiry_pass($1) AS returned",
 replace = '''    "SELECT perennial.perennial_lease_expiry_pass($1) \
          + perennial.perennial_wake_up_claim_expiry_pass($1) AS returned",
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::permit_return_tests::the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_those_of_wake_ups --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::permit_return_tests::the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_those_of_wake_ups --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2771,7 +2771,7 @@ find = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit)
 '''
 replace = '''            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => "COMMIT",
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::an_owing_transaction_locks_no_stripe_before_its_commit_and_then_returns_every_permit --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::owed_permit_tests::an_owing_transaction_locks_no_stripe_before_its_commit_and_then_returns_every_permit --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2782,7 +2782,7 @@ find = '''        concat!($begin, "; ", owe_permit_returns!())
 '''
 replace = '''        $begin
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2793,7 +2793,7 @@ find = '''    IF coalesce(current_setting('perennial.permit_returns', true), '')
 '''
 replace = '''    IF true THEN
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::kept_claim_tests::the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::kept_claim_tests::the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2802,7 +2802,7 @@ id = "a-writer-that-can-return-a-permit-does-not-take-the-plain-begin"
 file = "core/durable/src/durable/frontier/drain.rs"
 find = "        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)"
 replace = "        .begin(IsolationLevel::ReadCommitted, deadline)"
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::the_drain_of_a_durable_run_returns_the_permit_of_an_ended_step_at_its_commit --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::owed_permit_tests::the_drain_of_a_durable_run_returns_the_permit_of_an_ended_step_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2818,7 +2818,7 @@ find = '''                // The answer to the caller is the refusal, also when 
 replace = '''                let _not_used = deadline;
                 self.state = TransactionState::Ended;
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_refused_return_of_the_owed_permits_commits_nothing_and_leaves_no_open_transaction --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::owed_permit_tests::a_refused_return_of_the_owed_permits_commits_nothing_and_leaves_no_open_transaction --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2827,7 +2827,7 @@ id = "a-database-step-owes-its-permit-returns-again-after-its-body"
 file = "core/durable/src/durable/database_step.rs"
 find = "         SET LOCAL lock_timeout = '10000ms'; {}\","
 replace = "         SET LOCAL lock_timeout = '10000ms'; -- {}\","
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::owed_permit_tests::a_database_step_whose_body_resets_every_setting_returns_a_permit_at_its_commit --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2929,10 +2929,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-failed-give-back-ends-the-tries-of-its-claim-step"
-file = "core/src/worker/worker.rs"
+file = "core/worker/src/worker/worker.rs"
 find = "                GiveBackEnd::Kept => break,"
 replace = "                GiveBackEnd::Kept => {}"
-command = 'cargo test -p perennial-core --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::worker::wake_up_ends::kept_claim_tests::a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2947,7 +2947,7 @@ find = '''    concat!(
 replace = '''    concat!(
         server_statement_settings!(),
 '''
-command = 'cargo test -p perennial-core --lib -- worker::claim_pass::owed_permit_tests::a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::claim_pass::owed_permit_tests::a_return_that_is_owed_before_the_body_of_a_database_step_is_made_before_it --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3043,10 +3043,10 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
-file = "core/src/worker/end_write_span.rs"
+file = "core/worker/src/worker/end_write_span.rs"
 find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),"
 replace = "            Self::ByPolicyOf(_task) => { let _ = code; None }"
-command = 'cargo test -p perennial-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3093,20 +3093,20 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-relay-without-its-listen-tries-it-again"
-file = "core/src/worker/relay/app_databases.rs"
+file = "core/worker/src/worker/relay/app_databases.rs"
 find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"
 replace = '''    let _never_again = &schedule;
     let listen = std::future::pending::<()>();'''
-command = 'cargo test -p perennial-core --lib -- worker::relay::wake_tests::a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::relay::wake_tests::a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "an-app-database-that-does-not-answer-stops-no-start"
-file = "core/src/worker/relay/wake.rs"
+file = "core/worker/src/worker/relay/wake.rs"
 find = "            Ok(Err(cause)) if cause.is_retryable() => {"
 replace = "            Ok(Err(cause)) if false && cause.is_retryable() => {"
-command = 'cargo test -p perennial-core --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -3121,19 +3121,19 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-beat-has-the-time-of-each-host-of-the-url"
-file = "core/src/worker/runner_beats.rs"
+file = "core/worker/src/worker/runner_beats.rs"
 find = "        checkout_wait: connect.first_checkout_bound(),"
 replace = "        checkout_wait: settings.connect_timeout(),"
-command = 'cargo test -p perennial-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "both-paths-of-a-beat-connect-side-by-side"
-file = "core/src/worker/runner_beats.rs"
+file = "core/worker/src/worker/runner_beats.rs"
 find = "    let (written, checked) = tokio::join!(main, check_session_path(args, deadline));"
 replace = "    let (written, checked) = (main.await, check_session_path(args, deadline).await);"
-command = 'cargo test -p perennial-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+command = 'cargo test -p perennial-core-worker --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
 expect = "fail"
 timeout_minutes = 45
 

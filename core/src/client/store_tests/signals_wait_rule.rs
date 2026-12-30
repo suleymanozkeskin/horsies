@@ -1,6 +1,5 @@
 //! The tests of `workflow_engine::signals::wait_rule_tests` that use the layer core.
 
-use crate::worker_test_support::signals_wait_rule::{keep, kept, Slot, SECOND_APPROVAL};
 use perennial_core_durable::durable::frontier::{DurableContext, DurableTaskRequest};
 use perennial_core_durable::durable::recorded_calls::RecordedSignal;
 use perennial_core_durable::durable::waits::{
@@ -24,6 +23,9 @@ use perennial_core_store::workflow_engine::change_waiters::{
 };
 use perennial_core_store::workflow_engine::signals::{
     SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendRequest,
+};
+use perennial_core_worker::worker_test_support::signals_wait_rule::{
+    keep, kept, Slot, SECOND_APPROVAL,
 };
 use std::sync::Arc;
 use tokio::sync::oneshot;

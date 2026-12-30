@@ -5557,7 +5557,7 @@ def _place_outcome_counts(judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49C
 class L49PastSpanSelfStopWindow:
     """0.9.0 ``L49-past-span`` outage window and per-worker self-stop bounds.
 
-    In 0.9.0 the end-write span equals ``self_stop_after`` (``core/src/worker/end_write_span.rs``),
+    In 0.9.0 the end-write span equals ``self_stop_after`` (``core/worker/src/worker/end_write_span.rs``),
     so there is no separate window strictly between the span and self-stop. An outage longer than
     ``self_stop_after`` must stop every worker with exit code ``5`` within its liveness bound.
     """

@@ -489,9 +489,9 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/durable/src/durable/semantics_tests.rs` |
 | Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/durable/src/durable/semantics_tests.rs` |
 | Signals | `a_signal_to_a_paused_run_is_buffered` | `core/durable/src/durable/run_end_tests.rs` |
-| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
-| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/worker/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/store/src/broker/outbox.rs` |
 | Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/store/src/broker/outbox.rs` |
 | Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/store/src/broker/outbox.rs` |
@@ -538,7 +538,7 @@ These rows are about the engine, so they hold for the three clients. Each test r
 
 <!-- evidence end -->
 
-The tests of `inline-step-lost` are in `core/src/worker/from_manifest/loss_tests.rs`:
+The tests of `inline-step-lost` are in `core/worker/src/worker/from_manifest/loss_tests.rs`:
 
 - `an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss`
 - `an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once`
@@ -554,7 +554,7 @@ The tests of `late-write-refused` are below `core/src/`:
 - `workflow_engine/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
 - `sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
 
-The tests of `worker-stops-before-takeover` are below `core/src/worker/`:
+The tests of `worker-stops-before-takeover` are below `core/worker/src/worker/`:
 
 - `liveness/tests.rs`: `watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy`
 - `from_manifest/death_span_tests.rs`: `the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals` and `a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval`

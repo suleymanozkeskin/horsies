@@ -22,10 +22,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
-use crate::worker::recovery::{
-    run_reaper_pass, PassEnd, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
-    ReaperPassReport, ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
-};
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::{send_task_batch, NoticeDrain, SendMode};
@@ -41,6 +37,10 @@ use perennial_core_store::history::enqueue::{
 };
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::recovery::{
+    run_reaper_pass, PassEnd, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
+    ReaperPassReport, ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
+};
 
 /// The run limit of the tests: one place for each tenant at the start, and a
 /// run of a tenant with no free place waits.

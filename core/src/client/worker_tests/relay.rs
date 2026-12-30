@@ -19,21 +19,6 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::client::ClientCore;
-use crate::worker::from_manifest::loss_tests::send_attempts_when_open;
-use crate::worker::from_manifest::test_child::app_relay_bodies::{
-    APP_RELAY_BLOCKING_TASK, APP_RELAY_FLOW, APP_RELAY_TASK,
-};
-use crate::worker::from_manifest::test_child::relay_bodies::{
-    FIRST_CHUNK, PUBLISHED, RELAY_BLOCKING_TASK, RELAY_TASK, SECOND_CHUNK,
-};
-use crate::worker::from_manifest::test_child::LEAF_FLOW;
-use crate::worker::from_manifest::tests::{ended_run, registered_class};
-use crate::worker::from_manifest::wake_up_seat_tests::{
-    app_definitions, Children, TestWorker, Workflow,
-};
-use crate::worker::from_manifest::wake_up_tests::{
-    ended_workflow_run, start_when_open, steps_of, STEP_SUCCEEDED,
-};
 use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::AppDefinitions;
@@ -45,6 +30,21 @@ use perennial_core_store::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
 use perennial_core_store::history::reads::detail::DecodedValue;
+use perennial_core_worker::worker::from_manifest::loss_tests::send_attempts_when_open;
+use perennial_core_worker::worker::from_manifest::test_child::app_relay_bodies::{
+    APP_RELAY_BLOCKING_TASK, APP_RELAY_FLOW, APP_RELAY_TASK,
+};
+use perennial_core_worker::worker::from_manifest::test_child::relay_bodies::{
+    FIRST_CHUNK, PUBLISHED, RELAY_BLOCKING_TASK, RELAY_TASK, SECOND_CHUNK,
+};
+use perennial_core_worker::worker::from_manifest::test_child::LEAF_FLOW;
+use perennial_core_worker::worker::from_manifest::tests::{ended_run, registered_class};
+use perennial_core_worker::worker::from_manifest::wake_up_seat_tests::{
+    app_definitions, Children, TestWorker, Workflow,
+};
+use perennial_core_worker::worker::from_manifest::wake_up_tests::{
+    ended_workflow_run, start_when_open, steps_of, STEP_SUCCEEDED,
+};
 
 /// The name of the value that the relay tasks publish.
 const VALUE_NAME: &str = "progress";
@@ -263,15 +263,16 @@ fn frame_bytes(meta: &str) -> Vec<u8> {
 /// version before the relay, ends with exit code 78 and serves nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_of_protocol_thirteen_that_gets_an_init_frame_of_protocol_twelve_exits_with_78() {
-    use crate::worker::executor::supervisor::{
+    use perennial_core_worker::worker::executor::supervisor::{
         ChildChannel, ChildExit, FrameWait, MailboxBound, ReapedExit, Spawner, CHILD_KILL_WAIT,
     };
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
     let pid_directory = perennial_core_model::model_test_support::test_dir::TestDir::new();
-    let command =
-        crate::worker::from_manifest::test_child::core_test_child_command(pid_directory.path());
+    let command = perennial_core_worker::worker::from_manifest::test_child::core_test_child_command(
+        pid_directory.path(),
+    );
     let spawner = Spawner::start().expect("the spawner starts");
     let spawned = spawner
         .handle()

@@ -136,7 +136,7 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
 def test_a_change_of_a_core_crate_or_of_the_faults_runs_the_unit_tests_of_the_fault_harness() -> None:
     none = landing_plan.named_tests(['none'], REPOSITORY)
     for path, runs in [
-        ('core/src/worker/liveness.rs', 'true'),
+        ('core/worker/src/worker/liveness.rs', 'true'),
         ('core/store/src/broker/pools.rs', 'true'),
         ('faults/tier1/harness/verdicts.py', 'true'),
         ('clients/rust/perennial/src/lib.rs', 'false'),

@@ -150,7 +150,7 @@ Decoders:
   `decode_kwargs` (`clients/python/perennial/core/codec/kwargs.py:496`), in the child at
   `clients/python/perennial/core/worker/child_runner.py:1300-1329`.
 - Core: the child host passes an input without engine members byte for byte
-  (`core/src/worker/execution.rs:192`, `build_task_input`).
+  (`core/worker/src/worker/execution.rs:192`, `build_task_input`).
   It writes an input with engine members from its text: each other member
   and each result envelope keeps its stored text.
 - Rust client: `decode_input` (`clients/rust/perennial/src/task/body.rs:48`);
@@ -184,7 +184,7 @@ Encoders:
   through `task_result_to_json_string`
   (`core/model/src/core/codec/mod.rs:99`). The child host puts the
   text of a task body's ok value in the envelope as it is (`result_end`,
-  `core/src/worker/executor/child_host/run.rs:380`) and writes a
+  `core/worker/src/worker/executor/child_host/run.rs:380`) and writes a
   task error with `error_envelope` (`:325`).
 - Rust client: `encode_output` (`clients/rust/perennial/src/task/body.rs:169`) for an
   ok value; `body_result` (`:152`) and `TaskError::into_stored`
@@ -233,9 +233,9 @@ the vector was made, and the core writer is the only writer.
 
 | Code | `data` keys, in order | Python writer | Core writer |
 |---|---|---|---|
-| `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
-| `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/perennial/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
-| `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/perennial/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
+| `TASK_TIMEOUT` (4 vectors: `cancel_end` `RETURNED_AFTER_SIGNAL`, `DROPPED_AFTER_GRACE`, `KILLED_WITH_CHILD`, and none) | `task_id`, `timeout_ms`, `cancel_end` | removed in 0.8.0 | `core/worker/src/worker/executor/slots/outcome.rs:243` (`timeout_write`) |
+| `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/perennial/core/task_decorator.py:2031-2036` | `core/worker/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
+| `TASK_RUN_RECORD_UNREADABLE`, stored options that the worker cannot use (4 vectors, one with a non-ASCII task name and message: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/perennial/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/worker/src/worker/executor/child_host/run.rs` (`refusal_end`) |
 | `RESULT_TOO_LARGE`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/perennial/core/worker/child_runner.py`, `over_bound_result`) | `core/model/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
 The core's tests call `refusal_end`; the generic test pins the encoding of each

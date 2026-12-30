@@ -24,8 +24,6 @@ use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
 use crate::live_check::findings::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
 };
-use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
-use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::served_app::{ServedApp, ServedDefinitions};
 use perennial_core_model::core::worker_liveness::LostWorkerTimes;
@@ -49,6 +47,8 @@ use perennial_core_store::broker::caller_transaction::rollback_only::end_failed_
 use perennial_core_store::broker::connected::OwnPoolsClosed;
 use perennial_core_store::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use perennial_core_store::history::rerun::CallerTransaction;
+use perennial_core_worker::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
+use perennial_core_worker::worker::executor::protocol::MAX_EVENT_HANDLERS;
 
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {

@@ -31,9 +31,6 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
-use crate::worker::recovery::{
-    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
-};
 use perennial_core_db::db::step_gate::SessionIndex;
 use perennial_core_model::core::lifecycle::AttemptFence;
 use perennial_core_store::broker::core_rows::StatementLog;
@@ -46,6 +43,9 @@ use perennial_core_store::broker::terminalization::{
 };
 use perennial_core_store::test_support::connect;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
+};
 
 const SESSIONS: &[&str] = &["worker", "reaper"];
 const WORKER_SESSION: SessionIndex = SessionIndex(0);

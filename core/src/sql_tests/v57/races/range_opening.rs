@@ -13,7 +13,6 @@
 
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, signals_fixture, DURABLE};
-use crate::worker::relay::{relay_same_db_commands, RelayPassReport};
 use perennial_core_db::db::IsolationLevel;
 use perennial_core_durable::durable_test_support::graph_harness::GraphTestHarness;
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
@@ -28,6 +27,7 @@ use perennial_core_store::history::outcomes::{PartitionRangeRow, RangeState};
 use perennial_core_store::workflow_engine::start::{
     prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,
 };
+use perennial_core_worker::worker::relay::{relay_same_db_commands, RelayPassReport};
 
 /// The time between the commit of the call and the relay pass.
 const TWO_DAYS_IN_SECONDS: i64 = 2 * 86_400;

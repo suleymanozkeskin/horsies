@@ -49,7 +49,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
     // due sleep of one run and the deadline of another never fire, and a third run stays ENDING. The strict assertion
     // waits for the three claims to end and finds StillOpen. A second variant of the same path ends the worker with the
     // panic "a second wake-up of workflow run ... was dispatched by this worker"
-    // (core/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a stopped
+    // (core/worker/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a stopped
     // task, and the re-dispatch of the wake-ups that the closed child held.
     await harness.withScenario("bug_ctl05_stubborn", async ({ url, workers }) => {
       const prog = claims.program("shared_async", { cooperative: false });

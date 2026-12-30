@@ -19,7 +19,6 @@ use crate::client::{
     ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint,
     SchedulerSettings, WorkerChoice,
 };
-use crate::worker::otlp::check_endpoint;
 use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment};
 use perennial_core_model::check_words::declared::{DeclaredCodeSchedules, DeclaredDefinitions};
 use perennial_core_model::core::config::app_databases::{
@@ -38,6 +37,7 @@ use perennial_core_model::worker_manifest::{
 };
 use perennial_core_operations::client_calls::config::{CheckedWorker, DurationSettingRefused};
 use perennial_core_store::broker::PoolProfile;
+use perennial_core_worker::worker::otlp::check_endpoint;
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
 /// has `DATABASE_URL_MALFORMED`; a session URL that is the database URL has

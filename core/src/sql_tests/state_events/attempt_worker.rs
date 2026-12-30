@@ -17,9 +17,6 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::task_table::{EndOfBody, Release, Stop, TaskAnswer};
-use crate::worker::recovery::{
-    reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
-};
 use perennial_core_db::db::CorePool;
 use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, TASK_CANCELLED_CODE};
 use perennial_core_model::core::config::bounded::ClaimLimit;
@@ -35,6 +32,9 @@ use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::enqueue_task::NoticeDrain;
 use perennial_core_store::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+};
+use perennial_core_worker::worker::recovery::{
+    reap_unreaped_workers, ReapWorkersOptions, TaskEndDeadWorkerReleaser,
 };
 
 /// A declared error that the retry policy of a task of a walk names.

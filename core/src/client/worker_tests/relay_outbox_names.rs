@@ -13,9 +13,6 @@ use crate::client::operation_tests::wire_sends_test_support::{
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
 use crate::client::ClientCore;
-use crate::worker::relay::{
-    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
-};
 use perennial_core_db::db::CorePool;
 use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     failed_run, DURABLE,
@@ -53,6 +50,9 @@ use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultR
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
+};
 
 /// A codec that encodes plainly and reports every custom value as erased when
 /// it decodes it.

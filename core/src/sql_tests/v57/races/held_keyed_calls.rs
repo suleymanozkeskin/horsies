@@ -22,7 +22,6 @@ use uuid::Uuid;
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, LockWait};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{limited_item, plain_item, sent, take_entry};
-use crate::worker::relay::relay_same_db_commands;
 use perennial_core_db::db::{IsolationLevel, StatementFailure};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::task::SendOnce;
@@ -40,6 +39,7 @@ use perennial_core_store::broker::terminalization::{
 use perennial_core_store::broker::BrokerError;
 use perennial_core_store::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_worker::worker::relay::relay_same_db_commands;
 
 /// The key of the sends of these races.
 const KEY: &str = "held.key";

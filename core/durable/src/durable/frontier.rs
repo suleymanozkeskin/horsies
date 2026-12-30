@@ -1114,7 +1114,7 @@ impl DurableTurnOutcome {
     }
 
     /// Who owes the last transaction of this outcome, and the host's
-    /// decision for [`perennial_core::worker::executor::wake_up_host::WakeUpHost`].
+    /// decision for [`perennial_core_worker::worker::executor::wake_up_host::WakeUpHost`].
     /// A committed suspend left the claim, so the host never lingers after
     /// it. Pure.
     pub fn to_turn_end(&self) -> DurableTurnEnd {

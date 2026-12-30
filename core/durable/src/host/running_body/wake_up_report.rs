@@ -88,7 +88,7 @@ pub enum ChildAfterFrame {
     /// The child ends itself once the frame is written. The parent sends it
     /// no run, waits for its exit, and starts a new child. Two causes, told
     /// apart by the exit code: the core of the child stopped
-    /// ([`CORE_STOPPED_EXIT_CODE`](perennial_core::worker::executor::protocol::CORE_STOPPED_EXIT_CODE)), or the
+    /// ([`CORE_STOPPED_EXIT_CODE`](perennial_core_worker::worker::executor::protocol::CORE_STOPPED_EXIT_CODE)), or the
     /// start of the run of an isolated child was refused for good
     /// (its start statement failed with a cause that no resend clears, exit code 1).
     EndsItself,

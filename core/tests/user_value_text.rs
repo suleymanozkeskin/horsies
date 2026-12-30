@@ -268,7 +268,7 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the code of an error"),
     },
     Known {
-        file: "core/src/worker/executor/protocol/metadata.rs",
+        file: "core/worker/src/worker/executor/protocol/metadata.rs",
         item: "parse_metadata",
         kind: SiteKind::TurbofishValue,
         count: 1,

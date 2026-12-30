@@ -41,9 +41,6 @@ use crate::live_check::findings::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
     LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, DEFAULT_DECODE_SAMPLE,
 };
-use crate::worker::connection_fit::{
-    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
-};
 use perennial_core_db::db::{ConnectionEnvironment, LoopWork};
 use perennial_core_durable::host::AppCode;
 use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
@@ -65,6 +62,9 @@ use perennial_core_operations::operations::commands::refusal_sets::SERVICE_CODES
 use perennial_core_operations::operations::commands::support::{open_pools, read_site};
 use perennial_core_operations::operations::{
     CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use perennial_core_worker::worker::connection_fit::{
+    AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
 
 /// The graph builders that a live check runs on the check inputs of the

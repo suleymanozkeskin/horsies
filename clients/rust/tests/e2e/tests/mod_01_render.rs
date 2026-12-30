@@ -27,7 +27,7 @@ use perennial_e2e::selection::{Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const JOB: &str = "job-7";
 /// The most from the kill of a child to the end of its attempts. The worker sees the exit at once, then reads the channel
-/// of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of `core/src/worker/executor/supervisor/channel.rs`);
+/// of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of `core/worker/src/worker/executor/supervisor/channel.rs`);
 /// the helper holds that channel open. 3 s more cover the write of the end on a loaded host.
 const DEAD_CHILD_END_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
 

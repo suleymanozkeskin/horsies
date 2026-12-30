@@ -19,7 +19,6 @@ use crate::client::operation_tests::wire_sends_test_support::{
     outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
 };
 use crate::client::operation_tests::wire_support::{answered, refused};
-use crate::worker::relay::relay_same_db_commands;
 use perennial_core_durable::durable::operation_tests::sends_workflow_start_fixture::{
     failed_run, DURABLE, GRAPH,
 };
@@ -39,6 +38,7 @@ use perennial_core_store::history::identity::uuid7::mint_task_id_at;
 use perennial_core_store::test_support::partitions::covered_workflow_range;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::relay_same_db_commands;
 
 fn on_perennial(call: Value) -> Value {
     let mut args = json!({ "database": { "kind": "engine" } });

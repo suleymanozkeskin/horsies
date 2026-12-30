@@ -97,7 +97,7 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
-          .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::liveness::fault_tests::
+          .github/scripts/cargo-test.sh -p perennial-core-worker --lib -- worker::liveness::fault_tests::
           .github/scripts/cargo-test.sh -p perennial-core-store --lib -- broker::partition_maintenance::tests::
 
       - name: Run core baseline guarantees through faults/run
@@ -172,7 +172,7 @@ jobs:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
-          .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::task_path_fault_tests:: --test-threads=2
+          .github/scripts/cargo-test.sh -p perennial-core-worker --lib -- worker::task_path_fault_tests:: --test-threads=2
 
       - name: Run core task-path guarantees through faults/run
         env:

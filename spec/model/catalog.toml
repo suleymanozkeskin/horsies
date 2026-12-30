@@ -625,7 +625,7 @@ codes = [
 
 [family.d_queue]
 catalog = "DeployCode"
-source = "core/operations/src/operations/commands/queues.rs, core/src/worker/start_refusals.rs"
+source = "core/operations/src/operations/commands/queues.rs, core/worker/src/worker/start_refusals.rs"
 codes = ["QUEUE_NOT_REGISTERED"]
 
 [family.d_run_limit]
@@ -645,7 +645,7 @@ codes = ["WORKFLOW_VERSION_NOT_REGISTERED"]
 
 [family.d_registration]
 catalog = "DeployCode"
-source = "core/src/worker/start_refusals.rs: the registration of the definitions"
+source = "core/worker/src/worker/start_refusals.rs: the registration of the definitions"
 codes = [
   "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
@@ -653,7 +653,7 @@ codes = [
 
 [family.d_worker_start]
 catalog = "DeployCode"
-source = "core/src/worker/start_refusals.rs, core/operations/src/client_calls/refusal_of/worker_boot.rs: only serve"
+source = "core/worker/src/worker/start_refusals.rs, core/operations/src/client_calls/refusal_of/worker_boot.rs: only serve"
 codes = [
   "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
   "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",

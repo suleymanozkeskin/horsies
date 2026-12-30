@@ -967,214 +967,214 @@ core/src/web/time_text.rs	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
-core/src/worker/connection_fit.rs	CONNECTION_LIMIT_READ_TIMEOUT	Duration	Duration::from_secs(10)	no
-core/src/worker/connection_fit.rs	LISTENER_CONNECTIONS_PER_WORKER	u32	1	no
-core/src/worker/connection_fit.rs	WORKER_BEAT_CONNECTIONS_PER_WORKER	u32	1	no
-core/src/worker/connection_fit/app_database_relays.rs	RELAY_LISTEN_CONNECTIONS	u32	1	no
-core/src/worker/executor/child_host/deadline_hold.rs	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/child_host/event_loop.rs	CULPRIT_SAMPLE_AFTER	Duration	Duration::from_millis(200)	no
-core/src/worker/executor/child_host/event_loop.rs	HOST_LOOP_TURN_TICK	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/event_loop.rs	LOOP_PLACE_WAIT	Duration	Duration::from_millis(200)	no
-core/src/worker/executor/child_host/event_loop.rs	MAX_OPEN_SPANS	usize	1_024	no
-core/src/worker/executor/child_host/handler_host.rs	HANDLER_CHILD_FRAMES	NonZeroUsize	match NonZeroUsize::new(8) {	no
-core/src/worker/executor/child_host/handler_host.rs	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
-core/src/worker/executor/child_host/handlers.rs	HANDLER_DRAIN	Duration	Duration::from_secs(2)	no
-core/src/worker/executor/child_host/handlers.rs	HANDLER_ERROR_LOG_EVERY	u64	1_000	no
-core/src/worker/executor/child_host/handlers.rs	HANDLER_LAST_STATS_BOUND	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/child_host/handlers.rs	HANDLER_QUEUE_EVENTS	NonZeroUsize	match NonZeroUsize::new(10_000) {	no
-core/src/worker/executor/child_host/handlers.rs	HANDLER_STATISTICS_INTERVAL	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/child_host/host.rs	CHILD_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(512) {	no
-core/src/worker/executor/child_host/host.rs	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
-core/src/worker/executor/child_host/host.rs	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
-core/src/worker/executor/child_host/host.rs	CHILD_START_HOOK_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/child_host/host.rs	INIT_FRAME_TIMEOUT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2	no
-core/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/child_host/host_link.rs	HANDLER_LINK_FRAME_BOUND	usize	1	no
-core/src/worker/executor/child_host/host_link.rs	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
-core/src/worker/executor/child_host/in_process.rs	IN_PROCESS_PID	i32	4242	no
-core/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
-core/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
-core/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_lease.rs	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/seats.rs	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/child_host/seats.rs	GATE_CANCELLED_BEFORE_BODY	u8	4	no
-core/src/worker/executor/child_host/seats.rs	GATE_CANCEL_FIRED	u8	5	no
-core/src/worker/executor/child_host/seats.rs	GATE_CLAIM_LOST_FIRED	u8	6	no
-core/src/worker/executor/child_host/seats.rs	GATE_DEADLINE_FIRED	u8	3	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH	u8	7	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_CANCEL_STOPPED	u8	8	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_CLAIM_LOST_STOPPED	u8	9	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_RUN_CANCEL_STOPPED	u8	17	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED	u8	11	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WORKFLOW_ENDING_STOPPED	u8	13	no
-core/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED	u8	15	no
-core/src/worker/executor/child_host/seats.rs	GATE_RETURNED	u8	2	no
-core/src/worker/executor/child_host/seats.rs	GATE_RUNNING	u8	1	no
-core/src/worker/executor/child_host/seats.rs	GATE_RUN_CANCEL_FIRED	u8	16	no
-core/src/worker/executor/child_host/seats.rs	GATE_STARTING	u8	0	no
-core/src/worker/executor/child_host/seats.rs	GATE_WAKE_UP_TIME_LIMIT_FIRED	u8	10	no
-core/src/worker/executor/child_host/seats.rs	GATE_WORKFLOW_ENDING_FIRED	u8	12	no
-core/src/worker/executor/child_host/seats.rs	GATE_WORKFLOW_STOP_STEPS_FIRED	u8	14	no
-core/src/worker/executor/child_host/seats.rs	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
-core/src/worker/executor/child_host/wake_up_seat.rs	WAKE_UP_CONTROL_SIGNALS	usize	8	no
-core/src/worker/executor/handler_child/forward.rs	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
-core/src/worker/executor/handler_child/forward.rs	PARENT_TAP_PUMP_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/handler_child/spans.rs	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
-core/src/worker/executor/placement.rs	MAX_CPU_ID	u32	65_535	no
-core/src/worker/executor/placement.rs	MAX_SIBLING_LIST_BYTES	u64	4_096	no
-core/src/worker/executor/placement.rs	MAX_WORKER_THREADS	usize	4_096	no
-core/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
-core/src/worker/executor/protocol/attempt_frames.rs	FIRST	Self	Self(1)	no
-core/src/worker/executor/protocol/exit_codes.rs	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
-core/src/worker/executor/protocol/exit_codes.rs	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
-core/src/worker/executor/protocol/exit_codes.rs	BOOT_FAILED_EXIT_CODE	i32	75	no
-core/src/worker/executor/protocol/exit_codes.rs	CHILD_HOOK_FAILED_EXIT_CODE	i32	173	no
-core/src/worker/executor/protocol/exit_codes.rs	CORE_STOPPED_EXIT_CODE	i32	80	no
-core/src/worker/executor/protocol/exit_codes.rs	ENGINE_PANICKED_EXIT_CODE	i32	84	no
-core/src/worker/executor/protocol/exit_codes.rs	MEMORY_LIMIT_EXIT_CODE	i32	81	no
-core/src/worker/executor/protocol/exit_codes.rs	PARENT_GONE_EXIT_CODE	i32	71	no
-core/src/worker/executor/protocol/exit_codes.rs	PROTOCOL_MISMATCH_EXIT_CODE	i32	78	no
-core/src/worker/executor/protocol/exit_codes.rs	REPARENT_FAILED_EXIT_CODE	i32	76	no
-core/src/worker/executor/protocol/exit_codes.rs	RUN_LEASE_ENDED_EXIT_CODE	i32	83	no
-core/src/worker/executor/protocol/exit_codes.rs	SEAT_LOST_EXIT_CODE	i32	85	no
-core/src/worker/executor/protocol/exit_codes.rs	STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE	i32	74	no
-core/src/worker/executor/protocol/header.rs	HEADER_BYTES	usize	12	no
-core/src/worker/executor/protocol/header.rs	MIN_META_BYTES	u32	2	no
-core/src/worker/executor/protocol/lineage_frame.rs	SCHEDULE_NAME_CHARS	usize	255	no
-core/src/worker/executor/protocol/metadata.rs	MAX_KIND_ECHO_CHARS	usize	64	no
-core/src/worker/executor/protocol/reader.rs	DIRECT_BODY_BYTES	usize	1 << 16	no
-core/src/worker/executor/protocol/reader.rs	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
-core/src/worker/executor/protocol/timing.rs	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/protocol/timing.rs	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
-core/src/worker/executor/protocol/timing.rs	STOOD_STILL_AFTER	Duration	Duration::from_millis(2_500)	no
-core/src/worker/executor/slots/defects.rs	SLOT_DEFECT_LIMIT	u32	3	no
-core/src/worker/executor/slots/in_process.rs	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
-core/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
-core/src/worker/executor/slots/pool.rs	POOL_STOP_AFTER_DRAIN_DEADLINE	Duration	AFTER_DRAIN_KILL_WAIT.saturating_mul(2)	no
-core/src/worker/executor/slots/scripted.rs	ANSWERING_CHILD_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
-core/src/worker/executor/slots/scripted.rs	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	HELD_RUN_LEASE_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	NO_TICKET_EXIT_CODE	i32	97	no
-core/src/worker/executor/slots/scripted.rs	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
-core/src/worker/executor/slots/scripted.rs	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/slots/scripted.rs	STATE_WAIT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/slots/scripted.rs	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/slots/scripted.rs	TICKET_ATTEMPTS	u32	64	no
-core/src/worker/executor/slots/scripted.rs	WORKER_ID	i32	1	no
-core/src/worker/executor/slots/seat_runs.rs	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/slots/shared_slot.rs	CLOCK_LOOK_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/slots/start.rs	BASELINE_WARN_SHARE	f64	0.8	no
-core/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_KILL_DELAY_MAX	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_KILL_DELAY_STEP	Duration	Duration::from_millis(500)	no
-core/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_RETRY_DELAY	Duration	Duration::from_millis(500)	no
-core/src/worker/executor/supervisor/boot.rs	CHILD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
-core/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_DELAY_DOUBLINGS	u32	6	no
-core/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_FIRST_DELAY	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_MAX_DELAY	Duration	Duration::from_secs(60)	no
-core/src/worker/executor/supervisor/channel.rs	CHANNEL_LOST_GRACE	Duration	Duration::from_millis(200)	no
-core/src/worker/executor/supervisor/channel.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/supervisor/channel.rs	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/channel.rs	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/supervisor/channel.rs	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
-core/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_CHILD	usize	2	no
-core/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_SEAT	usize	5	no
-core/src/worker/executor/supervisor/exit_watch.rs	KQUEUE_EVENTS	usize	64	no
-core/src/worker/executor/supervisor/exit_watch.rs	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/supervisor/socket.rs	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no
-core/src/worker/executor/supervisor/spawner.rs	IDLE_WAIT	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/supervisor/spawner.rs	MAX_LIVE_CHILDREN	usize	8192	no
-core/src/worker/executor/supervisor/spawner.rs	MAX_QUEUED_REQUESTS	usize	4096	no
-core/src/worker/executor/supervisor/spawner.rs	WAKE_DRAIN_BYTES	usize	64	no
-core/src/worker/executor/supervisor/spawner.rs	WAKE_DRAIN_READS	u32	16	no
-core/src/worker/executor/supervisor/spawner.rs	WAKE_WRITE_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	CHILD_OOM_SCORE_ADJ	i16	1000	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	ERRNO_BYTES	usize	std::mem::size_of::<i32>()	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	READ_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	READ_CAPACITY	usize	RECORD_CAPACITY + 1	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	RECORD_CAPACITY	usize	1 + ERRNO_BYTES	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE	i16	500	no
-core/src/worker/executor/supervisor/spawner/preload.rs	ORPHAN_SWEEP_LIMIT	u32	64	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_FORK_TIMEOUT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READS_PER_PASS	u32	16	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_DELAY	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_LIMIT	u32	5	no
-core/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_STOP_TIMEOUT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	SEND_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/spawner/standard_outputs.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
-core/src/worker/finalize_batch/statement.rs	HELD_LOCK_PART_OF_DEADLINE	u32	2	no
-core/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Duration::from_secs(1)	no
-core/src/worker/finalize_batch/statement.rs	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
-core/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
-core/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/feed_sequencer.rs	PASSES_PER_TURN	u32	32	no
-core/src/worker/from_manifest/feed_sequencer.rs	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/seat_filler.rs	BEGINS_AT_ONCE	usize	2	no
-core/src/worker/from_manifest/seat_notify_probe.rs	WAKES_BUFFERED	usize	64	no
-core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_secs(60)	no
-core/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no
-core/src/worker/from_manifest/site_walk.rs	RUNS_AT_ONCE	usize	6	no
-core/src/worker/from_manifest/site_walk.rs	SLOW_BY	Duration	Duration::from_secs(3)	no
-core/src/worker/from_manifest/site_walk.rs	WORKERS_AT_ONCE	usize	4 * RUNS_AT_ONCE	no
-core/src/worker/from_manifest/site_walk/refusals.rs	LONGEST_PAUSE	Duration	Duration::from_secs(20)	no
-core/src/worker/from_manifest/site_walk/run.rs	BEGUN	i16	3	no
-core/src/worker/from_manifest/site_walk/run.rs	CLAIM_LEASE	Duration	Duration::from_secs(20)	no
-core/src/worker/from_manifest/site_walk/run.rs	IDLE_WINDOW	Duration	Duration::from_millis(1_500)	no
-core/src/worker/from_manifest/site_walk/run.rs	SETTLE_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	CANCELLED	i16	3	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	CHILD_PROCESSES	usize	2	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	COMPLETED	i16	1	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	PAUSE_PAST_THE_CANCEL	&[u8]	br#"{"micros":20000000}"#	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
-core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
-core/src/worker/from_manifest/site_walk/warm_up.rs	ANSWER_WAIT	Duration	Duration::from_secs(30)	no
-core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
-core/src/worker/from_manifest/step_rest.rs	FIRST_PERMIT_REPEAT	Duration	Duration::from_millis(5)	no
-core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
-core/src/worker/from_manifest/test_child.rs	FILE_POLL	Duration	Duration::from_millis(20)	no
-core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child.rs	HELD_BOOT_BOUND	Duration	Duration::from_secs(120)	no
-core/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
-core/src/worker/from_manifest/test_child/app_relay_bodies.rs	DELAY_MICROS	i64	3_600_000_000	no
-core/src/worker/from_manifest/test_child/late_call_bodies.rs	LOOK_AGAIN	Duration	Duration::from_millis(20)	no
-core/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
-core/src/worker/from_manifest/test_child/parity_app.rs	HOLD	Duration	Duration::from_secs(30)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	LEFT_WORK	Duration	Duration::from_millis(300)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	ONE_SECOND	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/relay_bodies.rs	PUBLISHED	&[u8]	br#"{"pct":40}"#	no
-core/src/worker/from_manifest/test_child/relay_bodies.rs	SECOND_CHUNK	&[u8]	&[0xff, 0x00, b'{', 0xfe]	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
-core/src/worker/locked_runs.rs	FIRST_DELAY	Duration	Duration::from_secs(1)	no
-core/src/worker/locked_runs.rs	LONGEST_DELAY	Duration	Duration::from_secs(30)	no
-core/src/worker/metrics_endpoint/serve.rs	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
-core/src/worker/probation.rs	MIN_INCIDENT_SUSPECTS	usize	2	no
-core/src/worker/probes.rs	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	no
-core/src/worker/profile_fit.rs	TASK_NAMES_LISTED	usize	3	no
-core/src/worker/recovery/failure_log.rs	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
-core/src/worker/recovery/retention_ports.rs	DAY	Duration	Duration::from_secs(86_400)	no
-core/src/worker/recovery/step.rs	RECOVERY_STEP_COUNT	usize	17	no
-core/src/worker/relay/pass.rs	RELAY_LOCK_WAIT	Duration	Duration::from_secs(2)	no
-core/src/worker/relay/start_of_run.rs	START_BATCHES_SEARCHED	i64	64	no
-core/src/worker/runner_beats.rs	BEAT_FAILURE_LOG_INTERVAL	Duration	Duration::from_secs(60)	no
-core/src/worker/runner_beats.rs	BEAT_RETRY_DOUBLINGS_MAX	u32	5	no
-core/src/worker/runner_beats.rs	BEAT_RETRY_FIRST_DELAY	Duration	Duration::from_millis(250)	no
-core/src/worker/runner_beats.rs	BEAT_RETRY_MAX_DELAY	Duration	Duration::from_secs(5)	no
-core/src/worker/runner_beats.rs	WRITER_MAX_BLOCKING_THREADS	usize	2	no
-core/src/worker/runner_beats/suspend.rs	NANOSECONDS_PER_SECOND	u32	1_000_000_000	no
-core/src/worker/scheduler/service.rs	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
-core/src/worker/scheduler/state.rs	DEFAULT_DUE_SCAN_BATCH	usize	100	no
-core/src/worker/scheduler/state.rs	MAX_DUE_SCAN_BATCH	usize	1_000	no
-core/src/worker/worker.rs	CLAIM_RENEWALS_PER_LEASE	u32	3	no
-core/src/worker/worker.rs	ENDS_IN_FLIGHT_POLL	Duration	Duration::from_millis(20)	no
-core/src/worker_test_support/telemetry.rs	MOST_TEST_EVENTS	NonZeroUsize	match NonZeroUsize::new(4_096) {	no
+core/worker/src/worker/connection_fit.rs	CONNECTION_LIMIT_READ_TIMEOUT	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/connection_fit.rs	LISTENER_CONNECTIONS_PER_WORKER	u32	1	no
+core/worker/src/worker/connection_fit.rs	WORKER_BEAT_CONNECTIONS_PER_WORKER	u32	1	no
+core/worker/src/worker/connection_fit/app_database_relays.rs	RELAY_LISTEN_CONNECTIONS	u32	1	no
+core/worker/src/worker/executor/child_host/deadline_hold.rs	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/executor/child_host/event_loop.rs	CULPRIT_SAMPLE_AFTER	Duration	Duration::from_millis(200)	no
+core/worker/src/worker/executor/child_host/event_loop.rs	HOST_LOOP_TURN_TICK	Duration	Duration::from_millis(100)	no
+core/worker/src/worker/executor/child_host/event_loop.rs	LOOP_PLACE_WAIT	Duration	Duration::from_millis(200)	no
+core/worker/src/worker/executor/child_host/event_loop.rs	MAX_OPEN_SPANS	usize	1_024	no
+core/worker/src/worker/executor/child_host/handler_host.rs	HANDLER_CHILD_FRAMES	NonZeroUsize	match NonZeroUsize::new(8) {	no
+core/worker/src/worker/executor/child_host/handler_host.rs	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
+core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_DRAIN	Duration	Duration::from_secs(2)	no
+core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_ERROR_LOG_EVERY	u64	1_000	no
+core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_LAST_STATS_BOUND	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_QUEUE_EVENTS	NonZeroUsize	match NonZeroUsize::new(10_000) {	no
+core/worker/src/worker/executor/child_host/handlers.rs	HANDLER_STATISTICS_INTERVAL	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/child_host/host.rs	CHILD_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(512) {	no
+core/worker/src/worker/executor/child_host/host.rs	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
+core/worker/src/worker/executor/child_host/host.rs	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
+core/worker/src/worker/executor/child_host/host.rs	CHILD_START_HOOK_BOUND	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/executor/child_host/host.rs	INIT_FRAME_TIMEOUT	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2	no
+core/worker/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/child_host/host_link.rs	HANDLER_LINK_FRAME_BOUND	usize	1	no
+core/worker/src/worker/executor/child_host/host_link.rs	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
+core/worker/src/worker/executor/child_host/in_process.rs	IN_PROCESS_PID	i32	4242	no
+core/worker/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
+core/worker/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
+core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
+core/worker/src/worker/executor/child_host/run_lease.rs	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
+core/worker/src/worker/executor/child_host/seats.rs	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_CANCELLED_BEFORE_BODY	u8	4	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_CANCEL_FIRED	u8	5	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_CLAIM_LOST_FIRED	u8	6	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_DEADLINE_FIRED	u8	3	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH	u8	7	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_CANCEL_STOPPED	u8	8	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_CLAIM_LOST_STOPPED	u8	9	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_RUN_CANCEL_STOPPED	u8	17	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED	u8	11	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WORKFLOW_ENDING_STOPPED	u8	13	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED	u8	15	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_RETURNED	u8	2	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_RUNNING	u8	1	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_RUN_CANCEL_FIRED	u8	16	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_STARTING	u8	0	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_WAKE_UP_TIME_LIMIT_FIRED	u8	10	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_WORKFLOW_ENDING_FIRED	u8	12	no
+core/worker/src/worker/executor/child_host/seats.rs	GATE_WORKFLOW_STOP_STEPS_FIRED	u8	14	no
+core/worker/src/worker/executor/child_host/seats.rs	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
+core/worker/src/worker/executor/child_host/wake_up_seat.rs	WAKE_UP_CONTROL_SIGNALS	usize	8	no
+core/worker/src/worker/executor/handler_child/forward.rs	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
+core/worker/src/worker/executor/handler_child/forward.rs	PARENT_TAP_PUMP_INTERVAL	Duration	Duration::from_millis(50)	no
+core/worker/src/worker/executor/handler_child/spans.rs	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
+core/worker/src/worker/executor/placement.rs	MAX_CPU_ID	u32	65_535	no
+core/worker/src/worker/executor/placement.rs	MAX_SIBLING_LIST_BYTES	u64	4_096	no
+core/worker/src/worker/executor/placement.rs	MAX_WORKER_THREADS	usize	4_096	no
+core/worker/src/worker/executor/protocol/attempt_frames.rs	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
+core/worker/src/worker/executor/protocol/attempt_frames.rs	FIRST	Self	Self(1)	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	BOOT_FAILED_EXIT_CODE	i32	75	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	CHILD_HOOK_FAILED_EXIT_CODE	i32	173	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	CORE_STOPPED_EXIT_CODE	i32	80	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	ENGINE_PANICKED_EXIT_CODE	i32	84	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	MEMORY_LIMIT_EXIT_CODE	i32	81	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	PARENT_GONE_EXIT_CODE	i32	71	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	PROTOCOL_MISMATCH_EXIT_CODE	i32	78	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	REPARENT_FAILED_EXIT_CODE	i32	76	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	RUN_LEASE_ENDED_EXIT_CODE	i32	83	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	SEAT_LOST_EXIT_CODE	i32	85	no
+core/worker/src/worker/executor/protocol/exit_codes.rs	STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE	i32	74	no
+core/worker/src/worker/executor/protocol/header.rs	HEADER_BYTES	usize	12	no
+core/worker/src/worker/executor/protocol/header.rs	MIN_META_BYTES	u32	2	no
+core/worker/src/worker/executor/protocol/lineage_frame.rs	SCHEDULE_NAME_CHARS	usize	255	no
+core/worker/src/worker/executor/protocol/metadata.rs	MAX_KIND_ECHO_CHARS	usize	64	no
+core/worker/src/worker/executor/protocol/reader.rs	DIRECT_BODY_BYTES	usize	1 << 16	no
+core/worker/src/worker/executor/protocol/reader.rs	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
+core/worker/src/worker/executor/protocol/timing.rs	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/protocol/timing.rs	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
+core/worker/src/worker/executor/protocol/timing.rs	STOOD_STILL_AFTER	Duration	Duration::from_millis(2_500)	no
+core/worker/src/worker/executor/slots/defects.rs	SLOT_DEFECT_LIMIT	u32	3	no
+core/worker/src/worker/executor/slots/in_process.rs	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
+core/worker/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
+core/worker/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
+core/worker/src/worker/executor/slots/pool.rs	POOL_STOP_AFTER_DRAIN_DEADLINE	Duration	AFTER_DRAIN_KILL_WAIT.saturating_mul(2)	no
+core/worker/src/worker/executor/slots/scripted.rs	ANSWERING_CHILD_FRAMES	usize	600	no
+core/worker/src/worker/executor/slots/scripted.rs	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
+core/worker/src/worker/executor/slots/scripted.rs	CONCURRENT_TAKERS	usize	32	no
+core/worker/src/worker/executor/slots/scripted.rs	HELD_RUN_LEASE_FRAMES	usize	600	no
+core/worker/src/worker/executor/slots/scripted.rs	NO_TICKET_EXIT_CODE	i32	97	no
+core/worker/src/worker/executor/slots/scripted.rs	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
+core/worker/src/worker/executor/slots/scripted.rs	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
+core/worker/src/worker/executor/slots/scripted.rs	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/executor/slots/scripted.rs	STATE_WAIT	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/executor/slots/scripted.rs	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/executor/slots/scripted.rs	TICKET_ATTEMPTS	u32	64	no
+core/worker/src/worker/executor/slots/scripted.rs	WORKER_ID	i32	1	no
+core/worker/src/worker/executor/slots/seat_runs.rs	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/slots/shared_slot.rs	CLOCK_LOOK_INTERVAL	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/slots/start.rs	BASELINE_WARN_SHARE	f64	0.8	no
+core/worker/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_ATTEMPTS	u32	3	no
+core/worker/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_KILL_DELAY_MAX	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_KILL_DELAY_STEP	Duration	Duration::from_millis(500)	no
+core/worker/src/worker/executor/supervisor/boot.rs	CHILD_BOOT_RETRY_DELAY	Duration	Duration::from_millis(500)	no
+core/worker/src/worker/executor/supervisor/boot.rs	CHILD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
+core/worker/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_DELAY_DOUBLINGS	u32	6	no
+core/worker/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_FIRST_DELAY	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/supervisor/boot.rs	SLOT_DOWN_MAX_DELAY	Duration	Duration::from_secs(60)	no
+core/worker/src/worker/executor/supervisor/channel.rs	CHANNEL_LOST_GRACE	Duration	Duration::from_millis(200)	no
+core/worker/src/worker/executor/supervisor/channel.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/executor/supervisor/channel.rs	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/supervisor/channel.rs	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/executor/supervisor/channel.rs	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
+core/worker/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_CHILD	usize	2	no
+core/worker/src/worker/executor/supervisor/channel.rs	MAILBOX_FRAMES_PER_SEAT	usize	5	no
+core/worker/src/worker/executor/supervisor/exit_watch.rs	KQUEUE_EVENTS	usize	64	no
+core/worker/src/worker/executor/supervisor/exit_watch.rs	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
+core/worker/src/worker/executor/supervisor/socket.rs	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no
+core/worker/src/worker/executor/supervisor/spawner.rs	IDLE_WAIT	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/executor/supervisor/spawner.rs	MAX_LIVE_CHILDREN	usize	8192	no
+core/worker/src/worker/executor/supervisor/spawner.rs	MAX_QUEUED_REQUESTS	usize	4096	no
+core/worker/src/worker/executor/supervisor/spawner.rs	WAKE_DRAIN_BYTES	usize	64	no
+core/worker/src/worker/executor/supervisor/spawner.rs	WAKE_DRAIN_READS	u32	16	no
+core/worker/src/worker/executor/supervisor/spawner.rs	WAKE_WRITE_ATTEMPTS	u32	3	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	CHILD_OOM_SCORE_ADJ	i16	1000	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	ERRNO_BYTES	usize	std::mem::size_of::<i32>()	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	READ_ATTEMPTS	u32	3	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	READ_CAPACITY	usize	RECORD_CAPACITY + 1	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	RECORD_CAPACITY	usize	1 + ERRNO_BYTES	no
+core/worker/src/worker/executor/supervisor/spawner/oom_score.rs	WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE	i16	500	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	ORPHAN_SWEEP_LIMIT	u32	64	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_FORK_TIMEOUT	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READS_PER_PASS	u32	16	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_DELAY	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_RESTART_LIMIT	u32	5	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	PRELOAD_STOP_TIMEOUT	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/executor/supervisor/spawner/preload.rs	SEND_ATTEMPTS	u32	3	no
+core/worker/src/worker/executor/supervisor/spawner/standard_outputs.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
+core/worker/src/worker/finalize_batch/statement.rs	HELD_LOCK_PART_OF_DEADLINE	u32	2	no
+core/worker/src/worker/finalize_batch/statement.rs	HELD_LOCK_WAIT	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/finalize_batch/statement.rs	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
+core/worker/src/worker/from_manifest/boot.rs	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
+core/worker/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/from_manifest/feed_sequencer.rs	PASSES_PER_TURN	u32	32	no
+core/worker/src/worker/from_manifest/feed_sequencer.rs	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/from_manifest/seat_filler.rs	BEGINS_AT_ONCE	usize	2	no
+core/worker/src/worker/from_manifest/seat_notify_probe.rs	WAKES_BUFFERED	usize	64	no
+core/worker/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_secs(60)	no
+core/worker/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no
+core/worker/src/worker/from_manifest/site_walk.rs	RUNS_AT_ONCE	usize	6	no
+core/worker/src/worker/from_manifest/site_walk.rs	SLOW_BY	Duration	Duration::from_secs(3)	no
+core/worker/src/worker/from_manifest/site_walk.rs	WORKERS_AT_ONCE	usize	4 * RUNS_AT_ONCE	no
+core/worker/src/worker/from_manifest/site_walk/refusals.rs	LONGEST_PAUSE	Duration	Duration::from_secs(20)	no
+core/worker/src/worker/from_manifest/site_walk/run.rs	BEGUN	i16	3	no
+core/worker/src/worker/from_manifest/site_walk/run.rs	CLAIM_LEASE	Duration	Duration::from_secs(20)	no
+core/worker/src/worker/from_manifest/site_walk/run.rs	IDLE_WINDOW	Duration	Duration::from_millis(1_500)	no
+core/worker/src/worker/from_manifest/site_walk/run.rs	SETTLE_BOUND	Duration	Duration::from_secs(10)	no
+core/worker/src/worker/from_manifest/site_walk/scenarios.rs	CANCELLED	i16	3	no
+core/worker/src/worker/from_manifest/site_walk/scenarios.rs	CHILD_PROCESSES	usize	2	no
+core/worker/src/worker/from_manifest/site_walk/scenarios.rs	COMPLETED	i16	1	no
+core/worker/src/worker/from_manifest/site_walk/scenarios.rs	PAUSE_PAST_THE_CANCEL	&[u8]	br#"{"micros":20000000}"#	no
+core/worker/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
+core/worker/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
+core/worker/src/worker/from_manifest/site_walk/warm_up.rs	ANSWER_WAIT	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
+core/worker/src/worker/from_manifest/step_rest.rs	FIRST_PERMIT_REPEAT	Duration	Duration::from_millis(5)	no
+core/worker/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/worker/src/worker/from_manifest/test_child.rs	FILE_POLL	Duration	Duration::from_millis(20)	no
+core/worker/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/from_manifest/test_child.rs	HELD_BOOT_BOUND	Duration	Duration::from_secs(120)	no
+core/worker/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
+core/worker/src/worker/from_manifest/test_child/app_relay_bodies.rs	DELAY_MICROS	i64	3_600_000_000	no
+core/worker/src/worker/from_manifest/test_child/late_call_bodies.rs	LOOK_AGAIN	Duration	Duration::from_millis(20)	no
+core/worker/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
+core/worker/src/worker/from_manifest/test_child/loss_bodies.rs	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
+core/worker/src/worker/from_manifest/test_child/parity_app.rs	HOLD	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/from_manifest/test_child/parity_app.rs	LEFT_WORK	Duration	Duration::from_millis(300)	no
+core/worker/src/worker/from_manifest/test_child/parity_app.rs	ONE_SECOND	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/from_manifest/test_child/parity_app.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
+core/worker/src/worker/from_manifest/test_child/relay_bodies.rs	PUBLISHED	&[u8]	br#"{"pct":40}"#	no
+core/worker/src/worker/from_manifest/test_child/relay_bodies.rs	SECOND_CHUNK	&[u8]	&[0xff, 0x00, b'{', 0xfe]	no
+core/worker/src/worker/from_manifest/test_child/walk_bodies.rs	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
+core/worker/src/worker/from_manifest/test_child/walk_bodies.rs	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
+core/worker/src/worker/locked_runs.rs	FIRST_DELAY	Duration	Duration::from_secs(1)	no
+core/worker/src/worker/locked_runs.rs	LONGEST_DELAY	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/metrics_endpoint/serve.rs	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
+core/worker/src/worker/probation.rs	MIN_INCIDENT_SUSPECTS	usize	2	no
+core/worker/src/worker/probes.rs	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	no
+core/worker/src/worker/profile_fit.rs	TASK_NAMES_LISTED	usize	3	no
+core/worker/src/worker/recovery/failure_log.rs	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
+core/worker/src/worker/recovery/retention_ports.rs	DAY	Duration	Duration::from_secs(86_400)	no
+core/worker/src/worker/recovery/step.rs	RECOVERY_STEP_COUNT	usize	17	no
+core/worker/src/worker/relay/pass.rs	RELAY_LOCK_WAIT	Duration	Duration::from_secs(2)	no
+core/worker/src/worker/relay/start_of_run.rs	START_BATCHES_SEARCHED	i64	64	no
+core/worker/src/worker/runner_beats.rs	BEAT_FAILURE_LOG_INTERVAL	Duration	Duration::from_secs(60)	no
+core/worker/src/worker/runner_beats.rs	BEAT_RETRY_DOUBLINGS_MAX	u32	5	no
+core/worker/src/worker/runner_beats.rs	BEAT_RETRY_FIRST_DELAY	Duration	Duration::from_millis(250)	no
+core/worker/src/worker/runner_beats.rs	BEAT_RETRY_MAX_DELAY	Duration	Duration::from_secs(5)	no
+core/worker/src/worker/runner_beats.rs	WRITER_MAX_BLOCKING_THREADS	usize	2	no
+core/worker/src/worker/runner_beats/suspend.rs	NANOSECONDS_PER_SECOND	u32	1_000_000_000	no
+core/worker/src/worker/scheduler/service.rs	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
+core/worker/src/worker/scheduler/state.rs	DEFAULT_DUE_SCAN_BATCH	usize	100	no
+core/worker/src/worker/scheduler/state.rs	MAX_DUE_SCAN_BATCH	usize	1_000	no
+core/worker/src/worker/worker.rs	CLAIM_RENEWALS_PER_LEASE	u32	3	no
+core/worker/src/worker/worker.rs	ENDS_IN_FLIGHT_POLL	Duration	Duration::from_millis(20)	no
+core/worker/src/worker_test_support/telemetry.rs	MOST_TEST_EVENTS	NonZeroUsize	match NonZeroUsize::new(4_096) {	no
 core/store/src/workflow_engine/args_merge.rs	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/store/src/workflow_engine/expected_run.rs	DEFINITION_NAMED	u8	1	no
 core/store/src/workflow_engine/expected_run.rs	DEFINITION_NOT_KNOWN	u8	0	no

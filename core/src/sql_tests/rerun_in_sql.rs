@@ -21,7 +21,6 @@ use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::harness::BaselineDatabase;
-use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
 use perennial_core_db::db::{IsolationLevel, TypedStatement};
 use perennial_core_model::core::config::app_databases::AppDatabaseName;
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
@@ -65,6 +64,7 @@ use perennial_core_store::history::rerun::{
 use perennial_core_store::test_support::sql;
 use perennial_core_store::test_support::task_send_fixture::TaskSendFixture;
 use perennial_core_store::test_support::TestDatabase;
+use perennial_core_worker::worker::relay::{relay_app_outbox, relay_same_db_commands};
 
 struct ErasableXorCodec {
     key_byte: u8,

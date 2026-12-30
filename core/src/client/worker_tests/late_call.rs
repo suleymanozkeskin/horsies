@@ -22,12 +22,6 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::client::worker_tests::relay::client_of_the_worker;
-use crate::worker::from_manifest::test_child::late_call_bodies::LATE_CALL_TASK;
-use crate::worker::from_manifest::test_child::ECHO_TASK;
-use crate::worker::from_manifest::tests::{
-    ended_run, registered_class, send_item_when_open, send_named_when_open, END_WAIT, POLL,
-};
-use crate::worker::from_manifest::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use perennial_core_model::catalog::RunEndKind;
 use perennial_core_model::client_settings::app_settings::SendsAndStarts;
 use perennial_core_model::core::declarations::TaskOptionsSpec;
@@ -41,6 +35,14 @@ use perennial_core_store::broker::task_run_cancel::{
 };
 use perennial_core_store::history::enqueue::{TaskSendDue, TaskSendItem};
 use perennial_core_store::test_support::connect;
+use perennial_core_worker::worker::from_manifest::test_child::late_call_bodies::LATE_CALL_TASK;
+use perennial_core_worker::worker::from_manifest::test_child::ECHO_TASK;
+use perennial_core_worker::worker::from_manifest::tests::{
+    ended_run, registered_class, send_item_when_open, send_named_when_open, END_WAIT, POLL,
+};
+use perennial_core_worker::worker::from_manifest::wake_up_seat_tests::{
+    app_definitions, Children, TestWorker,
+};
 
 /// The stored options of the late call task: a timeout that leaves the call the
 /// time to reach the worker, and a grace that its body does not use up.

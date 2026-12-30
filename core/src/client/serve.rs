@@ -18,8 +18,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::check::{format_warning_line, CheckProblem};
 use crate::client::{CallForm, ClientCore};
-use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
-use crate::worker::runner_beats::ProcessExitSelfStopHook;
 use perennial_core_model::catalog::InvalidCallCode;
 use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::refusal::{
@@ -37,6 +35,10 @@ use perennial_core_operations::operations::refusal_sets::{
     DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES,
 };
 use perennial_core_operations::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use perennial_core_worker::worker::from_manifest::{
+    run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused,
+};
+use perennial_core_worker::worker::runner_beats::ProcessExitSelfStopHook;
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +180,7 @@ impl ClientCore {
     /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or
     /// `TransientError`. A start refusal with no v9 code, a value that the
     /// check of the client passed, and a service loop that died are
-    /// defects ([`crate::worker::start_refusals`]).
+    /// defects ([`perennial_core_worker::worker::start_refusals`]).
     pub fn serve(&self, stop: CancellationToken) -> EntryFuture<'_, Result<ServeStopped, Refusal>> {
         Box::pin(self.serve_until_stopped(stop))
     }

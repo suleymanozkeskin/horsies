@@ -24,7 +24,6 @@ use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
 use super::standing::{Command, End, EndsAs, NothingChanged, RunningSteps};
 use super::task_table::EndOfBody;
 use super::task_world::one_place_limit;
-use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use perennial_core_durable::durable::child_cascade::ChildCommand;
 use perennial_core_durable::durable::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd,
@@ -75,6 +74,7 @@ use perennial_core_store::workflow_engine::start_statement::{
 use perennial_core_store::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_worker::worker::recovery::TaskEndDeadWorkerReleaser;
 
 /// The version of each workflow that a run starts with.
 pub(super) const WORKFLOW_VERSION: i16 = 1;
