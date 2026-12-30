@@ -40,8 +40,6 @@ use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::durable::body_panic::{legacy_result, settle_ended_body, BodyFuture, CaughtBody};
 use crate::durable::context_database::ContextDatabase;
@@ -56,6 +54,8 @@ use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::run_origin::load_root_origin_on;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// The end of a dry replay whose run input did not read for `cause`. Pure.
 fn input_not_read(cause: &dyn std::fmt::Display) -> NotReplayable {
@@ -328,8 +328,8 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
 type CancelledCauses = std::collections::HashMap<
     i32,
     (
-        Option<crate::catalog::CancelCause>,
-        Option<crate::catalog::DeadlineCause>,
+        Option<perennial_core_model::catalog::CancelCause>,
+        Option<perennial_core_model::catalog::DeadlineCause>,
     ),
 >;
 

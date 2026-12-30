@@ -43,12 +43,6 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::core::declarations::WorkflowRunDeadline;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::start::{
@@ -56,6 +50,12 @@ use crate::workflow_engine::start::{
     WorkflowStartBatch, WorkflowStartItem, WorkflowStartTrace,
 };
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+use perennial_core_model::core::declarations::WorkflowRunDeadline;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 const GRAPH: &str = "start_statement.graph";
 
@@ -107,7 +107,7 @@ fn version_keyed_by_tenant() -> super::resolve::VersionRow {
         meta: super::resolve::RegisteredVersionMeta {
             workflow_version_id: 11,
             version: 1,
-            form: crate::core::declarations::WorkflowForm::Graph,
+            form: perennial_core_model::core::declarations::WorkflowForm::Graph,
             wake_up_priority: 50,
             run_limit: Some(crate::workflow_engine::limit_keying::RegisteredRunLimit {
                 run_limit_id: 7,
@@ -249,7 +249,7 @@ async fn start_fixture() -> StartFixture {
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 30 }),
         }],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -257,7 +257,8 @@ async fn start_fixture() -> StartFixture {
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     let ids = register_worker(&mut client, &request)

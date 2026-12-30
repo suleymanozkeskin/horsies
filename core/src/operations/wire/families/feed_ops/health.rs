@@ -24,14 +24,14 @@ use crate::broker::ops::health_facts::FeedSequencerWatch;
 
 use crate::broker::worker_state::ChildState;
 
-use crate::wire::shape::WireType;
-use crate::wire::write::WireOut;
+use perennial_core_model::wire::shape::WireType;
+use perennial_core_model::wire::write::WireOut;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::shape::WireShape;
-    use crate::wire::write::{WireOut, WriteWire};
+    use perennial_core_model::wire::shape::WireShape;
+    use perennial_core_model::wire::write::{WireOut, WriteWire};
 
     /// Health names the two drain states apart: a closed child with healthy
     /// occupants is `CLOSING` (no drain clock), and a stuck child is

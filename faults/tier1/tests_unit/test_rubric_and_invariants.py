@@ -2181,7 +2181,7 @@ def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
     assert parse_prometheus_counter_sum(sample, 'perennial_worker_claim_passes_total') == 16.0
 
     recovery_rs = (
-        REPO_ROOT / 'core/src/core/config/recovery.rs'
+        REPO_ROOT / 'core/model/src/core/config/recovery.rs'
     ).read_text(encoding='utf-8')
     assert 'pub const WAKE_UP_CRASH_LIMIT_MIN: u32 = 1;' in recovery_rs
     assert 'pub const WAKE_UP_CRASH_LIMIT_MAX: u32 = 1_000;' in recovery_rs
@@ -5172,7 +5172,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
         f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
         in chan_rs
     )
-    defaults_rs = (repo_root / 'core/src/core/defaults.rs').read_text(encoding='utf-8')
+    defaults_rs = (repo_root / 'core/model/src/core/defaults.rs').read_text(encoding='utf-8')
     assert (
         f'pub const CHILD_KILL_WAIT_MICROS: u64 = {cfg.LIVENESS_CHILD_KILL_WAIT_MS * 1_000:_};'
         in defaults_rs
@@ -7076,7 +7076,7 @@ def test_l5_run_lease_constants_match_core_and_bounds() -> None:
         repo_root / 'core/src/worker/runner_beats.rs'
     ).read_text(encoding='utf-8')
     recovery_rs = (
-        repo_root / 'core/src/core/config/recovery.rs'
+        repo_root / 'core/model/src/core/config/recovery.rs'
     ).read_text(encoding='utf-8')
     exit_codes_rs = (
         repo_root / 'core/src/worker/executor/protocol/exit_codes.rs'

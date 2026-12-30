@@ -19,7 +19,6 @@ use crate::broker::outbox::{
 use crate::broker::repeat::{
     repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome, RepeatWrite,
 };
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{CheckoutClass, IsolationLevel};
 use crate::db_test_support::errors::test_deadline;
 use crate::db_test_support::overtaken::overtaken_before;
@@ -34,6 +33,7 @@ use crate::history::reads::TaskReadOutcome;
 use crate::history::rerun::{read_rerun_source_on_pool, RerunSourceSnapshot, TaskRerunRequest};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{connect, LogCapture};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 static TAKE_A_SNAPSHOT: TypedStatement = TypedStatement::new(
     "test_take_a_snapshot",

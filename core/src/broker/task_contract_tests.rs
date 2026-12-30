@@ -55,16 +55,7 @@ use crate::broker::task_waits::{
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode};
 use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use crate::core::call_name::CallName;
-use crate::core::config::schedule::{IntervalSchedule, SchedulePattern};
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
-use crate::core::declarations::CodeScheduleDeclaration;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::{DeadlineScope, SendOnce};
-use crate::core::value_codec::CodecRoot;
 use crate::db::{
     parse_connection_url, CheckoutClass, CheckoutFailure, ConnectPlan, ConnectPurpose,
     ConnectionAge, ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, NotSentCause,
@@ -83,6 +74,17 @@ use crate::test_support::TestDatabase;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
+use perennial_core_model::catalog::{
+    DeployCode, InvalidCallCode, RunEndKind, SeatEndCode, TaskRunStateCode,
+};
+use perennial_core_model::core::call_name::CallName;
+use perennial_core_model::core::config::schedule::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+use perennial_core_model::core::value_codec::CodecRoot;
 
 async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMode) -> i32 {
     let queue_id = fx.ids.queues[queue_name];
@@ -139,7 +141,7 @@ fn single_conn_pool(url: &str, checkout_wait: Duration) -> CorePool {
         checkout_wait,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -422,7 +424,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -463,7 +465,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
     let report = run_deadline_pass(
         &fx.core,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::from_constant(64),
+        perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64),
     )
     .await
     .expect("run deadline pass");
@@ -547,7 +549,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -588,7 +590,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -741,7 +743,7 @@ async fn claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, crate::broker::claim
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -865,7 +867,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -940,7 +942,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -981,7 +983,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(15),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1035,7 +1037,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(10),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1049,7 +1051,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     let returned = run_lease_expiry_pass(
         &fx.core,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::from_constant(16),
+        perennial_core_model::core::config::bounded::PassBatchSize::from_constant(16),
     )
     .await
     .expect("expire claim lease");
@@ -1075,7 +1077,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: worker2_id,
             routes,
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1529,7 +1531,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1576,7 +1578,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                     execution_mode: ExecutionMode::SharedAsync,
                 },
             ],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -2026,7 +2028,7 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
                 retention_class_id: class_id,
                 data: b"chunk-one".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: crate::core::task::OutputLimit::Unlimited,
+                limit: perennial_core_model::core::task::OutputLimit::Unlimited,
             },
             None,
         )

@@ -1,18 +1,18 @@
 //! The largest stored incident payload in one frame.
 
-use crate::catalog::ChildProcessExitKind;
-use crate::events::feed_values::{
-    FeedEventNotice, IncidentSuspectsNotice, MAX_EVENT_NAME_CHARS, MAX_EVENT_SUSPECT_RUNS,
-};
-use crate::events::records::FeedNotice;
-use crate::events::schema::EventValue;
-use crate::events::{decode_event, encode_event, AnyEvent};
 use crate::feed::event::{
     ChildProcessIncident, FeedEvent, IncidentExecutionMode, IncidentSuspects,
 };
 use crate::feed::notices::notice_of;
-use crate::model_test_support::largest_event::largest_wire_event_bytes;
 use chrono::{DateTime, TimeZone, Utc};
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::events::feed_values::{
+    FeedEventNotice, IncidentSuspectsNotice, MAX_EVENT_NAME_CHARS, MAX_EVENT_SUSPECT_RUNS,
+};
+use perennial_core_model::events::records::FeedNotice;
+use perennial_core_model::events::schema::EventValue;
+use perennial_core_model::events::{decode_event, encode_event, AnyEvent};
+use perennial_core_model::model_test_support::largest_event::largest_wire_event_bytes;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound()
             }),
         }
         let bytes = serde_json::to_vec(&payload).unwrap();
-        if bytes.len() > crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM {
+        if bytes.len() > perennial_core_model::core::defaults::INCIDENT_SUSPECTS_MAXIMUM {
             match adds_task_group {
                 true => drop(payload.groups.pop()),
                 false => drop(payload.workflow_groups.pop()),
@@ -77,7 +77,7 @@ fn the_largest_stored_incident_payload_has_a_wire_event_inside_the_frame_bound()
             break encode_incident_suspects(&payload).unwrap();
         }
     };
-    assert!(stored.len() <= crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM);
+    assert!(stored.len() <= perennial_core_model::core::defaults::INCIDENT_SUSPECTS_MAXIMUM);
     let versions = std::collections::HashMap::from([(9, ("w".to_owned(), u16::MAX))]);
     let groups = suspect_groups_of(1, &payload, &versions).unwrap();
     let incident = FeedEvent::ChildProcessIncident(ChildProcessIncident {

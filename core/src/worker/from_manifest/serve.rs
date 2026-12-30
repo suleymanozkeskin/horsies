@@ -111,12 +111,7 @@ use super::{WorkerRunEnd, WorkerStopped};
 use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::broker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungTurns};
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::retry::StoredOptionsCache;
-use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::WakeSubscription;
-use crate::own_frame::in_own_frame;
 use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
@@ -143,6 +138,11 @@ use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
 };
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::StoredOptionsCache;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::own_frame::in_own_frame;
 
 /// What the serve loops share. A claim step clones it onto its own task; the
 /// clones share the children, the held ends and the dispatched occupants.
@@ -2274,24 +2274,24 @@ mod settlement_log_tests {
     use uuid::Uuid;
 
     use super::log_settlement;
-    use crate::core::task::retry::read_stored_options;
-    use crate::core::task::ExecutionMode;
-    use crate::core::trace_carrier::StoredTraceId;
-    use crate::events::{RunTrace, SpanEndState};
     use crate::test_support::LogCapture;
     use crate::worker::executor::protocol::RunWorkflow;
     use crate::worker::executor::slots::{
         ClaimedTask, RetryFacts, Settlement, TerminalState, WrittenEnd,
     };
+    use perennial_core_model::core::task::retry::read_stored_options;
+    use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_model::core::trace_carrier::StoredTraceId;
+    use perennial_core_model::events::{RunTrace, SpanEndState};
 
     #[test]
     fn log_settlement_names_the_task_on_unwritten_ends_and_leaks_no_result() {
         let now = Utc::now();
         let task_id = Uuid::new_v4();
         let task = ClaimedTask {
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_id,
-            tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
             key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "sensitive_task".to_owned(),

@@ -41,8 +41,6 @@ use super::dispatch::NotRunCause;
 use super::isolated_wake_up::{linger_frame, WAKE_UP_REPORT_MARGIN};
 use super::shared::QueuedSeatWakeUp;
 use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
-use crate::core::reported_work::{DispatchNumber, RssReading};
-use crate::core::task::execution::ExecutionMode;
 use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
 };
@@ -54,6 +52,8 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
 use crate::worker::probation::WakeUpStuck;
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// Whether a wake-up on a seat still runs, as the worker sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,9 +467,9 @@ pub(super) fn finish_with_exit(wake_ups: Vec<SeatWakeUp>, report: &Arc<ChildExit
 mod tests {
     use super::super::scripted::wake_up_frame;
     use super::*;
-    use crate::catalog::SeatEndCode;
     use crate::host::running_body::wake_up_report::WakeUpPhase;
     use crate::worker::cancel_router::SeatLease;
+    use perennial_core_model::catalog::SeatEndCode;
     use tokio::sync::oneshot;
 
     struct NoChild;
@@ -499,9 +499,10 @@ mod tests {
         }
     }
 
-    fn stuck_work() -> crate::core::reported_work::StuckWork {
-        let name = crate::core::reported_work::LeftoverName::cut("wake_up_body");
-        crate::core::reported_work::StuckWork::new(1, 0, vec![name]).expect("stuck work")
+    fn stuck_work() -> perennial_core_model::core::reported_work::StuckWork {
+        let name = perennial_core_model::core::reported_work::LeftoverName::cut("wake_up_body");
+        perennial_core_model::core::reported_work::StuckWork::new(1, 0, vec![name])
+            .expect("stuck work")
     }
 
     /// A held wake-up takes a seat and is in the registry; its end frame on

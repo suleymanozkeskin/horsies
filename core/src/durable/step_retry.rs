@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use crate::core::task::retry::{stored_retry_of, RetryRule, StoredRetry};
+use perennial_core_model::core::task::retry::{stored_retry_of, RetryRule, StoredRetry};
 
 /// A retry policy of a step: up to [`StepRetryPolicy::max_attempts`]
 /// attempts, the next attempt due [`RetryRule::retry_delay`] after a failed
@@ -104,7 +104,7 @@ impl StepRetry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::retry::RECLAIM_FLOOR;
+    use perennial_core_model::core::task::retry::RECLAIM_FLOOR;
 
     /// Stored options that retry `FLAKY` three times, doubling from 2 s,
     /// with no jitter.

@@ -40,10 +40,10 @@ use crate::broker::terminalization::{
     end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     EndTaskRunRetry,
 };
-use crate::catalog::SeatEndCode;
-use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// A begun first attempt of a new plain task run.
 async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence {
@@ -57,8 +57,8 @@ async fn write(fx: &TaskSendFixture, fence: AttemptFence, seq: i32) -> AppendOut
         fence,
         retention_class_id: fx.period_14d_class,
         data: seq.to_string().into_bytes(),
-        codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
-        limit: crate::core::task::OutputLimit::Unlimited,
+        codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(fence.task_run_id),
+        limit: perennial_core_model::core::task::OutputLimit::Unlimited,
     };
     append_output_chunk(&fx.core, StatementLog::Off, &request, None)
         .await

@@ -26,8 +26,8 @@ use crate::broker::ops::list_runs::{
     RunForm, RunListCursor, RunPage, RunState, RunSubject, RunSummary,
 };
 use crate::broker::public_state::PublicQuarantine;
-use crate::catalog::{PauseReason, RunEndKind};
-use crate::core::id_texts::FeedPositionText;
+use perennial_core_model::catalog::{PauseReason, RunEndKind};
+use perennial_core_model::core::id_texts::FeedPositionText;
 
 /// One run of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -16,10 +16,7 @@
 
 use crate::broker::connected::Connected;
 use crate::broker::outbox::WorkflowDefinition;
-use crate::catalog::InvalidCallCode;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::TextFormError;
-use crate::core::operation_form::sealed;
 use crate::history::rerun::{
     rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
     WorkflowRerunRefusal, WorkflowRerunRequest,
@@ -32,13 +29,16 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{
-    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget,
-    WorkflowRunId,
-};
 use crate::refusal_set;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start_statement::{StartMode, StartWorkflowError};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::id_texts::TextFormError;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget,
+    WorkflowRunId,
+};
 
 /// A rerun of an ended workflow run that did not complete (v9: `app.rerun`
 /// and `app.rerun_keyed` of a workflow run).
@@ -135,7 +135,7 @@ pub(crate) fn lost_record(
     Ok(LostCallRecord::new(CallName::Rerun, ids, text, keying))
 }
 
-impl crate::core::operation_form::sealed::Sealed for RerunWorkflowRun {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RerunWorkflowRun {}
 
 impl CoreOperation for RerunWorkflowRun {
     const CALL: CallName = CallName::Rerun;

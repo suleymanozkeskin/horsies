@@ -14,10 +14,10 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::db::KEPT_SESSION_SETUP_SQL;
-use crate::events::feed_codes::FeedEventKind;
 use crate::history::ddl::runtime_names::feed_leaf_name;
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::queue_plans::PLANNERS;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 async fn write_n_groups(client: &tokio_postgres::Client, count: usize) {
     for _ in 0..count {
@@ -201,7 +201,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let before: i64 = observer
         .query_one(
             "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
-            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
+            &[&perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("count")
@@ -216,7 +216,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let payloads: Vec<String> = observer
         .query(
             "SELECT payload FROM perennial.perennial_notice_outbox WHERE channel = $1",
-            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
+            &[&perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("read the outbox")
@@ -236,7 +236,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let after: i64 = observer
         .query_one(
             "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
-            &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
+            &[&perennial_core_model::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
         .expect("count")
@@ -315,8 +315,8 @@ async fn sequencing_until_idle_counts_the_moved_groups_and_stops_when_nothing_is
 #[tokio::test]
 async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_is_sequenced() {
     use crate::broker::migrations::{install_schema_on, InstallLockPlan};
-    use crate::core::client_family::ClientFamily;
     use crate::test_support::TestDatabase;
+    use perennial_core_model::core::client_family::ClientFamily;
 
     let database = TestDatabase::create_empty().await;
     let pool = crate::broker::pools::core_pool_for_test_url(database.url());

@@ -2,7 +2,7 @@
 //! stores, so that its client does not send it.
 //!
 //! A client that writes the value stops at
-//! [`STORED_VALUE_MAXIMUM`](crate::core::defaults::STORED_VALUE_MAXIMUM) bytes
+//! [`STORED_VALUE_MAXIMUM`](perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM) bytes
 //! and names which value it was. The core builds the end: the run ends failed
 //! with [`BuiltInCode::ResultTooLarge`], as it does for a value that the client
 //! sent and that is above the stored value limit of the run.
@@ -16,9 +16,9 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::BuiltInCode;
 use crate::durable::frontier::RESULT_TOO_LARGE_MESSAGE;
 use crate::durable::DurableBodyResult;
+use perennial_core_model::catalog::BuiltInCode;
 
 /// Which value of the end of a durable body is above the stored maximum.
 #[derive(Debug, Clone, PartialEq, Eq)]

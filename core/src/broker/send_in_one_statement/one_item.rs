@@ -32,13 +32,13 @@ use super::{
 use crate::broker::core_rows::{checkout_batch, query_on, query_with_follower_on, StatementLog};
 use crate::broker::doorbells::ROUTE_DOORBELL_PREFIX;
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
-use crate::core::defaults::LOCK_NS_CALL;
 use crate::db::{
     runs_at_read_committed, BoundStatement, CorePool, Followed, FollowerEnd, ParameterType, Row,
     TypedStatement, WorkDeadline,
 };
 use crate::history::enqueue::PreparedTaskSend;
 use crate::history::partitions::range_of_id::range_of_id;
+use perennial_core_model::core::defaults::LOCK_NS_CALL;
 
 /// The call lock comes first, and the age of the id is read after it: a repeat that got the
 /// lock after the last moment of the id knows that no copy runs, and that none can start.

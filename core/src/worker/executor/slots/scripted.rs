@@ -10,7 +10,7 @@
 //! the socket and drops what it does not write, so the rest of the frame,
 //! and any frame after it, is lost to the next read.
 
-use crate::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,17 +25,6 @@ use super::dispatch::{AttemptEnd, ClaimedTask, RetryFacts};
 use super::pool::{IsolatedPool, IsolatedPoolConfig, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
-use crate::catalog::WorkflowRunState;
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::child_command::ChildCommand;
-use crate::core::child_start::MemoryLimit;
-use crate::core::child_start::{AsyncSeats, ThreadSeats};
-use crate::core::declarations::WorkflowForm;
-use crate::core::reported_work::{
-    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
-};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::retry::read_stored_options;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
@@ -53,6 +42,17 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildChannel, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
 };
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, RssReading, StuckWork,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::read_stored_options;
 
 /// The `max_drain_time` of every scripted shared child: longer than every
 /// wait of the tests of the slot rules, so only a test that names its own
@@ -93,10 +93,12 @@ pub(super) fn started_at() -> DateTime<Utc> {
 pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(number)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            number,
+        )),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: Uuid::from_u128(number),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scripted".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: claimed_at(),
@@ -111,8 +113,8 @@ pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
             max_retries: 0,
         },
         options: read_stored_options(Some("{}")),
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
+        trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -170,11 +172,12 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -220,7 +223,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
         run: RunFrame {
             task_id: task.task_id,
             task_name: task.task_name.clone(),
-            queue_name: crate::events::QueueName::cut(&task.queue_name),
+            queue_name: perennial_core_model::events::QueueName::cut(&task.queue_name),
             attempt: task.retry.attempt(),
             max_retries: task.retry.max_retries_allowed(),
             worker_id: WORKER_ID,
@@ -234,12 +237,12 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
             input: input(),
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     }
@@ -256,7 +259,9 @@ pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
         workflow_name: "app.flows.order".to_owned(),
         workflow_version: 1,
         form: WorkflowForm::DurableFunction,
-        max_steps_per_segment: Some(crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS),
+        max_steps_per_segment: Some(
+            perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+        ),
         run_state: WorkflowRunState::Active,
         wake_up_placement: 1,
         wake_up_crash_count: 0,
@@ -272,7 +277,7 @@ pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
         wake_up_linger_micros: 2_000_000,
         cancel_grace_micros: 1_000_000,
         wake_up_crash_limit: 3,
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
         run_trace_id: Uuid::from_u128(0x33),
         run_span_id: 11,
         wake_up_span_id: 12,
@@ -300,7 +305,7 @@ pub(super) fn result_frame(task: &ClaimedTask, value: u32) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: task.task_id,
         end: RunEnd::Result(ok_envelope(value)),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -314,7 +319,7 @@ pub(super) fn result_frame(task: &ClaimedTask, value: u32) -> ChildFrame {
 pub(super) fn reported(value: u32) -> AttemptEnd {
     AttemptEnd::Result {
         result: ok_envelope(value),
-        start: crate::events::AttemptStart::Reported {
+        start: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
     }
@@ -326,7 +331,7 @@ pub(super) fn reported(value: u32) -> AttemptEnd {
 /// occupant a first attempt of one with no suspect count.
 pub(crate) fn seat_ends_of(
     exit: &super::child_exit::ChildExitReport,
-) -> std::collections::HashMap<Uuid, crate::catalog::SeatEndCode> {
+) -> std::collections::HashMap<Uuid, perennial_core_model::catalog::SeatEndCode> {
     let facts: Vec<crate::worker::probation::ChildOccupantFacts> = exit
         .occupants
         .iter()
@@ -356,7 +361,7 @@ pub(crate) fn seat_ends_of(
 
 /// The seat end of the occupant that `end`, an end with the exit of its
 /// child, names.
-pub(crate) fn own_seat_end(end: &AttemptEnd) -> crate::catalog::SeatEndCode {
+pub(crate) fn own_seat_end(end: &AttemptEnd) -> perennial_core_model::catalog::SeatEndCode {
     let AttemptEnd::LostWithChild(share) = end else {
         panic!("expected the exit of a child, got {end:?}");
     };
@@ -364,7 +369,10 @@ pub(crate) fn own_seat_end(end: &AttemptEnd) -> crate::catalog::SeatEndCode {
 }
 
 /// The seat end of `task` in the exit of its child that `end` names.
-pub(crate) fn seat_end_of(end: &AttemptEnd, task: &ClaimedTask) -> crate::catalog::SeatEndCode {
+pub(crate) fn seat_end_of(
+    end: &AttemptEnd,
+    task: &ClaimedTask,
+) -> perennial_core_model::catalog::SeatEndCode {
     let (exit, _) = exit_of(end, task);
     seat_ends_of(&exit)[&task.task_id]
 }
@@ -406,7 +414,7 @@ pub(super) fn shared_result_with_rss(run: RunRef, value: u32, rss: RssReading) -
     ChildFrame::SharedResult(SharedResultFrame {
         run,
         end: SeatEnd::Finished(RunEnd::Result(ok_envelope(value))),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss,
@@ -424,7 +432,7 @@ pub(super) fn shared_cancelled(run: RunRef, body: CancelledBody) -> ChildFrame {
     ChildFrame::SharedResult(SharedResultFrame {
         run,
         end: SeatEnd::Cancelled(body),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -453,7 +461,7 @@ pub(super) fn shared_timed_out(run: RunRef) -> ChildFrame {
     ChildFrame::SharedResult(SharedResultFrame {
         run,
         end: SeatEnd::TimedOut,
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -1245,7 +1253,7 @@ pub(super) fn submit_isolated(
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
@@ -1511,7 +1519,7 @@ pub(super) async fn ended(pid: libc::pid_t) {
 
 #[test]
 fn the_scripted_envelope_reads_as_a_task_result() {
-    use crate::core::task::result::{read_task_result_text, TaskResultText};
+    use perennial_core_model::core::task::result::{read_task_result_text, TaskResultText};
 
     let envelope = ok_envelope(3);
 

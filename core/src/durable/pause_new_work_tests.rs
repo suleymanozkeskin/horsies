@@ -26,11 +26,6 @@ use super::waits::{SignalArrival, WaitMember, WaitUntil};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
-use crate::core::task::SendOnce;
 use crate::db::CorePool;
 use crate::history::enqueue::TaskSendItem;
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -41,6 +36,11 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
+use perennial_core_model::core::task::SendOnce;
 
 pub(super) async fn command(
     pool: &CorePool,
@@ -202,7 +202,7 @@ async fn invoke_database_step(
     let target = DatabaseStepTarget {
         pool: Arc::clone(&env.pool),
         app_database: AppDatabaseName::parse("main_db").expect("app db name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let runs = Arc::clone(&env.body_runs);
     let _ = ctx

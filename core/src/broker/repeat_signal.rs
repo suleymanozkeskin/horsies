@@ -23,12 +23,12 @@ use std::sync::Arc;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::OpenPools;
-use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::workflow_engine::signals::{
     send_signal, signal_or_start_again, PreparedSignal, PreparedSignalOrStart, SignalOrStartAnswer,
     SignalOrStartError, SignalSendAnswer, SignalSendError,
 };
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// What a repeat of a signal found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

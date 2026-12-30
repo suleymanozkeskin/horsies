@@ -34,11 +34,11 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::worker_state::{read_latest_worker_states, HandlerChildSnapshotState};
-use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::handler_child::HandlerChildStopped;
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The manifest document of a worker whose app has one event handler of the
 /// type `FeedNotice`.

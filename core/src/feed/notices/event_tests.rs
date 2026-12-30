@@ -5,18 +5,6 @@
     reason = "a test names the one variant that it expects"
 )]
 
-use crate::catalog::{
-    BuiltInCode, ChildProcessExitKind, QuarantineReason, RunEndKind, SeatEndCode, WorkflowCommand,
-};
-use crate::core::bounded_values::BoundedText;
-use crate::core::config::bounded::BoundedU32;
-use crate::events::feed_codes::HookNotStartedCause;
-use crate::events::feed_values::{
-    CommandIssuerNotice, CommandNotice, FeedEventNotice, HookNumber, OriginNotice, StepNumber,
-    StepStateNotice, TaskEndCauseNotice, TaskRunNotice, WorkflowRunNotice, MAX_EVENT_NAME_CHARS,
-};
-use crate::events::records::FeedNotice;
-use crate::events::{encode_event, AnyEvent, OptionalCount, OptionalReason, OptionalStep};
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     FeedEvent, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,
@@ -24,6 +12,20 @@ use crate::feed::event::{
 };
 use crate::feed::notices::{notice_of, NoticeRefusal};
 use chrono::{DateTime, TimeZone, Utc};
+use perennial_core_model::catalog::{
+    BuiltInCode, ChildProcessExitKind, QuarantineReason, RunEndKind, SeatEndCode, WorkflowCommand,
+};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_model::events::feed_values::{
+    CommandIssuerNotice, CommandNotice, FeedEventNotice, HookNumber, OriginNotice, StepNumber,
+    StepStateNotice, TaskEndCauseNotice, TaskRunNotice, WorkflowRunNotice, MAX_EVENT_NAME_CHARS,
+};
+use perennial_core_model::events::records::FeedNotice;
+use perennial_core_model::events::{
+    encode_event, AnyEvent, OptionalCount, OptionalReason, OptionalStep,
+};
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -197,7 +199,9 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
         run: vector_run(),
         task_name: "send_email".to_owned(),
         origin: RunOrigin::SentByRun {
-            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(other_run())),
+            run: perennial_core_model::refusal::RunId::Workflow(
+                perennial_core_model::refusal::WorkflowRunId::new(other_run()),
+            ),
             step: Some(2),
         },
     });
@@ -214,7 +218,7 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
 
 #[test]
 fn the_longest_error_code_text_has_a_wire_form_in_every_place_that_carries_a_declared_code() {
-    let longest = "C".repeat(crate::core::task::error::ERROR_CODE_TEXT_MAX_BYTES);
+    let longest = "C".repeat(perennial_core_model::core::task::error::ERROR_CODE_TEXT_MAX_BYTES);
     let declared = || DeclaredErrorCode::of(&longest);
     let events = [
         task_ended(TaskRunEndCause::DeclaredError(declared())),

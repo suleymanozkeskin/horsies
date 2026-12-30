@@ -11,9 +11,6 @@ use crate::broker::schedules::{
     create_data_schedule, get_schedule, list_fires, pause_schedule, CreateDataScheduleRequest,
     PauseScheduleRequest, ScheduleFiresPageRequest, ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::declarations::CodeScheduleDeclaration;
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -21,6 +18,9 @@ use crate::worker::scheduler::service::{
     run_scheduler_tick, SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
 use crate::worker::scheduler::state::read_due_schedules;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 /// A value codec that XORs every byte with one mask: it hides the plain input
 /// and fails to decode without the codec.
@@ -306,7 +306,7 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     assert!(refused_fires.entries.iter().any(|entry| matches!(
         entry.kind,
         crate::broker::schedules::ScheduleFireEntryKind::Refused {
-            cause: crate::events::feed_codes::ScheduleRefusalCause::LimitKeyInvalid,
+            cause: perennial_core_model::events::feed_codes::ScheduleRefusalCause::LimitKeyInvalid,
             ..
         }
     )));
@@ -458,10 +458,10 @@ fn watched_scheduler(
     SchedulerService,
     crate::test_support::telemetry::WatchedTelemetry,
 ) {
-    use crate::core::task::DeclaredErrorCodes;
     use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
     use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
     use crate::test_support::telemetry::WatchedTelemetry;
+    use perennial_core_model::core::task::DeclaredErrorCodes;
 
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::none(),

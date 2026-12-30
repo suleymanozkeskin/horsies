@@ -23,9 +23,6 @@ use crate::broker::ops::limits::{LimitRunsCursor, LimitStanding};
 use crate::broker::ops::list_runs::{RunForm, RunListCursor, RunState, RunSubject};
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 use crate::broker::workflow_reads::StepFailureCode;
-use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause, PauseReason, TaskRunStateCode};
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::FeedPositionText;
 use crate::feed::event::TaskRunEndCause;
 use crate::history::reads::detail::{DecodedValue, TaskAttemptEntryStatus};
 use crate::operations::ops::public_runs::{
@@ -36,7 +33,12 @@ use crate::operations::reads::{
     OutputWaitAnswer, Seen, StateChangeAnswer, TaskWaitAnswer, WorkflowWaitAnswer,
 };
 use crate::operations::wire::run::encode_answer;
-use crate::wire::read::ShapeCause;
+use perennial_core_model::catalog::{
+    BuiltInCode, CancelCause, DeadlineCause, PauseReason, TaskRunStateCode,
+};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::wire::read::ShapeCause;
 
 fn attempt(status: TaskAttemptEntryStatus, populated: bool) -> PublicTaskAttempt {
     let some = |seconds: i64| populated.then(|| at(seconds));
@@ -158,9 +160,9 @@ fn a_step_reads_back_as_written_for_each_outcome() {
             total: 5,
         }),
         Some(PublicStepOutcome::EndJoinNotMetErased {
-            erased: crate::core::value_codec::ValueErased {
-                role: crate::core::value_codec::CodecRole::ErrorData,
-                root: crate::core::value_codec::CodecRoot::workflow_run(id(8)),
+            erased: perennial_core_model::core::value_codec::ValueErased {
+                role: perennial_core_model::core::value_codec::CodecRole::ErrorData,
+                root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(id(8)),
             },
         }),
         Some(PublicStepOutcome::NodeSkipped {

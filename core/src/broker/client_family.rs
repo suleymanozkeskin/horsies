@@ -31,12 +31,12 @@ use crate::broker::migrations::{
     SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::pools::PoolSettingsError;
-use crate::core::client_family::ClientFamily;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, RollbackOutcome,
     StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
+use perennial_core_model::core::client_family::ClientFamily;
 
 /// What a database records about its family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

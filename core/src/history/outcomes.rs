@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn range_state_from_stored_happy_path_makes_zero_heap_allocs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let now = sample_time();
         let before = alloc_count_of_this_thread();

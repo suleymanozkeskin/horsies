@@ -36,13 +36,15 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2};
-use crate::core::declarations::{HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind};
-use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RollbackOutcome, Row,
     TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
+use perennial_core_model::core::declarations::{
+    HookTargetSpec, RunLimitScope, StoredLengthError, TaskKind,
+};
+use perennial_core_model::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 
 /// The most target ids that one worker's cache holds. Reason: it bounds the
 /// worker's memory; a worker's code names few targets, and a full cache is

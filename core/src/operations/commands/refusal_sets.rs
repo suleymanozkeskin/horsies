@@ -16,7 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::refusal::RefusalCode;
+use perennial_core_model::refusal::RefusalCode;
 
 /// The codes of a `TransientError`: the database could not serve the call.
 const TRANSIENT_CODES: [RefusalCode; 30] = [
@@ -238,8 +238,8 @@ pub(crate) const INFRASTRUCTURE_CODES: &[RefusalCode] = &INFRASTRUCTURE_JOINED;
 /// ```
 macro_rules! refusal_set {
     ($group:expr; $($code:ident),* $(,)?) => {{
-        const DOMAIN: &[$crate::refusal::RefusalCode] = &[$($crate::refusal::RefusalCode::$code),*];
-        const JOINED: [$crate::refusal::RefusalCode; DOMAIN.len() + $group.len()] =
+        const DOMAIN: &[perennial_core_model::refusal::RefusalCode] = &[$(perennial_core_model::refusal::RefusalCode::$code),*];
+        const JOINED: [perennial_core_model::refusal::RefusalCode; DOMAIN.len() + $group.len()] =
             $crate::operations::commands::refusal_sets::join(DOMAIN, $group);
         &JOINED
     }};
@@ -252,7 +252,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+    use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
 
     #[test]
     fn the_groups_hold_exactly_the_codes_of_the_three_catalogs() {

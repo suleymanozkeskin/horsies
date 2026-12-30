@@ -2,32 +2,34 @@
 
 use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::pools::PoolProfile;
-use crate::client_settings::app_settings::{
+use perennial_core_model::client_settings::app_settings::{
     DatabaseSettings, LogFormat, OtlpEndpoint, OtlpEndpointText, TelemetrySettings,
 };
-use crate::client_settings::worker_settings::{
+use perennial_core_model::client_settings::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
     IsolatedProcessesSettings, PreloadSettings, RecycleAboveMemory, RecycleAfterCount,
     RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
     WorkerSettings, WorkflowPolicySettings,
 };
-use crate::core::child_command::ChildCommand;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::config::bounded::{BoundedU32, BoundedU64};
-use crate::core::config::child_sizing::shared_async_pool_connections;
-use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES};
-use crate::core::declarations::{
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::config::bounded::{BoundedU32, BoundedU64};
+use perennial_core_model::core::config::child_sizing::shared_async_pool_connections;
+use perennial_core_model::core::config::worker_profile::{
+    ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES,
+};
+use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, QueueDeclaration,
 };
-use crate::core::listen_address::ListenAddress;
-use crate::manifest::core_database_url;
-use crate::worker_manifest::sections::WakeUpCrashLimit;
-use crate::worker_manifest::settings::{
+use perennial_core_model::core::listen_address::ListenAddress;
+use perennial_core_model::manifest::core_database_url;
+use perennial_core_model::worker_manifest::sections::WakeUpCrashLimit;
+use perennial_core_model::worker_manifest::settings::{
     micros, step_connections_of, wake_up_pool_of, DatabaseStepModes, DatabaseStepUse,
     ProcessSettingField, WorkerManifestParts, WorkerSettingCause, WorkerSettingField,
     WorkerSettingRefused,
 };
-use crate::worker_manifest::{
+use perennial_core_model::worker_manifest::{
     ChildPoolConnections, ChildPoolMinSize, ChildProgram, ChildStartHookManifest,
     ChildStartHookMicros, ClaimLease, ClusterWideCap, Isolated, IsolatedPoolManifest,
     IsolatedRecycleManifest, LimitBytes, LimitTasks, MemoryLimit, MetricsEndpoint, Microseconds,
@@ -462,7 +464,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
     assert_eq!(manifest.database.pool_timeout_micros.get(), 500_000);
     assert_eq!(
         manifest.database.pool_recycle,
-        crate::manifest::PoolRecycle::after_micros(1_500_000)
+        perennial_core_model::manifest::PoolRecycle::after_micros(1_500_000)
     );
     let selected = manifest.selected_profile().expect("profile selects");
     let broker_config = manifest.app_broker_config(&selected);
@@ -472,7 +474,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
     );
     assert_eq!(
         broker_config.pool_recycle,
-        crate::manifest::PoolRecycle::after_micros(1_500_000)
+        perennial_core_model::manifest::PoolRecycle::after_micros(1_500_000)
     );
 }
 

@@ -33,18 +33,18 @@ use super::pool::{
 use super::seat_runs::{place_on_shared_child, OpenChildLoad, Placement, SharedChildKind};
 use super::shared_slot::run_shared_slot;
 use super::wake_up_end::{SubmittedWakeUp, WakeUpAnswer, WakeUpEnd};
-use crate::core::child_command::ChildCommand;
-use crate::core::child_start::MemoryLimit;
-use crate::core::reported_work::DispatchNumber;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::OutputLimit;
-use crate::events::QueueName;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     ChildKind, InitFrame, ProcessId, SharedRunFrame, SharedWork, TaskInputText, WakeUpFrame,
 };
 use crate::worker::executor::supervisor::{ChildSource, ExitState, SpawnerHandle};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
+use perennial_core_model::events::QueueName;
 
 /// The fixed facts of a shared pool. The number of its slots is on the
 /// board; the kind and the seats of its children are in `init`.

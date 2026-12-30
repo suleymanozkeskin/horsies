@@ -28,13 +28,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
-use crate::core::lifecycle::SlotWait;
-use crate::core::task::execution::ExecutionMode;
 use crate::telemetry::labels::{
     ClaimPassResult, ClaimReleaseReason, ListenerEvent, RefusedBeginState,
 };
 use crate::worker::claim_pass::DroppedClaimCause;
 use crate::worker::executor::slots::{ChildPlacement, ClaimRead, ClaimedTask, Placed};
+use perennial_core_model::core::lifecycle::SlotWait;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The facts of one claimed row that give its queue wait: the time from the
 /// due time of the task to its claim, both from the database clock.

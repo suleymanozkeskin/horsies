@@ -28,13 +28,6 @@ use tokio::sync::{mpsc, oneshot};
 use crate::broker::connected::Connected;
 use crate::broker::connected::ConnectedScope;
 use crate::client_calls::attempt::{AttemptApp, AttemptAppFacts, AttemptHandle};
-use crate::core::client_family::ClientFamily;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::HookTargetSpec;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::task::result_blocks::result_over_bound_error;
-use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx};
 use crate::durable::frontier::refused_input::StepAboveStoredMaximum;
 use crate::durable::step_without_body::{BodyNotRun, InProcessStep, StepWithoutBody};
@@ -56,9 +49,18 @@ use crate::host::step_statements::{
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
-use crate::refusal::ids::{TaskRunId, WorkflowRunId};
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::result_blocks::result_over_bound_error;
+use perennial_core_model::core::task::{
+    RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode,
+};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::ids::{TaskRunId, WorkflowRunId};
+use perennial_core_model::refusal::RegisteredName;
 
 /// The code that the wire calls of a wake-up run, the app database entry that
 /// its database steps send on, and what the calls of its inline steps run with.
@@ -303,7 +305,7 @@ async fn run_task_body(
                 drop(input);
                 fut.await
             });
-            match crate::caught_future::caught(run).await {
+            match perennial_core_model::caught_future::caught(run).await {
                 Ok(raw) => raw,
                 Err(panicked) => return Err(unhandled(panicked.0)),
             }
@@ -395,7 +397,9 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
 /// outcome, an output that does not encode) stays the code of the step. The
 /// retry policy of the step decides from the code.
 fn failed_end_of(error: TaskError) -> InlineStepBodyError {
-    let error_data = error.data.map(crate::core::codec::JsonText::into_bytes);
+    let error_data = error
+        .data
+        .map(perennial_core_model::core::codec::JsonText::into_bytes);
     match error.error_code {
         TaskErrorCode::Custom(code) => InlineStepBodyError::Declared {
             error_code: code.as_str().to_owned(),
@@ -415,7 +419,7 @@ fn failed_end_of(error: TaskError) -> InlineStepBodyError {
 #[cfg(test)]
 mod end_of_a_task_body_tests {
     use super::*;
-    use crate::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
+    use perennial_core_model::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
 
     /// Both forms of a result above the bound fail the step with the code, the
     /// message and the data of a queued attempt. The retry policy of the step
@@ -471,10 +475,13 @@ mod end_of_a_task_body_tests {
     #[test]
     fn failed_end_of_moves_error_data_without_copy() {
         let payload = format!("\"{}\"", "a".repeat(65_536));
-        let json = crate::core::codec::JsonText::parse(&payload).expect("valid json");
+        let json =
+            perennial_core_model::core::codec::JsonText::parse(&payload).expect("valid json");
         let original_ptr = json.get().as_ptr();
-        let mut error =
-            TaskError::from_built_in_code(crate::catalog::BuiltInCode::UnhandledException, "boom");
+        let mut error = TaskError::from_built_in_code(
+            perennial_core_model::catalog::BuiltInCode::UnhandledException,
+            "boom",
+        );
         error.data = Some(json);
 
         let InlineStepBodyError::BuiltIn {
@@ -495,7 +502,7 @@ mod end_of_a_task_body_tests {
     fn registered_name_check_and_borrow_lookup_make_zero_allocs() {
         use std::collections::BTreeMap;
 
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut map = BTreeMap::new();
         map.insert(

@@ -4,10 +4,10 @@ use crate::db::{
     CheckoutClass, FeedTap, IsolationLevel, StatementFailure, TapFeedOutcome, Transience,
     WorkDeadline,
 };
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::packed::decode_group;
 use crate::feed::support::{event_of, feed_fixture, send_plain, PLAIN_TASK};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 use std::sync::Arc;
 
 /// The test pool is `fx.core`: tap it, then run the production send.

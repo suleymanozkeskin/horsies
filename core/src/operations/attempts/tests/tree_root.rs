@@ -28,14 +28,14 @@ use crate::broker::published_values::{
 };
 use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT};
 use crate::client_calls::attempt::AttemptHandle;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::operations::attempts::{
     OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, WriteOutput,
 };
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::test_support::LogCapture;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 
 const WRONG_ROOT_MARKER: &[u8] = b"decoded-with-another-root";
 
@@ -80,8 +80,8 @@ async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
         CallOrigin::Attempt(QueuedAttempt {
             fence: attempt.fence,
             tree_root: tree_root(),
-            output_limit: crate::core::task::OutputLimit::Unlimited,
-            step: crate::core::logged_step::LoggedStep::NotAStep,
+            output_limit: perennial_core_model::core::task::OutputLimit::Unlimited,
+            step: perennial_core_model::core::logged_step::LoggedStep::NotAStep,
         }),
         connected,
         FaultSeam::Production,
@@ -191,7 +191,8 @@ async fn an_output_chunk_is_encoded_under_the_tree_root_of_the_attempt_and_runs_
 #[test]
 fn an_attempt_of_a_run_that_is_its_own_root_carries_its_own_id_as_the_root() {
     let fence =
-        crate::core::lifecycle::AttemptFence::new(Uuid::from_u128(5), 1, 1, 1).expect("a fence");
+        perennial_core_model::core::lifecycle::AttemptFence::new(Uuid::from_u128(5), 1, 1, 1)
+            .expect("a fence");
     assert_eq!(
         QueuedAttempt::of_own_root(fence).tree_root,
         CodecRoot::task_run(Uuid::from_u128(5))

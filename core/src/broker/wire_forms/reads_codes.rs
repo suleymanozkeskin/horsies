@@ -3,13 +3,13 @@
 use crate::broker::output_chunks::OutputChunkKind;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::refusal::defect::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
-};
-use crate::wire::scalars::{Decimal, Int};
-use crate::wire_code;
 use crate::workflow_engine::hooks::end_cause::FailCommandIssuer;
 use crate::workflow_engine::signals::ReplyNotComingCause;
+use perennial_core_model::refusal::defect::{
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
+};
+use perennial_core_model::wire::scalars::{Decimal, Int};
+use perennial_core_model::wire_code;
 
 /// Every issuer of a fail command.
 pub const FAIL_ISSUERS: [FailCommandIssuer; 2] =

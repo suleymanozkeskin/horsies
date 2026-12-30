@@ -24,14 +24,14 @@ use tokio::net::UnixStream;
 use super::channel::WriterLine;
 use super::relay::ReplyNotSent;
 use super::*;
-use crate::core::task::retry::MIN_CANCEL_GRACE_MICROS;
-use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 use crate::operations::wire::WireReply;
 use crate::worker::executor::protocol::{
     decode_parent_frame, parse_header, AttemptCallId, AttemptReply, AttemptReplyFrame,
     CancelGraceMicros, IsolatedWork, ParentFrame, RunFrame, RunLease, RunLeaseMicros, RunWorkflow,
     TaskInputText, HEADER_BYTES,
 };
+use perennial_core_model::core::task::retry::MIN_CANCEL_GRACE_MICROS;
+use perennial_core_model::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
 /// The write bound of the lines of these tests, in place of the one of a
@@ -153,7 +153,7 @@ fn run_frame() -> ParentFrame {
             retention_class_id: 1,
             tree_root: task_id,
             operation_chain_root: task_id,
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {

@@ -25,9 +25,6 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::repeat::{
     repeat_workflow_start, RepeatOutcome, RepeatStartError, UnsettledFirstCopy,
 };
-use crate::core::defaults::{
-    LOCK_NS_CALL, LOCK_NS_ID_RANGE, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
-};
 use crate::history::identity::uuid7::mint_task_id_at;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{
@@ -36,6 +33,9 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_in_one_statement, start_workflow, ClassCompare, NotWritten, OneStatementStart,
     StartLineage, StartMode, StartWorkflowAnswer, StartWorkflowError,
+};
+use perennial_core_model::core::defaults::{
+    LOCK_NS_CALL, LOCK_NS_ID_RANGE, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
 };
 
 const LOG: StatementLog = StatementLog::Off;

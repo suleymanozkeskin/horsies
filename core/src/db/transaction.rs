@@ -55,7 +55,7 @@ use super::statement::{
     BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText,
     SqlScript,
 };
-use crate::core::sql_state::SqlStateOf;
+use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn db_transaction_begin_text_under_pgbouncer_makes_one_alloc() {
         use crate::db::idle_transaction::ServerIdleLimit;
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let cmd = TransactionCommand::Begin(
             IsolationLevel::ReadCommitted,

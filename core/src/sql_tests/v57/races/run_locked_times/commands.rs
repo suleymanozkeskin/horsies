@@ -15,12 +15,12 @@ use crate::broker::workflow_history::{
     read_history_sources, HistoryPosition, HistorySource, HistorySourceRows,
 };
 use crate::broker::workflow_reads::WorkflowReadOutcome;
-use crate::catalog::{EndingTaskPolicy, WorkflowEventKind};
-use crate::core::id_texts::QuarantineId;
 use crate::durable::DurableTurnOutcome;
 use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::signals::{request_end, send_signal, SignalDedup, SignalSendAnswer};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowEventKind};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,

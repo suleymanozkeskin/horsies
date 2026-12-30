@@ -10,7 +10,7 @@
 //! test of the module returns at once in any other process
 //! ([`OwnProcess::runs_here`]).
 
-use crate::model_test_support::shared_process::OWN_PROCESS_VARIABLE;
+use perennial_core_model::model_test_support::shared_process::OWN_PROCESS_VARIABLE;
 use std::process::Command;
 
 use crate::db_test_support::databases::{
@@ -116,7 +116,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{passed_tests, OwnProcess};
-    use crate::model_test_support::shared_process::assert_no_test_shares_the_process;
+    use perennial_core_model::model_test_support::shared_process::assert_no_test_shares_the_process;
 
     /// The call that gives a module its process, as a source file writes it.
     const CALL: &str = "OwnProcess::of_module(";

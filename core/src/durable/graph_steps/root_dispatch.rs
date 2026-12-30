@@ -45,15 +45,6 @@ use crate::broker::core_rows::{column, execute_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
-use crate::core::codec::{check_json_text, object_members};
-use crate::core::declarations::WorkflowRunDeadline;
-use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
-use crate::core::keys::key_text::{canonical_key_text, CanonicalKeyText};
-use crate::core::value_codec::{
-    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
-    CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
 use crate::durable::step_deadline::{
@@ -82,6 +73,17 @@ use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::started_entries::first_wake_up_due;
 use crate::workflow_engine::started_entries::owe_start_notices_on_routes_in;
 use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
+use perennial_core_model::core::codec::{check_json_text, object_members};
+use perennial_core_model::core::declarations::WorkflowRunDeadline;
+use perennial_core_model::core::defaults::{
+    FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
+};
+use perennial_core_model::core::keys::key_text::{canonical_key_text, CanonicalKeyText};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
+    CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
 
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 use crate::workflow_engine::value_refusal::ValueRefusal;
@@ -1726,7 +1728,7 @@ async fn fail_deadline_passed_in(
         steps,
         outcomes,
         step_seq,
-        crate::catalog::DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
+        perennial_core_model::catalog::DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
         message,
         ctx.db_now,
         ctx.deadline,
@@ -2387,7 +2389,7 @@ async fn owe_route_notices_in(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
+    use perennial_core_model::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
 
     /// The key of the field `tenant` of `plain`, or the refusal of step 3.
     fn key_of(plain: &str) -> Result<Vec<u8>, QuarantineDetail> {

@@ -23,12 +23,14 @@
 use std::collections::HashSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::queue::{Cap, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-use crate::core::declarations::QueueDeclaration;
-use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
-use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
-use crate::worker_manifest::{CustomQueueManifest, QueueConcurrency, QueuePriority, Queues};
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::config::queue::{Cap, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
+use perennial_core_model::core::declarations::QueueDeclaration;
+use perennial_core_model::core::defaults::QUEUE_NAME_MAX_BYTES;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::worker_manifest::{
+    CustomQueueManifest, QueueConcurrency, QueuePriority, Queues,
+};
 
 #[cfg(test)]
 mod tests;

@@ -30,13 +30,15 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{PauseReason, QuarantineReason, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::QuarantineId;
-use crate::core::id_texts::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::history::reads::pages::{validate_page_size, PageRequestError};
+use perennial_core_model::catalog::{PauseReason, QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::id_texts::{
+    BinaryReader, PageCursorText, TextFormError, TextFormKind,
+};
 
 /// The format version of a quarantined run list cursor.
 const QUARANTINED_LIST_CURSOR_VERSION: u8 = 1;

@@ -20,9 +20,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
-use crate::core::keys::key_text::canonical_key_text;
 use crate::durable::frontier::dry_replay::{dry_replay_run, DryReplayEnd, DryReplayInputs};
 use crate::durable::waits::{WaitFirstAnswer, WaitMember, WaitUntil};
 use crate::durable::{
@@ -47,6 +44,9 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::slice_work::PIECES_WITH_STATEMENTS_MAXIMUM;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use perennial_core_model::core::keys::key_text::canonical_key_text;
 
 /// The durable function of these tests, and the durable function that it starts as a
 /// child.

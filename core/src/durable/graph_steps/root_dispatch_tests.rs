@@ -24,7 +24,6 @@ use super::root_dispatch::{
     ROOT_ROUTE_PRIORITIES_UPSERT, ROOT_TASK_RUNS_INSERT, ROOT_WAKE_UP_QUEUE_INSERT,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -33,6 +32,7 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::started_entries::ROOT_ROUTE_NOTICES_OWE;
+use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 
 /// The roots of one start: task roots, then child roots.
 #[derive(Debug, Clone, Copy)]
@@ -677,9 +677,9 @@ async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
 fn deadlines_blueprint() -> GraphBlueprint {
     use std::time::Duration;
 
-    use crate::core::task::DeadlineScope;
     use crate::history::enqueue::TaskSendDeadline;
     use crate::workflow_engine::start::ChildRunDeadline;
+    use perennial_core_model::core::task::DeadlineScope;
 
     let mut timed_task = GraphTaskNodeSpec::new("t.a");
     timed_task.deadline = Some(TaskSendDeadline::AfterDue {
@@ -766,9 +766,9 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
 fn late_node_blueprint(is_child: bool) -> GraphBlueprint {
     use std::time::Duration;
 
-    use crate::core::task::DeadlineScope;
     use crate::history::enqueue::TaskSendDeadline;
     use crate::workflow_engine::start::ChildRunDeadline;
+    use perennial_core_model::core::task::DeadlineScope;
 
     let length = Duration::from_secs(300 * 366 * 86_400);
     let node = if is_child {
@@ -795,8 +795,8 @@ fn late_node_blueprint(is_child: bool) -> GraphBlueprint {
 /// whose deadline passed.
 #[tokio::test]
 async fn a_node_with_a_deadline_that_no_client_reads_quarantines_its_run() {
-    use crate::catalog::{QuarantineReason, WorkflowRunState};
     use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+    use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
 
     for (workflow, is_child) in [("wf.late_task", false), ("wf.late_child", true)] {
         let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph(workflow));
@@ -873,7 +873,7 @@ fn limited_batch_blueprint() -> GraphBlueprint {
 }
 
 async fn limited_batch_harness() -> GraphTestHarness {
-    use crate::core::declarations::{
+    use perennial_core_model::core::declarations::{
         RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
     };
 

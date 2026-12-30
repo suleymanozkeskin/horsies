@@ -66,16 +66,6 @@ use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{RetentionFamily, WorkflowForm};
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, LOCK_NS_APP_OUTBOX_CALL,
-    MAX_CLIENT_CLOCK_SKEW_SECS, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
-    STORED_VALUE_WRAPPER_MARGIN,
-};
-use crate::core::id_texts::{BinaryReader, DeferredCallText, TextFormError, TextFormKind};
-use crate::core::width::item_index_i32;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
@@ -94,6 +84,18 @@ use crate::history::rerun::caller::{
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, LOCK_NS_APP_OUTBOX_CALL,
+    MAX_CLIENT_CLOCK_SKEW_SECS, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN,
+};
+use perennial_core_model::core::id_texts::{
+    BinaryReader, DeferredCallText, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::width::item_index_i32;
 
 mod app_outbox;
 pub(crate) mod call_names;
@@ -870,7 +872,7 @@ pub enum CallRefusedAtApply {
     /// A stored value of the call could not be read: the codec key of `root`
     /// was destroyed (for a held signal, `root` is `CodecRoot::HeldCall(call_id)`).
     ValueErased {
-        root: crate::core::value_codec::CodecRoot,
+        root: perennial_core_model::core::value_codec::CodecRoot,
     },
     /// The receiving run, or the key's run, refused a held signal.
     Signal(SignalRefusedAtApply),
@@ -2471,10 +2473,10 @@ pub(crate) fn encode_refused_answer(
         }
         CallRefusedAtApply::ValueErased { root } => {
             let kind: u8 = match root {
-                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
-                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
-                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
-                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+                perennial_core_model::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                perennial_core_model::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                perennial_core_model::core::value_codec::CodecRoot::Schedule(_) => 3,
+                perennial_core_model::core::value_codec::CodecRoot::HeldCall(_) => 4,
             };
             buf.push(kind);
             buf.extend_from_slice(root.uuid().as_bytes());
@@ -2720,10 +2722,10 @@ pub(crate) fn decode_command_answer(
                     let kind = read_u8_detail(&mut reader)?;
                     let id = read_uuid_detail(&mut reader)?;
                     let root = match kind {
-                        1 => crate::core::value_codec::CodecRoot::task_run(id),
-                        2 => crate::core::value_codec::CodecRoot::workflow_run(id),
-                        3 => crate::core::value_codec::CodecRoot::Schedule(id),
-                        4 => crate::core::value_codec::CodecRoot::HeldCall(id),
+                        1 => perennial_core_model::core::value_codec::CodecRoot::task_run(id),
+                        2 => perennial_core_model::core::value_codec::CodecRoot::workflow_run(id),
+                        3 => perennial_core_model::core::value_codec::CodecRoot::Schedule(id),
+                        4 => perennial_core_model::core::value_codec::CodecRoot::HeldCall(id),
                         other => {
                             return Err(OutboxError::CorruptCommandRecord {
                                 reason: format!("unknown codec root kind {other}"),
@@ -3022,10 +3024,11 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
         crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
-    let database =
-        crate::core::config::app_databases::AppDatabaseName::parse("caller_column_check")
-            .expect("a valid app database name");
-    let schema = crate::core::config::app_databases::OutboxSchema::public();
+    let database = perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+        "caller_column_check",
+    )
+    .expect("a valid app database name");
+    let schema = perennial_core_model::core::config::app_databases::OutboxSchema::public();
     let mut statements = vec![build(
         &HELD_CALLER_COMMAND_INSERT,
         HELD_CALLER_COMMAND_COLUMNS,
@@ -3916,7 +3919,7 @@ async fn _unused_execute_helper(
 #[cfg(test)]
 mod tests {
     use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-    use crate::core::call_name::CallName;
+    use perennial_core_model::core::call_name::CallName;
     use std::time::Duration;
 
     use super::*;
@@ -3926,9 +3929,6 @@ mod tests {
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::broker::run_limits::run_arrival_pass;
-    use crate::catalog::RunEndKind;
-    use crate::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
-    use crate::core::task::SendOnce;
     use crate::history::commands::{CloseOptions, DropOptions};
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
@@ -3937,6 +3937,9 @@ mod tests {
     use crate::history::identity::uuid7::mint_task_id;
     use crate::history::outcomes::RangeDropOutcome;
     use crate::test_support::{sql, task_send_fixture::TaskSendFixture, TestDatabase};
+    use perennial_core_model::catalog::RunEndKind;
+    use perennial_core_model::core::defaults::TEXT_FORM_MAX_DEFERRED_CALL;
+    use perennial_core_model::core::task::SendOnce;
 
     fn replayed_task_answer(end_kind: ReplayedRunEnd) -> SendTaskBatchAnswer {
         SendTaskBatchAnswer {
@@ -4511,7 +4514,8 @@ mod tests {
         assert_eq!(outbox_stmt.parameters().len(), 4);
         let listening = AppOutbox::new(
             AppDatabaseName::parse("orders").expect("name"),
-            crate::core::config::app_databases::OutboxSchema::parse("app box").expect("schema"),
+            perennial_core_model::core::config::app_databases::OutboxSchema::parse("app box")
+                .expect("schema"),
             OutboxNotice::NotifyAtCommit,
         );
         let notifying =

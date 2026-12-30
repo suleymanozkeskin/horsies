@@ -20,9 +20,6 @@ use uuid::Uuid;
 use super::tests::harness;
 use crate::broker::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::RunEndKind;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::durable::recorded_calls::{
     RecordedRead, RecordedReadTargetRequest, RecordedReadWhat, RecordedTaskRunCancel, TaskRunTarget,
 };
@@ -41,6 +38,9 @@ use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::support::{
     plain_stored, DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 /// The harness of the hook tests: see [`harness`].
 pub(crate) async fn hooked_harness() -> GraphTestHarness {
@@ -302,7 +302,7 @@ async fn a_rerun_of_a_failed_hook_run_in_a_database_step_takes_the_class_of_its_
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("a database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let seen = Arc::new(Mutex::new(None));
     let answer = Arc::clone(&seen);

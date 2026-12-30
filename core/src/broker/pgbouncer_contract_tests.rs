@@ -43,14 +43,6 @@ use crate::broker::round_trip_ceilings::{RING_DOORBELL_STATEMENT, SEND_ONE_ITEM_
 use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
 };
-use crate::core::client_family::ClientFamily;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
-use crate::core::config::PostgresConfig;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
@@ -66,6 +58,14 @@ use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
 use crate::test_support::{proxied_url, server_address, TestDatabase};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// Sends of the transaction-pool test: enough statements to meet a
 /// prepared-statement collision if the main pool used named statements.
@@ -256,7 +256,7 @@ fn probe_registration() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -264,7 +264,8 @@ fn probe_registration() -> RegistrationRequest {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -605,7 +606,7 @@ fn transaction_pool(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(30),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::UnnamedOnly,
     };
     CorePool::new(plan, Arc::new(connect))

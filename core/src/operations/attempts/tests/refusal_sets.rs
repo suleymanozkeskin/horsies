@@ -12,10 +12,10 @@
 
 use std::collections::HashSet;
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
 use crate::operations::CoreOperation;
-use crate::refusal::RefusalCode;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::RefusalCode;
 
 /// Every code of the three infrastructure classes.
 fn infrastructure() -> HashSet<RefusalCode> {

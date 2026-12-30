@@ -17,13 +17,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::outbox::RunDefinition;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
     QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
 
-use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::commands::OperatorReason;
 use crate::operations::reads::ExpectedForm;
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
@@ -32,16 +31,19 @@ use crate::operations::wire::families::sends::values::{
     TraceWire, WorkflowDeadlineWire,
 };
 use crate::operations::wire::match_key::MatchKeyWire;
-use crate::refusal::{
+use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
+use perennial_core_model::core::workflow::definition::{
+    MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY,
+};
+use perennial_core_model::refusal::{
     CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, TextHasNul,
     WorkflowRunId,
 };
-use crate::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::wire::scalars::{Int, Items, Text, UserJson};
-use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::wire_request;
-use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::scalars::{Int, Items, Text, UserJson};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire_request;
 use serde_json::Value;
 
 /// The highest priority of a task run (v9: "priority 1 is the highest (1 to

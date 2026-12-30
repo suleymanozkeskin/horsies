@@ -1,11 +1,11 @@
 //! How types of this layer stand on the wire.
 
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::FEED_READER_MIN_LAG_SECS;
 use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, READER_NAME_MAX_BYTES};
-use crate::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::FEED_READER_MIN_LAG_SECS;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 use serde_json::Value;
 use std::time::Duration;
 

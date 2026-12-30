@@ -18,11 +18,6 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::RESERVED_END_REQUEST_SIGNAL;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
-};
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::codec_failure::{deferred_by_codec, end_of_codec_refusal};
 use crate::durable::frontier::{
@@ -73,6 +68,11 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::stored_run::StoredValueNotDecoded;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
+};
 
 static WAIT_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_waits_checkout", "SELECT 1", &[]);

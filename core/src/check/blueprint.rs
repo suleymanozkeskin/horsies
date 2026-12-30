@@ -12,11 +12,11 @@
 use std::collections::BTreeMap;
 
 use crate::check::DefinitionSite;
-use crate::check_words::declared::DeclaredNumber;
 use crate::workflow_engine::graph_blueprint_data::{
     parse_graph_blueprint_data, GraphBlueprintDataRefused,
 };
 use crate::workflow_engine::graph_runtime::GraphBlueprint;
+use perennial_core_model::check_words::declared::DeclaredNumber;
 
 /// The answer of a graph builder to a check input.
 #[derive(Debug, Clone, PartialEq, Eq)]

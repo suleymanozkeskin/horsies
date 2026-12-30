@@ -189,7 +189,7 @@ groups = ["core-operations-wire", "answer-record-core", "answer-record-python", 
 
 # The names of the calls are an input of a generator of the Rust client.
 [[rules]]
-paths = ["core/src/core/call_name.rs"]
+paths = ["core/model/src/core/call_name.rs"]
 groups = ["core-operations", "rust-client-generated"]
 
 [[rules]]
@@ -225,7 +225,7 @@ paths = ["core/src/worker/recovery/**"]
 groups = ["core-worker-recovery", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/core/task/retry/**"]
+paths = ["core/model/src/core/task/retry/**"]
 groups = ["core-worker-retry", "python-statement-costs"]
 
 [[rules]]
@@ -291,39 +291,39 @@ paths = ["core/src/telemetry/**"]
 groups = ["core-telemetry"]
 
 [[rules]]
-paths = ["core/src/core/bounded_values.rs", "core/src/core/child_start.rs", "core/src/core/reported_work.rs"]
+paths = ["core/model/src/core/bounded_values.rs", "core/model/src/core/child_start.rs", "core/model/src/core/reported_work.rs"]
 groups = ["body-ends-python", "body-ends-rust", "body-ends-typescript", "core-core", "core-host", "core-worker-executor", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/core/frame_bounds.rs", "core/src/core/frame_values.rs"]
+paths = ["core/model/src/core/frame_bounds.rs", "core/model/src/core/frame_values.rs"]
 groups = ["body-ends-python", "body-ends-rust", "body-ends-typescript", "core-core", "core-worker-executor", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/core/fault_seam.rs"]
+paths = ["core/model/src/core/fault_seam.rs"]
 groups = ["core-client", "core-core"]
 
 [[rules]]
-paths = ["core/src/core/crash_points.rs", "core/src/core/faults_not_met.rs"]
+paths = ["core/model/src/core/crash_points.rs", "core/model/src/core/faults_not_met.rs"]
 groups = ["core-contracts", "core-core"]
 
 [[rules]]
-paths = ["core/src/core/call_site.rs"]
+paths = ["core/model/src/core/call_site.rs"]
 groups = ["core-core", "core-operations"]
 
 [[rules]]
-paths = ["core/src/core/listen_address.rs", "core/src/core/logged_step.rs", "core/src/core/trace_carrier.rs", "core/src/core/trace_carrier/**"]
+paths = ["core/model/src/core/listen_address.rs", "core/model/src/core/logged_step.rs", "core/model/src/core/trace_carrier.rs", "core/model/src/core/trace_carrier/**"]
 groups = ["core-core", "core-telemetry"]
 
 [[rules]]
-paths = ["core/src/core/served_app.rs", "core/src/core/served_app/**", "core/src/core/task/retry.rs", "core/src/core/task/retry/**"]
+paths = ["core/model/src/core/served_app.rs", "core/model/src/core/served_app/**", "core/model/src/core/task/retry.rs", "core/model/src/core/task/retry/**"]
 groups = ["core-core", "core-worker", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/core/schedule_digest.rs", "core/src/core/schedule_times.rs", "core/src/core/calculator_vectors.json", "core/src/core/config_digest_vectors.json"]
+paths = ["core/model/src/core/schedule_digest.rs", "core/model/src/core/schedule_times.rs", "core/model/src/core/calculator_vectors.json", "core/model/src/core/config_digest_vectors.json"]
 groups = ["core-core", "core-worker-scheduler", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/core/**"]
+paths = ["core/model/src/core/**"]
 groups = ["core-core"]
 
 [[rules]]
@@ -335,7 +335,7 @@ paths = ["core/src/feed/**"]
 groups = ["core-feed"]
 
 [[rules]]
-paths = ["core/src/events/**"]
+paths = ["core/model/src/events/**"]
 groups = ["core-events", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 [[rules]]
@@ -350,7 +350,7 @@ groups = ["core-db", "core-contracts"]
 
 # The scope of a running body and the start hooks of a child: the tests of the child host run this code.
 [[rules]]
-paths = ["core/src/host/running_body/**", "core/src/core/child_start.rs"]
+paths = ["core/src/host/running_body/**", "core/model/src/core/child_start.rs"]
 groups = ["core-host", "core-worker-executor", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
@@ -359,7 +359,7 @@ groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-ru
 
 # The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
 [[rules]]
-paths = ["core/src/catalog.rs", "core/src/catalog/**", "core/src/refusal/**"]
+paths = ["core/model/src/catalog.rs", "core/model/src/catalog/**", "core/model/src/refusal/**"]
 groups = ["core-contracts", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # The record of the answers of the core with the outcome of each call, the vectors of its events and of its stored
@@ -374,7 +374,7 @@ paths = ["core/tests/fixtures/body_ends/**"]
 groups = ["body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
-paths = ["core/src/wire/code.rs", "core/src/wire/read.rs", "core/src/wire/record.rs", "core/src/wire/scalars.rs", "core/src/wire/scalars/**", "core/src/wire/shape.rs", "core/src/wire/write.rs"]
+paths = ["core/model/src/wire/code.rs", "core/model/src/wire/read.rs", "core/model/src/wire/record.rs", "core/model/src/wire/scalars.rs", "core/model/src/wire/scalars/**", "core/model/src/wire/shape.rs", "core/model/src/wire/write.rs"]
 groups = ["answer-record-core", "answer-record-python", "answer-record-rust", "answer-record-typescript", "core-contracts", "core-operations-wire"]
 
 [[rules]]
@@ -394,11 +394,11 @@ paths = ["core/src/live_check/findings/**"]
 groups = ["core-broker-ops", "core-contracts", "python-statement-costs"]
 
 [[rules]]
-paths = ["core/src/check_words/client_problem.rs", "core/src/check_words/declared.rs", "core/src/check_words/defaults.rs", "core/src/check_words/exit_code.rs", "core/src/check_words/generated_defaults.rs", "core/src/check_words/inputs.rs", "core/src/check_words/merge.rs", "core/src/check_words/origin.rs", "core/src/check_words/problem.rs", "core/src/check_words/problem_code.rs", "core/src/check_words/report.rs", "core/src/client_calls/idle_timeout.rs"]
+paths = ["core/model/src/check_words/client_problem.rs", "core/model/src/check_words/declared.rs", "core/model/src/check_words/defaults.rs", "core/model/src/check_words/exit_code.rs", "core/model/src/check_words/generated_defaults.rs", "core/model/src/check_words/inputs.rs", "core/model/src/check_words/merge.rs", "core/model/src/check_words/origin.rs", "core/model/src/check_words/problem.rs", "core/model/src/check_words/problem_code.rs", "core/model/src/check_words/report.rs", "core/src/client_calls/idle_timeout.rs"]
 groups = ["core-check", "core-contracts", "rust-client-generated"]
 
 [[rules]]
-paths = ["core/src/client_calls/attempt.rs", "core/src/client_calls/call_form.rs", "core/src/client_calls/calls.rs", "core/src/client_calls/calls/**", "core/src/client_calls/checked_settings.rs", "core/src/client_calls/config.rs", "core/src/client_calls/connect_stage.rs", "core/src/client_calls/connect_stage/**", "core/src/client_calls/creating.rs", "core/src/client_calls/creating/**", "core/src/client_calls/give_up.rs", "core/src/client_calls/guarded_call.rs", "core/src/client_calls/guards.rs", "core/src/client_calls/guards/**", "core/src/client_settings/app_settings.rs", "core/src/client_settings/defaults.rs", "core/src/client_settings/worker_settings.rs"]
+paths = ["core/src/client_calls/attempt.rs", "core/src/client_calls/call_form.rs", "core/src/client_calls/calls.rs", "core/src/client_calls/calls/**", "core/src/client_calls/checked_settings.rs", "core/src/client_calls/config.rs", "core/src/client_calls/connect_stage.rs", "core/src/client_calls/connect_stage/**", "core/src/client_calls/creating.rs", "core/src/client_calls/creating/**", "core/src/client_calls/give_up.rs", "core/src/client_calls/guarded_call.rs", "core/src/client_calls/guards.rs", "core/src/client_calls/guards/**", "core/model/src/client_settings/app_settings.rs", "core/model/src/client_settings/defaults.rs", "core/model/src/client_settings/worker_settings.rs"]
 groups = ["core-client", "core-contracts"]
 
 [[rules]]
@@ -909,7 +909,7 @@ lane = "live"
 targets = ["worker::recovery::"]
 
 [groups.core-worker-retry]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib core::task::retry:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-model --lib core::task::retry:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
@@ -985,7 +985,7 @@ lane = "live"
 targets = ["telemetry::"]
 
 [groups.core-core]
-command = "cargo test --offline -p perennial-core --features web,metrics-endpoint --lib core:: -- --test-threads 4"
+command = "cargo test --offline -p perennial-core-model --lib core:: -- --test-threads 4"
 timeout_seconds = 360
 runner = "cargo"
 lane = "live"

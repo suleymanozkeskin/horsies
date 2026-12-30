@@ -5,11 +5,11 @@ use super::detail::{
     classify_covering_ranges, LiveAttemptFacts, RangeAbsenceObservation, TaskAbsenceReason,
 };
 use super::pages::{validate_page_size, PageRequestError, TaskListCursor, TaskListPageRequest};
-use crate::catalog::{InvalidCallCode, LimitPlace};
-use crate::core::defaults::PAGE_MAXIMUM;
-use crate::core::id_texts::{PageCursorText, TextFormError, TextFormKind};
-use crate::core::lifecycle::AttemptQueueState;
 use crate::history::identity::uuid7::mint_task_id;
+use perennial_core_model::catalog::{InvalidCallCode, LimitPlace};
+use perennial_core_model::core::defaults::PAGE_MAXIMUM;
+use perennial_core_model::core::id_texts::{PageCursorText, TextFormError, TextFormKind};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 #[test]
 fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {

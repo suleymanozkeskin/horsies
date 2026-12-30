@@ -41,14 +41,14 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
 
 use crate::client_calls::config::OtlpEndpointText;
-use crate::core::logged_step::LoggedStep;
-use crate::core::task::ExecutionMode;
 use crate::telemetry::hierarchy::{id_attribute, STOP_FLUSH_BOUND};
 use crate::telemetry::logs::{FieldForm, IdField};
 use crate::worker::executor::child_host::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
 };
 use crate::worker::executor::protocol::RunWorkflow;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Default OpenTelemetry service name for exported worker-ended spans.
 const SERVICE_NAME: &str = "perennial";
@@ -417,7 +417,11 @@ fn ended_body_of(end: &BodyOutcome<'_>) -> EndedBody {
         },
         BodyOutcome::TimedOut => EndedBody {
             end: "timed_out",
-            error_type: Some(crate::catalog::BuiltInCode::TaskTimeout.as_str().to_owned()),
+            error_type: Some(
+                perennial_core_model::catalog::BuiltInCode::TaskTimeout
+                    .as_str()
+                    .to_owned(),
+            ),
         },
         BodyOutcome::StoppedAtDrain => EndedBody {
             end: "stopped_at_drain",
@@ -425,7 +429,7 @@ fn ended_body_of(end: &BodyOutcome<'_>) -> EndedBody {
         },
         BodyOutcome::Cancelled => EndedBody {
             end: "cancelled",
-            error_type: Some(crate::catalog::TASK_CANCELLED_CODE.to_owned()),
+            error_type: Some(perennial_core_model::catalog::TASK_CANCELLED_CODE.to_owned()),
         },
         BodyOutcome::ClaimLost => EndedBody {
             end: "claim_lost",
@@ -540,15 +544,15 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::catalog::{BuiltInCode, SeatEndCode};
-    use crate::core::task::error::{OperationalCode, TaskErrorCode};
-    use crate::core::task::ExecutionMode;
-    use crate::events::{AttemptNumber, StepNumber};
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
+    use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+    use perennial_core_model::core::task::error::{OperationalCode, TaskErrorCode};
+    use perennial_core_model::core::task::ExecutionMode;
+    use perennial_core_model::events::{AttemptNumber, StepNumber};
 
     /// The API text of a workflow run id, as a span attribute and a log line show it.
     fn run_text(run_id: uuid::Uuid) -> String {
-        crate::core::id_texts::WorkflowRunIdText(run_id)
+        perennial_core_model::core::id_texts::WorkflowRunIdText(run_id)
             .to_text()
             .expect("a 16-byte workflow run id has a text form")
     }

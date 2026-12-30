@@ -32,8 +32,8 @@
 
 use super::{TelemetryOn, WorkerTelemetry};
 use crate::broker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
-use crate::core::task::ExecutionMode;
 use crate::telemetry::labels::MemoryProcess;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// The seats that the held rows of the worker occupy, by class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

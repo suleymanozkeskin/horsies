@@ -101,11 +101,6 @@ use super::pool::{
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
-use crate::core::child_start::MemoryLimit;
-use crate::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::OutputLimit;
-use crate::events::{AttemptStart, LostClaimEnd};
 use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
@@ -123,6 +118,11 @@ use crate::worker::executor::supervisor::{
     ExitState, FrameWait, LossCause, MailboxBound, RunFenceFacts, SendFailure, CHANNEL_LOST_GRACE,
 };
 use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::{RssReading, STUCK_REPORT_DELAY};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::OutputLimit;
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
 
 pub(super) mod in_process;
 
@@ -134,7 +134,7 @@ pub(crate) fn cancel_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMic
     match cancel_stop {
         IsolatedCancelStop::KillAfterGrace(grace) => grace,
         IsolatedCancelStop::CooperativeOnly => {
-            CancelGraceMicros::new(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+            CancelGraceMicros::new(perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS)
                 .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds")
         }
     }

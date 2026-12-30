@@ -20,19 +20,19 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::check::InvalidConfig;
 use crate::client_calls::refusal_of::database::{database_failure, driver_error_failure};
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::{
-    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
-    Refusal, RefusalCode, RefusalKind, RefusalSubject, SubjectTarget,
-};
 use crate::test_runtime::{
     ClockError, RunUntilIdleError, StepError, StepFailure, TestRuntimeError,
+};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
+    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
+    Refusal, RefusalCode, RefusalKind, RefusalSubject, SubjectTarget,
 };
 
 /// The codes that `create` may answer.

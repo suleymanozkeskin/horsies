@@ -13,11 +13,6 @@ use crate::broker::outbox::{
     HeldSignalCommand, HeldSignalKind, APP_OUTBOX_TABLE,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeployCode, TransientCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::WorkflowForm;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 use crate::db::{IsolationLevel, ParameterType, TypedStatement};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::caller::OwnTransaction;
@@ -25,13 +20,18 @@ use crate::history::rerun::{CallerResult, CallerStatement, CallerTransaction};
 use crate::operations::caller::signals::{SignalInCallerAnswer, SignalWorkflowInCaller};
 use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverError};
 use crate::operations::{dispatch_caller, CallName, CallerOperation};
-use crate::refusal::{CallerStatementCause, RefusalCode, RefusalKind};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     SignalDedup, SignalMatchKey, SignalSendRequest, SignalTargetKnowledge,
 };
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
+use perennial_core_model::refusal::{CallerStatementCause, RefusalCode, RefusalKind};
 
 static CHECKOUT: TypedStatement =
     TypedStatement::new("held_signal_tests_checkout", "SELECT 1", &[]);
@@ -425,7 +425,7 @@ fn the_caller_union_holds_the_transaction_failure_and_the_transient_codes_of_the
 fn the_failures_of_a_held_write_convert_to_their_classes() {
     use crate::client_calls::refusal_of::RefusalOf;
     use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::Failure;
+    use perennial_core_model::refusal::Failure;
     let site = CallSite {
         call: CallName::Signal,
         access: StatementAccess::CallerTransaction,

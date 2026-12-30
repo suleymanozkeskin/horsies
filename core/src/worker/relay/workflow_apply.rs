@@ -34,12 +34,12 @@ use crate::broker::outbox::{
     encode_workflow_rerun_answer, CallRefusedAtApply, HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::client_calls::refusal_of::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-use crate::core::declarations::WorkflowForm;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::CallName;
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartMode, StartWorkflowError,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 static READ_WORKFLOW_FORM_BY_NAME: TypedStatement = TypedStatement::new(
     "relay_read_workflow_form_by_name",

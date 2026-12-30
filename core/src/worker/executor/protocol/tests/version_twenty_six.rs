@@ -2,7 +2,7 @@
 //! the child closes an idle connection, and the statement log setting.
 
 use super::*;
-use crate::manifest::PoolIdleClose;
+use perennial_core_model::manifest::PoolIdleClose;
 
 const NEVER_CLOSED: &str = r#""pool_idle_close":{"kind":"never"},"#;
 const LOG_OFF: &str = r#","statement_log":"off""#;

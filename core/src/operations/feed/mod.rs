@@ -28,10 +28,7 @@ pub use self::window::{FeedEventRead, FeedWindow};
 use crate::broker::connected::Connected;
 use crate::broker::connected::ListenerAccess;
 use crate::broker::good_reads::GoodReads;
-use crate::catalog::InvalidCallCode;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::FeedPositionText;
-use crate::core::operation_form::sealed;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
     current_position, read_feed, register_reader, unregister_reader, Doorbell, FeedRead,
@@ -45,7 +42,10 @@ use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
     CallField, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalCode, SubjectTarget,
 };
 
@@ -99,7 +99,7 @@ pub struct RegisterFeedReader {
     pub max_lag: FeedMaxLag,
 }
 
-impl crate::core::operation_form::sealed::Sealed for RegisterFeedReader {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RegisterFeedReader {}
 
 impl CoreOperation for RegisterFeedReader {
     const CALL: CallName = CallName::RegisterFeedReader;
@@ -158,7 +158,7 @@ pub struct UnregisterFeedReader {
     pub name: FeedReaderName,
 }
 
-impl crate::core::operation_form::sealed::Sealed for UnregisterFeedReader {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for UnregisterFeedReader {}
 
 impl CoreOperation for UnregisterFeedReader {
     const CALL: CallName = CallName::UnregisterFeedReader;
@@ -211,7 +211,7 @@ pub struct ReadFeed {
     pub max_wait: MaxWait,
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReadFeed {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadFeed {}
 
 impl CoreOperation for ReadFeed {
     const CALL: CallName = CallName::ReadFeed;
@@ -302,7 +302,7 @@ fn closed_during_call() -> Failure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadFeedPosition;
 
-impl crate::core::operation_form::sealed::Sealed for ReadFeedPosition {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadFeedPosition {}
 
 impl CoreOperation for ReadFeedPosition {
     const CALL: CallName = CallName::FeedPosition;

@@ -27,9 +27,6 @@ use crate::broker::schedules::{
     FireScheduleSlotOutcome, FireSlotOutcome, ScheduleError, ScheduleTarget,
 };
 use crate::broker::workflow_reads::GraphShapeReadOutcome;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::defaults::LOCK_NS_SHAPE;
 use crate::db::IsolationLevel;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -42,6 +39,9 @@ use crate::workflow_engine::lifecycle::{
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::defaults::LOCK_NS_SHAPE;
 
 async fn graph_schedule(h: &GraphTestHarness) -> (i32, DateTime<Utc>) {
     let request = CreateDataScheduleRequest {
@@ -262,7 +262,7 @@ async fn claim_the_wake_up(h: &GraphTestHarness, run: Uuid) -> BeginWakeUpReques
         &ClaimWakeUpsRequest {
             worker_id: h.ids.worker_id,
             routes: h.all_wake_up_routes(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         },
     )

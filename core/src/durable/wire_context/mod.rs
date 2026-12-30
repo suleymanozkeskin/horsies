@@ -59,7 +59,7 @@ pub use failures::{BodyErrorWire, BodyResultWire, UnansweredReply};
 #[cfg(test)]
 pub(crate) use resolve::{prepare_answer, PreparedAnswer};
 
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// The most bytes of the metadata of a legal context call: the widest call of
 /// [`CONTEXT_CALL_SHAPE`], with every text escaped at its worst and every list

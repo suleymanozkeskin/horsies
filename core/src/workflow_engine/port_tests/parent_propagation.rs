@@ -6,7 +6,6 @@ use serde_json::json;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
@@ -14,6 +13,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 #[tokio::test]
 async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {

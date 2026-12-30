@@ -22,13 +22,13 @@ use crate::broker::core_rows::{query_in, StatementLog};
 use crate::broker::round_trip_ceilings::{
     READS_OF_A_RUN_BY_ITS_STEP_ENDS, READS_OF_THE_TASK_RUNS_BY_STEP_ENDS,
 };
-use crate::catalog::WorkflowRunState;
 use crate::db::{CorePool, IsolationLevel, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::WorkflowRunState;
 
 const LOG: StatementLog = StatementLog::Off;
 

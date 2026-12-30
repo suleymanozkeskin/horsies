@@ -13,9 +13,9 @@ use super::registered::{
     read_registered_workflow, RegisteredWorkflowError, RegisteredWorkflowRead,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::core::declarations::WorkflowForm;
-use crate::core::task::execution::ExecutionMode;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 async fn read(
     harness: &GraphTestHarness,

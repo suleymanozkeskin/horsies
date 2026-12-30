@@ -22,11 +22,11 @@ use tokio::sync::mpsc;
 
 use super::relay::ReplyIntake;
 use super::run_lease::RunLeaseClock;
-use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
     decode_parent_frame, encode_child_frame, ChildFrame, FrameOverBound, FrameReader, ParentFrame,
     RawFrame, RunLease, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
 };
+use perennial_core_model::process_exit::ProcessExit;
 
 const CONTROL_THREAD_NAME: &str = "perennial-child-control";
 

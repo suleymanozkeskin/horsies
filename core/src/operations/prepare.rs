@@ -16,7 +16,7 @@
 )]
 
 use crate::operations::CallName;
-use crate::refusal::{
+use perennial_core_model::refusal::{
     CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal, RefusalCode,
     RefusalSubject, SubjectTarget,
 };

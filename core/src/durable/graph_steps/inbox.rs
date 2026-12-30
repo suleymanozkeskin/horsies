@@ -29,7 +29,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::execute_in;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
 use crate::db::Transaction;
 use crate::durable::child_cascade::keep_carried_items_in;
 use crate::workflow_engine::args_merge::encode_plain_null_bytes;
@@ -41,6 +40,7 @@ use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
 };
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// What a slice left in the inbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

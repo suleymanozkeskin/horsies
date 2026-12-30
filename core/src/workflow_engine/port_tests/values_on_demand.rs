@@ -195,7 +195,7 @@ fn a_consumer_of_the_payloads_of_signals() -> GraphBlueprint {
         .map(|step| {
             let spec = GraphSignalWaitNodeSpec {
                 signal_name: GO.to_owned(),
-                match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                 match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                 publish_as: None,

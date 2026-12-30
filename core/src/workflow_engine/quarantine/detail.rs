@@ -31,11 +31,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::live_call::CodeAtStep;
-use crate::catalog::{DeployCode, QuarantineReason};
-use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
-use crate::core::sql_state::SqlStateCode;
-use crate::core::task::unstorable_result::StorageRefusedBy;
-use crate::core::value_codec::ValueCodecError;
+use perennial_core_model::catalog::{DeployCode, QuarantineReason};
+use perennial_core_model::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
+use perennial_core_model::core::sql_state::SqlStateCode;
+use perennial_core_model::core::task::unstorable_result::StorageRefusedBy;
+use perennial_core_model::core::value_codec::ValueCodecError;
 
 /// The most bytes of the stored form of one text of a detail (8 KiB).
 pub const QUARANTINE_DETAIL_TEXT_MAXIMUM: usize = 8 * 1024;

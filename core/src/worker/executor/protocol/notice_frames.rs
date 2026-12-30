@@ -17,10 +17,10 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::run_workflow::RunWorkflow;
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
-use crate::core::task::ExecutionMode;
-use crate::events::{AttemptNumber, QueueName, RunTrace, TaskName, WorkerIdText};
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::{AttemptNumber, QueueName, RunTrace, TaskName, WorkerIdText};
 
 /// Whether a child that commits feed events sends them to the parent. The
 /// parent says so in the init frame: it forwards events to a handler child

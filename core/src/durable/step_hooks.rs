@@ -19,8 +19,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_leaf_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::DeployCode;
-use crate::core::declarations::HookTargetSpec;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, Transaction, WorkDeadline};
 use crate::durable::replay::RecordedStepRow;
@@ -34,6 +32,8 @@ use crate::workflow_engine::hooks::target_ids::{
 };
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, StepCallKind};
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::declarations::HookTargetSpec;
 
 /// The step and the context call that declare end hooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -24,10 +24,10 @@ use super::tests::{
     STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED, STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
-use crate::catalog::WorkflowRunState;
 use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
 use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// What a crash point is tested with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

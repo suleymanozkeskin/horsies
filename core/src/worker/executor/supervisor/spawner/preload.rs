@@ -46,12 +46,12 @@ use tokio::sync::oneshot;
 use super::{
     exec_child, kill_session, ChildId, SpawnError, SpawnedChild, SpawnerLoop, MAX_LIVE_CHILDREN,
 };
-use crate::core::child_command::ChildCommand;
 use crate::worker::executor::protocol::{
     decode_preload_frame, encode_parent_frame, FrameReader, InitFrame, ParentFrame, PreloadFrame,
     ProcessId,
 };
 use crate::worker::executor::supervisor::socket::child_socket_pair;
+use perennial_core_model::core::child_command::ChildCommand;
 
 /// The longest wait for `preload_ready` after the start of the preload
 /// process (Python `PRELOAD_READY_TIMEOUT_S`).

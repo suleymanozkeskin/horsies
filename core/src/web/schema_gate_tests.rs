@@ -12,14 +12,14 @@ use super::{
     AccessGrant, Actions, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
     WebHandlerConfig, WebUiConfig,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::families::sends::test_support::client_on;
 use crate::operations::CallName;
-use crate::refusal::{
+use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
-use crate::test_support::TestDatabase;
 
 const GRANT: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
@@ -311,7 +311,7 @@ fn a_stored_row_that_does_not_read_back_answers_500_with_the_code_of_its_site() 
 #[test]
 fn a_command_id_used_for_another_command_answers_409() {
     let answer = super::refusal_answer::api_error_of_kind(
-        &crate::refusal::RefusalKind::CommandIdReused,
+        &perennial_core_model::refusal::RefusalKind::CommandIdReused,
         "the command id was used for another command",
     );
 

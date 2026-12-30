@@ -17,7 +17,6 @@ use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::published_values::PublishTaskValueRequest;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::operation_form::sealed;
 use crate::operations::attempts::convert::{
     acknowledged, lost_claim, not_declared, publish_answer,
 };
@@ -28,7 +27,8 @@ use crate::operations::{
     AttemptOwnOperation, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair,
     NoWaitOperation, OperationFuture, RelayedCall, StatementAccess,
 };
-use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
 
 /// The value `value` under the declared name `name`, published for the task
 /// run of `run`.
@@ -50,7 +50,7 @@ const SITE: CallSite = CallSite {
     lost_reply: LostReplyRepair::CallAgain,
 };
 
-impl crate::core::operation_form::sealed::Sealed for PublishFromAttempt {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for PublishFromAttempt {}
 
 impl CoreOperation for PublishFromAttempt {
     const CALL: CallName = CallName::Publish;

@@ -23,12 +23,6 @@ use super::{SentSignalRef, SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
-    EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::WaitTarget;
-use crate::core::id_texts::QuarantineId;
 use crate::durable::database_step::{DatabaseStepConfig, DatabaseStepTarget};
 use crate::durable::inline_step::InlineStepConfig;
 use crate::durable::recorded_calls::{
@@ -49,6 +43,12 @@ use crate::workflow_engine::lifecycle::StoredAnswer;
 use crate::workflow_engine::lifecycle::{CommandAnswer, CommandRefusal, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::WaitTarget;
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// `dur.boss` lists only `t.a` and `dur.peer` in its `step_definitions` and
 /// only `dur.peer` in its `observed_definitions`; `dur.peer` and `dur.other`
@@ -163,7 +163,7 @@ async fn an_inline_or_database_step_outside_step_definitions_quarantines_the_run
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main").expect("name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let report = turn(&h, move |ctx| {
         Box::pin(async move {

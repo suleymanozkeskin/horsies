@@ -14,7 +14,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, one_row, query_in, query_leaf_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
@@ -26,6 +25,7 @@ use crate::workflow_engine::hooks::start::{start_end_hooks_in, HookStartInput};
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
 use crate::workflow_engine::run_events::{lookup_error_code_id_in, stored_error_code_of};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
+use perennial_core_model::catalog::WorkflowRunState;
 
 static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_hooks",

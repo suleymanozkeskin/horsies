@@ -68,9 +68,6 @@ use super::dispatch::{
 use super::pool::TaskLimit;
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
 use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
-use crate::core::child_start::MemoryLimit;
-use crate::core::reported_work::{DispatchNumber, RssReading, STUCK_REPORT_DELAY};
-use crate::events::{AttemptStart, LostClaimEnd};
 use crate::host::running_body::end_path::EndWork;
 use crate::host::running_body::host_seat::{HostSeatReport, HOST_SEAT_START_BOUND};
 use crate::worker::cancel_router::StopCause;
@@ -80,6 +77,9 @@ use crate::worker::executor::protocol::{
     SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading, STUCK_REPORT_DELAY};
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).

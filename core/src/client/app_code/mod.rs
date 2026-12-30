@@ -35,11 +35,11 @@ use crate::operations::wire::operation::{
 use crate::operations::wire::run::{encode_answer, read_back, read_request, refusal_of_build};
 use crate::operations::wire::schema::{OperationSchema, WireEntry};
 use crate::operations::{CallCopy, CoreOperation};
-use crate::own_frame::in_own_frame;
-use crate::refusal::{Failure, Refusal, SubjectTarget};
-use crate::wire::read::{ReadWire, ValueArea};
-use crate::wire::shape::WireShape;
-use crate::wire::write::WriteWire;
+use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_model::refusal::{Failure, Refusal, SubjectTarget};
+use perennial_core_model::wire::read::{ReadWire, ValueArea};
+use perennial_core_model::wire::shape::WireShape;
+use perennial_core_model::wire::write::WriteWire;
 
 /// An operation of the app that is made from the checked settings of the client and
 /// the code of the app.
@@ -254,7 +254,7 @@ impl ClientCore {
     /// [`ClientCore::run_request`] is for the others.
     ///
     /// Errors: the refusal of the call. A defect panics with a
-    /// [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
+    /// [`PerennialDefect`](perennial_core_model::refusal::PerennialDefect) payload.
     pub async fn run_app_code_request<O: AppCodeOperation>(
         &self,
         request: O::Request,

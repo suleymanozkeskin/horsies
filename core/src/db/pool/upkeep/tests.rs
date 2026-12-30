@@ -11,12 +11,12 @@ use super::super::{
     ConnectionAge, CorePool, IdlePing, PoolSizing, PooledConnection, Reserve, StatementProtocol,
 };
 use super::*;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     TypedStatement,
 };
 use crate::db_test_support::databases::TestDatabase;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 const BOUND: Duration = Duration::from_secs(600);
 const CHECKOUT_WAIT: Duration = Duration::from_secs(10);

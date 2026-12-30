@@ -25,8 +25,6 @@ use uuid::Uuid;
 
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::client_family::ClientFamily;
-use crate::core::declarations::HookTargetSpec;
 use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
     RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
@@ -51,12 +49,14 @@ use crate::host::hosted_steps::{
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::operations::wire::WireCall;
-use crate::own_frame::in_own_frame;
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_model::own_frame::in_own_frame;
+use perennial_core_model::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 
 /// The asynchronous calls of a durable body: a closed set. A synchronous read
 /// (`segment_steps_left`, `new_segment`) is not in it.

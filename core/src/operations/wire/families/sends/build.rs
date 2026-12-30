@@ -22,7 +22,6 @@ use crate::broker::connected::Connected;
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::{RetentionFamily, WorkflowForm};
 use crate::db::send_defaults_cache::TaskSendDefaults;
 use crate::history::enqueue::{OptionSource, TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
@@ -49,9 +48,6 @@ use crate::operations::wire::families::sends::values::{RetentionWire, TraceWire}
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
-use crate::refusal::{
-    Failure, NameKind, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
-};
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
@@ -59,6 +55,10 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
     PreparedWorkflowStartBatch, WorkflowStartBatch, WorkflowStartItem, WorkflowStartTrace,
+};
+use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
+use perennial_core_model::refusal::{
+    Failure, NameKind, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
 };
 
 /// A call and the refusals that it may answer: what a refusal of a build is
@@ -162,12 +162,12 @@ pub(crate) fn workflow_start_item(
 pub(crate) fn narrow(value: i64) -> i16 {
     match i16::try_from(value) {
         Ok(narrowed) => narrowed,
-        Err(_) => crate::refusal::PerennialDefect {
-            subject: crate::refusal::DefectSubject::Component(
-                crate::refusal::CoreComponent::Dispatch,
+        Err(_) => perennial_core_model::refusal::PerennialDefect {
+            subject: perennial_core_model::refusal::DefectSubject::Component(
+                perennial_core_model::refusal::CoreComponent::Dispatch,
             ),
-            cause: crate::refusal::DefectCause::ContractBroken {
-                what: crate::refusal::ContractDefect::ConstantOutsideItsBound,
+            cause: perennial_core_model::refusal::DefectCause::ContractBroken {
+                what: perennial_core_model::refusal::ContractDefect::ConstantOutsideItsBound,
             },
         }
         .raise(),

@@ -46,10 +46,10 @@ pub(crate) use crate::db_test_support::databases::{
     server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
     SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
 };
-pub(crate) use crate::model_test_support::log_capture::{CapturedEvent, LogCapture};
 pub(crate) use installed_database::{
     database_of_this_test, installed_database, set_death_spans, set_settle_spans, PreparedDatabase,
 };
+pub(crate) use perennial_core_model::model_test_support::log_capture::{CapturedEvent, LogCapture};
 
 /// The shell of the scripted children. A script reads and writes the socket
 /// descriptor that the spawner appends (`>&"$0"`), and that descriptor can
@@ -70,12 +70,12 @@ use tokio_postgres::AsyncMessage;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::core::client_family::ClientFamily;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
-use crate::core::PostgresConfig;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
 };
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::PostgresConfig;
 
 /// The sessions of the pool that [`migrated_pool`] returns.
 const MIGRATED_POOL_CONNECTIONS: u32 = 5;

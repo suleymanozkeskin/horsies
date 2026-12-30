@@ -11,12 +11,6 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::core::bounded_values::BoundedText;
-use crate::core::child_command::ChildCommand;
-use crate::core::reported_work::RssMb;
-use crate::core::task::ExecutionMode;
-use crate::events::{decode_event, AnyEvent, EventTypeName};
-use crate::model_test_support::test_dir::TestDir;
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
@@ -35,6 +29,12 @@ use crate::worker::executor::slots::scripted::{
 };
 use crate::worker::executor::supervisor::{BootFailureCause, LossCause, Spawner, CHILD_KILL_WAIT};
 use crate::worker::telemetry::{Emitted, Offer, SentEventTypes, TelemetryOn};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::RssMb;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::{decode_event, AnyEvent, EventTypeName};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The handler names that the registry of a test declares.
 const ON_END: &str = "app.hooks.on_end";
@@ -63,10 +63,11 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
             1_048_576,
         )
         .unwrap(),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -269,14 +270,14 @@ fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
         task_id: uuid::Uuid::from_u128(7),
         task_name: BoundedText::new("send_email".to_owned()).unwrap(),
         queue_name: BoundedText::new("default".to_owned()).unwrap(),
-        attempt: crate::events::AttemptNumber::try_from(1).unwrap(),
+        attempt: perennial_core_model::events::AttemptNumber::try_from(1).unwrap(),
         worker_id: BoundedText::new("worker-1".to_owned()).unwrap(),
         child_execution: ExecutionMode::Isolated,
-        seat_end: crate::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
-        error_code: crate::catalog::BuiltInCode::TaskTimeout,
+        seat_end: perennial_core_model::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: perennial_core_model::catalog::BuiltInCode::TaskTimeout,
         started_at: Utc::now(),
         ended_at: Utc::now(),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
     }
 }
@@ -435,7 +436,7 @@ async fn a_full_queue_drops_and_counts_queue_full() {
     let go = dir.file("go");
     let ready = send(&[ChildFrame::Ready(ReadyFrame {
         pid: ProcessId::new(1).unwrap(),
-        rss: crate::core::reported_work::RssReading::Unreadable,
+        rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
     })]);
     let script = format!(
         r#"{}while [ ! -e "{go}" ]; do sleep 0.05; done; {ready}{}"#,
@@ -514,7 +515,7 @@ async fn the_stop_writes_the_waiting_events_then_the_stop_frame() {
 async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
     let ready = send(&[ChildFrame::Ready(ReadyFrame {
         pid: ProcessId::new(1).unwrap(),
-        rss: crate::core::reported_work::RssReading::Unreadable,
+        rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
     })]);
     let script = format!("{}{ready}sleep 60", take_init());
     let short_exit = HandlerChildBounds {
@@ -550,7 +551,9 @@ fn stats(handlers: &[(&str, u64, u64)], rss_mib: f64) -> ChildFrame {
                 .collect(),
         )
         .unwrap(),
-        rss: crate::core::reported_work::RssReading::Mb(RssMb::new(rss_mib).unwrap()),
+        rss: perennial_core_model::core::reported_work::RssReading::Mb(
+            RssMb::new(rss_mib).unwrap(),
+        ),
     })
 }
 

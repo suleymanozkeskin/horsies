@@ -51,8 +51,6 @@ use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork};
-use crate::core::reported_work::RssReading;
-use crate::core::task::execution::ExecutionMode;
 use crate::host::running_body::wake_up_report::{
     ChildAfterFrame, WakeUpCancelCause, WakeUpEndedFrame, WakeUpStuckFrame,
 };
@@ -66,6 +64,8 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildExit, ChildLost, FrameWait, LossCause, SendFailure,
 };
 use crate::worker::probation::{ChildExitTrigger, WakeUpStuck};
+use perennial_core_model::core::reported_work::RssReading;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The time past the time limit and the cancel grace of a wake-up that the
 /// worker waits for its report: the child's last transaction may wait for a

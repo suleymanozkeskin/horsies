@@ -24,9 +24,6 @@ use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
 use crate::client_calls::attempt::AttemptHandle;
-use crate::core::client_family::ClientFamily;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::lifecycle::AttemptFence;
 use crate::operations::attempts::{AttemptRun, ReadPublishedFromAttempt, RetentionClassId};
 use crate::operations::wire::operation::WireOperation;
 use crate::operations::wire::run::encode_answer;
@@ -34,7 +31,10 @@ use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireF
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
 use crate::test_support::sql;
-use crate::wire::read::{ReadWire, Reader, ValueArea};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::wire::read::{ReadWire, Reader, ValueArea};
 
 /// An attempt that the worker of the fixture began, and its handle.
 struct BegunAttempt {

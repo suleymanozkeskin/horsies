@@ -34,14 +34,14 @@ use crate::broker::registries::{
     REGISTRY_ORDER_LOCK_KEY2,
 };
 use crate::broker::schedules::{pause_schedule, PauseScheduleRequest};
-use crate::core::declarations::{
+use crate::history::identity::uuid7::mint_task_id;
+use crate::test_support::TestDatabase;
+use perennial_core_model::core::declarations::{
     CodeScheduleDeclaration, CodeSchedules, QueueDeclaration, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleSetDeclaration,
     ScheduleTargetSpec, SignalDeclaration, WorkflowForm,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::history::identity::uuid7::mint_task_id;
-use crate::test_support::TestDatabase;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 const PAYMENTS: &str = "payments";
 const CARDS: &str = "cards";
@@ -56,10 +56,12 @@ fn schedule(name: &str) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Period { days: 14 },
         },
-        pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
-            minute: 0,
-            second: 0,
-        }),
+        pattern: perennial_core_model::core::SchedulePattern::Hourly(
+            perennial_core_model::core::HourlySchedule {
+                minute: 0,
+                second: 0,
+            },
+        ),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
@@ -85,7 +87,7 @@ fn build(
     workflow.signals.push(SignalDeclaration {
         name: "paid".to_owned(),
         buffer_limit: signal_bound,
-        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
     });
     request.workflows.push(workflow);
     request

@@ -28,19 +28,10 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::catalog::{
-    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
-    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
-    TASK_CANCELLED_CODE,
-};
-use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::events::feed_codes::FeedEventKind;
-use crate::events::feed_codes::HookNotStartedCause;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
     EndRequestReason, FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode,
@@ -59,9 +50,19 @@ use crate::feed::packed::PackedEvent;
 use crate::workflow_engine::hooks::end_cause::{ending_event_cause, EndingEventCause};
 use crate::workflow_engine::lifecycle::OperatorCommandKind;
 use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_model::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
+    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
+    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
+    TASK_CANCELLED_CODE,
+};
+use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
 
 /// The reserved signal name of the end request of a durable function run.
-const END_REQUEST_SIGNAL: &str = crate::core::declarations::RESERVED_END_REQUEST_SIGNAL;
+const END_REQUEST_SIGNAL: &str =
+    perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 
 /// Why a packed event does not decode. The event is refused; nothing is
 /// guessed.
@@ -569,12 +570,14 @@ fn required_other(event: &PackedEvent, expected: &'static str) -> Result<Uuid, E
     })
 }
 
-fn task_run_id(id: Uuid) -> crate::refusal::RunId {
-    crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(id))
+fn task_run_id(id: Uuid) -> perennial_core_model::refusal::RunId {
+    perennial_core_model::refusal::RunId::Task(perennial_core_model::refusal::TaskRunId::new(id))
 }
 
-fn workflow_run_id(id: Uuid) -> crate::refusal::RunId {
-    crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(id))
+fn workflow_run_id(id: Uuid) -> perennial_core_model::refusal::RunId {
+    perennial_core_model::refusal::RunId::Workflow(
+        perennial_core_model::refusal::WorkflowRunId::new(id),
+    )
 }
 
 /// The origin of a task run (`code` 1 to 8 of a kind 1 event) with the facts
@@ -1625,7 +1628,8 @@ mod decode_allocation_tests {
             data,
         };
         let facts = DecodeFacts::default();
-        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         for _ in 0..100 {
             let decoded = decode_workflow_event(&event, &facts).expect("decodes");
             assert!(matches!(
@@ -1633,7 +1637,8 @@ mod decode_allocation_tests {
                 FeedEvent::WorkflowRun(WorkflowRunEvent::StateChanged { .. })
             ));
         }
-        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(
             after - before,
             0,

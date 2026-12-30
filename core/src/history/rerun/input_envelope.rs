@@ -207,9 +207,10 @@ pub fn decode_input_envelope(
     let text = std::str::from_utf8(payload).map_err(|error| {
         InputEnvelopeDecodeError::Corrupt(format!("payload is not UTF-8: {error}"))
     })?;
-    let parsed: Value = crate::core::codec::from_json_str(text).map_err(|error| {
-        InputEnvelopeDecodeError::Corrupt(format!("payload is not JSON: {error}"))
-    })?;
+    let parsed: Value =
+        perennial_core_model::core::codec::from_json_str(text).map_err(|error| {
+            InputEnvelopeDecodeError::Corrupt(format!("payload is not JSON: {error}"))
+        })?;
     validate_finite_float_domain(&parsed)?;
     validate_integer_domain(text).map_err(InputEnvelopeDecodeError::Corrupt)?;
     let mut content = parsed
@@ -286,7 +287,7 @@ pub fn decode_framed_rerun_input(
             "payload digest disagrees with the stored digest".to_owned(),
         ));
     }
-    crate::core::codec::check_json_bytes(payload)
+    perennial_core_model::core::codec::check_json_bytes(payload)
         .map_err(|error| InputEnvelopeDecodeError::Corrupt(format!("payload refused: {error}")))?;
     let text = std::str::from_utf8(payload).map_err(|error| {
         InputEnvelopeDecodeError::Corrupt(format!("payload is not UTF-8: {error}"))

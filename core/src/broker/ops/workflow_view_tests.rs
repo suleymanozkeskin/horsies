@@ -14,7 +14,6 @@ use crate::broker::workflow_reads::{
     WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation, WorkflowStepKind,
     WorkflowStepState,
 };
-use crate::core::value_codec::{decode_stored_bytes, CodecRole, CodecRoot};
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
@@ -26,6 +25,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalMatchKey, SignalSendAnswer};
+use perennial_core_model::core::value_codec::{decode_stored_bytes, CodecRole, CodecRoot};
 
 const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -259,7 +259,7 @@ fn order_graph() -> GraphBlueprint {
                 "approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(HOUR),
                     publish_as: Some("decision".to_owned()),

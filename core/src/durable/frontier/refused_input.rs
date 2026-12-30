@@ -17,11 +17,11 @@
 )]
 
 use super::*;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::durable::invalid_call::{
     step_input_not_encoded, InputNotEncoded, StepInputNotStored, StepInputTooLarge,
 };
 use crate::durable::step_without_body::InProcessStep;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// What the refusal of an input still has to check: a step of a target that the
 /// version does not list holds the run, also when its input is too large.

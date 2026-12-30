@@ -32,9 +32,6 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::handle_for_test_url;
-use crate::catalog::SeatEndCode;
-use crate::core::declarations::AppCodec;
-use crate::core::TaskRegistry;
 use crate::db::{CheckoutClass, CorePool, PooledConnection};
 use crate::durable::wake_up::{EngineStopCause, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 use crate::host::running_body::wake_up_host::{
@@ -45,9 +42,12 @@ use crate::host::{
     AppCode, AppCodeParts, ChildStartHook, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture,
     DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode, WorkflowCode,
 };
-use crate::refusal::RegisteredName;
 use crate::test_support::pass_time;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::TaskRegistry;
+use perennial_core_model::refusal::RegisteredName;
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).

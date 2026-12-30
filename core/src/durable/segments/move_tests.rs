@@ -18,8 +18,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{WorkflowEventKind, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
 use crate::db::CorePool;
 use crate::durable::waits::{WaitMember, WaitUntil};
 use crate::durable::{
@@ -39,6 +37,8 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::stored_run::DurableStepKind;
 use crate::workflow_engine::version_move::MoveDifference;
+use perennial_core_model::catalog::{WorkflowEventKind, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const WORKFLOW: &str = "dur.seg";
 const TASK: &str = "t.a";

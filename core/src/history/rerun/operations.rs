@@ -21,8 +21,6 @@ use crate::broker::repeat::{
     end_of_send, probe_operator_command_repeat, EndOfRepeat, OperatorCommandRepeatProbe,
 };
 use crate::broker::run_limits::RunLimitError;
-use crate::catalog::RunEndKind;
-use crate::core::id_texts::{BinaryReader, TextFormKind};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -30,6 +28,8 @@ use crate::db::{
 use crate::history::enqueue::PrepareSendConfig;
 use crate::history::identity::uuid7::is_client_uuid7;
 use crate::history::reads::{TaskReadOutcome, TaskRunLifecycleState, TaskRunRecord};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
 
 use super::definition::read_rerun_definition_in;
 use super::steps::{
@@ -750,7 +750,7 @@ fn is_unique_violation(failure: &StatementFailure) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::RunEndKind;
+    use perennial_core_model::catalog::RunEndKind;
 
     fn lineage() -> RerunLineage {
         RerunLineage {

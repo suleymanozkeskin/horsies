@@ -21,8 +21,6 @@ use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, durable, hand_off, pid_in, HandOff};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::declarations::WaitTarget;
 use crate::db::IsolationLevel;
 use crate::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -37,6 +35,8 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::WaitTarget;
 
 /// The durable function that commands [`PEER`] runs.
 pub(super) const BOSS: &str = "dur.boss";
@@ -277,7 +277,7 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)

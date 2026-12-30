@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::connect::{connect_process, ConnectingProcess};
-use crate::core::client_family::ClientFamily;
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::worker_profile::{
-    IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
-    MAX_CHILD_POOL_CONNECTIONS,
-};
-use crate::core::declarations::{TaskOptionsSpec, TaskPlacement};
 use crate::db::LoopWork;
 use crate::test_support::TestDatabase;
 use crate::worker::connection_fit::{worker_connection_need_for_workload, BootLogLevel};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::config::worker_profile::{
+    IsolatedChildren, IsolatedSetting, ParentPool, PoolSizeSetting, WorkerProfile,
+    MAX_CHILD_POOL_CONNECTIONS,
+};
+use perennial_core_model::core::declarations::{TaskOptionsSpec, TaskPlacement};
 
 /// The start of every record of the profile `default`.
 const PROFILE_RECORD: &str = "Worker profile 'default': ";
@@ -106,7 +106,7 @@ fn shared_only() -> SelectedProfile {
 /// is an isolated task or a task of another worker.
 #[test]
 fn a_worker_with_no_isolated_child_warns_of_the_tasks_whose_retry_needs_one() {
-    let served = ServedQueues::of_manifest(&crate::worker_manifest::Queues::Default)
+    let served = ServedQueues::of_manifest(&perennial_core_model::worker_manifest::Queues::Default)
         .expect("the default queue is served");
     let shared = ExecutionMode::SharedAsync;
     let tasks: Vec<TaskDeclaration> = ONE_CODE_RETRY

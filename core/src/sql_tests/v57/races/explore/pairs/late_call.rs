@@ -58,7 +58,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     TerminalizationError,
 };
-use crate::core::lifecycle::AttemptFence;
 use crate::db::claim_of_call::{is_claim_of_call_lost, with_claim_of_call, ClaimOfCall};
 use crate::db::step_gate::SessionIndex;
 use crate::db::{CorePool, COMMIT_STATEMENT_NAME};
@@ -88,6 +87,7 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const SESSIONS: &[&str] = &["end", "call"];
 const END_SESSION: SessionIndex = SessionIndex(0);

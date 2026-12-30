@@ -20,8 +20,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
-use crate::core::config::IntervalSchedule;
-use crate::core::declarations::WorkflowForm;
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::sql;
@@ -29,6 +27,8 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3_600);

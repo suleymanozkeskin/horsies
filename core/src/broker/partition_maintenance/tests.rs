@@ -1597,13 +1597,13 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
 use std::sync::Arc;
 
-use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::db::CorePool;
 use crate::history::names::FEED_EVENTS;
 use crate::history::periods::uuid_utc_date;
 use crate::history::purge::test_fixture::purged_class_of;
 use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL;
 
 /// The days that the two workers of the two-worker test run through: more
 /// than the period of the 14 day class and its leaf, so a range closes and

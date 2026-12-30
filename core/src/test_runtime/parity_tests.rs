@@ -33,11 +33,8 @@ use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::model_test_support::test_dir::TestDir;
 use crate::test_support::TestDatabase;
 use crate::worker::from_manifest::parity_app::{
     self, calls_input, task_input, Act, Call, QueuedTask, CALLS_FLOW, JOIN_GRAPH, SIGNAL,
@@ -51,6 +48,9 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 use rows::{Fact, Rows};
 
 /// The longest run of a program on one side, with its event.

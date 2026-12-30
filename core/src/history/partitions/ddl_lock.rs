@@ -43,13 +43,13 @@ use tokio_postgres::error::SqlState;
 
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
-use crate::core::defaults::LOCK_NS_PARTITION_DDL;
-use crate::core::length::postgres_millis_setting;
 use crate::db::{
     ParameterType, PartitionDdlBound, PooledConnection, StatementFailure, Transaction,
     TypedStatement, WorkDeadline,
 };
 use crate::history::errors::HistoryError;
+use perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL;
+use perennial_core_model::core::length::postgres_millis_setting;
 
 /// What a try of the partition DDL lock answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,7 +243,7 @@ pub(crate) async fn release_ddl_session_lock_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::defaults::{
+    use perennial_core_model::core::defaults::{
         LOCK_NS_APP_OUTBOX_CALL, LOCK_NS_APP_OUTBOX_RELAY, LOCK_NS_FEED_REGISTRY,
         LOCK_NS_FEED_SEQUENCER, LOCK_NS_ID_RANGE, LOCK_NS_LIMIT_KEY, LOCK_NS_REGISTRY_ORDER,
         LOCK_NS_ROOT_START_ID, LOCK_NS_SHAPE, LOCK_NS_WORKFLOW_RUN,

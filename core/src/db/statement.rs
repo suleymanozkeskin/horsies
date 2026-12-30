@@ -32,9 +32,9 @@ use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 use tokio_postgres::{Row, RowStream, Statement};
 
 use super::pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
-use crate::core::width::u64_of_usize;
-use crate::core::ByteSize;
 use crate::db::sized_value::{SizedValue, VALUE_LENGTH_BYTES};
+use perennial_core_model::core::width::u64_of_usize;
+use perennial_core_model::core::ByteSize;
 
 /// The time the core waits for the reply of a cancelled statement after its
 /// cancel request. When it passes, the connection is discarded and the
@@ -1541,7 +1541,8 @@ mod tests {
         let e = "beta";
         let meter = ParameterBytes::default();
 
-        let before = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         let bound = FIVE_PARAMETERS
             .bind()
             .value(&a)
@@ -1557,7 +1558,8 @@ mod tests {
             let _ = std::hint::black_box(item);
             count += 1;
         }
-        let after = crate::model_test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(count, 5);
         assert_eq!(
             after - before,

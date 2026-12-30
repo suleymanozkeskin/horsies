@@ -36,7 +36,7 @@ impl StatementLog {
         }
     }
 
-    /// The value of [`PostgresConfig::echo`](crate::core::config::PostgresConfig::echo) that gives this log.
+    /// The value of [`PostgresConfig::echo`](perennial_core_model::core::config::PostgresConfig::echo) that gives this log.
     pub(crate) const fn echo(self) -> bool {
         match self {
             Self::Off => false,

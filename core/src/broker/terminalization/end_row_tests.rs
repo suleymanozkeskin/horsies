@@ -1,6 +1,6 @@
 //! The decoder of the row that an end function returns.
 
-use crate::core::lifecycle::attempt::AttemptEndOutcome;
+use perennial_core_model::core::lifecycle::attempt::AttemptEndOutcome;
 
 /// A row that the end function returns is decoded by column name: a row
 /// of the right shape decodes; a row that misses a column, holds a

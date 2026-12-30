@@ -29,14 +29,6 @@ use super::{
 };
 use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
-use crate::core::child_start::ChildStartHook;
-use crate::core::declarations::AppCodec;
-use crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
-use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{
     AppCode, AppCodeParts, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody,
     DurableBodyFuture, DurableContextHandle, HostedCode, InlineStepCall, WorkflowCode,
@@ -47,7 +39,15 @@ use crate::live_check::replay_test::{
 };
 use crate::operations::ops::REPLAY_RUNS_MAXIMUM;
 use crate::operations::{dispatch, CallMode};
-use crate::refusal::{RefusalKind, RegisteredName};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::{RefusalKind, RegisteredName};
 
 const PARENT: &str = "dur.parent";
 const CHILD: &str = "dur.child";
@@ -207,26 +207,27 @@ async fn wake_up_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn Dura
     );
 }
 
-fn definitions() -> Arc<crate::core::declarations::AppDefinitions> {
+fn definitions() -> Arc<perennial_core_model::core::declarations::AppDefinitions> {
     let mut definitions = crate::client::client_core::tests::empty_definitions();
-    let version_of = |name: &str| crate::core::declarations::WorkflowVersionDeclaration {
-        workflow_name: name.to_owned(),
-        version: 1,
-        wake_up_queue: "default".to_owned(),
-        wake_up_priority: 50,
-        execution_mode: crate::core::task::execution::ExecutionMode::Isolated,
-        run_limit: None,
-        run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
-        body: crate::core::declarations::WorkflowVersionBody::DurableFunction {
-            segment_limit: TEST_DURABLE_SEGMENT_STEPS,
-            observed_definitions: Vec::new(),
-            sent_definitions: Vec::new(),
-        },
-        run_hooks: Vec::new(),
-        step_definitions: Vec::new(),
-        signals: Vec::new(),
-        retention: None,
-    };
+    let version_of =
+        |name: &str| perennial_core_model::core::declarations::WorkflowVersionDeclaration {
+            workflow_name: name.to_owned(),
+            version: 1,
+            wake_up_queue: "default".to_owned(),
+            wake_up_priority: 50,
+            execution_mode: perennial_core_model::core::task::execution::ExecutionMode::Isolated,
+            run_limit: None,
+            run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
+            body: perennial_core_model::core::declarations::WorkflowVersionBody::DurableFunction {
+                segment_limit: TEST_DURABLE_SEGMENT_STEPS,
+                observed_definitions: Vec::new(),
+                sent_definitions: Vec::new(),
+            },
+            run_hooks: Vec::new(),
+            step_definitions: Vec::new(),
+            signals: Vec::new(),
+            retention: None,
+        };
     definitions.workflow_versions = vec![version_of(PARENT), version_of(CHILD)];
     Arc::new(definitions)
 }
@@ -235,7 +236,7 @@ async fn replay(
     fx: &DurableFixture,
     code: Arc<AppCode>,
     max_runs: u32,
-) -> Result<ReplayReport, crate::refusal::Refusal> {
+) -> Result<ReplayReport, perennial_core_model::refusal::Refusal> {
     let connected = Connected::for_test_url(fx.db.url()).await;
     dispatch(
         &connected,
@@ -871,8 +872,8 @@ async fn the_runs_over_max_runs_are_not_tested_and_a_max_outside_its_bounds_is_r
         assert_eq!(
             refusal.kind,
             RefusalKind::InvalidCall {
-                code: crate::catalog::InvalidCallCode::CountOutOfRange,
-                field: crate::refusal::CallField::MaxRuns,
+                code: perennial_core_model::catalog::InvalidCallCode::CountOutOfRange,
+                field: perennial_core_model::refusal::CallField::MaxRuns,
             },
             "{refusal:?}"
         );

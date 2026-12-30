@@ -12,7 +12,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
-use crate::core::defaults::{
+use perennial_core_model::core::defaults::{
     PURGE_FAMILY1_RUNS_PER_BATCH, PURGE_MAX_BATCHES_PER_PASS, PURGE_ROWS_PER_DELETE,
     PURGE_TASK_RUNS_PER_BATCH, PURGE_TREES_PER_BATCH, PURGE_TX_STATEMENT_TIMEOUT_SECS,
     PURGE_VACUUM_ROW_THRESHOLD, PURGE_WORKFLOW_RUNS_PER_BATCH,
@@ -37,7 +37,7 @@ pub const PURGE_INDEX_WAIT_LIMIT: Duration = Duration::from_secs(30);
 /// transaction is this count times the statement timeout.
 pub const PURGE_BATCH_STATEMENT_COUNT: u32 = 24;
 
-/// A positive count from a constant of `crate::core::defaults`. A zero
+/// A positive count from a constant of `perennial_core_model::core::defaults`. A zero
 /// constant is a defect of the build: it stops the compile.
 const fn positive(value: u32) -> NonZeroU32 {
     match NonZeroU32::new(value) {

@@ -10,30 +10,30 @@ use crate::broker::wire_forms::reads_codes::{
     bigint, count_of, int_of, integer, small_of, smallint, unsigned, StoredBigint, StoredInteger,
     StoredSmallint, UnsignedCount,
 };
-use crate::catalog::{
+use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
+use crate::history::reads::detail::{DecodedValue, RunKeyText, RunQueue, TaskAttemptEntryStatus};
+use chrono::{DateTime, Utc};
+use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndedBy, LimitPlace, RunEndKind,
     TaskRunStateCode,
 };
-use crate::core::defaults::{
+use perennial_core_model::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
     KEY_TEXT_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
-use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
-use crate::core::task::error::ErrorCodeText as CoreErrorCodeText;
-use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
-use crate::core::task::send_types::DeadlineScope;
-use crate::core::trace_carrier::TraceIdHex;
-use crate::core::value_codec::ValueErased;
-use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
-use crate::history::reads::detail::{DecodedValue, RunKeyText, RunQueue, TaskAttemptEntryStatus};
-use crate::refusal::ids::{RunId, WorkflowRunId};
-use crate::wire::code::Code;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Items, RawBytes, Text};
-use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer, wire_answer_rw, wire_union_rw};
-use chrono::{DateTime, Utc};
+use perennial_core_model::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
+use perennial_core_model::core::task::error::ErrorCodeText as CoreErrorCodeText;
+use perennial_core_model::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
+use perennial_core_model::core::task::send_types::DeadlineScope;
+use perennial_core_model::core::trace_carrier::TraceIdHex;
+use perennial_core_model::core::value_codec::ValueErased;
+use perennial_core_model::refusal::ids::{RunId, WorkflowRunId};
+use perennial_core_model::wire::code::Code;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Items, RawBytes, Text};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer, wire_answer_rw, wire_union_rw};
 use uuid::Uuid;
 
 /// The name of a task or a workflow.

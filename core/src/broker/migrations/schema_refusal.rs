@@ -1,8 +1,8 @@
 //! Schema refusal reasons returned when a database is incompatible with this build.
 
 use super::BASELINE_MIGRATION_VERSION;
-use crate::catalog::DeployCode;
-use crate::refusal::SchemaVersions;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::refusal::SchemaVersions;
 
 /// The versions of this build's chain, in order.
 fn shipped_versions() -> Vec<i64> {

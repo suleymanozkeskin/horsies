@@ -9,7 +9,6 @@ use serde_json::json;
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::{GraphBuildStage, WorkflowOrigin, WorkflowRunState};
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
@@ -20,6 +19,7 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
     WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{GraphBuildStage, WorkflowOrigin, WorkflowRunState};
 
 #[tokio::test]
 async fn three_level_child_graph_builds_lazily_and_preserves_lineage_and_dataflow() {
@@ -173,7 +173,10 @@ async fn child_failure_propagates_direct_error_without_wrapper_and_fails_require
             total: 1,
         })
     );
-    assert_eq!(sub_step.end, Some(crate::catalog::RunEndKind::Failed));
+    assert_eq!(
+        sub_step.end,
+        Some(perennial_core_model::catalog::RunEndKind::Failed)
+    );
 
     h.teardown().await;
 }
@@ -304,7 +307,7 @@ async fn child_depth_exceeding_32_fails_step_with_child_depth_limit_reached() {
                 Some(WorkflowStepOutcomeRead::SystemFailure {
                     code:
                         crate::broker::workflow_reads::StepFailureCode::BuiltIn(
-                            crate::catalog::BuiltInCode::ChildDepthLimitReached,
+                            perennial_core_model::catalog::BuiltInCode::ChildDepthLimitReached,
                         ),
                     ..
                 }) => {}

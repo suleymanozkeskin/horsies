@@ -12,10 +12,10 @@
 use chrono::{DateTime, Utc};
 
 use crate::broker::workflow_reads::WorkflowRunRecord;
-use crate::catalog::WorkflowOrigin;
-use crate::core::task::info::TaskRunOrigin;
 use crate::history::reads::detail::TaskRunRecord;
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::info::TaskRunOrigin;
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// What made a task run or a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]

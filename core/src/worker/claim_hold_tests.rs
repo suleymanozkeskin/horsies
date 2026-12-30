@@ -42,14 +42,6 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::terminalization::EndBatchOptions;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::config::bounded::PassBatchSize;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::ByteSize;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::AttemptLineage;
-use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CheckoutClass, CorePool};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::telemetry::catalog::MetricId;
@@ -80,6 +72,14 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::AttemptLineage;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 
 /// The state codes of the attempt queue that these tests read.
 const WAITING: i16 = 1;
@@ -317,7 +317,7 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
         .get(0);
     assert_eq!(
         ended_by,
-        crate::catalog::AttemptEndedBy::TaskRunRecordUnreadable.to_db_code()
+        perennial_core_model::catalog::AttemptEndedBy::TaskRunRecordUnreadable.to_db_code()
     );
 }
 

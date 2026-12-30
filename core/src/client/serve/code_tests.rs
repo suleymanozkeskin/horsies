@@ -21,22 +21,22 @@ use tokio_util::sync::CancellationToken;
 use super::tests::{client_from, worker_document_on};
 use crate::broker::registries::register_worker;
 use crate::broker::registries::tests::empty_request;
-use crate::catalog::DeployCode;
 use crate::client::client_core::tests::{empty_definitions, small_config};
-use crate::core::config::PostgresConfig;
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{
+use crate::test_support::TestDatabase;
+use crate::worker::executor::slots::scripted::idle_child_recording_pid;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SegmentStepLimit, TaskDeclaration,
     TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
     WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
-use crate::refusal::{Refusal, RefusalCode, RefusalKind};
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::idle_child_recording_pid;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind};
 
 /// The most time a refused start takes: it ends before any child starts.
 const REFUSED_START_BOUND: Duration = Duration::from_secs(60);
@@ -80,7 +80,7 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
         PostgresConfig::from_pgbouncer_urls(main.url().to_owned(), session.url().to_owned());
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(5);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(5);
 
     let session_url = session.url().to_owned();
     let refused = serve_refused_on(config, empty_definitions(), |document| {
@@ -142,7 +142,9 @@ fn queued_task(name: &str, queue_name: &str) -> TaskDeclaration {
             queue_name: queue_name.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
+            retention: Some(
+                perennial_core_model::core::declarations::RetentionKind::Period { days: 14 },
+            ),
         },
         options: options(),
         published_value_names: Vec::new(),
@@ -178,7 +180,9 @@ fn version(name: &str, body: WorkflowVersionBody) -> WorkflowVersionDeclaration 
         run_hooks: Vec::new(),
         step_definitions: Vec::new(),
         signals: Vec::new(),
-        retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
+        retention: Some(
+            perennial_core_model::core::declarations::RetentionKind::Period { days: 14 },
+        ),
     }
 }
 

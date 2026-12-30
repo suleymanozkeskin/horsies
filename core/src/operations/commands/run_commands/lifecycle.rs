@@ -24,10 +24,10 @@ use crate::operations::commands::support::{issuer_of, no_op_time, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
 use crate::operations::reads::{check_workflow_run_target, ExpectedWorkflow};
 use crate::operations::{CallMode, CallSite};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RunId};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, WorkflowRunCommand, WorkflowRunCommandAction,
 };
+use perennial_core_model::refusal::{ContractDefect, CoreComponent, DefectCause, Failure, RunId};
 
 /// One command on one workflow run: what to run and how it was called.
 pub(super) struct LifecycleRequest<'a> {

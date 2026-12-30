@@ -19,7 +19,6 @@ use crate::broker::repeat::{
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, PreparedTaskSendBatch, TaskSendDue,
     TaskSendItem,
@@ -35,6 +34,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
     PreparedWorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const FLOW: &str = "sample_flow";
 const TASK: &str = "sample_task";

@@ -41,7 +41,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowEventKind;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
@@ -54,6 +53,7 @@ use crate::workflow_engine::quarantine::{DetailText, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, reroute_waiting_entry_in_tx, RunWake, TargetRunFacts,
 };
+use perennial_core_model::catalog::WorkflowEventKind;
 
 static READ_TARGET_VERSION: TypedStatement = TypedStatement::new(
     "version_move_read_target_version",

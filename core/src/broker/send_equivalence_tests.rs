@@ -32,8 +32,6 @@ use super::send_in_one_statement::{
     send_in_one_statement, NotAsked, NotWritten, OneStatementRequest, OneStatementSend,
     StatementForm,
 };
-use crate::core::task::DeadlineScope;
-use crate::core::SendOnce;
 use crate::db::send_defaults_cache::TaskSendDefaults;
 use crate::db::CorePool;
 use crate::history::enqueue::{
@@ -44,6 +42,8 @@ use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::ReceivedNotice;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::core::SendOnce;
 
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;

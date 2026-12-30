@@ -41,12 +41,12 @@ use crate::broker::workflow_reads::{
     WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunDetail,
     WorkflowRunLocation, WorkflowStepKind,
 };
-use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
-use crate::core::value_codec::ValueCodec;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
+use perennial_core_model::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 static HISTORY_CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_history_checkout", "SELECT 1", &[]);
@@ -648,7 +648,7 @@ async fn read_state_events(
 #[cfg(test)]
 mod keyset_perf_tests {
     use super::*;
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn workflow_history_keyset_clause_and_types_make_zero_heap_allocs() {

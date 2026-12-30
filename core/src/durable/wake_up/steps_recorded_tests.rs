@@ -22,10 +22,6 @@ use uuid::Uuid;
 use super::{reconcile_worker_claimed_wake_ups, WakeUpPolicy};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::SeatEndCode;
-use crate::caught_future::caught;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use crate::host::running_body::wake_up_host::{
@@ -43,6 +39,10 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::caught_future::caught;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 
 /// The durable function of these tests.
 const FLOW: &str = "dur.lost";

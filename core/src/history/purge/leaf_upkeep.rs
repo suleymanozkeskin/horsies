@@ -32,7 +32,6 @@ use std::collections::BTreeMap;
 use tokio_postgres::error::SqlState;
 
 use crate::broker::core_rows::{column, first_row, read_on, StatementLog};
-use crate::core::declarations::RetentionFamily;
 use crate::db::{
     CorePool, ParameterType, PooledConnection, StatementFailure, TypedStatement, WorkDeadline,
     PERENNIAL_SCHEMA,
@@ -48,6 +47,7 @@ use crate::history::partitions::session_timeouts::{
 use crate::history::purge::leaf_sql::{task_family_indexes, workflow_family_indexes, LeafIndex};
 use crate::history::purge::options::PurgeOptions;
 use crate::history::purge::range::{PurgeRange, RangeLeaves};
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The autovacuum scale factor of a purging leaf (and of its TOAST table).
 const LEAF_AUTOVACUUM_SCALE_FACTOR: &str = "0.02";

@@ -40,7 +40,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::context_database::RunWrite;
 use crate::durable::frontier::{
@@ -56,6 +55,7 @@ use crate::workflow_engine::version_move::{
     insert_version_move_event_in, read_signal_not_accepted_in, BufferedSignals, MoveDifference,
     VersionMoveEvent,
 };
+use perennial_core_model::catalog::QuarantineReason;
 
 static VERSION_MOVE_CHECKOUT: TypedStatement =
     TypedStatement::new("version_move_replay_checkout", "SELECT 1", &[]);

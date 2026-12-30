@@ -17,10 +17,12 @@ use super::{
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RegistrationRequest;
-use crate::core::declarations::{RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL};
-use crate::core::keys::MatchKeyRule;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
+use perennial_core_model::core::declarations::{
+    RunLimitScope, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
+};
+use perennial_core_model::core::keys::MatchKeyRule;
 
 static DROPPED_VERSIONS: TypedStatement = TypedStatement::new(
     "check_live_dropped_versions",

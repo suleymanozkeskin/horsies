@@ -10,13 +10,6 @@ use super::feed_points::{
 };
 use super::recovery_points::purge_rows_of;
 use super::WorkerTelemetry;
-use crate::catalog::{
-    QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
-};
-use crate::core::declarations::RetentionFamily;
-use crate::core::task::TaskRunOrigin;
-use crate::events::feed_codes::FeedEventKind;
-use crate::events::feed_codes::HookNotStartedCause;
 use crate::feed::health::PendingGroups;
 use crate::history::identity::uuid7::mint_task_id_at;
 use crate::history::purge::{
@@ -27,6 +20,13 @@ use crate::telemetry::catalog::MetricId;
 use crate::telemetry::labels::{ReaperAction, RunFamily, SignalOutcome};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
+use perennial_core_model::catalog::{
+    QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
 
 /// The series of the counter `metric` that counted something, with their
 /// counts.

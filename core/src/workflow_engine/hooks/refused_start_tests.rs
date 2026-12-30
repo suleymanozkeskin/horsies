@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 use super::tests::{begin_durable, harness, hook_task_runs, task_target, BodyFuture};
 use crate::broker::core_rows::StatementLog;
-use crate::core::task::DeadlineScope;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
@@ -26,6 +25,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// Runs one wake-up of a new `dur.main` run with `body`. The run completes.
 pub(super) async fn run_of(

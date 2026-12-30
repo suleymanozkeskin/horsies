@@ -26,26 +26,26 @@ use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader}
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::WorkflowOrigin;
-use crate::core::declarations::{
-    TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-};
-use crate::core::value_codec::{
-    decode_stored_bytes, decode_stored_bytes_borrowed, value_tree_root, CodecContext, CodecRole,
-    ValueCodecError,
-};
-use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::history::identity::fingerprint::schedule_codec_root;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::graph_runtime::GraphBuilder;
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, GraphBlueprint, GraphBuildContext, GraphNodeKind, ShapeNodeMeta,
 };
 use crate::workflow_engine::run_origin::{OriginFacts, RunLineage};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::declarations::{
+    TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, decode_stored_bytes_borrowed, value_tree_root, CodecContext, CodecRole,
+    ValueCodecError,
+};
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::RegisteredName;
 
 static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
     "check_live_data_schedule_inputs",
@@ -629,9 +629,9 @@ fn root_origin_of_row(
 /// value input, or an input that does not decode).
 async fn run_shape_changed(
     row: &crate::db::Row,
-    version: &crate::core::declarations::WorkflowVersionDeclaration,
+    version: &perennial_core_model::core::declarations::WorkflowVersionDeclaration,
     builder: &dyn GraphBuilder,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<Option<(Uuid, bool)>, BrokerError> {
     let run_id: Uuid = column(row, &PENDING_CHILD_RUNS, "id")?;
     let origin_code: i16 = column(row, &PENDING_CHILD_RUNS, "origin")?;

@@ -12,10 +12,6 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm,
-};
 use crate::durable::DurableTurnOutcome;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{
@@ -23,6 +19,10 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 
 const WORKFLOW: &str = "dur.seam";

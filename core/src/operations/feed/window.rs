@@ -16,15 +16,15 @@ use crate::broker::connected::Connected;
 use crate::broker::pools::OpenPools;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::FeedPositionText;
-use crate::events::FeedNotice;
 use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
 use crate::feed::notices::notice_of;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::PositionedEvent;
 use crate::operations::commands::support::read_site;
 use crate::operations::CallName;
-use crate::refusal::{CoreComponent, DefectCause, Failure, StoredWhat};
+use perennial_core_model::core::id_texts::FeedPositionText;
+use perennial_core_model::events::FeedNotice;
+use perennial_core_model::refusal::{CoreComponent, DefectCause, Failure, StoredWhat};
 
 /// One event of a window with its own position.
 #[derive(Debug, Clone, PartialEq, Eq)]

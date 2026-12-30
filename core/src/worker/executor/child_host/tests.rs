@@ -17,27 +17,29 @@ use super::seats::{
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
-use crate::core::bounded_values::MAX_BODY_BYTES;
-use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
-use crate::core::codec::{JsonText, MAX_JSON_DEPTH};
-use crate::core::reported_work::{DispatchNumber, RssReading};
-use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::fn_trait::RawTaskResult;
-use crate::core::task::result::TaskResult;
-use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
-use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
-use crate::events::AttemptStart;
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::model_test_support::allocator::{
-    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
-};
-use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::child_host::frame_writer::{FrameWriter, QueuedFrames};
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildFrame, FrameReader, LoopCulprit, ParentFrame,
     RefusalReason, ReportedError, RunEnd, RunRef, SeatEnd, SharedResultFrame, StoredOptionsRefusal,
     BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
 };
+use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
+use perennial_core_model::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use perennial_core_model::core::codec::{JsonText, MAX_JSON_DEPTH};
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading};
+use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::fn_trait::RawTaskResult;
+use perennial_core_model::core::task::result::TaskResult;
+use perennial_core_model::core::task::{
+    result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES,
+};
+use perennial_core_model::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
+use perennial_core_model::events::AttemptStart;
+use perennial_core_model::model_test_support::allocator::{
+    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+};
+use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 
 /// The polls of a wait for a seat to free its run, and the time between two.
 const SEAT_FREE_POLLS: u32 = 400;
@@ -386,11 +388,11 @@ fn the_over_bound_error_of_an_error_is_stored_as_a_result_too_large() {
 /// name and module.
 #[test]
 fn the_largest_panic_envelope_fits_the_least_stored_size() {
-    use crate::core::task::exception_text::{
+    use perennial_core_model::core::task::exception_text::{
         cut_exception_text_head, ExceptionTextBound, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
     };
-    use crate::core::task::fn_trait::TaskModule;
-    use crate::core::task::MIN_STORED_SIZE;
+    use perennial_core_model::core::task::fn_trait::TaskModule;
+    use perennial_core_model::core::task::MIN_STORED_SIZE;
 
     let longest_name: &'static str = Box::leak("\u{1}".repeat(255).into_boxed_str());
     let record = super::panic::PanicRecord {
@@ -402,9 +404,9 @@ fn the_largest_panic_envelope_fits_the_least_stored_size() {
     };
     let error = super::panic::panic_error(longest_name, TaskModule::Path(longest_name), record);
 
-    let envelope = crate::core::codec::task_result_to_json_string(
-        &TaskResult::<serde_json::Value>::Err(error),
-    )
+    let envelope = perennial_core_model::core::codec::task_result_to_json_string(&TaskResult::<
+        serde_json::Value,
+    >::Err(error))
     .expect("a task error encodes");
 
     assert!(
@@ -954,7 +956,7 @@ fn the_parent_waits_past_the_end_of_left_work_and_the_marker() {
     let rounds =
         super::run_work::CANCEL_ROUND_INTERVAL * (1 + super::run_work::EXTRA_CANCEL_ROUNDS);
     for micros in [
-        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
         3_000_000,
         5_000_000,
     ] {

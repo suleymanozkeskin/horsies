@@ -33,22 +33,6 @@ use crate::broker::range_absence::{
     absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
 };
 use crate::broker::schedules::ScheduleFiredBy;
-use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage,
-    LimitPlace, PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
-    WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
-    WorkflowRunStateCode, WorkflowStateChangeCause,
-};
-use crate::core::declarations::RetentionFamily;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, PAGE_MAXIMUM};
-use crate::core::id_texts::QuarantineId;
-use crate::core::id_texts::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
-use crate::core::task::error::ErrorCodeText;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    ValueErased,
-};
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
@@ -81,6 +65,26 @@ use crate::workflow_engine::signals::{
     end_request_dedup_digest, workflow_run_leaves_in, WorkflowRunLeaves,
 };
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage,
+    LimitPlace, PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
+    WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
+    WorkflowRunStateCode, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, PAGE_MAXIMUM,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::id_texts::{
+    BinaryReader, PageCursorText, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::task::error::ErrorCodeText;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased,
+};
 
 const WORKFLOW_LIST_CURSOR_VERSION: u8 = 1;
 const WORKFLOW_LIST_CURSOR_LIST_TAG: u8 = 4;
@@ -4637,20 +4641,6 @@ mod tests {
         register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
         TEST_SETTLE_SPAN,
     };
-    use crate::catalog::{
-        GraphBuildStage, LimitPlace, RunEndKind, WakeUpQueueState, WorkflowCommand,
-        WorkflowEventKind, WorkflowRunState, WorkflowRunStateCode,
-    };
-    use crate::core::declarations::{
-        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-        RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-    };
-    use crate::core::task::execution::ExecutionMode;
-    use crate::core::task::SendOnce;
-    use crate::core::value_codec::{
-        encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    };
     use crate::history::commands::CoverageOptions;
     use crate::history::ddl::runtime_names::period_leaf_name;
     use crate::history::identity::uuid7::MonotonicUuid7Generator;
@@ -4663,6 +4653,20 @@ mod tests {
     };
     use crate::workflow_engine::start_statement::{
         start_workflow, StartMode, StartWorkflowItemOutcome,
+    };
+    use perennial_core_model::catalog::{
+        GraphBuildStage, LimitPlace, RunEndKind, WakeUpQueueState, WorkflowCommand,
+        WorkflowEventKind, WorkflowRunState, WorkflowRunStateCode,
+    };
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::task::SendOnce;
+    use perennial_core_model::core::value_codec::{
+        encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     };
 
     struct ToggleEraseCodec {
@@ -4752,7 +4756,7 @@ mod tests {
                     signals: vec![SignalDeclaration {
                         name: "done".to_owned(),
                         buffer_limit: 8,
-                        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     }],
                     published_value_names: vec!["progress".to_owned()],
                 },
@@ -4766,7 +4770,8 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -4784,14 +4789,15 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
                     retention: Some(RetentionKind::Period { days: 14 }),
                 },
             ],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -4800,7 +4806,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         };
 
@@ -5709,7 +5715,7 @@ mod tests {
 
     #[test]
     fn an_ended_limited_workflow_run_has_released_its_place_and_an_unlimited_one_never_had_one() {
-        use crate::catalog::WorkflowRunState as S;
+        use perennial_core_model::catalog::WorkflowRunState as S;
         assert_eq!(
             compute_limit_place(Some(2), S::Completed, None),
             LimitPlace::PlaceReleased
@@ -5788,7 +5794,6 @@ mod tests {
     async fn read_workflow_steps_batches_signal_payloads_and_cancelled_task_causes() {
         use std::time::Duration;
 
-        use crate::core::keys::MatchKeyRule;
         use crate::history::identity::uuid7::mint_workflow_id;
         use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
         use crate::workflow_engine::graph_runtime::{
@@ -5803,6 +5808,7 @@ mod tests {
             prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest,
             SignalSender, WaitMatchKey,
         };
+        use perennial_core_model::core::keys::MatchKeyRule;
 
         const WF: &str = "wf.steps_batch_reads";
         const SIG: &str = "sig.item";

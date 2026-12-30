@@ -15,7 +15,6 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::{first_answer, FirstAnswer};
-use crate::core::task::execution::ExecutionMode;
 use crate::worker::executor::protocol::ChildFrame;
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::scripted::{
@@ -24,6 +23,7 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::supervisor::{
     ChildChannel, FrameWait, MailboxBound, Spawner, SpawnerStopReport, CHILD_KILL_WAIT,
 };
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The ends that wait in the inbox: a slot that picks the frame or the deadline
 /// at random does not take the frame each time.

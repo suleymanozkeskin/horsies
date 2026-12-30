@@ -36,20 +36,6 @@ use crate::broker::workflow_reads::{
     WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
     WorkflowStepsReadOutcome,
 };
-use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode};
-use crate::core::declarations::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, HookTargetSpec, QueueDeclaration,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-};
-use crate::core::lifecycle::attempt::AttemptFence;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    CODEC_HEADER_PLAIN,
-};
 use crate::db::CorePool;
 use crate::durable::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
@@ -79,6 +65,22 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, SeatEndCode,
+};
+use perennial_core_model::core::declarations::{
+    ClusterCapDeclaration, ClusterSettingsDeclaration, HookTargetSpec, QueueDeclaration,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::lifecycle::attempt::AttemptFence;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    CODEC_HEADER_PLAIN,
+};
 
 /// The future of a durable function body in a test.
 pub(crate) type DurableBodyFuture<'a> = std::pin::Pin<
@@ -137,7 +139,7 @@ pub(crate) struct TaskExecContext {
     pub(crate) task_name: String,
     pub(crate) workflow_run_id: Option<Uuid>,
     /// The codec root of the task run's tree, as the claim read gives it
-    /// ([`crate::core::value_codec::value_tree_root`]).
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]).
     pub(crate) tree_root: CodecRoot,
     pub(crate) attempt: i16,
     /// Raw stored `perennial_task_runs.input` bytes exactly as written by the engine.
@@ -277,7 +279,7 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) run_hooks: Vec<HookTargetSpec>,
     pub(crate) observed_definitions: Vec<WaitTarget>,
     pub(crate) step_definitions: StepDefinitionList,
-    pub(crate) run_deadline: crate::core::declarations::WorkflowRunDeadline,
+    pub(crate) run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline,
     /// The queue of the version's wake-ups.
     pub(crate) wake_up_queue: String,
     pub(crate) wake_up_priority: i16,
@@ -311,7 +313,7 @@ impl WorkflowSpecConfig {
             run_hooks: Vec::new(),
             observed_definitions: Vec::new(),
             step_definitions: StepDefinitionList::EveryOtherDefinition,
-            run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+            run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             wake_up_queue: "default".to_owned(),
             wake_up_priority: 50,
         }
@@ -333,7 +335,7 @@ impl WorkflowSpecConfig {
     /// Declares the version's run deadline.
     pub(crate) fn with_run_deadline(
         mut self,
-        run_deadline: crate::core::declarations::WorkflowRunDeadline,
+        run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline,
     ) -> Self {
         self.run_deadline = run_deadline;
         self
@@ -359,7 +361,7 @@ impl WorkflowSpecConfig {
         self.signals.push(SignalDeclaration {
             name: name.into(),
             buffer_limit,
-            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         });
         self
     }
@@ -738,7 +740,7 @@ fn registration_request(
         tasks,
         workflows: wf_decls,
         workflow_versions: ver_decls,
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: cfg
@@ -751,7 +753,8 @@ fn registration_request(
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     (req, wf_rc, task_rc)
@@ -1036,7 +1039,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes,
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let entry = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1130,7 +1133,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1169,7 +1172,7 @@ impl GraphTestHarness {
         let claim_req = ClaimWakeUpsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
@@ -1218,7 +1221,7 @@ impl GraphTestHarness {
         let req = ClaimAttemptsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_attempt_routes(),
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1293,7 +1296,9 @@ impl GraphTestHarness {
         };
         let kind = match outcome {
             TaskHandlerOutcome::Completed(bytes) => EndTaskRunKind::Completed {
-                result: Some(crate::core::value_codec::PlainStoredValue::of_plain(&bytes)),
+                result: Some(
+                    perennial_core_model::core::value_codec::PlainStoredValue::of_plain(&bytes),
+                ),
             },
             TaskHandlerOutcome::Failed {
                 code,

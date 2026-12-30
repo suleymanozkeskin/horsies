@@ -20,7 +20,6 @@ use crate::broker::history_reads::{read_task_run_input, TaskReadError};
 use crate::broker::workflow_reads::{
     read_workflow_run_input, WorkflowReadError, WorkflowRunLocation,
 };
-use crate::core::declarations::WorkflowForm;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
@@ -43,6 +42,7 @@ use crate::workflow_engine::start_statement::inline::{
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A durable function of two versions.
 const MOVABLE: &str = "dur.movable";

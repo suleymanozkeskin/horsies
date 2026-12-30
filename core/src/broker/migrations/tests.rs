@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-use crate::core::call_name::CallName;
+use perennial_core_model::core::call_name::CallName;
 
 use super::*;
 use crate::broker::pools::core_pool_for_test_url;
@@ -83,7 +83,7 @@ fn the_server_floor_is_postgresql_16_and_refuses_below_it_with_its_deploy_code()
     );
     assert_eq!(
         refusal.deploy_code(),
-        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+        perennial_core_model::catalog::DeployCode::DatabaseServerVersionUnsupported
     );
     assert_eq!(refusal.schema_versions(), None);
     let text = refusal.to_string();
@@ -375,7 +375,7 @@ fn the_install_creates_and_binds_the_perennial_schema() {
 /// this build's chain.
 #[test]
 fn each_refusal_of_the_target_rule_has_its_deploy_code() {
-    use crate::catalog::DeployCode;
+    use perennial_core_model::catalog::DeployCode;
     let own = BASELINE_MIGRATION_VERSION;
     let cases = [
         (
@@ -838,7 +838,7 @@ async fn a_planted_server_version_below_16_is_refused_with_server_version_unsupp
     );
     assert_eq!(
         refusal.deploy_code(),
-        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+        perennial_core_model::catalog::DeployCode::DatabaseServerVersionUnsupported
     );
     assert!(!error.is_retryable());
     let contents = perennial_schema_contents(&database).await;
@@ -991,7 +991,7 @@ async fn a_schema_perennial_with_no_chain_table_is_refused_as_not_own_chain_and_
     assert_eq!(
         stored_code_in_test(error, CallName::Send),
         Some(StoredRefusalCode::Deploy(
-            crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+            perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
         ))
     );
     assert_eq!(perennial_schema_contents(&database).await, before);
@@ -1141,7 +1141,7 @@ async fn a_schema_perennial_with_one_foreign_object_of_any_kind_is_refused_as_no
         assert_eq!(
             stored_code_in_test(error, CallName::Send),
             Some(StoredRefusalCode::Deploy(
-                crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+                perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
             )),
             "{foreign}"
         );

@@ -23,12 +23,12 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::sql_state::SqlStateOf;
 use crate::db::{TypedStatement, IN_FAILED_SQL_TRANSACTION};
 use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
 };
-use crate::refusal::{
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::refusal::{
     AbortNotConfirmed, DefectCause, DefectSubject, PerennialDefect, RefusalSubject,
 };
 

@@ -32,14 +32,14 @@ use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children}
 use super::wake_up_tests::assert_nothing_left;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::worker_state::ChildState;
-use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::declarations::TaskOptionsSpec;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::reads::detail::TaskRunEndRecord;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode};
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its

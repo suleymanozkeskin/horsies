@@ -51,11 +51,6 @@ use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
     NewRunArrival, NewRunKind,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
-    RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
@@ -77,6 +72,11 @@ use crate::history::partitions::forever::{
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::history::rerun::caller::RunsToArrive;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
+};
 
 /// Takes the call lock of `$2` ([`CallLock`]), for which it waits, and then reads the clock and the
 /// settings: a delay counts from the end of the wait. It takes no lock when `$2` is NULL.
@@ -1892,7 +1892,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         ids: period_ids,
     } = period_requests(items, &class_kinds)?;
     let forever = forever_classes(&class_kinds);
-    let family = crate::core::declarations::RetentionFamily::Task;
+    let family = perennial_core_model::core::declarations::RetentionFamily::Task;
     let unopened = unopened_forever_classes_in(tx, log, family, &forever, deadline).await?;
     refuse_unopened_classes(items, &unopened)?;
 
@@ -2572,7 +2572,7 @@ pub(crate) fn is_unique_violation(failure: &StatementFailure) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-    use crate::core::call_name::CallName;
+    use perennial_core_model::core::call_name::CallName;
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::Duration;
 
@@ -2580,10 +2580,6 @@ mod tests {
 
     use super::*;
     use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
-    use crate::core::task::{DeadlineScope, SendOnce};
-    use crate::core::value_codec::{
-        CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
-    };
     use crate::history::commands::{CloseOptions, DropOptions};
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
@@ -2592,6 +2588,10 @@ mod tests {
     use crate::history::identity::uuid7::mint_task_id_at;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+    use perennial_core_model::core::value_codec::{
+        CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+    };
 
     #[test]
     fn a_stored_end_code_reads_as_the_closed_run_end_kind() {
@@ -3780,12 +3780,12 @@ mod linear_batch_tests {
 #[cfg(test)]
 mod borrowed_insert_tests {
     use super::*;
-    use crate::core::SendOnce;
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
         TaskSendTrace,
     };
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::SendOnce;
 
     #[test]
     fn task_insert_columns_borrows_payload_key_and_trace_without_copying() {

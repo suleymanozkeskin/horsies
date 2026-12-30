@@ -10,9 +10,9 @@ use super::*;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::migrations::{install_lock_key, SchemaInstallError};
 use crate::broker::PoolProfile;
-use crate::core::PostgresConfig;
 use crate::db::LoopWork;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::PostgresConfig;
 
 /// The longest a live start of these tests takes: three refused connects
 /// and two waits of at most 250 ms.
@@ -298,7 +298,7 @@ fn worker_process() -> ConnectingProcess {
 #[tokio::test]
 async fn a_worker_start_against_a_refused_connect_tries_again_and_ends_with_its_retryable_cause() {
     let mut config = PostgresConfig::from_database_url(refused_url());
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(2);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(2);
     let schedule = StartRetrySchedule::of_values(
         Duration::from_millis(100),
         Duration::from_millis(200),

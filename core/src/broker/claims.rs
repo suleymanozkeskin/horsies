@@ -48,14 +48,6 @@ use crate::broker::core_rows::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::RunKey;
-use crate::catalog::SeatEndCode;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::MONITORING_LIST_CAP;
-use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::{AttemptLineage, AttemptStopCause};
-use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::retention_class_cache::CachedClass;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
@@ -66,6 +58,14 @@ use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::identity::uuid7::uuid_time_birth_at;
 use crate::history::periods::aligned_range_for_date;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::MONITORING_LIST_CAP;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::{AttemptLineage, AttemptStopCause};
+use perennial_core_model::core::value_codec::{value_tree_root, CodecRoot};
 
 mod failed_begin;
 mod fresh_rule_walk;
@@ -738,7 +738,7 @@ pub struct TaskRunInputRow {
     pub invocation: i16,
     pub workflow_run_id: Option<Uuid>,
     /// The codec root of the task run's tree
-    /// ([`crate::core::value_codec::value_tree_root`]): the root workflow run
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]): the root workflow run
     /// of its owning workflow run, or its rerun chain root, or itself.
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.
@@ -3152,7 +3152,7 @@ mod stop_cause_tests {
     #[test]
     fn input_keys_by_leaf_groups_keys_without_per_item_leaf_names() {
         use crate::history::identity::uuid7::mint_task_id_at;
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut class_meta = HashMap::new();
         class_meta.insert(1, RetentionClassMeta::Period { leaf_days: 7 });
@@ -3189,7 +3189,7 @@ mod stop_cause_tests {
 
     #[test]
     fn contiguous_seat_ends_happy_path_skips_temp_expected_and_read_vecs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let run_id = Uuid::from_u128(42);
         let attempt = FRESH_RULE_PROBE_DEPTH + 1;

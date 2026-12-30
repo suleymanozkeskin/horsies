@@ -26,9 +26,6 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::caught_future::caught;
-use crate::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 use crate::durable::pause_new_work_tests::{command, invoke_signal, WorkCall, WorkEnv};
 use crate::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
 use crate::durable::tests::DurableFixture;
@@ -37,6 +34,9 @@ use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalMatchKey;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::caught_future::caught;
+use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
 
 /// What the body does after it saw the end of its first step.
 #[derive(Debug, Clone, Copy)]

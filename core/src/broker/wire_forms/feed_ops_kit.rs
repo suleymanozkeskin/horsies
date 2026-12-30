@@ -1,11 +1,11 @@
 //! How types of this layer stand on the wire.
 
-use crate::core::cut_text::cut_text_to_bytes;
-use crate::wire::forms::feed_ops_kit::UNSIGNED_COUNT_MAXIMUM;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Int, Text};
-use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::core::cut_text::cut_text_to_bytes;
+use perennial_core_model::wire::forms::feed_ops_kit::UNSIGNED_COUNT_MAXIMUM;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Int, Text};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 use serde_json::Value;
 
 /// The object of the variant `variant` of a tagged request: the member
@@ -30,18 +30,18 @@ macro_rules! request_union {
     ($ty:ty, $field:expr, {
         $( $tag:literal { $( $member:ident : $wire:ty ),* $(,)? } => $make:expr ),+ $(,)?
     }) => {
-        impl $crate::wire::shape::WireShape for $ty {
-            const SHAPE: $crate::wire::shape::WireType =
-                $crate::wire::shape::WireType::Tagged {
+        impl perennial_core_model::wire::shape::WireShape for $ty {
+            const SHAPE: perennial_core_model::wire::shape::WireType =
+                perennial_core_model::wire::shape::WireType::Tagged {
                     tag: "kind",
                     variants: &[
-                        $( $crate::wire::shape::WireVariant {
+                        $( perennial_core_model::wire::shape::WireVariant {
                             tag: $tag,
                             fields: &[
-                                $( $crate::wire::shape::WireField {
+                                $( perennial_core_model::wire::shape::WireField {
                                     name: stringify!($member),
-                                    ty: <$wire as $crate::wire::shape::WireShape>::SHAPE,
-                                    presence: <$wire as $crate::wire::shape::WireShape>::PRESENCE,
+                                    ty: <$wire as perennial_core_model::wire::shape::WireShape>::SHAPE,
+                                    presence: <$wire as perennial_core_model::wire::shape::WireShape>::PRESENCE,
                                 } ),*
                             ],
                         } ),+
@@ -49,22 +49,22 @@ macro_rules! request_union {
                 };
         }
 
-        impl $crate::wire::read::ReadWire for $ty {
+        impl perennial_core_model::wire::read::ReadWire for $ty {
             fn read(
-                from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 let kind = from.member("kind")?;
                 match kind.text()? {
                     $( $tag => {
                         from.only_members(&["kind" $(, stringify!($member))*])?;
-                        $( let $member = $crate::wire::read::read_member::<$wire>(
+                        $( let $member = perennial_core_model::wire::read::read_member::<$wire>(
                             from,
                             stringify!($member),
                             $field,
                         )?; )*
                         Ok($make)
                     } )+
-                    _ => Err(kind.shape($crate::wire::read::ShapeCause::VariantUnknown)),
+                    _ => Err(kind.shape(perennial_core_model::wire::read::ShapeCause::VariantUnknown)),
                 }
             }
         }
@@ -120,6 +120,6 @@ pub fn cut_text<const MAX: usize>(text: &str) -> Text<MAX> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoArguments {}
 
-crate::wire_request!(NoArguments {});
+perennial_core_model::wire_request!(NoArguments {});
 
 pub(crate) use request_union;

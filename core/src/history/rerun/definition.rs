@@ -18,13 +18,13 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::error::BrokerError;
-use crate::core::declarations::TaskKind;
-use crate::core::keys::key_text::input_field_key_text;
-use crate::core::task::retry::stored_max_retries;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::history::reads::TaskRunRecord;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
+use perennial_core_model::core::declarations::TaskKind;
+use perennial_core_model::core::keys::key_text::input_field_key_text;
+use perennial_core_model::core::task::retry::stored_max_retries;
 
 use super::steps::{TaskRerunError, TaskRerunRequest};
 

@@ -1,6 +1,6 @@
 //! The reads that give a task run its codec root.
 //!
-//! The rule is [`crate::core::value_codec::value_tree_root`]. A task run row
+//! The rule is [`perennial_core_model::core::value_codec::value_tree_root`]. A task run row
 //! holds two of its three terms: its owning workflow run
 //! (`workflow_run_id`) and its rerun chain root. The third term, the root
 //! workflow run of the owning workflow run, is a column of the workflow run
@@ -24,9 +24,9 @@ use crate::broker::claims::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_model::core::value_codec::{value_tree_root, CodecRoot};
 
 /// The name of the statement that reads the tree facts of a task run.
 pub(crate) const TASK_RUN_TREE_FACTS_STATEMENT: &str = "value_tree_root_task_run_facts";

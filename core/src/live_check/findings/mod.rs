@@ -73,19 +73,19 @@ use crate::broker::ops::value_compression::PglzCause;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::RegistrationRequest;
 use crate::check::CheckText;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::config::AppConfig;
-use crate::core::declarations::RunLimitScope;
-use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
 use crate::host::{AppCode, StoredValueOwner};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::config::AppConfig;
+use perennial_core_model::core::declarations::RunLimitScope;
+use perennial_core_model::core::value_codec::{ValueCodec, ValueCodecError};
 #[cfg(test)]
 pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 
-use crate::core::keys::MatchKeyRule;
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use perennial_core_model::core::keys::MatchKeyRule;
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.
@@ -252,14 +252,14 @@ pub enum LiveFinding {
     /// worker that serves the route starts.
     WaitingWorkOnUnservedRoute {
         queue: String,
-        execution: crate::core::task::ExecutionMode,
+        execution: perennial_core_model::core::task::ExecutionMode,
     },
     /// A route holds waiting tasks or workflow wake-ups, and live workers
     /// serve its queue with its execution class, but none currently has any
     /// serving capacity (all seats are down).
     WaitingWorkOnRouteWithNoCapacity {
         queue: String,
-        execution: crate::core::task::ExecutionMode,
+        execution: perennial_core_model::core::task::ExecutionMode,
         workers: usize,
     },
     /// A commit does not wait for a synchronous standby: it is not replicated
@@ -285,7 +285,7 @@ pub enum LiveFinding {
     WorkersDisagreeOnTaskMode {
         task: String,
         registered_mode_code: Option<i16>,
-        declared_mode: Option<crate::core::task::execution::ExecutionMode>,
+        declared_mode: Option<perennial_core_model::core::task::execution::ExecutionMode>,
         registered_by: i32,
     },
     /// A live worker registered a task with another queue or other options than

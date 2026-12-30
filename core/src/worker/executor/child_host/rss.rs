@@ -7,7 +7,7 @@
 //! `sysinfo` takes the number from the same file, but reads files of the whole
 //! machine before it. Other systems have no such file and use `sysinfo`.
 
-use crate::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
 
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
@@ -27,7 +27,7 @@ fn reading_of_bytes(bytes: u64) -> RssReading {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::reading_of_bytes;
-    use crate::core::reported_work::RssReading;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// The memory use of the reading process, counted in pages (`proc_pid_statm(5)`):
     /// seven numbers on one line, the second one is the resident set size.
@@ -63,7 +63,7 @@ mod linux {
 #[cfg(not(target_os = "linux"))]
 mod other_systems {
     use super::reading_of_bytes;
-    use crate::core::reported_work::RssReading;
+    use perennial_core_model::core::reported_work::RssReading;
 
     /// The resident set size of this process. Unreadable when the system refuses it.
     pub(crate) fn read_rss() -> RssReading {

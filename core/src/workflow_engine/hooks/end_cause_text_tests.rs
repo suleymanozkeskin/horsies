@@ -25,8 +25,6 @@ use super::tests::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::run_deadline_pass;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
-use crate::core::declarations::{HookTargetSpec, WorkflowForm};
 use crate::durable::{DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
@@ -36,6 +34,8 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     retrying_task_options, GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_model::core::declarations::{HookTargetSpec, WorkflowForm};
 
 /// The hooks of every subject in these tests: one task target and one
 /// workflow target.
@@ -408,7 +408,7 @@ async fn a_task_step_whose_deadline_passes_before_its_attempt_gives_both_hook_ta
     let report = run_deadline_pass(
         &h.pool,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::from_constant(16),
+        perennial_core_model::core::config::bounded::PassBatchSize::from_constant(16),
     )
     .await
     .expect("deadline pass");

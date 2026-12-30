@@ -18,11 +18,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
-use crate::core::config::IntervalSchedule;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
-};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
@@ -34,6 +29,11 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use perennial_core_model::catalog::{RunEndKind, WorkflowOrigin, WorkflowRunStateCode};
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };
 
 const PLAIN_INPUT: &[u8] = br#"{"n":5}"#;

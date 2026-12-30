@@ -19,10 +19,10 @@ use std::time::Duration;
 
 use crate::broker::connected::Connected;
 use crate::broker::good_reads::GoodReads;
-use crate::core::operation_form::{sealed, OperationFuture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};
-use crate::refusal::{Refusal, RefusalCode, SubjectTarget};
+use perennial_core_model::core::operation_form::{sealed, OperationFuture};
+use perennial_core_model::refusal::{Refusal, RefusalCode, SubjectTarget};
 
 /// Whether the request of a call names an earlier call that may have written.
 #[derive(Debug, Clone, PartialEq, Eq)]

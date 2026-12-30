@@ -37,7 +37,7 @@ use super::deadline::WorkDeadline;
 use super::failure::{RefusalCause, StatementFailure};
 use super::pool::PooledConnection;
 use super::statement::{ParameterType, TypedStatement};
-use crate::core::lifecycle::AttemptFence;
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// The SQLSTATE of a claim that is gone: the attempt ended, was released or
 /// was retried. Nothing of the transaction is written.

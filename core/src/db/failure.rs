@@ -20,9 +20,9 @@ use tokio_postgres::error::{DbError, Severity, SqlState};
 use super::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
-use crate::catalog::{DeployCode, TransientCode};
-use crate::core::sql_state::SqlStateOf;
 use crate::process_runtime::ProcessRuntimeRefusal;
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
 /// connection exception (08), transaction rollback (40), insufficient

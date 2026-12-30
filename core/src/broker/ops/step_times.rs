@@ -22,14 +22,14 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowReadError, WorkflowRunLocation};
-use crate::catalog::RunEndKind;
-use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, SizedValue, Transaction, TypedStatement,
     WorkDeadline,
 };
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 
 /// The class of a run, and the position after which the steps of the current
 /// segment of a durable function run come.

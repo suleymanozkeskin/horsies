@@ -24,13 +24,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::one_row;
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
     TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
+use perennial_core_model::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
 /// that every driver encodes and decodes.

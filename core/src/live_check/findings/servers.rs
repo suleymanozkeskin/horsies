@@ -18,14 +18,16 @@ use crate::broker::ops::worker_facts::{WorkerFacts, WorkerFactsRead, WorkerState
 use crate::broker::outbox::{
     outbox_schema_difference, read_outbox_schema, verify_separate_app_database, OutboxError,
 };
-use crate::core::config::worker_profile::checked_worker_profiles;
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH};
 use crate::db::{CorePool, TypedStatement};
 use crate::worker::connection_fit::{
     connections_by_server, server_connection_fit_on, worker_connection_need_for_workload,
     ServerAddress, ServerConnectionFit,
 };
 use crate::worker::recovery::DEFAULT_TASK_MAINTENANCE_BATCH;
+use perennial_core_model::core::config::worker_profile::checked_worker_profiles;
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH,
+};
 
 /// The lock entries of one live worker's end batch: 64 workflow run locks and
 /// 64 limit key locks, and 2 more.
@@ -265,23 +267,23 @@ mod tests {
     use crate::broker::registries::{
         RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
-    use crate::check_words::inputs::WakeUpTimeLimit;
-    use crate::core::child_start::ChildStartHook;
-    use crate::core::config::bounded::BoundedU32;
-    use crate::core::config::worker_profile::{
-        input, IsolatedChildren, IsolatedSetting, WorkerProfile,
-    };
-    use crate::core::config::{AppConfig, SessionDatabase};
-    use crate::core::declarations::AppCodec;
-    use crate::core::declarations::ClusterSettingsDeclaration;
     use crate::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };
     use crate::host::{AppCode, AppCodeParts, WorkflowCode};
     use crate::live_check::findings::DecodeSample;
-    use crate::model_test_support::key_horizon::TEST_KEY_HORIZON;
     use crate::worker::connection_fit::WorkerWorkloadKind;
+    use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+    use perennial_core_model::core::child_start::ChildStartHook;
+    use perennial_core_model::core::config::bounded::BoundedU32;
+    use perennial_core_model::core::config::worker_profile::{
+        input, IsolatedChildren, IsolatedSetting, WorkerProfile,
+    };
+    use perennial_core_model::core::config::{AppConfig, SessionDatabase};
+    use perennial_core_model::core::declarations::AppCodec;
+    use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+    use perennial_core_model::model_test_support::key_horizon::TEST_KEY_HORIZON;
 
     fn unreachable_pool(url: &str) -> CorePool {
         let timeout = Duration::from_millis(250);
@@ -292,7 +294,7 @@ mod tests {
         let connect = ConnectPlan::load(
             &settings,
             &env,
-            &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+            &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
             ConnectPurpose::Writes,
         )
         .expect("connect plan");
@@ -302,7 +304,7 @@ mod tests {
             checkout_wait: timeout,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::core::config::idle_close::IdleClose::Never,
+            idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         };
         CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -328,7 +330,7 @@ mod tests {
             tasks: Vec::new(),
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -337,14 +339,14 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         }
     }
 
     fn empty_host() -> AppCode {
         AppCode::new(AppCodeParts {
-            tasks: crate::core::TaskRegistry::new(),
+            tasks: perennial_core_model::core::TaskRegistry::new(),
             database_steps: BTreeMap::new(),
             workflows: WorkflowCode::new(),
             value_types: BTreeMap::new(),

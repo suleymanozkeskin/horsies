@@ -10,15 +10,11 @@ use crate::broker::repeat::{
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::{encode_text_form, TextFormError, TextFormKind};
-use crate::core::SendOnce;
 use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSendBatch, TaskSendDue, TaskSendItem,
 };
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
-use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
@@ -30,6 +26,10 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
     PreparedWorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::{encode_text_form, TextFormError, TextFormKind};
+use perennial_core_model::core::SendOnce;
+use perennial_core_model::refusal::{TaskRunId, WorkflowRunId};
 
 fn task_send_item(input: &[u8]) -> TaskSendItem {
     TaskSendItem::new("plain_task", 3, input.to_vec())
@@ -105,7 +105,7 @@ fn a_lost_workflow_start_names_its_run() {
     let run = start.workflow_run_id;
     let text = OutcomeUnknownWorkflowStart {
         start,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()
@@ -132,7 +132,7 @@ fn a_lost_workflow_start_batch_names_its_runs_in_call_order() {
     };
     let text = OutcomeUnknownWorkflowStartBatch {
         batch,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     }
     .to_text()
     .expect("text");
@@ -198,7 +198,7 @@ fn a_lost_signal_or_start_names_the_run_of_its_start() {
     let text = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     }
     .to_text()
     .expect("text");
@@ -295,7 +295,7 @@ fn a_lost_workflow_rerun_names_its_new_run() {
         definition: crate::broker::outbox::WorkflowDefinition {
             workflow_name: "wf.rerun".to_owned(),
             version: 1,
-            form: crate::core::declarations::WorkflowForm::Graph,
+            form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         },
     }
     .to_text()

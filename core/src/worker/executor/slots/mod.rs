@@ -141,8 +141,6 @@ mod worker_children_tests;
 use crate::broker::claim_plan::ClaimPlan;
 #[cfg(test)]
 use crate::broker::claim_plan::ClaimRoute;
-use crate::core::child_start::MemoryLimit;
-use crate::core::task::execution::ExecutionMode;
 use crate::worker::executor::protocol::RunWorkflow;
 pub use attempt_begin::{
     AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady, AttemptConfirmationRun,
@@ -173,6 +171,8 @@ pub use dispatch::{CancelEnd, TimeoutCancel};
 pub use dispatch::{CancelledEnd, ReportedEnd, RetryPlacement};
 pub use dispatch::{TerminalState, WrittenEnd};
 pub use outcome::{OutcomeWriter, STOPPED_AT_STOP_REQUEST_CODE};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
 pub(crate) use pool::watched_placement;
 pub use pool::{
     ChildOfRun, ChildPlacement, ClaimRead, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,

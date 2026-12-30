@@ -15,8 +15,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::history::identity::uuid7::uuid_time_birth_at;
 use crate::history::reads::DecodedValue;
@@ -34,6 +32,8 @@ use crate::workflow_engine::port_tests::support::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 
 /// A graph of one task whose builder needs more time than one unit of database
 /// work has on the pool of the harness (30 s, the default
@@ -101,7 +101,7 @@ async fn a_sleep_past_the_last_time_keeps_its_run_open() {
     });
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
 
-    let turn = crate::caught_future::caught(h.pump_one_wake_up(None)).await;
+    let turn = perennial_core_model::caught_future::caught(h.pump_one_wake_up(None)).await;
     assert!(
         turn.is_ok(),
         "the wake-up that starts the sleep raised: {turn:?}"
@@ -225,7 +225,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -267,7 +267,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
                 crate::broker::workflow_reads::StepFailureCode::BuiltIn(
-                    crate::catalog::BuiltInCode::SignalWaitTimedOut,
+                    perennial_core_model::catalog::BuiltInCode::SignalWaitTimedOut,
                 ),
             ..
         }) => {}
@@ -293,7 +293,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: Some("sig_pub".to_owned()),
@@ -767,7 +767,7 @@ fn downstream_signal_blueprint() -> GraphBlueprint {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -850,8 +850,8 @@ async fn graph_signal_wait_value_and_outcome_reach_downstream_task_and_child() {
 
 #[tokio::test]
 async fn graph_downstream_outcome_binding_carries_ended_at_and_causes() {
-    use crate::core::task::send_types::DeadlineScope;
     use crate::history::enqueue::TaskSendDeadline;
+    use perennial_core_model::core::task::send_types::DeadlineScope;
 
     let cfg = HarnessConfig::default()
         .with_task("t.expire", None)

@@ -10,11 +10,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::QuarantineReason;
 use crate::durable::replay::ReplayCursor;
 use crate::durable::step_attempt_tests::turn;
 use crate::durable::tests::{recorded_now_step, DurableFixture};
 use crate::durable::{DurableBodyResult, DurableReplayOp, DurableRunOptions, DurableTurnOutcome};
+use perennial_core_model::catalog::QuarantineReason;
 
 /// The declared step limit before and after the deploy.
 const LIMIT_BEFORE: i32 = 10;

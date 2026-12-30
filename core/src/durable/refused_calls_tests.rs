@@ -40,22 +40,24 @@ use super::{
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{BuiltInCode, DeadlineCause, InvalidCallCode, QuarantineReason};
-use crate::core::defaults::START_STEPS_ITEM_MAXIMUM;
-use crate::core::task::DeadlineScope;
 use crate::history::enqueue::TaskSendDeadline;
 use crate::history::identity::uuid7::mint_task_id;
 use crate::host::{
     AppCode, ContextCallName, DatabaseStepBody, DatabaseStepCall, DatabaseStepConfig,
     DatabaseStepFuture, DurableBody, DurableBodyFuture, DurableContextHandle,
 };
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_model::catalog::{
+    BuiltInCode, DeadlineCause, InvalidCallCode, QuarantineReason,
+};
+use perennial_core_model::core::defaults::START_STEPS_ITEM_MAXIMUM;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::refusal::RegisteredName;
 
 /// One context call, which gives the text of its refusal.
 type RefusedCall = fn(DurableContextHandle) -> Pin<Box<dyn Future<Output = String> + Send>>;
@@ -83,8 +85,9 @@ fn heard<T: Debug>(answer: Result<T, DurableBodyError>) -> String {
 
 /// A plain value of one byte over the default limit of a stored value.
 fn over_the_limit() -> Vec<u8> {
-    let limit = usize::try_from(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
-        .expect("the limit fits memory");
+    let limit =
+        usize::try_from(perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
+            .expect("the limit fits memory");
     vec![b'1'; limit + 1]
 }
 
@@ -1157,7 +1160,7 @@ async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -
 /// deferring forever.
 #[tokio::test]
 async fn a_durable_cancel_of_a_task_run_with_an_uncovered_lost_end_leaf_quarantines_the_run() {
-    use crate::catalog::{DeployCode, WorkflowRunState};
+    use perennial_core_model::catalog::{DeployCode, WorkflowRunState};
 
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;

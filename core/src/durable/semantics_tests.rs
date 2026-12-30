@@ -22,15 +22,6 @@ use super::tests::{database_step_attempts, flaky_attempts, flaky_retry_options, 
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
-    ChildProcessExitKind, EndingTaskPolicy, QuarantineReason, SeatEndCode, WorkflowRunState,
-};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{SegmentStepLimit, SegmentStepLimitOutOfRange};
-use crate::core::defaults::{
-    DEFAULT_MAX_STEPS_PER_SEGMENT, ERROR_MESSAGE_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
-};
-use crate::core::id_texts::QuarantineId;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
@@ -41,6 +32,15 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::unbegun_wake_up::{
     StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, QuarantineReason, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{SegmentStepLimit, SegmentStepLimitOutOfRange};
+use perennial_core_model::core::defaults::{
+    DEFAULT_MAX_STEPS_PER_SEGMENT, ERROR_MESSAGE_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// Runs one wake-up of the next due run of the parent route with `body`.
 macro_rules! wake_up {
@@ -392,7 +392,7 @@ async fn a_steps_operation_key_is_the_same_on_every_replay_and_retry() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -615,9 +615,10 @@ async fn a_record_over_the_recorded_value_maximum_ends_its_step_value_too_large_
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let too_large = usize::try_from(crate::core::defaults::RECORDED_VALUE_MAXIMUM)
-                    .expect("a size")
-                    + 1;
+                let too_large =
+                    usize::try_from(perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM)
+                        .expect("a size")
+                        + 1;
                 let result = ctx.record(|| vec![b'x'; too_large]).await?;
                 *seen.lock().expect("outcome") = Some(result);
                 Ok(DurableBodyResult::Completed(b"1".to_vec()))
@@ -944,7 +945,7 @@ async fn a_database_step_that_failed_with_a_declared_error_replays_the_same_fail
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -1152,7 +1153,7 @@ async fn the_first_run_after_a_failed_database_step_gets_the_failure_that_a_repl
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let _run = fx.start_parent(b"{}").await;
     let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::default();
@@ -1196,7 +1197,7 @@ async fn a_database_step_past_its_declared_timeout_ends_task_timeout_and_retries
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -1312,7 +1313,7 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let options = br#"{"retry_policy":{"max_retries":3,"intervals_micros":[10000000],"backoff_strategy":"exponential","jitter_percent":25,"max_delay_micros":null,"retry_for":["FLAKY"]}}"#;
     let _run = fx.start_parent(b"{}").await;
@@ -1666,7 +1667,7 @@ async fn fire_hourly_durable_schedule(
         create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome,
         CreateDataScheduleRequest, FireScheduleNowOutcome, FireScheduleNowRequest, ScheduleTarget,
     };
-    use crate::core::config::{IntervalSchedule, SchedulePattern};
+    use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
     let created = create_data_schedule(
         &h.pool,
         StatementLog::Off,
@@ -1718,10 +1719,10 @@ async fn fire_hourly_durable_schedule(
 /// the fire time from its origin; its root origin is its own.
 #[tokio::test]
 async fn a_scheduled_durable_run_reads_its_schedule_name_and_fire_time_from_its_origin() {
-    use crate::core::declarations::WorkflowForm;
     use crate::workflow_engine::port_tests::support::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
+    use perennial_core_model::core::declarations::WorkflowForm;
     let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.sched")

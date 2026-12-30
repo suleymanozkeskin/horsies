@@ -22,8 +22,6 @@ use super::refused_start_tests::{hold_the_place, late_task, run_begun_with, run_
 use super::tests::{
     harness, harness_config, hook_task_runs, one_task_graph, task_target, workflow_target,
 };
-use crate::core::declarations::{RunLimitBinding, RunLimitScope, WaitTarget};
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableRunOptions, DurableTaskRequest,
 };
@@ -34,6 +32,8 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, SealingCodec, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WaitTarget};
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 /// The input text of each due run of `t.hook`, by the step whose end it gives.
 async fn hook_texts(h: &GraphTestHarness, codec: Option<&dyn ValueCodec>) -> BTreeMap<i64, Value> {

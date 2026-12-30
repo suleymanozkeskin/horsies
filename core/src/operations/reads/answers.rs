@@ -19,12 +19,12 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::public_state::{PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep};
-use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::PageCursorText;
-use crate::events::FeedNotice;
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
+use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::PageCursorText;
+use perennial_core_model::events::FeedNotice;
 
 /// A value that a wait saw, with the token of the version it saw.
 #[derive(Debug, Clone, PartialEq, Eq)]

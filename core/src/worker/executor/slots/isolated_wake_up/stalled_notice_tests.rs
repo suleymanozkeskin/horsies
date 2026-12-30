@@ -18,7 +18,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{wait_for_end, HeldSignals, WakeUpWait};
-use crate::core::task::execution::ExecutionMode;
 use crate::worker::cancel_router::{CancelBell, LiveDispatches, WakeUpFenceKey};
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::pool::{IsolatedPool, PoolShared};
@@ -26,6 +25,7 @@ use crate::worker::executor::slots::scripted::{
     child_with_a_full_socket, isolated_config, layout, shell, SPAWNER_STOP_WAIT,
 };
 use crate::worker::executor::supervisor::{SendFailure, Spawner, SpawnerStopReport};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A bound of the report far past the write bound of a frame.
 const FAR_BOUND: Duration = Duration::from_secs(3_600);

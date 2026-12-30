@@ -19,18 +19,18 @@ use super::host::{run_child_host, ChildApp, ChildHostExit, ChildHostFacts, Child
 use super::host_core::HostCoreWatch;
 use super::link::read_frame;
 use crate::client_calls::config::OtlpEndpointText;
-use crate::core::child_start::ChildStartHook;
-use crate::core::registry::task::TaskRegistry;
 use crate::db_test_support::own_process::OwnProcess;
 use crate::host::AppCode;
-use crate::process_exit::ProcessExit;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
     ChildProgram, FrameReader, InitFrame, IsolatedChild, NoticeForwarding, ParentFrame,
     PoolMaxSize, PoolMinSize, ProcessId, StartHookLimit, StoredValueLimitBytes,
 };
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module(
     "worker::executor::child_host::boot_without_spans_tests",
@@ -62,13 +62,14 @@ fn init_of(child_kind: ChildKind, endpoint: &str) -> InitFrame {
         start_hook: StartHookLimit::NoStartHook,
         stored_value_limit: StoredValueLimitBytes::new(1_048_576)
             .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client_settings::app_settings::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: NoticeForwarding::NotForwarded,
         ended_spans: WorkerEndedSpans::MakeSpans {
             endpoint: OtlpEndpointText::new(endpoint.to_owned()).expect("a text in the bounds"),
         },
-        served_app: crate::core::served_app::ServedApp::NoClient,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -89,7 +90,7 @@ fn app() -> ChildApp {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
-            served_app: crate::core::served_app::ServedApp::NoClient,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         },
     }
 }

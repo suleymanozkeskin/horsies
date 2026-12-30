@@ -14,9 +14,6 @@ use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::task::SendOnce;
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
@@ -38,6 +35,9 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 /// The child that sleeps for an hour: its run stays open.
 const SLEEPING_CHILD: &str = "wf.child";

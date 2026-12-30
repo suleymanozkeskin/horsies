@@ -40,15 +40,11 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::schema_admission::SchemaStop;
-use crate::core::config::idle_close::IdleClose;
-use crate::core::worker_liveness::WorkerLivenessTiming;
-use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
-use crate::process_exit::ProcessExit;
 #[cfg(test)]
 use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
@@ -59,6 +55,10 @@ use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
 use crate::worker::runner_beats::wall_clock::{WallClockSeen, WallClockWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
+use perennial_core_model::core::config::idle_close::IdleClose;
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::process_exit::ProcessExit;
 
 /// The time that a beat needs to open its connections again: the longest first
 /// checkout of its pools, which connect side by side. Pure.

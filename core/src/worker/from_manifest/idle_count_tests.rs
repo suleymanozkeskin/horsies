@@ -24,16 +24,16 @@ use super::serve_tests::{
 use super::tests::{definitions, ended_run, registered_class, send_when_open, worker_document_on};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::REGISTRY_REFRESH_INTERVAL;
-use crate::catalog::RunEndKind;
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::defaults::PURGE_PASS_INTERVAL_SECS;
-use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::sent_statements;
 use crate::db_test_support::own_process::OwnProcess;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::config::recovery::RecoveryConfig;
+use perennial_core_model::core::defaults::PURGE_PASS_INTERVAL_SECS;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::idle_count_tests", "ic_");
@@ -44,7 +44,8 @@ struct IdleLoop {
     statements: &'static [(&'static str, u32)],
 }
 
-const BEAT: Duration = Duration::from_micros(crate::core::defaults::DEFAULT_BEAT_INTERVAL_MICROS);
+const BEAT: Duration =
+    Duration::from_micros(perennial_core_model::core::defaults::DEFAULT_BEAT_INTERVAL_MICROS);
 
 /// The beat, the recovery turn with its maintenance and sweeps, and the worker state. The
 /// shipped check interval and snapshot interval are equal to the beat interval. Each statement

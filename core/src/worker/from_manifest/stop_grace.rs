@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use super::boot::SPAWNER_STOP_BOUND;
 use crate::broker::pools::{CLOSE_NOTICE_DRAIN_BOUND, CLOSE_WRITE_BOUND};
-use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::db::WORST_END_AFTER_DEADLINE;
 use crate::worker::executor::handler_child::HandlerChildBounds;
 use crate::worker::finalize_batch::FINALIZE_BATCH_CLOSE_TIMEOUT;
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 
 /// The most time from the stop signal of a worker of `timing`, whose children
 /// drain for `drain_timeout`, to the end of its process: the sum of the bounds of
@@ -59,7 +59,7 @@ pub(super) fn log_stop_grace(timing: &WorkerLivenessTiming, drain_timeout: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::config::worker_profile::DEFAULT_DRAIN_TIMEOUT;
+    use perennial_core_model::core::config::worker_profile::DEFAULT_DRAIN_TIMEOUT;
 
     /// The page "Worker Architecture" names this number for a worker with the
     /// default times.

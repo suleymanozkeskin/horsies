@@ -34,12 +34,6 @@ use crate::broker::registries::{
     RegistrationRequest, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
-use crate::catalog::engine_written_error_codes;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{QueueDeclaration, TaskKind};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, CorePool, LoopWork};
 use crate::durable::wake_up::WakeUpPolicy;
 use crate::history::commands::CoverageOptions;
@@ -57,6 +51,12 @@ use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::HistoryError;
+use perennial_core_model::catalog::engine_written_error_codes;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{QueueDeclaration, TaskKind};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::PostgresConfig;
 
 /// The `capabilities` of the in-process worker: the three execution modes.
 const WORKER_CAPABILITIES: [u8; 3] = [1, 2, 3];
@@ -123,7 +123,7 @@ pub(crate) struct BootInputs<'a> {
     pub(crate) queues: &'a [QueueDeclaration],
     pub(crate) wake_up_crash_limit: i16,
     /// The codec that the claim decodes inputs with; none for plain values.
-    pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
+    pub(crate) codec: Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>>,
 }
 
 /// One in-process worker.
@@ -403,7 +403,7 @@ fn coordinator_of(
             registered_workflow_versions: versions,
             segment_limits,
             wake_up_policy: Some(policy),
-            claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(
+            claim_limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(
                 CLAIM_LIMIT as u32,
             ),
             claim_lease: CLAIM_LEASE,

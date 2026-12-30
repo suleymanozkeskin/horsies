@@ -4,13 +4,13 @@
 //! transaction of a client that stands still, and frees its locks.
 
 use super::*;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, PermitReturns,
     SessionLocks, TypedStatement,
 };
 use crate::db_test_support::databases::TestDatabase;
 use crate::db_test_support::errors::test_deadline;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The bound of each unit of work of the test pools.
 const UNIT: Duration = Duration::from_secs(1);
@@ -60,7 +60,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
         checkout_wait: Duration::from_secs(30),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol,
     };
     let deadlines = PoolDeadlines {

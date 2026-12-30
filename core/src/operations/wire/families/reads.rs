@@ -47,8 +47,10 @@ use crate::operations::reads::{
 };
 use crate::operations::wire::operation::{ReachedFrom, WireCallKind, WireOperation};
 use crate::operations::NoWaitOperation;
-use crate::refusal::{CallField, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId};
-use crate::wire_request;
+use perennial_core_model::refusal::{
+    CallField, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId,
+};
+use perennial_core_model::wire_request;
 
 impl From<ExpectedDefinition> for Option<RegisteredName> {
     fn from(expected: ExpectedDefinition) -> Self {

@@ -5,11 +5,11 @@
 use serde_json::Value;
 
 use super::SEND_ITEMS;
-use crate::core::defaults::LOCK_NS_CALL;
 use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::queue_plans::PLANNERS;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::defaults::LOCK_NS_CALL;
 
 /// Enough items that a comparison of every pair is far above the ceiling.
 const ITEMS: usize = 250;

@@ -30,10 +30,10 @@
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::catalog::WorkflowOrigin;
-use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot};
 use crate::history::identity::fingerprint::schedule_codec_root;
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole, CodecRoot};
 
 /// The first segment of a durable function run; a graph run has none.
 const FIRST_SEGMENT: i32 = 1;
@@ -101,7 +101,7 @@ pub(crate) struct StoredTaskInputOwner<'a> {
     pub task_run_id: Uuid,
     pub origin: TaskRunOrigin,
     /// The codec root of the task run's tree, from
-    /// [`crate::core::value_codec::value_tree_root`].
+    /// [`perennial_core_model::core::value_codec::value_tree_root`].
     pub tree_root: CodecRoot,
     /// The name of the schedule that fired the task run (origin 2), read by
     /// its `schedule_name_id`; no path deletes a schedule name.

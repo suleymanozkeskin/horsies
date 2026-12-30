@@ -15,14 +15,14 @@ use super::scripted::{
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-use crate::events::LostClaimEnd;
-use crate::model_test_support::test_dir::TestDir;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{CancelledBody, LoopCulprit, CORE_STOPPED_EXIT_CODE};
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::events::LostClaimEnd;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// An isolated pool of one slot on a board that tells `watched`.
 fn watched_pool(

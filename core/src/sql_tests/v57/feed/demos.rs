@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
     read_feed, register_reader, Doorbell, FeedMaxLag, FeedPositionSaves, FeedRead, FeedReadContext,
@@ -36,6 +35,7 @@ use crate::feed::support::{
 };
 use crate::test_support::partitions::covered_feed_leaf;
 use crate::test_support::TestDatabase;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// How long the unrelated transaction of D1 stays open.
 const D1_OPEN_SECONDS: u64 = 10;

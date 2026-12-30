@@ -26,21 +26,21 @@ use super::identity::keys::{
 };
 use super::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at, Uuid7Error};
 use super::rerun::input_envelope::{end_of_number, end_of_string};
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::codec::{check_json_text, StrictJsonError};
-use crate::core::declarations::RunLimitScope;
-use crate::core::defaults::{
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::codec::{check_json_text, StrictJsonError};
+use perennial_core_model::core::declarations::RunLimitScope;
+use perennial_core_model::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
     QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::keys::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
-use crate::core::keys::PreparedOnceKey;
-use crate::core::task::execution::{
+use perennial_core_model::core::keys::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
+use perennial_core_model::core::keys::PreparedOnceKey;
+use perennial_core_model::core::task::execution::{
     check_shared_timeout, stored_execution, ExecutionMode, InvalidExecution,
 };
-use crate::core::task::{DeadlineScope, SendOnce};
-use crate::core::value_codec::{
+use perennial_core_model::core::task::{DeadlineScope, SendOnce};
+use perennial_core_model::core::value_codec::{
     encode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 
@@ -1107,7 +1107,7 @@ pub(crate) mod resolve;
 mod tests {
     use super::*;
     use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
-    use crate::core::call_name::CallName;
+    use perennial_core_model::core::call_name::CallName;
 
     #[test]
     fn a_long_integer_is_kept_in_input_and_refused_in_options() {
@@ -1632,7 +1632,7 @@ mod tests {
 
     #[test]
     fn send_options_fingerprint_makes_zero_heap_allocs_for_normal_queue_names() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let mut item = TaskSendItem::new("orders.charge", 1, br#"{"id":1}"#.to_vec());
         item.queue_override = Some("payments".to_owned());

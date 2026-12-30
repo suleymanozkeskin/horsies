@@ -22,32 +22,32 @@
 pub mod family;
 pub mod match_key;
 pub mod operation;
-pub use crate::wire::read;
-pub use crate::wire::record;
+pub use perennial_core_model::wire::read;
+pub use perennial_core_model::wire::record;
 pub mod refusal_read;
 pub mod refusal_record;
 pub mod run;
-pub use crate::wire::scalars;
+pub use perennial_core_model::wire::scalars;
 pub mod schema;
-pub use crate::wire::shape;
+pub use perennial_core_model::wire::shape;
 pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub use crate::wire::write;
+pub use perennial_core_model::wire::write;
 
 pub use crate::durable::wire_context as context;
-pub use crate::wire::code;
+pub use perennial_core_model::wire::code;
 pub mod families;
 pub(crate) mod frame_bounds;
 
 use crate::operations::call_list::CALL_SCHEMAS;
-pub use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
-pub use crate::wire::shape::{ValueSlot, WireField, WireShape, WireType};
-pub use crate::wire::write::{WireOut, WriteWire};
 pub use families::attempts::relayed::read_reply;
 pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
 };
+pub use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
+pub use perennial_core_model::wire::shape::{ValueSlot, WireField, WireShape, WireType};
+pub use perennial_core_model::wire::write::{WireOut, WriteWire};
 pub use run::AppCall;
 pub use schema::{OperationSchema, WireEntry};
 

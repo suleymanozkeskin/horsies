@@ -18,9 +18,9 @@ use crate::broker::outbox::AppliedCommandOutcome;
 
 use crate::operations::sends::keyed::CallAnswerState;
 
-use crate::wire::write::WriteWire;
+use perennial_core_model::wire::write::WriteWire;
 
-use crate::wire_union_rw;
+use perennial_core_model::wire_union_rw;
 
 wire_union_rw!(CallAnswerState, "kind", {
     CallAnswerState::Applied(outcome) => "applied" {

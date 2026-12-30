@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::broker::registries::code_schedules::declare_code_schedules;
-use crate::core::config::IntervalSchedule;
-use crate::core::declarations::CodeScheduleDeclaration;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 
 const TASK: &str = "t.echo";
 

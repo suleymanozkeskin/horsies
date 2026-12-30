@@ -8,10 +8,10 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::PROTOCOL_VERSION;
-use crate::core::bounded_values::{BoundedCount, BoundedText};
-use crate::core::codec::{check_json_bytes, StrictJsonError};
-use crate::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
-use crate::core::reported_work::{DispatchNumber, RssMb, RssReading};
+use perennial_core_model::core::bounded_values::{BoundedCount, BoundedText};
+use perennial_core_model::core::codec::{check_json_bytes, StrictJsonError};
+use perennial_core_model::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
+use perennial_core_model::core::reported_work::{DispatchNumber, RssMb, RssReading};
 
 /// The longest text of an unknown kind that an error repeats.
 const MAX_KIND_ECHO_CHARS: usize = 64;

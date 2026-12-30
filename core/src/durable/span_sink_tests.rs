@@ -2,9 +2,6 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::SeatEndCode;
-use crate::core::declarations::WorkflowForm;
-use crate::core::keys::MatchKeyRule;
 use crate::db_test_support::own_process::OwnProcess;
 use crate::durable::frontier::{run_durable_wake_up, DurableRunOptions};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
@@ -32,6 +29,9 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpReleaseOutcome};
 use chrono::{DateTime, Utc};
 use opentelemetry::trace::Status;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::keys::MatchKeyRule;
 use serial_test::serial;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -762,7 +762,7 @@ async fn wake_up_and_step_spans_are_emitted_before_the_run_ends() {
                     "wait",
                     GraphSignalWaitNodeSpec {
                         signal_name: "approval".to_owned(),
-                        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                         match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                         until: GraphTimerTarget::after_duration(std::time::Duration::from_secs(
                             3_600,
@@ -898,7 +898,7 @@ async fn deadline_immediate_failure_with_no_started_at_has_a_step_span() {
         let mut spec = GraphTaskNodeSpec::new("t.echo");
         spec.deadline = Some(crate::history::enqueue::TaskSendDeadline::At {
             instant: chrono::DateTime::from_timestamp(1, 0).expect("a past time"),
-            scope: crate::core::task::DeadlineScope::BeforeFirstAttempt,
+            scope: perennial_core_model::core::task::DeadlineScope::BeforeFirstAttempt,
         });
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(1, "late", spec, vec![])],

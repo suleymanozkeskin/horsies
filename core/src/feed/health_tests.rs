@@ -13,7 +13,7 @@ use super::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
 use super::sequencer::{sequence_once, SequenceBatch};
 use super::support::{event_of, feed_fixture, write_group};
 use crate::broker::core_rows::StatementLog;
-use crate::events::feed_codes::FeedEventKind;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn snapshot(oldest: Option<i64>) -> PendingSnapshot {
     PendingSnapshot {

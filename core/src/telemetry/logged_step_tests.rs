@@ -4,9 +4,9 @@ use tracing::Level;
 use uuid::Uuid;
 
 use super::logs::{LogFormat, LogSubscriber};
-use crate::core::id_texts::WorkflowRunIdText;
-use crate::core::logged_step::LoggedStep;
 use crate::telemetry::log_buffer_in_tests::SharedBuffer;
+use perennial_core_model::core::id_texts::WorkflowRunIdText;
+use perennial_core_model::core::logged_step::LoggedStep;
 
 const RUN: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0007);
 

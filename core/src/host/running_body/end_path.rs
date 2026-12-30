@@ -5,7 +5,7 @@ use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
 use super::run_work::{CancelCause, RunCancelSignal};
-use crate::core::bounded_values::{BoundedCount, MAX_BODY_BYTES};
+use perennial_core_model::core::bounded_values::{BoundedCount, MAX_BODY_BYTES};
 
 /// The bound of the end-path work of a run, per byte of the largest body
 /// plus one. An end path makes at most 6 passes over the text of its result

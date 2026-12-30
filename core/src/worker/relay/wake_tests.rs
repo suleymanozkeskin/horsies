@@ -32,14 +32,14 @@ use super::worker_pass_tests::{
 use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PASS_EVERY};
 use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
 use crate::broker::process_listener::ProcessListener;
-use crate::core::config::app_databases::{
-    AppDatabaseLocation, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
-};
-use crate::core::PostgresConfig;
 use crate::db::ConnectPurpose;
 use crate::db_test_support::gated_server::GatedServer;
 use crate::db_test_support::silent_server::SilentServer;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
+};
+use perennial_core_model::core::PostgresConfig;
 
 /// A URL with nothing listening on its port.
 const UNREACHABLE_URL: &str = "postgresql://user@127.0.0.1:1/none";

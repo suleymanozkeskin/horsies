@@ -9,12 +9,14 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::InvalidCallCode;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::caller::signals::held::SignalCallerError;
 use crate::operations::CallSite;
-use crate::refusal::{CallField, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::refusal::{
+    CallField, CoreComponent, DefectCause, Failure, RefusalKind, StoredWhat,
+};
 
 impl RefusalOf for SignalCallerError {
     fn failure(self, site: &CallSite) -> Failure {

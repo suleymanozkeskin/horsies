@@ -26,20 +26,22 @@ use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
 use crate::broker::pools::open_pools_for_test_url;
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::give_up::RepairCountsSnapshot;
-use crate::core::crash_points::CrashPoint;
-use crate::core::declarations::WorkflowForm;
-use crate::core::fault_seam::{AnyAnswer, CrashOr, LostReplyArm, RecoveryFuture, TestFaultHooks};
-use crate::core::operation_form::sealed;
-use crate::core::value_codec::NoValueCodec;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::{CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::crash_points::CrashPoint;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::{
+    AnyAnswer, CrashOr, LostReplyArm, RecoveryFuture, TestFaultHooks,
+};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 
 /// A URL that no server answers: the scripted operations never check out a
 /// connection.
@@ -275,7 +277,7 @@ fn a_refusal_that_is_not_a_fault_finishes_the_call() {
     let key_conflict = Failure::refused(RefusalKind::KeyConflict { existing: run_id() }, "key");
     let unknowable = Failure::refused(
         RefusalKind::OutcomeUnknowable {
-            run_ids: crate::refusal::RunsToReconcile::NoRunExists,
+            run_ids: perennial_core_model::refusal::RunsToReconcile::NoRunExists,
         },
         "gone",
     );
@@ -361,7 +363,7 @@ impl Sequence {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for Sequence {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for Sequence {}
 
 impl CoreOperation for Sequence {
     const CALL: CallName = CallName::Send;
@@ -679,7 +681,7 @@ impl ScriptedWait {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for ScriptedWait {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedWait {}
 
 impl CoreOperation for ScriptedWait {
     const CALL: CallName = CallName::Wait;
@@ -863,7 +865,7 @@ impl FaultScript {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for FaultScript {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for FaultScript {}
 
 impl TestFaultHooks for FaultScript {
     fn guard_crash<'a>(
@@ -994,7 +996,7 @@ async fn a_keyed_send_whose_reply_is_lost_after_the_commit_is_called_again_and_a
         b"{\"a\":1}".to_vec(),
     );
     item.max_attempts = 2;
-    item.once = Some(crate::core::SendOnce::new("repair-key", 3600).expect("a key"));
+    item.once = Some(perennial_core_model::core::SendOnce::new("repair-key", 3600).expect("a key"));
     let op = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a send prepares");
     let id = op.task_run_id().uuid();
     let (answer, script, counts) = repaired_under(&on, op, vec![Step::CommitThenLoseReply]).await;
@@ -1047,7 +1049,6 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
 async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_called_again_and_is_applied_once(
 ) {
     use crate::broker::workflow_reads::WorkflowRunLocation;
-    use crate::core::declarations::WorkflowForm;
     use crate::history::identity::uuid7::mint_workflow_id;
     use crate::operations::sends::signals::SignalWorkflow;
     use crate::workflow_engine::port_tests::support::{
@@ -1056,6 +1057,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
     use crate::workflow_engine::signals::{
         SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
     };
+    use perennial_core_model::core::declarations::WorkflowForm;
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.repair")
@@ -1104,7 +1106,7 @@ struct EndsARunAfterTheLostTry {
     retention_class_id: i16,
 }
 
-impl crate::core::operation_form::sealed::Sealed for EndsARunAfterTheLostTry {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for EndsARunAfterTheLostTry {}
 
 impl TestFaultHooks for EndsARunAfterTheLostTry {
     fn guard_crash<'a>(
@@ -1147,7 +1149,7 @@ fn keyed_signal_or_start(
     use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
     let mut item =
         WorkflowStartItem::new("dur.repair", Some(1), retention_class_id, b"{}".to_vec());
-    item.once = Some(crate::core::SendOnce::new("repair-sos", 0).expect("a key"));
+    item.once = Some(perennial_core_model::core::SendOnce::new("repair-sos", 0).expect("a key"));
     let request = SignalOrStartRequest {
         start: prepare_workflow_start(&item, &Default::default()).expect("a start"),
         signal_name: "approval".to_owned(),
@@ -1222,7 +1224,7 @@ struct MovesTheKeyAfterTheLostTry {
     later: crate::operations::sends::signals::SignalOrStartWorkflow,
 }
 
-impl crate::core::operation_form::sealed::Sealed for MovesTheKeyAfterTheLostTry {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for MovesTheKeyAfterTheLostTry {}
 
 impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
     fn guard_crash<'a>(
@@ -1341,7 +1343,7 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
     let on = Connected::for_test_url(h.db.url()).await;
     let mut item =
         WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
-    item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
+    item.once = Some(perennial_core_model::core::SendOnce::new("repair-start", 0).expect("a key"));
     let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
     let run = prepared.workflow_run_id;
     let op =
@@ -1358,7 +1360,7 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
     let within = bound(10_000);
     let bounds = within.call();
     let called = dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &bounds);
-    let answer = crate::caught_future::caught(called).await;
+    let answer = perennial_core_model::caught_future::caught(called).await;
     let own_run = match &answer {
         Ok(Ok(answered)) => match answered.answer.item {
             StartWorkflowItemOutcome::Started {
@@ -1405,12 +1407,12 @@ fn a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect() {
     });
     let payload = raised.expect_err("the ask is a defect");
     let defect = payload
-        .downcast::<crate::refusal::PerennialDefect>()
+        .downcast::<perennial_core_model::refusal::PerennialDefect>()
         .expect("a Perennial defect");
     assert_eq!(
         defect.cause,
-        crate::refusal::DefectCause::ContractBroken {
-            what: crate::refusal::ContractDefect::NewBuildAskedWhereNoneFollows,
+        perennial_core_model::refusal::DefectCause::ContractBroken {
+            what: perennial_core_model::refusal::ContractDefect::NewBuildAskedWhereNoneFollows,
         }
     );
 }
@@ -1432,7 +1434,7 @@ impl Clone for CountingHappyOp {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for CountingHappyOp {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for CountingHappyOp {}
 
 impl CoreOperation for CountingHappyOp {
     const CALL: CallName = CallName::SendBatch;

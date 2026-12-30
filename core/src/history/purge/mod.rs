@@ -78,7 +78,6 @@ pub use report::{PurgeEnd, PurgePassReport, RangePurgeOutcome, RangePurged, Seal
 use std::collections::BTreeSet;
 
 use crate::broker::core_rows::StatementLog;
-use crate::core::declarations::RetentionFamily;
 use crate::db::CorePool;
 use crate::history::errors::HistoryError;
 use crate::history::outcomes::{contain_unit, PartitionUnit, PartitionUnitFailure};
@@ -90,6 +89,7 @@ use crate::history::purge::leaf_upkeep::{
 use crate::history::purge::range::{list_purge_ranges, PurgeRange, RangeJob, RangeLeaves};
 use crate::history::purge::seal::{seal_range, SealStep};
 use crate::history::purge::walk::FamilyOutcome;
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Runs one purge pass on `pool`, a pool of session connections.
 ///

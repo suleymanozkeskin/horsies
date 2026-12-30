@@ -245,8 +245,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::core::config::app_databases::{AppDatabaseName, RelayPollEvery, RelayWake};
     use crate::worker::connection_fit::{server_connection_limit, SessionPoolTerm};
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseName, RelayPollEvery, RelayWake,
+    };
 
     fn server(url: &str) -> ServerAddress {
         ServerAddress::of_url(url, &ConnectionEnvironment::isolated()).expect("url")

@@ -18,8 +18,6 @@ use crate::broker::outbox::start_in_caller_tx;
 use crate::broker::partition_maintenance::{
     close_eligible_ranges, ensure_partition_coverage, lookup_range_for_id,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{LOCK_NS_ID_RANGE, RELAY_BATCH};
 use crate::db::IsolationLevel;
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
@@ -28,6 +26,8 @@ use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,
 };
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::{LOCK_NS_ID_RANGE, RELAY_BATCH};
 
 /// The time between the commit of the call and the relay pass.
 const TWO_DAYS_IN_SECONDS: i64 = 2 * 86_400;

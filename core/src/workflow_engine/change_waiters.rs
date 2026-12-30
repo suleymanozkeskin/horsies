@@ -48,12 +48,6 @@ use crate::broker::workflow_reads::{
     classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
     StepFailureCode, WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::{
-    AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
-};
-use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
-use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
-use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
@@ -61,7 +55,6 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::history::partitions::drop_order::leaves_in_drop_order;
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::hooks::end_cause::{
     cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
@@ -73,6 +66,13 @@ use crate::workflow_engine::signals::target_run::{
 use crate::workflow_engine::stored_run::{
     StoredObservedFact, StoredTaskRunState, StoredWorkflowRunEnd,
 };
+use perennial_core_model::catalog::{
+    AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
+};
+use perennial_core_model::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
+use perennial_core_model::core::lifecycle::MAX_TASK_ATTEMPTS;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot};
+use perennial_core_model::refusal::RegisteredName;
 
 /// A task run found by id: the id and the retention class that names its leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1313,7 +1313,7 @@ async fn read_task_end(
 }
 
 /// The origin of a step task run.
-const STEP_ORIGIN: i16 = crate::core::task::TaskRunOrigin::WorkflowStep.to_db_code();
+const STEP_ORIGIN: i16 = perennial_core_model::core::task::TaskRunOrigin::WorkflowStep.to_db_code();
 
 /// The failure and the result of a task run that ended `outcome`, from its full
 /// stored state: a failure exactly for a failed run. Pure.
@@ -2052,10 +2052,10 @@ fn shape(statement: &'static str, reason: String) -> RowDecodeError {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::core::value_codec::CODEC_HEADER_PLAIN;
     use crate::workflow_engine::args_merge::{
         encode_end_join_not_met_envelope, encode_step_error_envelope, EndJoinNotMetDetail,
     };
+    use perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN;
 
     fn no_causes() -> EndedCauses {
         EndedCauses {

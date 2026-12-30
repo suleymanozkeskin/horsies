@@ -20,13 +20,13 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
-use crate::core::reported_work::{RssMb, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     encode_child_frame, ChildFrame, NoLeftWork, ResultFrame, RunEnd,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
     let _ = pool.stop(Duration::from_secs(5)).await;
@@ -509,7 +509,7 @@ fn logging_children(dir: &TestDir, tasks: &[ClaimedTask], runs: usize, rss: RssR
             let result = ChildFrame::Result(ResultFrame {
                 task_id: task.task_id,
                 end: RunEnd::Result(super::scripted::ok_envelope(value)),
-                started_at: crate::events::AttemptStart::Reported {
+                started_at: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
                 rss,

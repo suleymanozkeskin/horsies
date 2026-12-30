@@ -16,8 +16,6 @@
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{WorkflowRunState, WorkflowStateChangeCause};
-use crate::core::declarations::WorkflowForm;
 use crate::durable::wake_up::BeginWakeUpOutcome;
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::change_waiters::run_change_waiter_pass;
@@ -28,6 +26,8 @@ use crate::workflow_engine::port_tests::run_end_support::pump_graph_of;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The parent commands that a pause and a resume of a parent write into the inbox of a child.
 pub(super) const PARENT_PAUSE_COMMAND: i16 = 8;

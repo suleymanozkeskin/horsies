@@ -29,8 +29,6 @@ use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
 use crate::durable::wake_up::{yield_wake_up, EngineStopCause, WakeUpPolicy, YieldWakeUpRequest};
 use crate::host::running_body::run_work::run_cancel_signal;
 use crate::host::running_body::wake_up_host::{
@@ -43,6 +41,10 @@ use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::pass_time;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).

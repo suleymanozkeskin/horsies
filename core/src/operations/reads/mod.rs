@@ -79,9 +79,9 @@ pub(crate) use target::ExpectedWorkflow;
 pub use target::{ExpectedDefinition, ExpectedForm};
 // The value of an end, and the origin and the stop cause of a task run, as
 // the answers of the reads hold them.
-pub use crate::catalog::EndedBy;
-pub use crate::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 pub use crate::history::reads::detail::DecodedValue;
+pub use perennial_core_model::catalog::EndedBy;
+pub use perennial_core_model::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 // The members of the answers of the reads and waits.
 pub use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 pub use crate::broker::schedules::ScheduleFiredBy;
@@ -90,9 +90,6 @@ pub use crate::broker::workflow_reads::{
     WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepState,
 };
 pub use crate::broker::workflow_waits::ChangeAfter;
-pub use crate::core::id_texts::QuarantineId;
-pub use crate::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
-pub use crate::core::lifecycle::AttemptQueueState;
 pub use crate::db::failure_cause::{FailureCause, ServerErrorFacts};
 pub use crate::feed::event::TaskRunEndCause;
 pub use crate::history::reads::detail::{
@@ -102,6 +99,9 @@ pub use crate::history::reads::PageRequestError;
 pub use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 pub use crate::workflow_engine::hooks::model::HookRun;
 pub use crate::workflow_engine::signals::{ReplyNotComingCause, SentSignalRef};
+pub use perennial_core_model::core::id_texts::QuarantineId;
+pub use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
+pub use perennial_core_model::core::lifecycle::AttemptQueueState;
 pub(crate) use target::{check_task_run_target, check_workflow_run_target};
 pub use task_wait::{
     OutputPosition, OutputStart, WaitOutput, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun,

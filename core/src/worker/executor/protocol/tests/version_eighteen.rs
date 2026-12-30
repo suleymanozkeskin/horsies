@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::events::StepNumber;
 use crate::worker::executor::protocol::RunWorkflow;
+use perennial_core_model::events::StepNumber;
 
 fn in_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
@@ -33,7 +33,7 @@ fn run_frame(workflow: RunWorkflow) -> ParentFrame {
             task_name: "app.tasks.add".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: whole_second_claim_time(),
@@ -42,14 +42,14 @@ fn run_frame(workflow: RunWorkflow) -> ParentFrame {
             operation_chain_root: Uuid::from_u128(0x7007),
             origin: 4,
             workflow,
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: RunLease::NotEnforced,
@@ -64,7 +64,7 @@ fn shared_run_frame(workflow: RunWorkflow) -> ParentFrame {
             task_name: "app.tasks.fetch".to_owned(),
             queue_name: default_queue(),
             attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
+            max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
             worker_id: 1,
             claim_generation: 7,
             begun_at: whole_second_claim_time(),
@@ -73,11 +73,11 @@ fn shared_run_frame(workflow: RunWorkflow) -> ParentFrame {
             operation_chain_root: Uuid::from_u128(0x7007),
             origin: 4,
             workflow,
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             work: SharedWork::ThreadTask {
                 timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },
-            trace: crate::events::RunTrace::NoCarrier,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
         run_lease: RunLease::NotEnforced,

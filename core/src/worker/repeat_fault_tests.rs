@@ -23,8 +23,6 @@ use crate::broker::repeat::{
     repeat_workflow_start, LeftOutOptions, OutcomeUnknownWorkflowStart, RepeatOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::WorkflowForm;
 use crate::db::{CheckoutClass, CorePool};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
@@ -45,6 +43,8 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A durable function with the signal [`ASK`].
 const DURABLE: &str = "dur.repeat";
@@ -132,7 +132,7 @@ async fn a_start_whose_commit_reply_is_lost_answers_outcome_unknown_and_its_repe
     lost_replies(&proxy, 1);
     let text = OutcomeUnknownWorkflowStart {
         start: prepared.clone(),
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         class: LeftOutOptions::AsTheCallReadThem,
     }
     .to_text()

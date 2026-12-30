@@ -21,12 +21,12 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::WorkflowOrigin;
-use crate::core::task::AttemptOrigin;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, PooledConnection, Row, WorkDeadline};
 use crate::history::identity::uuid7::uuid7_birth_at;
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::AttemptOrigin;
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// Who made a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]

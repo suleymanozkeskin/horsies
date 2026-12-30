@@ -15,9 +15,6 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::public_state::{PublicTaskRunState, PublicWorkflowRunState};
-use crate::catalog::{CancelCause, DeadlineCause};
-use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
-use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::durable::recorded_calls::{
     RecordedEndRequest, RecordedRead, RecordedTaskRunCancel, RecordedWorkflowCommand,
 };
@@ -28,13 +25,16 @@ use crate::durable::wire_context::members::{
     StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::durable::wire_context::scalars::{Count, Int32, MessageText, Small};
-use crate::wire::code::Code;
-use crate::wire::scalars::{Decimal, Items, RawBytes, Text};
 use crate::workflow_engine::change_waiters::{
     EndFailure, FailureMessage, ObservedFact, TaskEndFailure,
 };
 use crate::workflow_engine::lifecycle::{CommandAnswer, CommandRefusal};
 use crate::workflow_engine::signals::{EndRequestAnswer, EndRequestRefusal};
+use perennial_core_model::catalog::{CancelCause, DeadlineCause};
+use perennial_core_model::core::defaults::WAIT_MEMBER_MAXIMUM;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot};
+use perennial_core_model::wire::code::Code;
+use perennial_core_model::wire::scalars::{Decimal, Items, RawBytes, Text};
 
 context_union! {
     /// The answer of an end request that the target took.

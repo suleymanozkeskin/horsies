@@ -24,11 +24,18 @@
 use uuid::Uuid;
 
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-use crate::core::bounded_values::BoundedText;
-use crate::core::config::bounded::BoundedU32;
-use crate::core::task::error::ErrorCodeText;
-use crate::events::feed_codes::HookNotStartedCause;
-use crate::events::feed_values::{
+use crate::feed::event::{
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, EndRequestReason,
+    FeedEvent, FireRefusalCode, HeldCallDefinition, HeldCallRefused, InboxItemKind,
+    IncidentExecutionMode, IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery,
+    SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause,
+    WorkflowRunEvent,
+};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::task::error::ErrorCodeText;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
+use perennial_core_model::events::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, EndRequestReasonNotice, FailureNotice,
     FeedEventNotice, FireRefusalNotice, HeldCallDefinitionNotice, HookNotStartedNotice, HookNumber,
     InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, NoticeName, OptionalCount,
@@ -37,15 +44,8 @@ use crate::events::feed_values::{
     SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
     WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
 };
-use crate::events::records::FeedNotice;
-use crate::events::schema::ListRefusal;
-use crate::feed::event::{
-    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, EndRequestReason,
-    FeedEvent, FireRefusalCode, HeldCallDefinition, HeldCallRefused, InboxItemKind,
-    IncidentExecutionMode, IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery,
-    SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause,
-    WorkflowRunEvent,
-};
+use perennial_core_model::events::records::FeedNotice;
+use perennial_core_model::events::schema::ListRefusal;
 
 /// Why a feed event has no place on the handler wire.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -148,10 +148,12 @@ fn end_request_reason(
     }
 }
 
-fn run_ref(source: crate::refusal::RunId) -> RunRefNotice {
+fn run_ref(source: perennial_core_model::refusal::RunId) -> RunRefNotice {
     match source {
-        crate::refusal::RunId::Task(id) => RunRefNotice::Task { id: id.uuid() },
-        crate::refusal::RunId::Workflow(id) => RunRefNotice::Workflow { id: id.uuid() },
+        perennial_core_model::refusal::RunId::Task(id) => RunRefNotice::Task { id: id.uuid() },
+        perennial_core_model::refusal::RunId::Workflow(id) => {
+            RunRefNotice::Workflow { id: id.uuid() }
+        }
     }
 }
 

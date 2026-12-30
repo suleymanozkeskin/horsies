@@ -18,7 +18,7 @@ use crate::history::rerun::WorkflowRerunAnswer;
 use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
 
 use crate::workflow_engine::start_statement::{StartWorkflowAnswer, StartWorkflowBatchAnswer};
-use crate::{unit_union, wire_answer, wire_answer_rw, wire_union};
+use perennial_core_model::{unit_union, wire_answer, wire_answer_rw, wire_union};
 
 unit_union!(CopyOutcome, {
     CopyOutcome::FirstCopy => "first_copy",

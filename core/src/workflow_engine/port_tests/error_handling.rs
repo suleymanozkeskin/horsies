@@ -14,11 +14,6 @@ use serde_json::json;
 use crate::broker::workflow_reads::{
     StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepState,
 };
-use crate::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::id_texts::QuarantineId;
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
@@ -28,6 +23,11 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
 };
+use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 #[tokio::test]
 async fn raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cleanly() {
@@ -309,7 +309,7 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
         Some(WorkflowStepOutcomeRead::SystemFailure {
             code:
                 crate::broker::workflow_reads::StepFailureCode::BuiltIn(
-                    crate::catalog::BuiltInCode::RunLimitFull,
+                    perennial_core_model::catalog::BuiltInCode::RunLimitFull,
                 ),
             ..
         }) => {}
@@ -610,13 +610,13 @@ mod lost_and_failed_steps {
     use crate::broker::workflow_reads::{
         StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState,
     };
-    use crate::catalog::{BuiltInCode, WorkflowRunState};
     use crate::test_support::LogCapture;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
         GraphTaskNodeSpec,
     };
     use crate::workflow_engine::port_tests::joins_and_patterns::HeldGraph;
+    use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
 
     fn held_task(step_seq: i32, node_id: &str, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
         GraphNodeSpec::task(
@@ -795,13 +795,13 @@ mod lost_and_failed_steps {
 }
 
 mod unregistered_targets {
-    use crate::catalog::QuarantineReason;
     use crate::durable::graph_steps::GraphWakeUpOutcome;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
         GraphTaskNodeSpec,
     };
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_model::catalog::QuarantineReason;
 
     /// The reason that the first wake-up of a run of `node` quarantines the
     /// run with.

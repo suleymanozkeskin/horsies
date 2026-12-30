@@ -25,7 +25,6 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, count_column, read_on, read_unnamed_on, StatementLog};
-use crate::core::declarations::RetentionFamily;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::errors::HistoryError;
@@ -33,6 +32,7 @@ use crate::history::names::WORKFLOW_RUNS_TABLE;
 use crate::history::partitions::catalog::{checkout_maintenance, family_of_class, unnamed_column};
 use crate::history::partitions::forever::{fact_table_names, sql_missing_class_partitions};
 use crate::history::periods::{first_day_of_range, sql_days};
+use perennial_core_model::core::declarations::RetentionFamily;
 
 static READ_PINNED_RANGES: TypedStatement = TypedStatement::new(
     "purge_read_pinned_ranges",

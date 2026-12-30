@@ -30,7 +30,6 @@ use crate::broker::outbox::{
     batch_keying, test_definition_of, AppOutbox, CallerCommandKind, DeferredCallRecord,
     DeferredVerb, HeldWriteError, Keying, OutboxError, RunDefinition,
 };
-use crate::core::keys::PreparedOnceKey;
 use crate::db::{Transaction, WorkDeadline};
 use crate::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch};
 use crate::history::rerun::caller::OwnTransaction;
@@ -38,6 +37,7 @@ use crate::workflow_engine::start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
 };
 use crate::workflow_engine::start_statement::StartWorkflowError;
+use perennial_core_model::core::keys::PreparedOnceKey;
 
 /// The retention that the 14-day classes of the task and workflow test
 /// fixtures (`period_14d_class`, the workflow class of `GraphTestHarness`)
@@ -304,7 +304,6 @@ mod form_tests {
         encode_task_send_command_payload, DecodedCallerCommand, HeldCallOrigin,
         HeldWorkflowCommand, HeldWorkflowKind,
     };
-    use crate::core::config::app_databases::AppDatabaseName;
     use crate::history::enqueue::{
         prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
     };
@@ -312,6 +311,7 @@ mod form_tests {
         prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
         WorkflowStartBatch, WorkflowStartItem,
     };
+    use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
     /// The two forms of a row, by where it is written.
     #[derive(Debug, Clone, Copy)]

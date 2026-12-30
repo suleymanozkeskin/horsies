@@ -3,7 +3,7 @@
 //! the stop of a shared pool, and the second backstop.
 
 use super::scripted::seat_end_of;
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +25,6 @@ use super::seat_runs::{
 };
 use super::RetryPlacement;
 use super::*;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef, SharedWork,
 };
@@ -33,6 +32,7 @@ use crate::worker::executor::supervisor::{
     BootFailureCause, ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
     CHILD_BOOT_ATTEMPTS,
 };
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 const SHORT_MICROS: u64 = 1_000_000;
 const GRACE_MICROS: u64 = 100_000;
@@ -335,7 +335,9 @@ async fn a_down_shared_child_counts_nothing() {
     assert!(down[0].0 >= 1, "the down slot is {}", down[0].0);
     assert_eq!(
         down[0].1.cause,
-        BootFailureCause::ResourceShortage(crate::core::boot_failure::ShortageErrno::Emfile)
+        BootFailureCause::ResourceShortage(
+            perennial_core_model::core::boot_failure::ShortageErrno::Emfile
+        )
     );
     let _ = serving(&board, 0).await;
     assert_eq!(shared_capacity(&shared.service()), 5);

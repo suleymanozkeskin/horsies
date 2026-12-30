@@ -37,19 +37,19 @@ use serde::Serialize;
 use crate::broker::connected::ListenerAccess;
 use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::outbox::CallerCommandKind;
-use crate::catalog::WorkflowOrigin;
-use crate::core::task::TaskRunOrigin;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::packed::PackedEvent;
 use crate::feed::position::{FeedPosition, FeedPositionTextError};
 use crate::feed::reader::{
     check_window_position, current_position, decode_groups, window_events, Doorbell, DoorbellWatch,
     FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
 };
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 use super::app::{open_pools_of, WebState};
 use super::common::{ApiCode, ApiError, QueryValues};
@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn sse_frame_allocates_one_buffer() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let payload = PositionView {
             position: "fp_1234567890",

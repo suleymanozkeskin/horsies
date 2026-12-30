@@ -35,12 +35,6 @@ use crate::broker::process_listener::RUN_REPLY_CHANNEL;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::catalog::CodeEnum;
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot,
-    CODEC_HEADER_PLAIN,
-};
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::frontier::DurableContext;
 use crate::durable::observed_definitions::{watched_workflow_in, WatchedWorkflow};
@@ -55,7 +49,6 @@ use crate::host::call_name::ContextCallName;
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::operations::sends::signals::SignalWorkflowError;
 use crate::operations::CallName;
-use crate::refusal::RefusalCode;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::expected_run::{DefinitionFit, ExpectedWorkflowRun, RefDefinition};
@@ -74,6 +67,13 @@ use crate::workflow_engine::signals::{
     SignalSender,
 };
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
+use perennial_core_model::catalog::CodeEnum;
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot,
+    CODEC_HEADER_PLAIN,
+};
+use perennial_core_model::refusal::RefusalCode;
 
 mod command;
 mod read;
@@ -835,7 +835,7 @@ impl DurableContext {
 async fn locate_and_apply_signal(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    codec: &dyn crate::core::value_codec::ValueCodec,
+    codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
     workflow_run_id: Uuid,
     step_seq: i32,
     request: SignalTargetRequest,
@@ -1300,10 +1300,10 @@ impl DurableContext {
         };
         let ended = matches!(
             facts.state,
-            crate::catalog::WorkflowRunState::Completed
-                | crate::catalog::WorkflowRunState::Failed
-                | crate::catalog::WorkflowRunState::Cancelled
-                | crate::catalog::WorkflowRunState::Expired
+            perennial_core_model::catalog::WorkflowRunState::Completed
+                | perennial_core_model::catalog::WorkflowRunState::Failed
+                | perennial_core_model::catalog::WorkflowRunState::Cancelled
+                | perennial_core_model::catalog::WorkflowRunState::Expired
         );
         if ended {
             return Ok(());

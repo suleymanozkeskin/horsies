@@ -18,9 +18,9 @@
 
 use crate::durable::context_database::{ContextDatabase, LeafRead, PoolUse, RunWrite};
 use crate::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
-use crate::own_frame::in_own_frame;
 use crate::workflow_engine::leaf_answer::{end_of_failed_unit, FailedUnit, LeafAnswer};
 pub(super) use pending_end::PendingStepEnd;
+use perennial_core_model::own_frame::in_own_frame;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -45,25 +45,6 @@ use crate::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, ErrorDataOverLimit,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
-use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
-};
-use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::declarations::HookTargetSpec;
-use crate::core::declarations::WorkflowRunDeadline;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
-    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
-};
-use crate::core::keys::key_text::CanonicalKeyText;
-use crate::core::value_codec::{
-    decode_owned_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, RECORDED_VALUE_MAXIMUM,
-};
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -144,7 +125,6 @@ use crate::host::running_body::wake_up_host::{
 };
 use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::host::{DurableBody, DurableContextHandle, HostedCode};
-use crate::refusal::BoundedText;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::engine_clock::{
@@ -186,6 +166,26 @@ use crate::workflow_engine::stored_run::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepState,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
+use perennial_core_model::catalog::{
+    AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
+};
+use perennial_core_model::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_model::core::declarations::WorkflowRunDeadline;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::defaults::{
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
+    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
+};
+use perennial_core_model::core::keys::key_text::CanonicalKeyText;
+use perennial_core_model::core::value_codec::{
+    decode_owned_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM,
+};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::BoundedText;
 
 mod after_phase1;
 mod cancel_causes;
@@ -892,8 +892,9 @@ impl DurableRunOptions {
     /// defaults and the pools of that database as the notice pump.
     pub(crate) fn for_test_url(url: &str) -> Self {
         Self {
-            max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
-            codec: Arc::new(crate::core::value_codec::NoValueCodec),
+            max_steps_per_segment:
+                perennial_core_model::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
+            codec: Arc::new(perennial_core_model::core::value_codec::NoValueCodec),
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
@@ -3732,7 +3733,7 @@ impl DurableContext {
                     );
                     self.cursor.record_step_cancel_cause(
                         mseq,
-                        Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                        Some(perennial_core_model::catalog::CancelCause::StoppedByWorkflowCode),
                         None,
                     );
                 }

@@ -34,7 +34,7 @@ use crate::operations::operation::EarlierCall;
 use crate::operations::repair::{dispatch_within_bound_or_build_again, BeforeFirstTry, CallBound};
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{CallCopy, CallMode, CallOrigin, CoreOperation};
-use crate::refusal::{Refusal, RefusalSubject, SubjectTarget};
+use perennial_core_model::refusal::{Refusal, RefusalSubject, SubjectTarget};
 
 /// What the caller of one call of the app chose.
 #[derive(Debug, Clone, Copy)]
@@ -147,7 +147,7 @@ impl ClientCalls {
     /// The bound of the call holds the steps 2 to 4.
     ///
     /// Errors: the refusal of the step that ended the call. A defect panics
-    /// with a [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
+    /// with a [`PerennialDefect`](perennial_core_model::refusal::PerennialDefect) payload.
     pub(crate) async fn run_call<S: OperationSource>(
         &self,
         source: S,

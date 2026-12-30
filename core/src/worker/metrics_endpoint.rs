@@ -45,16 +45,26 @@ pub(crate) enum WorkerEndpoint {
 impl WorkerEndpoint {
     /// The endpoint of the setting `setting`, before its start. A build without
     /// the `metrics-endpoint` feature has no endpoint.
-    pub(crate) fn of_setting(setting: &crate::worker_manifest::MetricsEndpoint) -> Self {
+    pub(crate) fn of_setting(
+        setting: &perennial_core_model::worker_manifest::MetricsEndpoint,
+    ) -> Self {
         match setting {
-            crate::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => Self::NoMetricsEndpoint,
+            perennial_core_model::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => {
+                Self::NoMetricsEndpoint
+            }
             #[cfg(feature = "metrics-endpoint")]
-            crate::worker_manifest::MetricsEndpoint::ListenAddress { host, port } => {
-                let address = crate::core::listen_address::ListenAddress::new(host.clone(), *port);
+            perennial_core_model::worker_manifest::MetricsEndpoint::ListenAddress {
+                host,
+                port,
+            } => {
+                let address = perennial_core_model::core::listen_address::ListenAddress::new(
+                    host.clone(),
+                    *port,
+                );
                 Self::Listen(Arc::new(ListenEndpoint::new(address)))
             }
             #[cfg(not(feature = "metrics-endpoint"))]
-            crate::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
+            perennial_core_model::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
                 Self::NoMetricsEndpoint
             }
         }

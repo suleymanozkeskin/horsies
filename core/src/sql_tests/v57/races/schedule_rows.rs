@@ -35,10 +35,10 @@ use crate::broker::schedules::{
     FireScheduleSlotOutcome, FireSlotOutcome, RemoveDataScheduleOutcome, RemoveDataScheduleRequest,
     ScheduleError, ScheduleOwner, ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::declarations::CodeScheduleDeclaration;
 use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::CodeScheduleDeclaration;
 
 /// The pattern of the schedules of these races, and the clock step past
 /// their first fire time.

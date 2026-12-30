@@ -19,14 +19,16 @@
 
 use serde_json::{json, Value};
 
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
-use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
-use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
-use crate::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{BytesAboveBound, TextAboveBound};
-use crate::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::ERROR_MESSAGE_MAXIMUM;
+use perennial_core_model::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
+use perennial_core_model::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
+use perennial_core_model::wire::read::{
+    read_plain_member, ReadFailure, ReadWire, Reader, ShapeCause,
+};
+use perennial_core_model::wire::scalars::{BytesAboveBound, TextAboveBound};
+use perennial_core_model::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The most bytes of the text of a float: a sign, 17 significant digits, the
 /// point, the exponent mark, its sign and 3 exponent digits, with room to

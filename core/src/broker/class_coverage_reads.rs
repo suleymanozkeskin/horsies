@@ -17,10 +17,10 @@ use crate::broker::class_coverage::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, read_on, ReadUnit, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
-use crate::core::task::ExecutionMode;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement};
+use perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Maximum snapshot rows scanned within the live window before refusing.
 pub const LIVE_SNAPSHOT_ROW_LIMIT: usize = 20_000;

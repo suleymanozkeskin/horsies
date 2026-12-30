@@ -17,9 +17,9 @@
 )]
 
 use super::*;
-use crate::catalog::DeployCode;
 use crate::db::Row;
 use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
+use perennial_core_model::catalog::DeployCode;
 
 static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_task_meta",
@@ -273,11 +273,11 @@ fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> Dura
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::declarations::WorkflowForm;
     use crate::test_support::LogCapture;
     use crate::workflow_engine::port_tests::support::{
         GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
     };
+    use perennial_core_model::core::declarations::WorkflowForm;
 
     const STARTER: &str = "dur.starts_a_step";
 

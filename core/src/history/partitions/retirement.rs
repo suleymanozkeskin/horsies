@@ -31,8 +31,6 @@ use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on, run_ddl_in,
     run_ddl_on, StatementLog,
 };
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::LOCK_NS_ID_RANGE;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
@@ -61,6 +59,8 @@ use crate::history::partitions::session_timeouts::{
     reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
 };
 use crate::history::periods::{first_day_of_range, sql_days};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::LOCK_NS_ID_RANGE;
 
 /// Default upper bound on feed drop decision calls per pass when the caller
 /// specifies no explicit cap.

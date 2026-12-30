@@ -38,9 +38,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::client::AttemptAppFacts;
 use crate::client_calls::connect_stage::value_codec_of;
-use crate::core::crash_points::{until_the_child_dies, WakeUpChildDied};
-use crate::core::declarations::WorkflowForm;
-use crate::core::task::execution::ExecutionMode;
 use crate::durable::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOptions};
 use crate::durable::wake_up::{
@@ -53,7 +50,6 @@ use crate::durable::{
 };
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{
     BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
 };
@@ -66,6 +62,10 @@ use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoord
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_model::core::crash_points::{until_the_child_dies, WakeUpChildDied};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::refusal::RegisteredName;
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -652,7 +652,7 @@ fn begun_of(wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
 fn code_key_of(name: &str, version: i16) -> Option<WorkflowCodeKey> {
     Some(WorkflowCodeKey {
         name: RegisteredName::new(name.to_owned()).ok()?,
-        version: crate::core::workflow::WorkflowVersionNumber::new(version).ok()?,
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(version).ok()?,
     })
 }
 

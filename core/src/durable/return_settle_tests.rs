@@ -30,10 +30,6 @@ use super::step_attempt_tests::{turn, turn_of};
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{
-    EndingTaskPolicy, SeatEndCode, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::db::CorePool;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
@@ -43,6 +39,10 @@ use crate::workflow_engine::lifecycle::{
 };
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, SeatEndCode, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 
 /// The output that the body returns after the command.
 const BODY_OUTPUT: &[u8] = b"\"the output of the body\"";

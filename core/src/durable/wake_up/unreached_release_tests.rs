@@ -15,11 +15,11 @@ use uuid::Uuid;
 
 use super::{release_unreached_wake_up, yield_wake_up, YieldWakeUpRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::core::declarations::WorkflowForm;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The durable function of these tests.
 const FLOW: &str = "dur.unreached";

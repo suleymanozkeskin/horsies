@@ -35,7 +35,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::core::ByteSize;
+use perennial_core_model::core::ByteSize;
 
 /// The most bytes that one statement may send as parameters, and one row of
 /// a result may carry, on a connection that goes back to its pool. A payload of

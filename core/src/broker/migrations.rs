@@ -65,8 +65,6 @@ use tokio_postgres::error::SqlState;
 use crate::broker::client_family::{recorded_family_from, RecordedFamily, RECORD_CLIENT_FAMILY};
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::core::client_family::ClientFamily;
-use crate::core::length::postgres_millis_setting;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
@@ -74,6 +72,8 @@ use crate::db::{
     Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
     PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::length::postgres_millis_setting;
 
 pub(crate) mod chain;
 mod schema_refusal;
@@ -1376,7 +1376,7 @@ async fn apply_later_transaction(
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
-    let lock_ns = crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    let lock_ns = perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
     let locked = query_in(
         &mut transaction,
         log,

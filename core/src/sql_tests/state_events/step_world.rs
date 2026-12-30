@@ -34,9 +34,6 @@ use crate::broker::claims::SkippedTaskNameIds;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode};
-use crate::core::declarations::{RunLimitBinding, RunLimitScope, WorkflowForm};
-use crate::core::id_texts::QuarantineId;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
@@ -51,6 +48,9 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::unbegun_wake_up::{
     StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode};
+use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, WorkflowForm};
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// The durable function that owns the step.
 const OWNER: &str = "walk.owner";

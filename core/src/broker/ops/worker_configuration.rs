@@ -19,11 +19,11 @@ use crate::broker::registries::{
     ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
     TurnsConfiguration, WorkerConfiguration,
 };
-use crate::core::config::worker_profile::{
-    MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use perennial_core_model::core::config::worker_profile::{
+    MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuePriority {

@@ -25,15 +25,15 @@ use crate::broker::output_chunks::{
     ReadOutputOutcome,
 };
 use crate::broker::pools::open_pools_for_test_url;
-use crate::catalog::{InvalidCallCode, TransientCode};
 use crate::client_calls::attempt::AttemptHandle;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::NoValueCodec;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::{CallName, CallOrigin};
-use crate::refusal::{
+use perennial_core_model::catalog::{InvalidCallCode, TransientCode};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::refusal::{
     CallField, ContractDefect, DefectCause, RefusalCode, RefusalKind, SubjectTarget, TaskRunId,
 };
 
@@ -116,7 +116,7 @@ fn a_chunk_of_65537_bytes_is_refused_with_its_expected_code_before_any_call() {
     let failure = refused.failure(&site);
     assert_eq!(
         failure,
-        crate::refusal::Failure::refused(
+        perennial_core_model::refusal::Failure::refused(
             RefusalKind::InvalidCall {
                 code: InvalidCallCode::ByteSizeOutOfRange,
                 field: CallField::Chunk,
@@ -147,7 +147,7 @@ async fn a_chunk_that_a_codec_stores_above_the_stored_bound_is_refused_as_a_byte
     assert_eq!(refusal.subject.call, CallName::WriteOutput);
     assert_eq!(
         refusal.subject.target,
-        SubjectTarget::Run(crate::refusal::RunId::Task(attempt.run.run))
+        SubjectTarget::Run(perennial_core_model::refusal::RunId::Task(attempt.run.run))
     );
 }
 
@@ -435,7 +435,7 @@ async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goe
     };
     let workflow_run_id = uuid::Uuid::from_u128(7);
     let mut origin = crate::operations::QueuedAttempt::of_own_root(attempt.fence);
-    origin.step = crate::core::logged_step::LoggedStep::Step {
+    origin.step = perennial_core_model::core::logged_step::LoggedStep::Step {
         workflow_run_id,
         step_seq: 4,
     };

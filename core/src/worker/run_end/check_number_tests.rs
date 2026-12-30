@@ -1,7 +1,7 @@
 //! The exit numbers of a worker against those of a check.
 
-use crate::check_words::exit_code::CheckExitCode;
 use crate::worker::run_end::WorkerExitCode;
+use perennial_core_model::check_words::exit_code::CheckExitCode;
 
 /// The core ends a worker with 0 to 5. The clients give the other numbers of
 /// `worker` (6, 64 and 70), and their tests compare those with this set.

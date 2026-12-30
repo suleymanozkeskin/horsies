@@ -83,7 +83,7 @@ fn options(day: NaiveDate) -> CoverageOptions {
 
 /// The leaves of one window of a class of task runs.
 fn leaves_of_a_window() -> usize {
-    fact_tables_for_family(crate::core::declarations::RetentionFamily::Task).len()
+    fact_tables_for_family(perennial_core_model::core::declarations::RetentionFamily::Task).len()
 }
 
 #[tokio::test]
@@ -108,7 +108,8 @@ async fn leaves_that_another_worker_made_after_the_read_are_counted_as_attached_
 async fn a_leaf_that_stands_while_its_lock_is_held_is_counted_as_attached_already() {
     let fixture = Fixture::new().await;
     let _by_another = fixture.cover_with_the_old_read().await;
-    let table = fact_tables_for_family(crate::core::declarations::RetentionFamily::Task)[0];
+    let table =
+        fact_tables_for_family(perennial_core_model::core::declarations::RetentionFamily::Task)[0];
     let leaf = period_leaf_name(table.table_name, 1, fixture.today).expect("a leaf name");
     let class_partition = class_partition_name(table.table_name, 1).expect("a partition name");
     let holder = connect(&fixture.url).await;
@@ -116,7 +117,10 @@ async fn a_leaf_that_stands_while_its_lock_is_held_is_counted_as_attached_alread
         let got: bool = holder
             .query_one(
                 "SELECT pg_try_advisory_lock($1::integer, hashtext($2::text))",
-                &[&crate::core::defaults::LOCK_NS_PARTITION_DDL, &relation],
+                &[
+                    &perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL,
+                    &relation,
+                ],
             )
             .await
             .expect("take the DDL lock")

@@ -32,8 +32,6 @@ use super::{
     DurableSuspendReason, DurableTurnEnd, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState};
-use crate::core::task::TaskAttemptRefused;
 use crate::db::CorePool;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
@@ -47,12 +45,16 @@ use crate::host::running_body::wake_up_report::WakeUpPhase;
 use crate::host::{
     DurableBody, DurableBodyFuture, DurableContextHandle, DurableSuspendToken, HostBodyEnd,
 };
-use crate::refusal::BoundedText;
 use crate::workflow_engine::hooks::run_by_id_tests::hooked_harness;
 use crate::workflow_engine::stored_run::DurableStepKind;
 use crate::workflow_engine::unbegun_wake_up::{
     BegunWakeUp, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::task::TaskAttemptRefused;
+use perennial_core_model::refusal::BoundedText;
 
 /// The cancel grace of the wake-ups whose left code ends by itself: longer than
 /// that code runs, also on a loaded host.

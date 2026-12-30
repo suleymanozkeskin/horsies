@@ -24,12 +24,12 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::{EndBatchOptions, TerminalizationError};
-use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM};
 
 /// The longest wait for the answer of one submitted row. A row that no
 /// flusher takes gets no answer; the bound ends the test then.
@@ -351,16 +351,16 @@ fn a_server_refusal_is_about_a_row_by_its_code_and_its_table() {
 fn engine_invariants_in_terminalization_crash_loud_with_subject_and_cause() {
     let task_run_id = named_task("a");
     let other_id = named_task("b");
-    let exit_facts_err = crate::core::lifecycle::ExitFacts::validate_for_seat_end(
+    let exit_facts_err = perennial_core_model::core::lifecycle::ExitFacts::validate_for_seat_end(
         None,
-        crate::catalog::SeatEndCode::CrashedAloneInFreshChildProcess,
+        perennial_core_model::catalog::SeatEndCode::CrashedAloneInFreshChildProcess,
     )
     .expect_err("CrashedAloneInFreshChildProcess requires exit facts");
     let defects = [
         (
             TerminalizationError::MissingFence {
                 task_run_id,
-                ended_by: crate::catalog::AttemptEndedBy::Worker,
+                ended_by: perennial_core_model::catalog::AttemptEndedBy::Worker,
             },
             "requires an attempt fence",
         ),
@@ -374,7 +374,7 @@ fn engine_invariants_in_terminalization_crash_loud_with_subject_and_cause() {
         (
             TerminalizationError::MissingSeatEnd {
                 task_run_id,
-                ended_by: crate::catalog::AttemptEndedBy::Worker,
+                ended_by: perennial_core_model::catalog::AttemptEndedBy::Worker,
             },
             "requires a seat end code",
         ),

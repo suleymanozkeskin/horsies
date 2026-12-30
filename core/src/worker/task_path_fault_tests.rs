@@ -56,14 +56,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
     TerminalizationError,
 };
-use crate::catalog::{BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::declarations::{CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec};
-use crate::core::defaults::END_BATCH_MAXIMUM;
-use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::SendOnce;
 use crate::db::{CorePool, IsolationLevel, StatementFailure};
 use crate::history::enqueue::{
     prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
@@ -82,6 +74,16 @@ use crate::worker::probation::{
 use crate::worker::relay::{
     apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_app_outbox, PassPosition,
 };
+use perennial_core_model::catalog::{BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::{
+    CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec,
+};
+use perennial_core_model::core::defaults::END_BATCH_MAXIMUM;
+use perennial_core_model::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::SendOnce;
 
 async fn seed_all_builtin_error_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -195,7 +197,7 @@ async fn send_and_claim_begin(
                 queue_priority: 50,
                 execution_mode: mode,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(16),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -298,7 +300,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -467,7 +469,7 @@ async fn claim_one_live_and_one_expired_attempt(
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -590,7 +592,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
         run_lease_expiry_pass(
             &fx.core,
             StatementLog::Off,
-            crate::core::config::bounded::PassBatchSize::from_constant(64)
+            perennial_core_model::core::config::bounded::PassBatchSize::from_constant(64)
         )
         .await
         .expect("lease expiry pass"),
@@ -609,7 +611,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -660,8 +662,10 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
             trace_id: None,
             trace_carrier: None,
             rerun_root_task_run_id: None,
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
-            tree_root: crate::core::value_codec::CodecRoot::task_run(claimed.task_run_id),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                claimed.task_run_id,
+            ),
             key: crate::broker::terminalization::RunKey::NotRead,
             step_seq: None,
             replaced_attempt: ReplacedAttempt::FirstAttempt,
@@ -774,7 +778,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -901,7 +905,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 30,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1000,7 +1004,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(64),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(64),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1351,7 +1355,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1494,7 +1498,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1815,8 +1819,10 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         fence: fence1,
         retention_class_id: fx.period_14d_class,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
-        codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-        limit: crate::core::task::OutputLimit::Unlimited,
+        codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+            fence1.task_run_id,
+        ),
+        limit: perennial_core_model::core::task::OutputLimit::Unlimited,
     };
     proxy.arm_reset_next_commit_reply();
     let lost = append_output_chunk(&proxy_pool, StatementLog::Off, &chunk1_req, None)
@@ -1841,8 +1847,10 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
             data: b"second-chunk-0123456".to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-            limit: crate::core::task::OutputLimit::Unlimited,
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence1.task_run_id,
+            ),
+            limit: perennial_core_model::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -1895,7 +1903,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
             runs_held_by_worker: Vec::new(),
@@ -1924,8 +1932,10 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
             data: b"stale-bytes".to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-            limit: crate::core::task::OutputLimit::Unlimited,
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence1.task_run_id,
+            ),
+            limit: perennial_core_model::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -1952,8 +1962,10 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
             data: b"attempt2!!".to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
-            limit: crate::core::task::OutputLimit::Unlimited,
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence2.task_run_id,
+            ),
+            limit: perennial_core_model::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2823,7 +2835,7 @@ fn held_end_coordinator(
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             segment_limits: std::collections::HashMap::new(),
             wake_up_policy: None,
-            claim_limit: crate::core::config::bounded::ClaimLimit::from_constant(4),
+            claim_limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(4),
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,

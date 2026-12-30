@@ -64,14 +64,6 @@ use crate::broker::terminalization::{
     end_direct_step_task_in_tx, end_task_run_batch_in_tx, DirectStepTaskEnd, EndBatchOptions,
     EndBatchTime, EndTaskRunItem, EndTaskRunItemOutcome, RunKey,
 };
-use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::value_codec::NoValueCodec;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     WorkDeadline,
@@ -112,6 +104,16 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::value_codec::NoValueCodec;
 
 /// The leaves of one workflow run and its inline step task run.
 #[derive(Debug, Clone)]
@@ -839,10 +841,9 @@ mod proof_1_waiter_look {
             .observing_all_definitions();
         for wf in &mut cfg.workflows {
             if wf.name == WAITER {
-                wf.observed_definitions
-                    .push(crate::core::declarations::WaitTarget::Task(
-                        "t.db".to_owned(),
-                    ));
+                wf.observed_definitions.push(
+                    perennial_core_model::core::declarations::WaitTarget::Task("t.db".to_owned()),
+                );
             }
         }
         GraphTestHarness::new(cfg).await
@@ -1289,7 +1290,7 @@ mod proof_1_waiter_look {
         let target = DatabaseStepTarget {
             pool: Arc::clone(&h.pool),
             app_database: AppDatabaseName::parse("main_db").expect("app database name"),
-            ids: crate::core::fault_seam::IdClock::Wall,
+            ids: perennial_core_model::core::fault_seam::IdClock::Wall,
         };
         let options = DurableRunOptions::for_test_url(h.db.url());
         let ended = run_durable_wake_up(
@@ -2262,7 +2263,6 @@ mod proof_3_lost_answer {
 mod commit_bell_and_gating_tests {
     use super::*;
     use crate::broker::error::BrokerError;
-    use crate::core::task::AttemptOrigin;
     use crate::db::{FeedTap, TapFeedOutcome};
     use crate::durable::frontier::StepAtCall;
     use crate::durable::inline_step::{
@@ -2272,6 +2272,7 @@ mod commit_bell_and_gating_tests {
     use crate::durable::step_definitions::ListedTask;
     use crate::durable::DurableBodyError;
     use crate::workflow_engine::hooks::model::DeclaredEndHooks;
+    use perennial_core_model::core::task::AttemptOrigin;
 
     fn begun_request_for(fx: &DurableFixture, call: &FoldedEndCall) -> InlineStepRequest {
         InlineStepRequest {

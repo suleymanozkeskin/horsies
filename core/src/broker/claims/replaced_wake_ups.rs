@@ -40,10 +40,10 @@ use super::{
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, read_leaf_on, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
+use perennial_core_model::catalog::SeatEndCode;
 
 /// The name of the probe statement in logs and decode errors.
 const PROBE_STATEMENT: &str = "claims_read_replaced_wake_ups_leaf";
@@ -414,10 +414,10 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::catalog::EndingTaskPolicy;
     use crate::test_support::broken_rows::{change_one_row, lift_checks};
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
+    use perennial_core_model::catalog::EndingTaskPolicy;
 
     const RUN: Uuid = Uuid::from_u128(7);
 

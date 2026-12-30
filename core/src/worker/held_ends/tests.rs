@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::broker::terminalization::EndTaskRunItem;
-use crate::core::lifecycle::AttemptFence;
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 const MIB: u64 = 1_048_576;
 
@@ -542,7 +542,7 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
 /// independent.
 #[test]
 fn hand_over_and_overlapping_subject_make_zero_heap_allocs_after_warmup() {
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     let state = liveness();
     let ends = store(&state, 4, 1_000);

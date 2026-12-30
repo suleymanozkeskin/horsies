@@ -1,6 +1,6 @@
 //! The stored result envelope of a task.
 
-use crate::core::codec::{check_json_text, StrictJsonError};
+use perennial_core_model::core::codec::{check_json_text, StrictJsonError};
 
 /// The stored result envelope of a task, as the text that the row stores.
 ///

@@ -32,12 +32,12 @@ use crate::broker::core_rows::{
     StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use crate::history::identity::uuid7::is_client_uuid7;
+use perennial_core_model::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM};
 
 /// Operator command kind (`perennial_operator_commands.kind`) of a worker
 /// drain request.

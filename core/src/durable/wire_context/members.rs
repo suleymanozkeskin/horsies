@@ -19,13 +19,6 @@ use uuid::Uuid;
 
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{
-    CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
-};
-use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM,
-};
-use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::durable::recorded_calls::RecordedReadRefusal;
 use crate::durable::waits::{OtherMembers, ReceivedSignal};
 use crate::durable::wire_context::scalars::{Int32, MessageText, SignedMicros};
@@ -35,18 +28,25 @@ use crate::durable::{
 };
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 pub use crate::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
-use crate::wire::code::Code;
-use crate::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome, TokenMismatch};
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
 use crate::workflow_engine::signals::{EndRequested, ReplyNotComingCause, SignalDelivery};
 use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::catalog::{
+    CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
+};
+use perennial_core_model::core::defaults::{
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM,
+};
+use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
+use perennial_core_model::wire::code::Code;
+use perennial_core_model::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 
 /// A registered name (a task, a workflow, a signal, a published value).
 pub type NameText = Text<DEFINITION_NAME_MAX_BYTES>;
 /// The wire text of the registered name `name`.
-pub fn name_text_of(name: &crate::refusal::RegisteredName) -> NameText {
+pub fn name_text_of(name: &perennial_core_model::refusal::RegisteredName) -> NameText {
     Text(name.as_str().to_owned())
 }
 /// An error code of a step or a body.

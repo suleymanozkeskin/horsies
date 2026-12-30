@@ -15,14 +15,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use super::*;
-use crate::core::config::IntervalSchedule;
-use crate::core::declarations::WorkflowForm;
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::sql;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::config::IntervalSchedule;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 const SCHEDULE: &str = "same.name";
 const TASK: &str = "t.same";

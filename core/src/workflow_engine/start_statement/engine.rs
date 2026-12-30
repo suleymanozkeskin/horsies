@@ -49,8 +49,6 @@ use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
     NewRunArrival, NewRunArrivals, NewRunKind,
 };
-use crate::core::declarations::{StoredDeadlineError, WorkflowForm, WorkflowRunDeadline};
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::identity::call_clock::CallClock;
@@ -60,6 +58,10 @@ use crate::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
 use crate::workflow_engine::started_entries::first_wake_up_due;
+use perennial_core_model::core::declarations::{
+    StoredDeadlineError, WorkflowForm, WorkflowRunDeadline,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 
 /// The stored facts of a workflow run whose key names its own request id: the
 /// answer first given for that request.
@@ -256,7 +258,7 @@ impl EngineRun {
             .collect();
         let entries = period_entries(items, &class_kinds)?;
         let forever = forever_classes(&class_kinds);
-        let family = crate::core::declarations::RetentionFamily::Workflow;
+        let family = perennial_core_model::core::declarations::RetentionFamily::Workflow;
         let unopened = unopened_forever_classes_in(tx, self.log, family, &forever, self.deadline)
             .await
             .map_err(broker)?;

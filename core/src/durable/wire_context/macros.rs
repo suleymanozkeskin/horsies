@@ -23,7 +23,7 @@
 /// argument (a member that the engine writes), with `nested` (a record whose
 /// members name their own arguments), or with the name of its [`CallField`].
 ///
-/// [`CallField`]: crate::refusal::CallField
+/// [`CallField`]: perennial_core_model::refusal::CallField
 macro_rules! read_call_member {
     ($from:expr, $wire:ty, $field:ident) => {
         $crate::durable::wire_context::scalars::read_argument::<$wire>(
@@ -42,7 +42,7 @@ macro_rules! read_call_member {
         $crate::durable::wire_context::scalars::read_argument::<$wire>(
             $from,
             stringify!($field),
-            Some($crate::refusal::CallField::$argument),
+            Some(perennial_core_model::refusal::CallField::$argument),
         )
     };
 }
@@ -50,7 +50,7 @@ macro_rules! read_call_member {
 /// A record of named members. A member may state the argument of a call that
 /// it holds with `=> Argument` (a variant of [`CallField`]) or `=> nested`.
 ///
-/// [`CallField`]: crate::refusal::CallField
+/// [`CallField`]: perennial_core_model::refusal::CallField
 macro_rules! context_record {
     (
         $(#[$meta:meta])*
@@ -66,11 +66,11 @@ macro_rules! context_record {
 
         impl $name {
             /// The members of the record, in order.
-            pub const FIELDS: &'static [$crate::wire::shape::WireField] = &[
-                $( $crate::wire::shape::WireField {
+            pub const FIELDS: &'static [perennial_core_model::wire::shape::WireField] = &[
+                $( perennial_core_model::wire::shape::WireField {
                     name: stringify!($field),
-                    ty: <$wire as $crate::wire::shape::WireShape>::SHAPE,
-                    presence: <$wire as $crate::wire::shape::WireShape>::PRESENCE,
+                    ty: <$wire as perennial_core_model::wire::shape::WireShape>::SHAPE,
+                    presence: <$wire as perennial_core_model::wire::shape::WireShape>::PRESENCE,
                 }, )*
             ];
 
@@ -82,10 +82,10 @@ macro_rules! context_record {
             ///
             /// Errors: the failure of a member.
             pub fn read_members(
-                _from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                _from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 Ok(Self {
-                    $( $field: $crate::wire::read::read_plain_member::<$wire>(
+                    $( $field: perennial_core_model::wire::read::read_plain_member::<$wire>(
                         _from,
                         stringify!($field),
                     )?, )*
@@ -96,12 +96,12 @@ macro_rules! context_record {
             /// to `_out`.
             pub fn write_members(
                 &self,
-                _out: &mut $crate::wire::write::WireOut,
+                _out: &mut perennial_core_model::wire::write::WireOut,
                 _members: &mut serde_json::Map<String, serde_json::Value>,
             ) {
                 $( _members.insert(
                     stringify!($field).to_owned(),
-                    $crate::wire::write::WriteWire::write(&self.$field, _out),
+                    perennial_core_model::wire::write::WriteWire::write(&self.$field, _out),
                 ); )*
             }
         }
@@ -110,32 +110,32 @@ macro_rules! context_record {
             const MEMBER_NAMES: &'static [&'static str] = Self::NAMES;
 
             fn read_arguments(
-                _from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                _from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 Ok(Self {
                     $( $field: read_call_member!(_from, $wire, $field $(, $argument)?)?, )*
                 })
             }
         }
 
-        impl $crate::wire::shape::WireShape for $name {
-            const SHAPE: $crate::wire::shape::WireType =
-                $crate::wire::shape::WireType::Record(Self::FIELDS);
+        impl perennial_core_model::wire::shape::WireShape for $name {
+            const SHAPE: perennial_core_model::wire::shape::WireType =
+                perennial_core_model::wire::shape::WireType::Record(Self::FIELDS);
         }
 
-        impl $crate::wire::read::ReadWire for $name {
+        impl perennial_core_model::wire::read::ReadWire for $name {
             fn read(
-                from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 from.only_members(Self::NAMES)?;
                 Self::read_members(from)
             }
         }
 
-        impl $crate::wire::write::WriteWire for $name {
+        impl perennial_core_model::wire::write::WriteWire for $name {
             fn write(
                 &self,
-                out: &mut $crate::wire::write::WireOut,
+                out: &mut perennial_core_model::wire::write::WireOut,
             ) -> serde_json::Value {
                 let mut members = serde_json::Map::new();
                 self.write_members(out, &mut members);
@@ -162,18 +162,18 @@ macro_rules! context_union {
             $( $(#[$variant_meta])* $variant { $( $field: $wire ),* }, )+
         }
 
-        impl $crate::wire::shape::WireShape for $name {
-            const SHAPE: $crate::wire::shape::WireType =
-                $crate::wire::shape::WireType::Tagged {
+        impl perennial_core_model::wire::shape::WireShape for $name {
+            const SHAPE: perennial_core_model::wire::shape::WireType =
+                perennial_core_model::wire::shape::WireType::Tagged {
                     tag: $tag,
                     variants: &[
-                        $( $crate::wire::shape::WireVariant {
+                        $( perennial_core_model::wire::shape::WireVariant {
                             tag: $text,
                             fields: &[
-                                $( $crate::wire::shape::WireField {
+                                $( perennial_core_model::wire::shape::WireField {
                                     name: stringify!($field),
-                                    ty: <$wire as $crate::wire::shape::WireShape>::SHAPE,
-                                    presence: <$wire as $crate::wire::shape::WireShape>::PRESENCE,
+                                    ty: <$wire as perennial_core_model::wire::shape::WireShape>::SHAPE,
+                                    presence: <$wire as perennial_core_model::wire::shape::WireShape>::PRESENCE,
                                 }, )*
                             ],
                         }, )+
@@ -181,30 +181,30 @@ macro_rules! context_union {
                 };
         }
 
-        impl $crate::wire::read::ReadWire for $name {
+        impl perennial_core_model::wire::read::ReadWire for $name {
             fn read(
-                from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 let tag = from.member($tag)?;
                 match tag.text()? {
                     $( $text => {
                         from.only_members(&[$tag, $( stringify!($field), )*])?;
                         Ok(Self::$variant {
-                            $( $field: $crate::wire::read::read_plain_member::<$wire>(
+                            $( $field: perennial_core_model::wire::read::read_plain_member::<$wire>(
                                 from,
                                 stringify!($field),
                             )?, )*
                         })
                     } )+
-                    _ => Err(tag.shape($crate::wire::read::ShapeCause::VariantUnknown)),
+                    _ => Err(tag.shape(perennial_core_model::wire::read::ShapeCause::VariantUnknown)),
                 }
             }
         }
 
-        impl $crate::wire::write::WriteWire for $name {
+        impl perennial_core_model::wire::write::WriteWire for $name {
             fn write(
                 &self,
-                _out: &mut $crate::wire::write::WireOut,
+                _out: &mut perennial_core_model::wire::write::WireOut,
             ) -> serde_json::Value {
                 let mut written = serde_json::Map::new();
                 match self {
@@ -212,7 +212,7 @@ macro_rules! context_union {
                         written.insert($tag.to_owned(), serde_json::Value::String($text.to_owned()));
                         $( written.insert(
                             stringify!($field).to_owned(),
-                            $crate::wire::write::WriteWire::write($field, _out),
+                            perennial_core_model::wire::write::WriteWire::write($field, _out),
                         ); )*
                     } )+
                 }
@@ -258,26 +258,26 @@ macro_rules! context_choice {
             }
         }
 
-        impl $crate::wire::shape::WireShape for $name {
-            const SHAPE: $crate::wire::shape::WireType =
-                $crate::wire::shape::WireType::Choice(Self::TEXTS);
+        impl perennial_core_model::wire::shape::WireShape for $name {
+            const SHAPE: perennial_core_model::wire::shape::WireType =
+                perennial_core_model::wire::shape::WireType::Choice(Self::TEXTS);
         }
 
-        impl $crate::wire::read::ReadWire for $name {
+        impl perennial_core_model::wire::read::ReadWire for $name {
             fn read(
-                from: &$crate::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::wire::read::ReadFailure> {
+                from: &perennial_core_model::wire::read::Reader<'_>,
+            ) -> Result<Self, perennial_core_model::wire::read::ReadFailure> {
                 match from.text()? {
                     $( $text => Ok(Self::$variant), )+
-                    _ => Err(from.shape($crate::wire::read::ShapeCause::VariantUnknown)),
+                    _ => Err(from.shape(perennial_core_model::wire::read::ShapeCause::VariantUnknown)),
                 }
             }
         }
 
-        impl $crate::wire::write::WriteWire for $name {
+        impl perennial_core_model::wire::write::WriteWire for $name {
             fn write(
                 &self,
-                _out: &mut $crate::wire::write::WireOut,
+                _out: &mut perennial_core_model::wire::write::WireOut,
             ) -> serde_json::Value {
                 let text = match self {
                     $( Self::$variant => $text, )+

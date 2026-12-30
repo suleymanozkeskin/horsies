@@ -20,10 +20,6 @@ use super::{
     own_end_at_exit, slot_occupant, BlockedLoop, CloseReason, KillReason, KillSent, LoopHolder,
     SharedLoss,
 };
-use crate::catalog::SeatEndCode;
-use crate::core::reported_work::BlockedWhere;
-use crate::core::task::execution::ExecutionMode;
-use crate::events::LostClaimEnd;
 use crate::host::running_body::end_path::EndWork;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
@@ -40,6 +36,10 @@ use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
 use crate::worker::probation::AttemptStuck;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::reported_work::BlockedWhere;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::LostClaimEnd;
 
 fn returned() -> BodyReturn {
     BodyReturn {

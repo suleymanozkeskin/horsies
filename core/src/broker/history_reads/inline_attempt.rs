@@ -30,11 +30,11 @@ use crate::broker::claims::retention_leaf_name;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::core::lifecycle::AttemptQueueState;
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
 use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::history::reads::{LiveAttemptFacts, TaskRunAttemptEntry};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
 
 /// The name of the statement that reads the parts of an inline attempt.
 pub(crate) const INLINE_ATTEMPT_STATEMENT: &str = "history_reads_inline_attempt";

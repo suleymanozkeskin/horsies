@@ -32,8 +32,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::seat_runs::LossSight;
-use crate::core::worker_liveness::WorkerLivenessTiming;
 use crate::worker::executor::supervisor::{wait_for_exit, ChildExit, ChildLost, ExitState};
+use perennial_core_model::core::worker_liveness::WorkerLivenessTiming;
 
 /// The time from the end of the kill wait of a lost child until none of its
 /// code can write to Perennial any more.

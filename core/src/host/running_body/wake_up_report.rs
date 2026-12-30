@@ -3,7 +3,7 @@
 
 use uuid::Uuid;
 
-use crate::core::reported_work::{DispatchNumber, RssReading, StuckWork};
+use perennial_core_model::core::reported_work::{DispatchNumber, RssReading, StuckWork};
 
 /// Execution phase of a workflow wake-up turn used to attribute
 /// `WAKE_UP_TIME_LIMIT` cleanly (codes `9`, `17`, and `18`).

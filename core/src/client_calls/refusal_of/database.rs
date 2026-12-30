@@ -24,9 +24,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
-use crate::core::sql_state::SqlStateCode;
 use crate::db::claim_of_call::is_claim_of_call_lost;
 use crate::db::{
     classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
@@ -35,8 +33,10 @@ use crate::db::{
 };
 use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::ProcessRuntimeRefusal;
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::sql_state::SqlStateCode;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     PerennialDefect, RefusalKind, UnclassifiedSqlState,
 };

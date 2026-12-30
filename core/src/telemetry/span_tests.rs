@@ -5,10 +5,10 @@
 use tracing::Level;
 
 use super::logs::{LogFormat, LogSubscriber};
-use crate::core::trace_carrier::{
+use perennial_core_model::core::trace_carrier::{
     stored_trace, CarrierRefusalLog, PropagatedTrace, SendTrace, StoredTraceId,
 };
-use crate::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};
+use perennial_core_model::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};
 
 /// The text fields that an event may hold, each with the type of its
 /// variant, its field and its bound in characters: a name of a task, a

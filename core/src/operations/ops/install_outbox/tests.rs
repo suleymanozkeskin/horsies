@@ -16,12 +16,14 @@ use std::panic::AssertUnwindSafe;
 use futures::FutureExt;
 use serde_json::json;
 
-use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
 use crate::operations::commands::test_kit::defect_of;
 use crate::operations::wire::families::sends::test_support::{call, client_with};
 use crate::operations::wire::test_support::answered;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseManifest, AppDatabasesManifest,
+};
 
 /// The app databases of a client that declares `orders` at `url`.
 fn orders_at(url: &str) -> AppDatabasesManifest {

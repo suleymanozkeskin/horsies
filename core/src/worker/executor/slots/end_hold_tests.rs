@@ -16,11 +16,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::terminalization::{
     EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome,
 };
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::ByteSize;
-use crate::core::lifecycle::AttemptFence;
 use crate::db::WorkDeadline;
-use crate::events::AttemptStart;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::finalize_batch::{
@@ -29,6 +25,10 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_ends::{held_bytes_of, test_held_ends_on, EndSubject, HeldEnds};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::events::AttemptStart;
 
 /// The counts of the store at one step: attempts handed over, ends in transit to
 /// their writer, ends held, bytes held.
@@ -209,7 +209,7 @@ async fn an_end_that_writes_nothing_is_not_held() {
             Settlement::LeftToRecovery,
         ),
         (
-            AttemptEnd::ClaimLost(crate::events::LostClaimEnd::ChildKilled),
+            AttemptEnd::ClaimLost(perennial_core_model::events::LostClaimEnd::ChildKilled),
             Settlement::NotHeld,
         ),
     ] {

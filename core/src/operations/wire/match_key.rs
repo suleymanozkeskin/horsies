@@ -14,16 +14,16 @@
     clippy::unused_result_ok
 )]
 
-use crate::wire::forms::match_key::{NOT_TAKEN, REQUIRED};
+use perennial_core_model::wire::forms::match_key::{NOT_TAKEN, REQUIRED};
 use serde_json::{json, Value};
 
-use crate::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
-use crate::core::keys::MatchKeyRule;
-use crate::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
-use crate::wire::scalars::Text;
-use crate::wire::shape::{WireField, WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::signals::SignalMatchKey;
+use perennial_core_model::core::defaults::MATCH_KEY_PLAIN_MAXIMUM;
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::wire::read::{read_plain_member, ReadFailure, ReadWire, Reader};
+use perennial_core_model::wire::scalars::Text;
+use perennial_core_model::wire::shape::{WireField, WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The text of a match key.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
@@ -89,8 +89,8 @@ impl From<MatchKeyWire> for SignalMatchKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::InvalidCallCode;
-    use crate::wire::read::ValueArea;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::wire::read::ValueArea;
 
     fn read(value: &Value) -> Result<MatchKeyWire, ReadFailure> {
         MatchKeyWire::read(&Reader::root(value, ValueArea::new(&[])))

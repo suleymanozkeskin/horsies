@@ -36,8 +36,8 @@ use crate::broker::registries::refresh::{
 use crate::broker::registries::{
     RegistrationError, RegistrationRequest, REGISTRY_REFRESH_INTERVAL,
 };
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CheckoutFailure, CorePool};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// What the registry refresh of one worker writes again.
 #[derive(Clone)]

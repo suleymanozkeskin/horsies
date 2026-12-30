@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::core::declarations::{RetentionFamily, RetentionKind};
+use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
 /// What the registry gives a send for the facts that the call leaves out: the
 /// attempts of the task, the priority of the queue that the task is

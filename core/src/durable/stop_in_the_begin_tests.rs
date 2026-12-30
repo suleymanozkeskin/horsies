@@ -28,15 +28,15 @@ use super::step_attempt_tests::{long_wake_up, step_end_hook, turn};
 use super::step_without_body::InProcessStep;
 use super::tests::DurableFixture;
 use super::*;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::declarations::HookTargetSpec;
-use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
-};
-use crate::refusal::BoundedText;
 use crate::test_support::isolation::answer_after_a_lock_wait;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::declarations::HookTargetSpec;
+use perennial_core_model::core::defaults::{
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
+};
+use perennial_core_model::refusal::BoundedText;
 
 /// Accepts a cancel for the run `$1`, as the cascade of its parent does: the command is in
 /// the inbox, and the state of the run is as before.
@@ -642,7 +642,8 @@ impl TooLargeValue {
         match self {
             Self::AboveTheRecordBound => {
                 let bound =
-                    usize::try_from(crate::core::defaults::RECORDED_VALUE_MAXIMUM).expect("a size");
+                    usize::try_from(perennial_core_model::core::defaults::RECORDED_VALUE_MAXIMUM)
+                        .expect("a size");
                 RecordComputed::Value(vec![b'1'; bound + 1])
             }
             Self::AboveStoredMaximum => RecordComputed::AboveStoredMaximum,

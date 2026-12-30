@@ -22,13 +22,13 @@ use crate::broker::outbox::call_names::{
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::client::ClientCore;
-use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::wire::families::sends::test_support::{
     call_in, key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
 use uuid::Uuid;
 
 const APP_DATABASE: &str = "billing_app";
@@ -50,7 +50,9 @@ impl OutboxFixture {
         Self::with_definitions(definitions).await
     }
 
-    async fn with_definitions(definitions: crate::core::declarations::AppDefinitions) -> Self {
+    async fn with_definitions(
+        definitions: perennial_core_model::core::declarations::AppDefinitions,
+    ) -> Self {
         let app_db = TestDatabase::create_empty().await;
         let app_pool = session_core_pool_for_test_url(app_db.url(), 2);
         let name = AppDatabaseName::parse(APP_DATABASE).expect("a name");
@@ -539,11 +541,11 @@ async fn outbox_workflow_rerun_without_a_workflow_definition_writes_a_workflow_b
     for (form_json, expected_form) in [
         (
             json!({ "kind": "graph" }),
-            crate::core::declarations::WorkflowForm::Graph,
+            perennial_core_model::core::declarations::WorkflowForm::Graph,
         ),
         (
             json!({ "kind": "durable_function" }),
-            crate::core::declarations::WorkflowForm::DurableFunction,
+            perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
         ),
     ] {
         let call = json!({

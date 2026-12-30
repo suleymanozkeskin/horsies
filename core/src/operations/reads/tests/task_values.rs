@@ -12,10 +12,10 @@
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
-use crate::core::lifecycle::AttemptFence;
-use crate::refusal::TaskRunId;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::refusal::TaskRunId;
 
 use super::support::begin_attempt;
 
@@ -60,7 +60,9 @@ pub(super) async fn publish_again(
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: value.to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence.task_run_id,
+            ),
             stored_value_limit: None,
         },
         None,

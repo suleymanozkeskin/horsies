@@ -13,8 +13,8 @@
 )]
 
 use super::{DeferredCallCause, DurableBodyError};
-use crate::core::value_codec::ValueCodecError;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use perennial_core_model::core::value_codec::ValueCodecError;
 
 /// The end of the call at `step_seq` whose value `what` met the failed codec.
 /// Writes one log line with the cause; the end of the wake-up names the run.
@@ -58,7 +58,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::core::value_codec::{CodecCrash, CodecOperation, CodecRole, CodecRoot};
+    use perennial_core_model::core::value_codec::{
+        CodecCrash, CodecOperation, CodecRole, CodecRoot,
+    };
 
     #[test]
     fn a_failed_codec_defers_the_call_and_a_broken_record_quarantines_the_run() {

@@ -51,10 +51,10 @@ use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunLocation,
 };
-use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
-use crate::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
+use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken, ChangeTokenRefused};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// What the wait compares: the state of the run, or one declared published
 /// value by its name.

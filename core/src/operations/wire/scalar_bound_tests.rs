@@ -1,15 +1,15 @@
 //! The bounds of the arguments of a call.
 
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::operations::wire::families::reads::arguments::{
     MaxWait, OutputStartWire, PageSize, StepAddress,
 };
 use crate::operations::wire::families::sends::requests::QueueOption;
-use crate::refusal::subject::RegisteredName;
-use crate::refusal::TextHasNul;
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ValueArea, ValueRefused};
-use crate::wire::scalars::{BytesAboveBound, Text, TextRefused, UserJsonRefused};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::refusal::subject::RegisteredName;
+use perennial_core_model::refusal::TextHasNul;
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ValueArea, ValueRefused};
+use perennial_core_model::wire::scalars::{BytesAboveBound, Text, TextRefused, UserJsonRefused};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ fn a_text_with_a_nul_character_is_refused_by_the_reader_of_each_text() {
     for read in [
         read_refusal::<Text<4>>(&given),
         read_refusal::<RegisteredName>(&given),
-        read_refusal::<crate::refusal::KeyText>(&given),
+        read_refusal::<perennial_core_model::refusal::KeyText>(&given),
         read_refusal::<QueueOption>(&given),
     ] {
         assert_eq!(read.code, InvalidCallCode::TextHasNul);

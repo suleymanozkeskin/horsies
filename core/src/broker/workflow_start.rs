@@ -42,27 +42,29 @@ mod tests {
     use crate::broker::workflow_reads::{
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
-    use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
-    use crate::core::declarations::{
-        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-        SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-    };
-    use crate::core::defaults::{
-        DEFAULT_MAX_STEPS_PER_SEGMENT, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
-    };
-    use crate::core::task::execution::ExecutionMode;
-    use crate::core::task::SendOnce;
-    use crate::core::value_codec::{CodecContext, ValueCodec};
-    use crate::core::workflow::{
-        WorkflowDefinitionDecl, WorkflowVersionNumber, WorkflowWakeUpPolicy,
-    };
     use crate::history::commands::CoverageOptions;
     use crate::history::enqueue::DeclaredRunLimitBinding;
     use crate::history::reads::DecodedValue;
     use crate::test_support::partitions::covered_workflow_range;
     use crate::test_support::TestDatabase;
+    use perennial_core_model::catalog::{
+        GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState,
+    };
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+        SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    };
+    use perennial_core_model::core::defaults::{
+        DEFAULT_MAX_STEPS_PER_SEGMENT, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::task::SendOnce;
+    use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+    use perennial_core_model::core::workflow::{
+        WorkflowDefinitionDecl, WorkflowVersionNumber, WorkflowWakeUpPolicy,
+    };
 
     struct XorCodec(u8);
 
@@ -151,7 +153,7 @@ mod tests {
                     signals: vec![SignalDeclaration {
                         name: "approved".to_owned(),
                         buffer_limit: 16,
-                        match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     }],
                     published_value_names: vec!["status".to_owned()],
                 },
@@ -177,7 +179,8 @@ mod tests {
                     wake_up_priority: 40,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -195,7 +198,8 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -213,7 +217,8 @@ mod tests {
                     wake_up_priority: 55,
                     execution_mode: ExecutionMode::Isolated,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -234,7 +239,8 @@ mod tests {
                         limit_name: "wf.wait_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
@@ -251,14 +257,15 @@ mod tests {
                         limit_name: "wf.refuse_limit".to_owned(),
                         scope: RunLimitScope::WholeLimit,
                     }),
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -267,7 +274,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         };
 
@@ -1514,7 +1521,7 @@ mod tests {
 
         let tok = OutcomeUnknownWorkflowStart {
             start: prep.clone(),
-            form: crate::core::declarations::WorkflowForm::Graph,
+            form: perennial_core_model::core::declarations::WorkflowForm::Graph,
             class: LeftOutOptions::AsTheCallReadThem,
         };
         let tok_text = tok.to_text().unwrap();
@@ -1600,7 +1607,7 @@ mod tests {
 
         let batch_tok = OutcomeUnknownWorkflowStartBatch {
             batch: past_batch.clone(),
-            form: crate::core::declarations::WorkflowForm::Graph,
+            form: perennial_core_model::core::declarations::WorkflowForm::Graph,
         };
         let batch_text = batch_tok.to_text().unwrap();
         assert_eq!(
@@ -1683,7 +1690,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
-            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+            perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
@@ -1736,7 +1743,7 @@ mod tests {
             tasks: vec![],
             workflows: vec![tree_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![tree_decl.to_workflow_version_declaration().unwrap()],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1745,7 +1752,7 @@ mod tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         };
         let ids = register_worker(&mut client, &ok_req)
@@ -1792,7 +1799,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             wf_rc,
-            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+            perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(3),
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );

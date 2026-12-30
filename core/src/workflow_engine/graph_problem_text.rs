@@ -18,14 +18,16 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::core::declarations::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
-use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
-use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphValidationProblem, JoinPlace, GRAPH_NODE_ID_MAX_BYTES,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
 use crate::workflow_engine::quarantine::detail::{DetailText, QUARANTINE_PROBLEM_TEXT_MAXIMUM};
+use perennial_core_model::core::declarations::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
+use perennial_core_model::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
+use perennial_core_model::core::workflow::definition::{
+    MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY,
+};
 
 /// How a sentence names a node of the graph.
 #[derive(Debug, Clone, Copy)]

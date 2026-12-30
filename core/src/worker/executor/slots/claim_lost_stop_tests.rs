@@ -25,8 +25,6 @@ use super::seat_runs::{
     RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
 use super::*;
-use crate::events::{AttemptStart, LostClaimEnd};
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,
@@ -34,6 +32,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
+use perennial_core_model::events::{AttemptStart, LostClaimEnd};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.

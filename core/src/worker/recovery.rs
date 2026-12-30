@@ -32,14 +32,6 @@ use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::broker::BrokerError;
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::{
-    END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
-};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::logged_step::LoggedStep;
-use crate::core::task::retry::{evaluate_retry, RetryDecision, StoredOptionsCache, RECLAIM_FLOOR};
-use crate::core::value_codec::ValueCodec;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
@@ -55,6 +47,16 @@ use crate::worker::relay::{
 };
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 use crate::workflow_engine::graph_shape_sweep::{sweep_graph_shapes, GraphShapeSweepPosition};
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::defaults::{
+    END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::task::retry::{
+    evaluate_retry, RetryDecision, StoredOptionsCache, RECLAIM_FLOOR,
+};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 pub mod failure_log;
 pub mod owner_gone;
@@ -687,9 +689,9 @@ pub struct ReaperPassOptions {
     pub reap: ReapWorkersOptions,
     pub operational_sweep_batch: i64,
     pub run_lease_expiry: bool,
-    pub lease_expiry_batch: crate::core::config::bounded::PassBatchSize,
+    pub lease_expiry_batch: perennial_core_model::core::config::bounded::PassBatchSize,
     pub run_deadline_expiry: bool,
-    pub deadline_expiry_batch: crate::core::config::bounded::PassBatchSize,
+    pub deadline_expiry_batch: perennial_core_model::core::config::bounded::PassBatchSize,
     pub run_wake_up_deadline_pass: bool,
     pub wake_up_deadline_batch: i32,
     pub run_arrival_pass: bool,
@@ -733,13 +735,15 @@ impl Default for ReaperPassOptions {
             reap: ReapWorkersOptions::default(),
             operational_sweep_batch: DEFAULT_OPERATIONAL_SWEEP_BATCH,
             run_lease_expiry: true,
-            lease_expiry_batch: crate::core::config::bounded::PassBatchSize::from_constant(
-                DEFAULT_TASK_MAINTENANCE_BATCH as u32,
-            ),
+            lease_expiry_batch:
+                perennial_core_model::core::config::bounded::PassBatchSize::from_constant(
+                    DEFAULT_TASK_MAINTENANCE_BATCH as u32,
+                ),
             run_deadline_expiry: true,
-            deadline_expiry_batch: crate::core::config::bounded::PassBatchSize::from_constant(
-                DEFAULT_TASK_MAINTENANCE_BATCH as u32,
-            ),
+            deadline_expiry_batch:
+                perennial_core_model::core::config::bounded::PassBatchSize::from_constant(
+                    DEFAULT_TASK_MAINTENANCE_BATCH as u32,
+                ),
             run_wake_up_deadline_pass: true,
             wake_up_deadline_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_arrival_pass: true,
@@ -1484,11 +1488,11 @@ mod sweep_answer_tests {
 mod dead_worker_releaser_tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::catalog::{AttemptEndedBy, RunEndKind};
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::test_support::LogCapture;
+    use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
 
     #[tokio::test]
     async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
@@ -1805,18 +1809,18 @@ mod dead_worker_releaser_tests {
             register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
             TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
         };
-        use crate::core::declarations::{
-            ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
-            RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-            WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-        };
-        use crate::core::task::execution::ExecutionMode;
         use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
         use crate::test_support::TestDatabase;
         use crate::workflow_engine::start::{
             prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
         };
         use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+        use perennial_core_model::core::declarations::{
+            ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
+            RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+            WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        };
+        use perennial_core_model::core::task::execution::ExecutionMode;
 
         let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
@@ -1864,13 +1868,14 @@ mod dead_worker_releaser_tests {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: vec![],
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+            code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1879,7 +1884,7 @@ mod dead_worker_releaser_tests {
                 request_record_days: 1,
                 batches_at_once: 4,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
         };
 
@@ -1948,7 +1953,7 @@ mod dead_worker_releaser_tests {
             &ClaimWakeUpsRequest {
                 worker_id: dead.worker_id,
                 routes: vec![route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2092,7 +2097,7 @@ mod dead_worker_releaser_tests {
             &ClaimWakeUpsRequest {
                 worker_id: peer.worker_id,
                 routes: vec![route],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(2),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(2),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -2262,7 +2267,7 @@ mod dead_worker_releaser_tests {
         let connect = crate::db::ConnectPlan::load(
             &settings,
             &env,
-            &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+            &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
             crate::db::ConnectPurpose::Writes,
         )
         .expect("connect plan");
@@ -2272,7 +2277,7 @@ mod dead_worker_releaser_tests {
                 sizing: crate::db::PoolSizing::new(
                     3,
                     crate::db::Reserve::KeepFree(
-                        crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS,
+                        perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS,
                     ),
                 )
                 .expect("sizing"),
@@ -2280,7 +2285,7 @@ mod dead_worker_releaser_tests {
                 checkout_wait: Duration::from_secs(5),
                 idle_ping: crate::db::IdlePing::Off,
                 max_age: crate::db::ConnectionAge::Unlimited,
-                idle_close: crate::core::config::idle_close::IdleClose::Never,
+                idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
                 protocol: crate::db::StatementProtocol::PreparedPerConnection,
             },
             Arc::new(connect),

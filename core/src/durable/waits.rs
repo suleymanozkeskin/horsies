@@ -52,13 +52,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-use crate::core::id_texts::{ChangeSeen, ChangeToken};
 use crate::durable::recorded_calls::{TaskRunTarget, WorkflowRunTarget};
 use crate::durable::replay::compute_durable_input_digest;
 use crate::durable::{DurableBodyError, DurableHandle, DurableStepOutcome};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
     WorkflowRunFact,
@@ -69,6 +65,14 @@ use crate::workflow_engine::signals::{
     EndRequested, ReplyNotComingCause, SentSignalRef, SignalMatchKey,
 };
 use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+use perennial_core_model::core::defaults::{
+    FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM,
+};
+use perennial_core_model::core::id_texts::{ChangeSeen, ChangeToken};
+use perennial_core_model::refusal::{
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
+};
 
 pub(super) use answers::delete_member_answers_in_tx;
 pub(super) use confirmed::{look_before_phase1_on, EarlyLook, EarlyLookCause};
@@ -1080,7 +1084,9 @@ mod pure_tests {
                 crate::workflow_engine::stored_run::StoredObservedFact::WorkflowEnded {
                     state: WorkflowRunState::Cancelled,
                     ended_at: DateTime::<Utc>::from_timestamp_micros(5_000_000).expect("ts"),
-                    cancel_cause: Some(crate::catalog::CancelCause::CancelledByOperator),
+                    cancel_cause: Some(
+                        perennial_core_model::catalog::CancelCause::CancelledByOperator,
+                    ),
                     deadline_cause: None,
                     failure: None,
                     stored_result: None,

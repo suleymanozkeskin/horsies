@@ -33,13 +33,13 @@ use crate::broker::terminalization::{
     end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     EndTaskRunRetry,
 };
-use crate::catalog::{RunEndKind, SeatEndCode};
-use crate::core::lifecycle::{AttemptFence, AttemptQueueState};
 use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::{
     reap_unreaped_workers, ReapWorkersOptions, ReapWorkersReport, TaskEndDeadWorkerReleaser,
 };
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode};
+use perennial_core_model::core::lifecycle::{AttemptFence, AttemptQueueState};
 
 /// The end of an attempt that a stop request reached: cancelled by the task
 /// run cancel, with no result, whoever writes it; `ended_how` names how its

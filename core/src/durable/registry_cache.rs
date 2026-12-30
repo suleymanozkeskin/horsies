@@ -25,9 +25,9 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, read_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::declarations::{RetentionFamily, RetentionKind};
 use crate::db::{CorePool, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::values::{RetentionDays, RetentionWire};
+use perennial_core_model::core::declarations::{RetentionFamily, RetentionKind};
 
 static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_period_class",
@@ -268,18 +268,22 @@ impl DurableRegistryCache {
         pool: &CorePool,
         log: StatementLog,
         task_name: &str,
-    ) -> Result<Result<i16, crate::catalog::DeployCode>, BrokerError> {
+    ) -> Result<Result<i16, perennial_core_model::catalog::DeployCode>, BrokerError> {
         let deadline = pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(pool, &LOOKUP_TASK_DEFAULT_CLASS, deadline).await?;
         let name_text = task_name.to_owned();
         let bound = LOOKUP_TASK_DEFAULT_CLASS.bind().value(&name_text).finish();
         let rows = read_on(&mut conn, log, &bound, deadline).await?;
         let Some(row) = first_row(rows) else {
-            return Ok(Err(crate::catalog::DeployCode::TaskNotRegistered));
+            return Ok(Err(
+                perennial_core_model::catalog::DeployCode::TaskNotRegistered,
+            ));
         };
         let kind: i16 = column(&row, &LOOKUP_TASK_DEFAULT_CLASS, "kind")?;
         if kind != 1 {
-            return Ok(Err(crate::catalog::DeployCode::TaskNotQueued));
+            return Ok(Err(
+                perennial_core_model::catalog::DeployCode::TaskNotQueued,
+            ));
         }
         let class_id: Option<i16> = column(&row, &LOOKUP_TASK_DEFAULT_CLASS, "retention_class_id")?;
         let id = class_id.ok_or_else(|| {
@@ -417,7 +421,7 @@ impl DurableRegistryCache {
 #[cfg(test)]
 mod cache_alloc_tests {
     use super::*;
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     #[test]
     fn registry_cache_known_value_name_id_makes_zero_heap_allocs() {

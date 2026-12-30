@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::model::{
     EndHookList, HookOwnerRun, HookStartReport, HookSubject,
@@ -24,6 +23,7 @@ use crate::workflow_engine::hooks::start::{
     start_hooks_of_ends_in, EndedSubject, HookStartBatch, SubjectEnd,
 };
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 
 static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
     "end_hooks_lock_limit_keys_ascending",

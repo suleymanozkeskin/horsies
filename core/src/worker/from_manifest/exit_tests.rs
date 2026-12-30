@@ -36,20 +36,22 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{engine_written_error_codes, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::child_command::ChildCommand;
-use crate::core::declarations::{TaskKind, TaskOptionsSpec};
-use crate::core::served_app::ServedApp;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_holding_its_first_run, process_ended,
     shared_child_dying_with_its_runs, shared_child_with_a_stuck_run, stuck_run_log,
 };
+use perennial_core_model::catalog::{
+    engine_written_error_codes, ChildProcessExitKind, RunEndKind, SeatEndCode,
+};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::declarations::{TaskKind, TaskOptionsSpec};
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The `max_drain_time` of the draining test: far below the timeout of its
 /// tasks ([`SHARED_TIMEOUT_MICROS`]), so the kill at it is the drain kill.
@@ -601,7 +603,7 @@ fn a_shared_group_with_no_max_drain_time_is_refused() {
         *named = profile.clone();
     }
     let text = document.to_string();
-    assert!(crate::worker_manifest::parse_worker_manifest(&text).is_err());
+    assert!(perennial_core_model::worker_manifest::parse_worker_manifest(&text).is_err());
 }
 
 /// The start hook of the children is read from the manifest into the init
@@ -628,5 +630,8 @@ fn the_start_hook_of_the_manifest_reaches_the_init_frame_and_a_zero_limit_is_ref
     assert_eq!(plan.launch.start_hook, StartHookLimit::NoStartHook);
     document["child_launch"]["start_hook"] =
         json!({"kind": "START_HOOK", "max_duration_micros": 0});
-    assert!(crate::worker_manifest::parse_worker_manifest(&document.to_string()).is_err());
+    assert!(
+        perennial_core_model::worker_manifest::parse_worker_manifest(&document.to_string())
+            .is_err()
+    );
 }

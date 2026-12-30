@@ -13,13 +13,13 @@
 
 use super::*;
 use crate::broker::enqueue_task::SendTaskError;
-use crate::core::task::TaskRunOrigin;
 use crate::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::history::identity::keys::{
     creating_run_limit_key_digest, no_creating_run_limit_key_digest,
 };
 use crate::history::rerun::tests::{sample_definition, sample_end, sample_run};
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
+use perennial_core_model::core::task::TaskRunOrigin;
 
 fn ended_source(decoded_input: Option<DecodedValue>) -> RerunSourceSnapshot {
     let run = sample_run(TaskRunOrigin::Send, None);
@@ -285,7 +285,7 @@ fn prepared_with(
 /// its length before any write; a key of exactly the bound is accepted.
 #[test]
 fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length() {
-    use crate::core::defaults::KEY_TEXT_PLAIN_MAXIMUM;
+    use perennial_core_model::core::defaults::KEY_TEXT_PLAIN_MAXIMUM;
 
     for length in [0, KEY_TEXT_PLAIN_MAXIMUM + 1] {
         let once = SendOnce {
@@ -313,7 +313,9 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
 /// request digest (`1e-06` and `0.000001` are two requests).
 #[test]
 fn the_input_bytes_of_a_rerun_keep_their_exponent_spelling_and_drive_the_digest() {
-    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
+    use perennial_core_model::core::value_codec::{
+        decode_stored_bytes, CodecContext, CodecRole, CodecRoot,
+    };
 
     let spelled = br#"{"v":1e-06,"nested":[1e+20,0.0001,-0.0]}"#;
     let plain = br#"{"v":0.000001,"nested":[100000000000000000000,0.0001,-0.0]}"#;

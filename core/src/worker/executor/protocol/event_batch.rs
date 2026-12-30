@@ -3,7 +3,7 @@
 //!
 //! The frame checks the size of each event and the number of events. It does
 //! not read an event: the handler child decodes each one on its own
-//! ([`crate::events::decode_event`]), so a refusal of one event leaves the
+//! ([`perennial_core_model::events::decode_event`]), so a refusal of one event leaves the
 //! other events of the batch to their own decode. Pure: no I/O.
 
 use std::ops::Range;
@@ -11,9 +11,9 @@ use std::ops::Range;
 use serde_json::value::RawValue;
 
 use super::metadata::{text_body, MalformedFrame};
-use crate::core::codec::{check_json_text, to_json_bytes};
-use crate::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
-use crate::events::{encode_event, AnyEvent, EventEncodeError};
+use perennial_core_model::core::codec::{check_json_text, to_json_bytes};
+use perennial_core_model::core::frame_bounds::{MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES};
+use perennial_core_model::events::{encode_event, AnyEvent, EventEncodeError};
 
 /// One event in its wire form: the compact JSON text of [`encode_event`],
 /// at most [`MAX_EVENT_WIRE_BYTES`] bytes. Only [`WireEvent::of`] builds it.

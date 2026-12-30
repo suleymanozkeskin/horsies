@@ -11,9 +11,9 @@ use crate::broker::migrations::{
     BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::catalog::DeployCode;
 use crate::db::{PayloadFilter, PoolSizingError};
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::DeployCode;
 
 /// The loops of a worker parent, as the worker builder passes them.
 const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {
@@ -38,10 +38,10 @@ fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
 /// conversion of the core. `None` for an error that is not a deploy refusal.
 fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
     use crate::client_calls::refusal_of::RefusalOf;
-    use crate::core::call_name::CallName;
-    use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::failure::Failure;
-    use crate::refusal::RefusalKind;
+    use perennial_core_model::core::call_name::CallName;
+    use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+    use perennial_core_model::refusal::failure::Failure;
+    use perennial_core_model::refusal::RefusalKind;
     let site = CallSite {
         call: CallName::Send,
         access: StatementAccess::ReadOnly,
@@ -837,7 +837,7 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
         .expect("hold the install lock");
     let before = baseline_rows(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(1);
 
     let refused = connect_process(
         &inputs_of(config, PoolProfile::Producer),

@@ -28,14 +28,14 @@ use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, workflow_class,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{WaitTarget, WorkflowForm};
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::{WaitTarget, WorkflowForm};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The pause of the task step of the database failure test: its wake-up
 /// suspends at once, long before the step ends.

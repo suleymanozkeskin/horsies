@@ -30,8 +30,6 @@ use super::worker_facts::WorkerFactsRead;
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
-use crate::core::task::ExecutionMode;
-use crate::events::feed_codes::FeedEventKind;
 use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{register_reader, FeedMaxLag, FeedReaderName, FeedStart};
@@ -40,6 +38,8 @@ use crate::feed::support::{event_of, write_group};
 use crate::history::purge::test_fixture::PinnedLeaf;
 use crate::live_check::findings::tests::send_plain_task;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 fn passing_inputs() -> HealthInputs {
     HealthInputs {

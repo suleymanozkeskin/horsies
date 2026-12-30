@@ -16,7 +16,7 @@ use super::end_cause::{
     ending_event_cause, run_end_cause, task_run_end_cause, EndingEventCause, FailCommandIssuer,
     ResolvedEndCause, RunEndingEvent,
 };
-use crate::catalog::{
+use perennial_core_model::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowStateChangeCause,
 };
 

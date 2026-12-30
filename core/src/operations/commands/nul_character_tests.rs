@@ -1,13 +1,13 @@
 //! A NUL character in the texts of a command.
 
-use crate::catalog::InvalidCallCode;
-use crate::core::task::send_types::{SendOnce, SendOnceError};
-use crate::model_test_support::refusal_classes::name;
 use crate::operations::commands::types::OperatorReason;
-use crate::refusal::call_field::CallField;
-use crate::refusal::ids::{KeyText, KeyTextRefused};
-use crate::refusal::subject::{RegisteredName, RegisteredNameRefused};
-use crate::refusal::TextHasNul;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::task::send_types::{SendOnce, SendOnceError};
+use perennial_core_model::model_test_support::refusal_classes::name;
+use perennial_core_model::refusal::call_field::CallField;
+use perennial_core_model::refusal::ids::{KeyText, KeyTextRefused};
+use perennial_core_model::refusal::subject::{RegisteredName, RegisteredNameRefused};
+use perennial_core_model::refusal::TextHasNul;
 
 /// A name, a key and a reason refuse a NUL character with its own code, and
 /// the length keeps the code of each.

@@ -27,7 +27,6 @@ use std::sync::Arc;
 use super::worker_telemetry::{HandlerChildInputs, HandlerChildNeed};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::BrokerPools;
-use crate::client_settings::app_settings::SendsAndStarts;
 use crate::worker::children::ChildLaunch;
 use crate::worker::executor::handler_child::{
     start_notice_forwarder, HandlerChildBounds, HandlerChildConfig, HandlerChildRun,
@@ -41,7 +40,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::notice_route::{FeedBell, NoticeRoute};
 use crate::worker::executor::supervisor::{SpawnerHandle, CHILD_KILL_WAIT};
 use crate::worker::telemetry::WorkerTelemetry;
-use crate::worker_manifest::{EventHandlers, WorkerEndedSpans};
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::worker_manifest::{EventHandlers, WorkerEndedSpans};
 
 /// The running notice pipeline of a worker.
 pub(crate) enum NoticePipeline {

@@ -27,7 +27,6 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
@@ -38,6 +37,7 @@ use crate::workflow_engine::signals::{
     SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
 
 /// The longest wait for a side of a test.
 const SIDE_WAIT: Duration = Duration::from_secs(20);

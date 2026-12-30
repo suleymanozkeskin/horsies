@@ -314,28 +314,28 @@ timeout_minutes = 10
 
 [[check]]
 id = "exception-cut-mark-inside-the-bound"
-file = "core/src/core/task/exception_text.rs"
+file = "core/model/src/core/task/exception_text.rs"
 find = '''let mut end = limit - EXCEPTION_CUT_MARK.len();'''
 replace = '''let mut end = limit;'''
-command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+command = '''cargo test -p perennial-core-model --lib -- core::task::exception_text'''
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "exception-text-bounds-are-the-published-sizes"
-file = "core/src/core/task/exception_text.rs"
+file = "core/model/src/core/task/exception_text.rs"
 find = '''pub const MAX_TRACEBACK_BYTES: usize = 64 * 1024;'''
 replace = '''pub const MAX_TRACEBACK_BYTES: usize = 128 * 1024;'''
-command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+command = '''cargo test -p perennial-core-model --lib -- core::task::exception_text'''
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
 id = "exception-text-bound-traceback-is-the-traceback-size"
-file = "core/src/core/task/exception_text.rs"
+file = "core/model/src/core/task/exception_text.rs"
 find = '''            Self::Traceback => MAX_TRACEBACK_BYTES,'''
 replace = '''            Self::Traceback => MAX_EXCEPTION_TEXT_BYTES,'''
-command = '''cargo test -p perennial-core --lib -- core::task::exception_text'''
+command = '''cargo test -p perennial-core-model --lib -- core::task::exception_text'''
 expect = "fail"
 timeout_minutes = 45
 
@@ -368,7 +368,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "over-bound-error-code-key-is-published"
-file = "core/src/core/task/result_blocks.rs"
+file = "core/model/src/core/task/result_blocks.rs"
 find = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_error_code";'''
 replace = '''pub const REFUSED_ERROR_CODE_KEY: &str = "refused_code";'''
 command = '''cargo test -p perennial-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
@@ -377,7 +377,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "over-bound-error-of-a-value-names-a-value"
-file = "core/src/core/task/result_blocks.rs"
+file = "core/model/src/core/task/result_blocks.rs"
 find = '''serde_json::Value::from(REFUSED_OUTCOME_VALUE),'''
 replace = '''serde_json::Value::from(REFUSED_OUTCOME_ERROR),'''
 command = '''cargo test -p perennial-core --lib -- child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text'''
@@ -386,7 +386,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "least-stored-size-holds-the-largest-library-error"
-file = "core/src/core/task/result_blocks.rs"
+file = "core/model/src/core/task/result_blocks.rs"
 find = '''pub const MIN_STORED_SIZE: u64 = 2 * 1024 * 1024;'''
 replace = '''pub const MIN_STORED_SIZE: u64 = 64 * 1024;'''
 command = '''cargo test -p perennial-core --lib -- child_host::tests::the_largest_panic_envelope_fits_the_least_stored_size'''
@@ -3061,12 +3061,12 @@ timeout_minutes = 45
 
 [[check]]
 id = "a-stored-policy-retries-no-code-that-no-policy-can-name"
-file = "core/src/core/task/retry.rs"
+file = "core/model/src/core/task/retry.rs"
 find = '''            && BuiltInCode::from_str_code(error_code)
                 .is_none_or(BuiltInCode::is_retryable_by_policy)
 '''
 replace = ""
-command = 'cargo test -p perennial-core --lib -- core::task::retry::tests::a_stored_policy_retries_no_built_in_code_that_no_policy_can_name --exact'
+command = 'cargo test -p perennial-core-model --lib -- core::task::retry::tests::a_stored_policy_retries_no_built_in_code_that_no_policy_can_name --exact'
 expect = "fail"
 timeout_minutes = 45
 

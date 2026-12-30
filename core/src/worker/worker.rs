@@ -28,20 +28,11 @@ use crate::broker::terminalization::{
 use crate::broker::worker_state::{
     write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
 };
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::lifecycle::AttemptFence;
-#[cfg(test)]
-use crate::core::lifecycle::ExitFacts;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::durable::wake_up::{
     reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
     WakeUpPolicy,
 };
-use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::SnapshotClock;
 use crate::worker::claim_pass::{
@@ -81,6 +72,15 @@ use crate::worker::relay::{
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::workflow_engine::unbegun_wake_up::{give_back_unbegun_wake_up, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::lifecycle::AttemptFence;
+#[cfg(test)]
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::events::SpanEndState;
 
 /// How many renewals of a held claim fit in its claim lease.
 const CLAIM_RENEWALS_PER_LEASE: u32 = 3;
@@ -110,7 +110,8 @@ pub struct WorkerCoordinatorConfig {
     pub registered_workflow_versions: RegisteredWorkflowVersions,
     /// The segment step limit of each durable function version, from its
     /// checked declaration.
-    pub segment_limits: HashMap<(String, i16), crate::core::declarations::SegmentStepLimit>,
+    pub segment_limits:
+        HashMap<(String, i16), perennial_core_model::core::declarations::SegmentStepLimit>,
     /// Validated wake-up timing & crash-limit policy (`None` for task-only workers).
     pub wake_up_policy: Option<WakeUpPolicy>,
     pub claim_limit: ClaimLimit,
@@ -627,7 +628,8 @@ pub struct WorkerCoordinator {
     /// the worker claims no wake-up of them any more.
     withdrawn_versions: WithdrawnVersions,
     registered_workflow_versions: RegisteredWorkflowVersions,
-    segment_limits: HashMap<(String, i16), crate::core::declarations::SegmentStepLimit>,
+    segment_limits:
+        HashMap<(String, i16), perennial_core_model::core::declarations::SegmentStepLimit>,
     wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: ClaimLimit,
     claim_lease: Duration,
@@ -672,7 +674,7 @@ impl WorkerCoordinator {
         app_outboxes: AppOutboxRelays,
         config: WorkerCoordinatorConfig,
     ) -> Self {
-        crate::refusal::install_defect_panic_hook();
+        perennial_core_model::refusal::install_defect_panic_hook();
         let regains = config.held_ends.regains().clone();
         let writer = CoreEndBatchWriter::new(
             Arc::clone(&main_pool),
@@ -1926,13 +1928,13 @@ mod tests {
         publish_task_value, read_published_value, PublishTaskValueRequest, PublishedValueData,
         ReadPublishedValueOutcome,
     };
-    use crate::catalog::{ChildProcessExitKind, RunEndKind};
-    use crate::core::task::retry::read_stored_options;
-    use crate::core::value_codec::CodecRoot;
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
+    use perennial_core_model::catalog::{ChildProcessExitKind, RunEndKind};
+    use perennial_core_model::core::task::retry::read_stored_options;
+    use perennial_core_model::core::value_codec::CodecRoot;
 
     /// A wake-up whose begin or end write failed while the worker still
     /// held it is reconciled only after the worker forgets the run: the
@@ -2123,7 +2125,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"step-1-log".to_vec(),
                 codec_root: CodecRoot::task_run(fence0.task_run_id),
-                limit: crate::core::task::OutputLimit::Unlimited,
+                limit: perennial_core_model::core::task::OutputLimit::Unlimited,
             },
             None,
         )
@@ -2255,7 +2257,7 @@ mod tests {
                     tree_root: attempt.tree_root,
                     key: crate::broker::terminalization::RunKey::NotRead,
                     operation_chain_root: attempt.task_run_id,
-                    lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                    lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),
                     claimed_at: attempt.claimed_at,
@@ -2263,15 +2265,15 @@ mod tests {
                     begun_at: attempt.begun_at,
                     retention_class_id: attempt.retention_class_id,
                     origin: attempt.origin,
-                    execution: crate::core::task::ExecutionMode::SharedAsync,
+                    execution: perennial_core_model::core::task::ExecutionMode::SharedAsync,
                     workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                     retry: crate::worker::executor::slots::RetryFacts {
                         retry_count: 0,
                         max_retries: 2,
                     },
                     options: options.clone(),
-                    trace: crate::events::RunTrace::NoCarrier,
-                    trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
+                    trace: perennial_core_model::events::RunTrace::NoCarrier,
+                    trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
                 };
                 ExitedOccupant {
                     facts: facts.clone(),
@@ -2306,7 +2308,7 @@ mod tests {
                 .map(|(_, decision)| decision);
             assert_eq!(
                 decided.map(|decision| decision.seat_end),
-                Some(crate::catalog::SeatEndCode::LostWithSharedChildProcess),
+                Some(perennial_core_model::catalog::SeatEndCode::LostWithSharedChildProcess),
                 "{id}"
             );
         }
@@ -2357,11 +2359,6 @@ mod tests {
             register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
             TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
         };
-        use crate::core::declarations::{
-            ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
-            RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-            WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-        };
         use crate::history::commands::CoverageOptions;
         use crate::test_support::TestDatabase;
         use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey};
@@ -2369,6 +2366,11 @@ mod tests {
             prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
         };
         use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+        use perennial_core_model::core::declarations::{
+            ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration,
+            RetentionFamily, RetentionKind, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
+            WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        };
 
         let db = crate::test_support::installed_database().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
@@ -2418,13 +2420,14 @@ mod tests {
                     wake_up_priority: 50,
                     execution_mode: ExecutionMode::SharedAsync,
                     run_limit: None,
-                    run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                    run_deadline:
+                        perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                     run_hooks: vec![],
                     step_definitions: vec![],
                     signals: vec![],
                     retention: Some(RetentionKind::Period { days: 14 }),
                 }],
-                code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+                code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8_388_608,
                     cluster_cap: None,
@@ -2433,7 +2436,7 @@ mod tests {
                     request_record_days: 1,
                     batches_at_once: 4,
                     lock_entries_for_other_apps:
-                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                        perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
                 },
             },
         )
@@ -2562,7 +2565,7 @@ mod tests {
         let held_0 = coord
             .live_wake_ups
             .hold(
-                crate::core::task::execution::ExecutionMode::Isolated,
+                perennial_core_model::core::task::execution::ExecutionMode::Isolated,
                 WakeUpFenceKey::new(run_ids[0], by_id[&run_ids[0]].claim_generation),
                 CancelBell::default(),
                 None,
@@ -2821,7 +2824,7 @@ mod tests {
         let coordinator = unreached_coordinator(Duration::from_secs(60));
         let held = coordinator.held_ends.hold(
             crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
-            crate::core::config::ByteSize::from_bytes(16),
+            perennial_core_model::core::config::ByteSize::from_bytes(16),
         );
         let released = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2846,7 +2849,7 @@ mod tests {
         let coordinator = unreached_coordinator(Duration::from_millis(200));
         let _held = coordinator.held_ends.hold(
             crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
-            crate::core::config::ByteSize::from_bytes(16),
+            perennial_core_model::core::config::ByteSize::from_bytes(16),
         );
         let began = std::time::Instant::now();
 
@@ -2997,9 +3000,11 @@ mod tests {
             own_timeout_passed: false,
         };
         let task = ClaimedTask {
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_id: attempt.task_run_id,
-            tree_root: crate::core::value_codec::CodecRoot::task_run(attempt.task_run_id),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                attempt.task_run_id,
+            ),
             key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: attempt.task_run_id,
             task_name: attempt.task_name.clone(),
@@ -3009,15 +3014,15 @@ mod tests {
             begun_at: attempt.begun_at,
             retention_class_id: attempt.retention_class_id,
             origin: attempt.origin,
-            execution: crate::core::task::ExecutionMode::SharedAsync,
+            execution: perennial_core_model::core::task::ExecutionMode::SharedAsync,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             retry: crate::worker::executor::slots::RetryFacts {
                 retry_count: 0,
                 max_retries: i32::from(max_attempts - 1),
             },
             options: read_stored_options(options_json),
-            trace: crate::events::RunTrace::NoCarrier,
-            trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
+            trace: perennial_core_model::events::RunTrace::NoCarrier,
+            trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
         };
         ExitedOccupant {
             facts,
@@ -3055,7 +3060,9 @@ mod tests {
 
         let cause = BlockedLoopCause {
             blocked_micros: 5_200_000,
-            location: crate::core::reported_work::BlockedWhere::cut("app/tasks.py:42 in spin"),
+            location: perennial_core_model::core::reported_work::BlockedWhere::cut(
+                "app/tasks.py:42 in spin",
+            ),
         };
         let settled = coord
             .settle_child_exit(&ChildExitInput {
@@ -3166,7 +3173,9 @@ mod tests {
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
         let cause = BlockedLoopCause {
             blocked_micros: 4_100_000,
-            location: crate::core::reported_work::BlockedWhere::cut("app/tasks.py:99"),
+            location: perennial_core_model::core::reported_work::BlockedWhere::cut(
+                "app/tasks.py:99",
+            ),
         };
         let _settled = coord
             .settle_child_exit(&ChildExitInput {
