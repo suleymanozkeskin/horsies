@@ -1,12 +1,12 @@
 """A durable function whose steps take and give a text that is above the default stored value limit, on a worker that
-declares a larger limit."""
+declares a larger limit: in bytes (`app_at_most_bytes`), or the largest storable value (`app_largest_storable`)."""
 
 from __future__ import annotations
 
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import perennial
 from tests.e2e.scenarios.programs.common import (
@@ -28,6 +28,17 @@ STEP_TIMEOUT: Final = timedelta(seconds=30)
 """Below the time limit of a wake-up, in which an inline step runs."""
 
 
+type DeclaredLimit = Literal['at_most_bytes', 'largest_storable']
+
+
+def limit_of(declared: DeclaredLimit) -> perennial.StoredValueLimit:
+    match declared:
+        case 'at_most_bytes':
+            return perennial.StoredValueLimit.at_most_bytes(DECLARED_LIMIT_BYTES)
+        case 'largest_storable':
+            return perennial.StoredValueLimit.LARGEST_STORABLE
+
+
 @dataclass(frozen=True)
 class Program:
     definitions: perennial.Definitions
@@ -35,7 +46,7 @@ class Program:
 
 
 @functools.cache
-def program() -> Program:
+def program(declared: DeclaredLimit) -> Program:
     shared = perennial.Execution.SHARED
 
     @perennial.task('large_echo', execution=shared, timeout=STEP_TIMEOUT, cancel_grace=timedelta(seconds=1))
@@ -70,7 +81,7 @@ def program() -> Program:
     definitions = perennial.Definitions(
         tasks=(echo, echo_in_transaction),
         workflows=(large_steps,),
-        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(DECLARED_LIMIT_BYTES)),
+        cluster=perennial.Cluster(stored_value_limit=limit_of(declared)),
     )
     return Program(definitions=definitions, large_steps=large_steps)
 
@@ -91,6 +102,10 @@ def _worker() -> perennial.Worker:
 
 
 def __getattr__(name: str) -> perennial.AsyncPerennial:
-    if name == 'app':
-        return worker_app(program().definitions, _worker())
-    raise AttributeError(name)
+    match name:
+        case 'app_at_most_bytes':
+            return worker_app(program('at_most_bytes').definitions, _worker())
+        case 'app_largest_storable':
+            return worker_app(program('largest_storable').definitions, _worker())
+        case _:
+            raise AttributeError(name)

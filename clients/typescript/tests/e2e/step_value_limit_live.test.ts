@@ -1,4 +1,4 @@
-// The value limit of the cluster (`cluster.storedValueLimitBytes`) holds for each kind of step of a durable function: a
+// The value limit of the cluster (`cluster.storedValueLimit`) holds for each kind of step of a durable function: a
 // queued step, an inline step and a database step. On a live worker that declares more than the default of 8 MiB, a value
 // between the two is the input and the output of each step. On one that declares less, an output above the declared limit
 // ends each step with `RESULT_TOO_LARGE`.
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok, StoredValueLimit } from "../../perennial/src/index.ts";
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok } from "../../perennial/src/index.ts";
 import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -19,7 +19,8 @@ const KIBIBYTE = 1_024;
 const MEBIBYTE = 1_024 * KIBIBYTE;
 
 interface LimitCase {
-  readonly declaredLimitBytes: number;
+  /** The declared limit, as the source of the worker writes it. */
+  readonly declaredLimit: string;
   /** The input of each step, and how often its output repeats it. */
   readonly inputLength: number;
   readonly times: number;
@@ -29,13 +30,19 @@ interface LimitCase {
 
 const CASES: Readonly<Record<string, LimitCase>> = {
   "a value above the default limit and below the declared one passes": {
-    declaredLimitBytes: 64 * MEBIBYTE,
+    declaredLimit: `StoredValueLimit.atMostBytes(${String(64 * MEBIBYTE)})`,
+    inputLength: 9 * MEBIBYTE,
+    times: 1,
+    end: `COMPLETED ${String(9 * MEBIBYTE)}`,
+  },
+  "a value above the default limit passes with the largest storable value": {
+    declaredLimit: "StoredValueLimit.LARGEST_STORABLE",
     inputLength: 9 * MEBIBYTE,
     times: 1,
     end: `COMPLETED ${String(9 * MEBIBYTE)}`,
   },
   "an output above the declared limit and below the default one is refused": {
-    declaredLimitBytes: 64 * KIBIBYTE,
+    declaredLimit: `StoredValueLimit.atMostBytes(${String(64 * KIBIBYTE)})`,
     inputLength: KIBIBYTE,
     times: 100,
     end: "NOT_COMPLETED RESULT_TOO_LARGE",
@@ -44,9 +51,9 @@ const CASES: Readonly<Record<string, LimitCase>> = {
 
 /** The worker of a case: each of its three steps repeats its input. A child of the worker runs this program too: `serve`
  * is the child host there. */
-function workerSource({ declaredLimitBytes, inputLength, times }: LimitCase): string {
+function workerSource({ declaredLimit, inputLength, times }: LimitCase): string {
   return `
-import { Definitions, Duration, Perennial, Retention, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, StoredValueLimit, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const text = { input: h.string(), output: h.string(), timeout: Duration.seconds(30) };
 const repeated = (input) => ok(input.repeat(${String(times)}));
@@ -70,7 +77,7 @@ const definitions = Definitions({
       return ok(ends.map(endText));
     }),
   ],
-  cluster: { storedValueLimit: StoredValueLimit.atMostBytes(${String(declaredLimitBytes)}) },
+  cluster: { storedValueLimit: ${declaredLimit} },
 });
 
 const created = Perennial.create(definitions, {

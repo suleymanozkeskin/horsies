@@ -186,3 +186,26 @@ async fn a_new_segment_with_an_input_over_the_limit_answers_the_call() {
         ["VALUE_TOO_LARGE"]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_largest_storable_value_takes_an_input_above_the_default_limit() {
+    let above_the_default_limit = "x".repeat(9 * 1024 * 1024);
+    let database = TestDatabase::create().await;
+    let answer: Result<i64, TestRuntimeReason> = TestRuntime::run(
+        Definitions::new()
+            .durable_function::<ChildTakesText>()
+            .cluster(Cluster::new().stored_value_limit(StoredValueLimit::LargestStorable)),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let call = ChildTakesText::call(above_the_default_limit);
+            let run = started(runtime.app().start(call).await);
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            match runtime.app().wait(&run, Duration::from_secs(1)).await {
+                Ok(WaitAnswer::Completed(answer)) => Ok(answer),
+                other => panic!("the run did not complete: {other:?}"),
+            }
+        },
+    )
+    .await;
+    assert_eq!(answer.expect("scope"), 0);
+}
