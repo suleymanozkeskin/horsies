@@ -103,8 +103,8 @@ fn each_code_that_a_workflow_end_names_is_a_code_of_the_catalog_or_a_step_code_o
         let is_engine_step_code = [
             crate::workflow_engine::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
             crate::workflow_engine::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-            crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-            crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+            crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+            crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
         ]
         .contains(&code);
         let is_custom = matches!(code, "PAYMENT_DECLINED" | "STEP_FAILED");

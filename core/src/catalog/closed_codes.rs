@@ -482,9 +482,9 @@ const ENGINE_WRITTEN_CODES_BOUND: usize = BuiltInCode::ALL.len()
     + 1;
 
 /// Engine error code written when a `record()` value exceeds `RECORDED_VALUE_MAXIMUM`.
-pub(crate) const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
+pub const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
 /// Engine error code written when a `publish()` value exceeds `stored_value_limit`.
-pub(crate) const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
+pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
 
 /// The codes that a durable run writes into a step that it ends itself, when a
 /// value is over the stored size limit. No code catalog holds them.

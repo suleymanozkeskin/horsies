@@ -39,7 +39,6 @@ durable host -> worker worker::executor::child_host::host_core::HostCoreState
 durable host -> worker worker::executor::child_host::host_core::HostCoreStop
 durable host -> worker worker::executor::child_host::host_core::HostCoreWatch
 durable host -> worker worker::executor::protocol::run_workflow::RunWorkflow
-model catalog -> store broker::result_types::DatabaseErrorCode
 model check::client_problem -> operations check::types::CheckProblem
 model check::client_problem -> operations check::types::CheckSeverity
 model check::client_problem -> operations check::types::CheckText
@@ -58,7 +57,6 @@ model client::faults -> operations operations::operation::sealed
 model client::faults -> operations operations::operation::sealed::Sealed
 model core::config::child_sizing -> worker worker::executor::protocol::attempt_frames::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER
 model core::lifecycle::attempt -> db db::Row
-model events -> store events::from_feed::notice_of
 model refusal -> operations refusal::convert::RefusalOf
 model worker_manifest -> operations client::config::OtlpEndpointText
 model worker_manifest::settings -> operations client::config::DatabaseSettings

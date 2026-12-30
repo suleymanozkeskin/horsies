@@ -297,7 +297,7 @@ jobs:
       - name: Check the core without the web feature
         id: core-no-web
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-no-web cargo check -p perennial-core --all-targets
+        run: group-verify-step.sh core-no-web cargo check $(python3 -I .github/scripts/core_crates.py packages) --all-targets
 
       - name: Check the client with each feature
         id: client-features
@@ -434,7 +434,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
-        run: group-verify-step.sh core cargo test -p perennial-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
+        run: group-verify-step.sh core cargo test $(python3 -I .github/scripts/core_crates.py tests) --lib --tests -- --test-threads 4
 
       - name: Test the extension module crate
         id: python-bridge

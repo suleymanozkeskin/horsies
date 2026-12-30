@@ -29,7 +29,7 @@ from faults.tier1.harness.claim_link import (
     wait_for_claim_link,
 )
 
-CORE_SRC = Path(__file__).resolve().parents[3] / 'core' / 'src'
+REPOSITORY = Path(__file__).resolve().parents[3]
 BASELINE = ClaimPassCounts(claimed=3, empty=10, failed=1)
 
 
@@ -66,7 +66,7 @@ def _run_wait(reads: list[ClaimPassRead], *, bound_s: float, poll_s: float = 0.1
 
 
 def test_claim_retry_defaults_pinned_to_core() -> None:
-    backoff_rs = (CORE_SRC / 'worker' / 'backoff.rs').read_text(encoding='utf-8')
+    backoff_rs = (REPOSITORY / 'core/src/worker/backoff.rs').read_text(encoding='utf-8')
     first = re.search(
         r'START_RETRY_FIRST_WAIT:\s*Duration\s*=\s*Duration::from_millis\(([\d_]+)\);',
         backoff_rs,

@@ -33,7 +33,8 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
 
-use crate::production_sources::{production_sources, without_test_items, ProductionSource};
+use crate::core_crates::production_sources_of_the_core;
+use crate::production_sources::{without_test_items, ProductionSource};
 
 /// The file of the list, below `src/`.
 const LIST_FILE: &str = "db/leaf_statements.rs";
@@ -539,8 +540,7 @@ fn source(relative: &str, text: &str) -> ProductionSource {
 
 #[test]
 fn each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let Scanned { reading, list } = scan(production_sources(&src));
+    let Scanned { reading, list } = scan(production_sources_of_the_core());
     let ListOfTheBound::Entries(entries) = list else {
         panic!("the scan met no file {LIST_FILE}");
     };

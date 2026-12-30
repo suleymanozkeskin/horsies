@@ -10,7 +10,7 @@
    python/perennial/_codes.pyi (one Literal alias per profile and class), __init__.pyi and sets.pyi (which public names the
    root and `perennial.sets` export).
 
-Usage: python3 -I tools/gen_code_sets.py [--core <path to the core crate, by default the repository core>] [--check]
+Usage: python3 -I tools/gen_code_sets.py [--repository <root of another checkout>] [--check]
 `--check` writes nothing and fails when a generated file differs from what it would write. Exit 0: no problem.
 """
 
@@ -30,17 +30,16 @@ import set_names  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = API_DIR.parent
-DEFAULT_CORE = REPO_ROOT / "core"
 CORE_ENUMS = {
-    "TransientCode": "src/catalog/closed_codes.rs",
-    "DeployCode": "src/catalog/closed_codes.rs",
-    "InvalidCallCode": "src/catalog/closed_codes.rs",
-    "BuiltInCode": "src/catalog/closed_codes.rs",
-    "WorkflowFailureCause": "src/catalog/closed_codes.rs",
-    "CancelCause": "src/catalog/closed_codes.rs",
-    "DeadlineCause": "src/catalog/closed_codes.rs",
-    "QuarantineReason": "src/catalog/closed_codes.rs",
-    "CheckProblemCode": "src/check/problem_code.rs",
+    "TransientCode": "core/src/catalog/closed_codes.rs",
+    "DeployCode": "core/src/catalog/closed_codes.rs",
+    "InvalidCallCode": "core/src/catalog/closed_codes.rs",
+    "BuiltInCode": "core/src/catalog/closed_codes.rs",
+    "WorkflowFailureCause": "core/src/catalog/closed_codes.rs",
+    "CancelCause": "core/src/catalog/closed_codes.rs",
+    "DeadlineCause": "core/src/catalog/closed_codes.rs",
+    "QuarantineReason": "core/src/catalog/closed_codes.rs",
+    "CheckProblemCode": "core/src/check/problem_code.rs",
 }
 COVERED_CATALOGS = (
     "TransientCode", "DeployCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause", "CancelCause",
@@ -68,11 +67,11 @@ def enum_in_file(path: Path, name: str) -> tuple[str, ...] | None:
     return tuple(re.sub(r"(?<!^)(?=[A-Z])", "_", variant).upper() for variant in variants)
 
 
-def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
+def core_builtin_end_members(repository: Path) -> tuple[str, ...] | None:
     """Every code that an end record can carry as a built-in failure: the BuiltInCode catalog,
     the three built-in task code families, the durable step limit codes and TASK_CANCELLED."""
-    catalog = core / "src/catalog/closed_codes.rs"
-    task = core / "src/core/task/error.rs"
+    catalog = repository / "core/src/catalog/closed_codes.rs"
+    task = repository / "core/src/core/task/error.rs"
     built_in = enum_in_file(catalog, "BuiltInCode")
     if built_in is None:
         return None
@@ -84,7 +83,7 @@ def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
         out.extend(members)
     text = catalog.read_text()
     for constant in ("ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD", "ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH"):
-        found = re.search(r"pub\(crate\) const " + constant + r': &str = "([A-Z0-9_]+)";', text)
+        found = re.search(r"pub const " + constant + r': &str = "([A-Z0-9_]+)";', text)
         if found is None:
             return None
         out.append(found.group(1))
@@ -95,10 +94,10 @@ def core_builtin_end_members(core: Path) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys(out))
 
 
-def core_enum(core: Path, name: str) -> tuple[str, ...] | None:
+def core_enum(repository: Path, name: str) -> tuple[str, ...] | None:
     if name == "BuiltInCode":
-        return core_builtin_end_members(core)
-    path = core / CORE_ENUMS[name]
+        return core_builtin_end_members(repository)
+    path = repository / CORE_ENUMS[name]
     return enum_in_file(path, name)
 
 
@@ -107,9 +106,9 @@ def _rust_text(text: str) -> str:
     return re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t", "r": "\r"}.get(match.group(1), match.group(1)), text)
 
 
-def core_remedies(core: Path) -> dict[str, str] | None:
+def core_remedies(repository: Path) -> dict[str, str] | None:
     """The remedy text of each CheckProblemCode member, from `#[code_catalog(remedy = "...")]` in the core."""
-    path = core / CORE_ENUMS["CheckProblemCode"]
+    path = repository / CORE_ENUMS["CheckProblemCode"]
     if not path.is_file():
         return None
     match = re.search(r"pub enum CheckProblemCode \{(.*?)\n\}", path.read_text(), re.S)
@@ -124,12 +123,12 @@ def core_remedies(core: Path) -> dict[str, str] | None:
     return out
 
 
-def compare_remedies(model: model_module.Model, core: Path) -> list[str]:
+def compare_remedies(model: model_module.Model, repository: Path) -> list[str]:
     """Every difference between the core remedy texts and [remedy.CheckProblemCode]."""
     problems: list[str] = []
-    core_table = core_remedies(core)
+    core_table = core_remedies(repository)
     if core_table is None:
-        return [f"CheckProblemCode remedies: not found in the core at {core}"]
+        return [f"CheckProblemCode remedies: not found in the core of {repository}"]
     model_table = model.remedies
     members = model.catalogs["CheckProblemCode"]
     for code in members:
@@ -148,14 +147,14 @@ def compare_remedies(model: model_module.Model, core: Path) -> list[str]:
     return problems
 
 
-def compare_core(model: model_module.Model, core: Path) -> tuple[list[str], list[str]]:
+def compare_core(model: model_module.Model, repository: Path) -> tuple[list[str], list[str]]:
     """The planned differences (listed v10 changes) and the problems (unlisted differences)."""
     planned: list[str] = []
     problems: list[str] = []
     for name in CORE_ENUMS:
-        core_members = core_enum(core, name)
+        core_members = core_enum(repository, name)
         if core_members is None:
-            problems.append(f"{name}: not found in the core at {core}")
+            problems.append(f"{name}: not found in the core of {repository}")
             continue
         model_members = model.catalogs[name]
         changes = model.catalog_changes.get(name, [])
@@ -430,14 +429,14 @@ def render_default_retention_files(days: int) -> dict[Path, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    _ = parser.add_argument("--core", type=Path, default=DEFAULT_CORE)
+    _ = parser.add_argument("--repository", type=Path, default=REPO_ROOT)
     _ = parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     model = model_module.load()
     problems = list(model.problems)
-    planned, core_problems = compare_core(model, args.core)
+    planned, core_problems = compare_core(model, args.repository)
     problems.extend(core_problems)
-    problems.extend(compare_remedies(model, args.core))
+    problems.extend(compare_remedies(model, args.repository))
     coverage_problems, findings = coverage(model)
     problems.extend(coverage_problems)
     outputs = {
@@ -446,7 +445,7 @@ def main() -> int:
         PYTHON_STUBS / "__init__.pyi": render_python_exports(render_python(model), in_sets=False),
         PYTHON_STUBS / "sets.pyi": render_python_exports(render_python(model), in_sets=True),
     }
-    if args.core == DEFAULT_CORE:
+    if args.repository == REPO_ROOT:
         outputs.update(render_default_retention_files(spec_default_retention_days()))
     for path, text in outputs.items():
         if args.check:
@@ -462,7 +461,7 @@ def main() -> int:
         print(f"finding: {line}")
     for line in problems:
         print(f"problem: {line}")
-    print(f"core {args.core}: {len(planned)} planned changes, {len(findings)} codes no call gives, "
+    print(f"core of {args.repository}: {len(planned)} planned changes, {len(findings)} codes no call gives, "
           f"{len(problems)} problems")
     return 1 if problems else 0
 

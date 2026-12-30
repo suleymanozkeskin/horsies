@@ -61,7 +61,7 @@ def test_the_input_offers_the_scopes_and_full_is_the_default() -> None:
 
 
 def test_the_jobs_of_a_landing_run_are_in_no_other_scope() -> None:
-    assert len(LANDING_ONLY) == 6
+    assert len(LANDING_ONLY) == 7
     for name, job in LANDING_ONLY.items():
         assert job['if'].startswith("inputs.scope == 'landing' && "), name
         assert job['needs'] == 'scope', name

@@ -35,7 +35,7 @@
 
 mod one_item;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -419,18 +419,16 @@ fn call_facts(request: &OneStatementRequest<'_>) -> Result<CallFacts, NotAsked> 
         .ok()
         .filter(|_| total <= STORED_VALUE_MAXIMUM)
         .ok_or(NotAsked::OutOfRange)?;
-    let births: Option<Vec<DateTime<Utc>>> = items
-        .iter()
-        .map(|item| uuid7_birth_at(item.task_run_id))
-        .collect();
-    let births = births.ok_or(NotAsked::OutOfRange)?;
+    let mut oldest: Option<DateTime<Utc>> = None;
+    let mut newest: Option<DateTime<Utc>> = None;
+    for item in items {
+        let birth = uuid7_birth_at(item.task_run_id).ok_or(NotAsked::OutOfRange)?;
+        oldest = Some(oldest.map_or(birth, |current| current.min(birth)));
+        newest = Some(newest.map_or(birth, |current| current.max(birth)));
+    }
     let id_times = match request.mode {
         SendMode::Repeat => None,
-        SendMode::Fresh => births
-            .iter()
-            .min()
-            .copied()
-            .zip(births.iter().max().copied()),
+        SendMode::Fresh => oldest.zip(newest),
     };
     Ok(CallFacts {
         total_bytes,
@@ -442,25 +440,12 @@ fn call_facts(request: &OneStatementRequest<'_>) -> Result<CallFacts, NotAsked> 
 ///
 /// Errors: [`NotAsked::ClassNotRead`].
 fn range_flags(pool: &CorePool, items: &[PreparedTaskSend]) -> Result<Vec<bool>, NotAsked> {
-    let classes: BTreeSet<i16> = items.iter().map(|item| item.retention_class_id).collect();
-    let asked: Vec<i16> = classes.iter().copied().collect();
-    let cache = pool.retention_class_cache();
-    let (known, missing) = cache.find(&asked);
-    let forever: BTreeSet<i16> = known
-        .iter()
-        .filter(|(_, class)| class.meta.kind_code() == 2)
-        .map(|(id, _)| *id)
-        .collect();
-    let of_tasks = known
-        .values()
-        .all(|class| class.family == RetentionFamily::Task);
-    if !missing.is_empty() || !of_tasks || !cache.not_found_open(&forever).is_empty() {
-        return Err(NotAsked::ClassNotRead);
-    }
-    Ok(items
-        .iter()
-        .map(|item| !forever.contains(&item.retention_class_id))
-        .collect())
+    pool.retention_class_cache()
+        .classes_have_ranges(
+            RetentionFamily::Task,
+            items.iter().map(|item| item.retention_class_id),
+        )
+        .ok_or(NotAsked::ClassNotRead)
 }
 
 /// The targets of `items`, in the order of their first item. Pure.
@@ -503,29 +488,43 @@ pub(crate) async fn send_in_one_statement(
     if pool.commit_has_a_duty() {
         return not_asked(NotAsked::CommitHasADuty);
     }
-    let asked = call_facts(&request).and_then(|facts| {
-        let flags = range_flags(pool, request.items)?;
-        let times: Result<Vec<ItemTimes>, NotAsked> = request.items.iter().map(times_of).collect();
-        Ok((facts, flags, times?))
-    });
-    let (facts, has_range, times) = match asked {
-        Ok(asked) => asked,
+    let facts = match call_facts(&request) {
+        Ok(facts) => facts,
         Err(why) => return not_asked(why),
     };
     let deadline = pool.caller_work_deadline();
-    let only_item = match request.form {
-        StatementForm::ByCount => only_item(request.items, &has_range, &times),
+    let single = match (request.form, request.items) {
+        (StatementForm::ByCount, [item]) => Some(item),
+        (StatementForm::ByCount, _) => None,
         #[cfg(test)]
-        StatementForm::List => None,
+        (StatementForm::List, _) => None,
     };
-    let ((statement, rows), doorbells) = match only_item {
-        Some((item, has_range, times)) => {
+    let ((statement, rows), doorbells) = match single {
+        Some(item) => {
+            let Some(has_range) = pool
+                .retention_class_cache()
+                .class_has_ranges(RetentionFamily::Task, item.retention_class_id)
+            else {
+                return not_asked(NotAsked::ClassNotRead);
+            };
+            let times = match times_of(item) {
+                Ok(times) => times,
+                Err(why) => return not_asked(why),
+            };
             let doorbells = Doorbells::of_one_item(pool.protocol());
             let (facts, way) = ((&facts, has_range, times), (doorbells, deadline));
             let sent = one_item::send_one_item(pool, log, (&request, item), facts, way);
             (sent.await?, doorbells)
         }
         None => {
+            let has_range = match range_flags(pool, request.items) {
+                Ok(flags) => flags,
+                Err(why) => return not_asked(why),
+            };
+            let times: Vec<ItemTimes> = match request.items.iter().map(times_of).collect() {
+                Ok(times) => times,
+                Err(why) => return not_asked(why),
+            };
             let sent = send_list(pool, log, &request, (&facts, &has_range, &times), deadline);
             (sent.await?, Doorbells::OwedInTheOutbox)
         }
@@ -576,20 +575,6 @@ impl Doorbells {
             Self::OwedInTheOutbox => true,
         }
     }
-}
-
-/// The one item of `items` with its range flag and its times, when there is one item. Pure.
-fn only_item<'a>(
-    items: &'a [PreparedTaskSend],
-    has_range: &[bool],
-    times: &[ItemTimes],
-) -> Option<(&'a PreparedTaskSend, bool, ItemTimes)> {
-    let [item] = items else {
-        return None;
-    };
-    let has_range = has_range.first().copied()?;
-    let times = times.first().copied()?;
-    Some((item, has_range, times))
 }
 
 /// The rows of a statement, with the statement that they come from.

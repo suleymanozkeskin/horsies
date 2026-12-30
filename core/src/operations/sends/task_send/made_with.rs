@@ -28,9 +28,12 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::enqueue_task::{NoticeDrain, SendMode, SendTaskBatchAnswer, SendTaskLineage};
+use crate::broker::enqueue_task::{
+    NoticeDrain, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskLineage,
+};
 use crate::broker::repeat::{
-    look_for_first_copy_of_sends, write_of_repeated_sends, FilledByDefinition, FirstCopyLook,
+    look_for_first_copy_of_send_items, look_for_first_copy_of_sends, outcome_of_one_send,
+    write_of_repeated_send, write_of_repeated_sends, FilledByDefinition, FirstCopyLook,
     NotCommittedCause, OptionsOfLostSend, RepeatOutcome, RepeatWrite,
 };
 use crate::broker::send_defaults_cache::TaskSendDefaults;
@@ -420,6 +423,33 @@ async fn repeat_write(
     registry_now(on, site, items, compared)
         .await
         .map(RegistryNow::repeat_write)
+}
+
+/// Repeats one send without cloning `item` into a one-element batch.
+pub(super) async fn repeated_one(
+    on: &Connected,
+    site: &CallSite,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+    options: &OptionsOfSend,
+) -> Result<RepeatOutcome<SendTaskAnswer>, Failure> {
+    let pools = on.open_pools().map_err(|error| error.failure(site))?;
+    let (pool, log) = (pools.main(), on.statement_log());
+    let items = std::slice::from_ref(item);
+    let looked = look_for_first_copy_of_send_items(pool, log, items)
+        .await
+        .map_err(|error| error.failure(site))?;
+    let absent = match looked {
+        FirstCopyLook::Answered(outcome) => {
+            return outcome_of_one_send(outcome).map_err(|error| error.failure(site));
+        }
+        FirstCopyLook::MustWrite(absent) => absent,
+    };
+    let write = repeat_write(on, site, items, options).await?;
+    let drain = NoticeDrain::Pump(&pools);
+    write_of_repeated_send(pool, log, drain, item, lineage, (absent, write))
+        .await
+        .map_err(|error| error.failure(site))
 }
 
 /// Repeats the send of `batch`, whose options are `options`, as a call from `lineage`.

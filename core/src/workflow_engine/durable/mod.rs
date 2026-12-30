@@ -176,9 +176,6 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
-pub(crate) use crate::catalog::{
-    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-};
 pub use crate::workflow_engine::call_candidates::CallCandidates;
 pub(crate) use crate::workflow_engine::expected_run;
 pub(crate) use crate::workflow_engine::run_events::{
@@ -226,6 +223,10 @@ pub use segments::{
     check_segment_capacity, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
 pub use version_move::MoveDifference;
+
+pub(crate) use crate::catalog::{
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+};
 
 /// Engine error code written when a task run is cancelled via `stop_steps`.
 pub const ERROR_CODE_STOPPED_BY_WORKFLOW_CODE: &str = "STOPPED_BY_WORKFLOW_CODE";
