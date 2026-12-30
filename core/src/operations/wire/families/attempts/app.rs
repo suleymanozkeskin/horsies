@@ -41,7 +41,7 @@ use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
 use crate::operations::wire::operation::{AttemptAppOperation, WireOperation};
 use crate::operations::wire::run::{read_back, refusal_of_build};
-use crate::refusal::{
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     SubjectTarget,
 };

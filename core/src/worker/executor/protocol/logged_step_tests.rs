@@ -1,8 +1,8 @@
 //! The step that a run frame names in the log.
 
-use crate::core::logged_step::LoggedStep;
-use crate::events::feed_values::StepNumber;
 use crate::worker::executor::protocol::run_workflow::RunWorkflow;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::events::feed_values::StepNumber;
 use uuid::Uuid;
 
 const RUN: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0007);

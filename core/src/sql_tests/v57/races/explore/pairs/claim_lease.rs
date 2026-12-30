@@ -41,12 +41,12 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::config::bounded::PassBatchSize;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::step_gate::SessionIndex;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 const SESSIONS: &[&str] = &["begin", "lease_pass", "claim"];
 const BEGIN_SESSION: SessionIndex = SessionIndex(0);

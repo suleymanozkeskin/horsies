@@ -19,10 +19,10 @@
 use super::replay::{
     DurableReplayOp, RecordedStepRow, NEW_ID_NAME, NOW_NAME, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
-use crate::core::id_texts::WorkflowRunIdText;
 use crate::workflow_engine::quarantine::detail::DetailText;
 use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCallNames};
 use crate::workflow_engine::stored_run::{DurableRecordSubtype, DurableStepKind};
+use perennial_core_model::core::id_texts::WorkflowRunIdText;
 
 /// One durable call, as the words name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

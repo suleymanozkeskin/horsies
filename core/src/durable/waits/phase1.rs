@@ -51,8 +51,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
-use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::db::read_ahead::AheadRead;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, WorkDeadline};
@@ -83,6 +81,8 @@ use crate::workflow_engine::signals::matching::{
 };
 use crate::workflow_engine::signals::{lock_runs_and_read_on_in, LeftInDatabase, RunLockMode};
 use crate::workflow_engine::stored_run::DurableStepState;
+use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 
 const LOAD_OPEN_WAIT: &str = "durable_waits_load_open_wait";
 

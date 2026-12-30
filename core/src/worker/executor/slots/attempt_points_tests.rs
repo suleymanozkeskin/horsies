@@ -9,21 +9,23 @@ use chrono::Utc;
 
 use super::outcome::ReadEnd;
 use super::*;
-use crate::catalog::SeatEndCode;
-use crate::core::task::ExecutionMode;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::telemetry::WorkerTelemetry;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::task::ExecutionMode;
 
 fn task() -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(1),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::from_u128(1)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+            uuid::Uuid::from_u128(1),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: uuid::Uuid::from_u128(1),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "demo.task".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
@@ -37,9 +39,9 @@ fn task() -> ClaimedTask {
             retry_count: 0,
             max_retries: 2,
         },
-        options: crate::core::task::retry::read_stored_options(None),
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
+        options: perennial_core_model::core::task::retry::read_stored_options(None),
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
+        trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
@@ -90,7 +92,7 @@ async fn a_completed_attempt_is_placed_ended_and_recorded_once_each() {
             &task,
             &placement,
             ReadEnd::Completed {
-                value: crate::core::value_codec::PlainStoredValue::of_plain(b"1"),
+                value: perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1"),
             },
             |_read| async { Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)) },
         )

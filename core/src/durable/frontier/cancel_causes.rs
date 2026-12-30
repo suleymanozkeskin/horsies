@@ -21,7 +21,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind};
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
@@ -33,6 +32,7 @@ use crate::workflow_engine::hooks::end_cause::{
 };
 use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_model::catalog::{AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind};
 
 /// The statement that reads which path ended the task runs of cancelled steps.
 const READ_TASK_RUN_STOPPERS: &str = "cancel_causes_read_task_run_stoppers";

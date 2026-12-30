@@ -27,12 +27,8 @@ use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::{ListenError, ListenerPlanError, SessionCheckFailure};
 use crate::broker::schema_admission::SchemaStop;
 use crate::broker::BrokerError;
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::connect::schema_stop_failure;
 use crate::client_calls::refusal_of::database::database_failure;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::PostgresConfigError;
-use crate::core::sql_state::SqlStateOf;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     parse_connection_url, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
@@ -45,8 +41,12 @@ use crate::operations::{
     CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
 };
 use crate::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::PostgresConfigError;
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     PerennialDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
     UnclassifiedSqlState,
@@ -797,7 +797,7 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
         (
             BrokerError::EndingCauseMissing {
                 workflow_run_id: uuid::Uuid::nil(),
-                end_state: crate::catalog::WorkflowRunState::Cancelled,
+                end_state: perennial_core_model::catalog::WorkflowRunState::Cancelled,
             },
             defect_of(ContractDefect::EndingCauseMissing),
         ),

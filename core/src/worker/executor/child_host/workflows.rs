@@ -20,13 +20,13 @@
 
 use std::sync::Arc;
 
-use crate::core::declarations::AppCodec;
-use crate::core::declarations::WorkflowForm;
-use crate::core::value_codec::{NoValueCodec, ValueCodec};
-use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, DurableBody, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::graph_runtime::GraphBuilder;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::value_codec::{NoValueCodec, ValueCodec};
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::RegisteredName;
 
 /// The code that a wake-up of one workflow version runs.
 #[derive(Clone)]
@@ -99,12 +99,12 @@ pub(super) fn engine_codec_of(code: &AppCode) -> Arc<dyn ValueCodec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::child_start::ChildStartHook;
     use crate::durable::DurableBodyResult;
     use crate::host::{AppCodeParts, DurableBodyFuture, DurableContextHandle, WorkflowCode};
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphBuildContext, GraphBuildUserError,
     };
+    use perennial_core_model::core::child_start::ChildStartHook;
     use std::collections::BTreeMap;
 
     fn key(name: &str, version: i16) -> WorkflowCodeKey {
@@ -124,7 +124,7 @@ mod tests {
 
     fn app_code(workflows: WorkflowCode) -> AppCode {
         AppCode::new(AppCodeParts {
-            tasks: crate::core::TaskRegistry::new(),
+            tasks: perennial_core_model::core::TaskRegistry::new(),
             database_steps: BTreeMap::new(),
             workflows,
             value_types: BTreeMap::new(),

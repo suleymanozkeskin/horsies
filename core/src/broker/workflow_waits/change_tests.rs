@@ -28,10 +28,6 @@ use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
-use crate::core::declarations::WorkflowForm;
-use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline};
 use crate::db_test_support::listening::until_the_wait_listens;
 use crate::db_test_support::silent_server::SilentServer;
@@ -45,6 +41,10 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 const LONG_WAIT: Duration = Duration::from_secs(60);
 
@@ -238,7 +238,7 @@ fn single_conn_pool(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(2),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))

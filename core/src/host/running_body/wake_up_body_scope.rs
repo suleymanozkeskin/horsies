@@ -45,8 +45,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::run_work::{Alive, InlineAttemptScope, LeftWorkTime, RoundsEnd, RunScope};
-use crate::core::reported_work::STUCK_REPORT_DELAY;
-use crate::core::task::TaskAttempt;
+use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
+use perennial_core_model::core::task::TaskAttempt;
 
 /// The time between the last cancel round of stopped work and the moment at which
 /// the host gives up: the engine writes the end of the wake-up in it. Engine
@@ -246,11 +246,11 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::core::task::TaskAttemptRefused;
-    use crate::events::{AttemptNumber, MaxRetries};
     use crate::host::running_body::run_work::{
         current_run, run_cancel_state, run_task_attempt, HostWork, HostWorkRefused, RunCancelState,
     };
+    use perennial_core_model::core::task::TaskAttemptRefused;
+    use perennial_core_model::events::{AttemptNumber, MaxRetries};
 
     const GRACE: Duration = Duration::from_secs(5);
     /// How long host code goes on after the cancel round that it obeys.

@@ -54,9 +54,9 @@ use crate::operations::wire::operation::{
     BuildContext, BuildFailure, BuildFuture, StepCallerFuture, WireCallKind, WireCallerOperation,
 };
 use crate::operations::CallerOperation;
-use crate::refusal::{CallField, SubjectTarget};
-use crate::wire_request;
 use database::{resolve_database, CallerDatabaseWire, ResolvedDatabase};
+use perennial_core_model::refusal::{CallField, SubjectTarget};
+use perennial_core_model::wire_request;
 
 /// A call in the caller's transaction: the database of the caller's
 /// connection and the call.

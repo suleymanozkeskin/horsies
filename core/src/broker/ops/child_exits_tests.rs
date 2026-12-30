@@ -13,8 +13,8 @@
 use super::child_exits::read_child_exits;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::worker_state_read_tests::insert_worker;
-use crate::catalog::ChildProcessExitKind;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::ChildProcessExitKind;
 
 /// Inserts one incident of `worker_id`, `minutes_ago` minutes old.
 pub(crate) async fn insert_incident(

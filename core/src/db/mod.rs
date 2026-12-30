@@ -74,11 +74,6 @@ mod tls;
 mod transaction;
 mod url;
 
-pub use crate::core::config::socket::{
-    Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
-    DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
-    DEFAULT_TCP_USER_TIMEOUT,
-};
 pub use connect::{
     open_connection, ConnectPlan, ConnectPlanError, ConnectPurpose, DriverConnection,
 };
@@ -97,12 +92,15 @@ pub(crate) use idle_transaction::body_limits_sql;
 pub(crate) use install_lock::{
     InstallLockHeld, InstallLockTry, InstallLockTryFailure, TRY_INSTALL_LOCK,
 };
+pub use perennial_core_model::core::config::socket::{
+    Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
+    DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
+    DEFAULT_TCP_USER_TIMEOUT,
+};
 pub use schema::PERENNIAL_SCHEMA;
 pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
-pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
-pub use crate::core::config::idle_close::IdleClose;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use environment::PASSWORD_FILE_NAME;
 pub(crate) use failure::IN_FAILED_SQL_TRANSACTION;
@@ -122,6 +120,8 @@ pub use listener::{
     DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
+pub use perennial_core_model::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+pub use perennial_core_model::core::config::idle_close::IdleClose;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use pool::sent_statements;

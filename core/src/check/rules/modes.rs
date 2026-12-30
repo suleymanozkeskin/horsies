@@ -22,14 +22,14 @@
 use super::found::Found;
 use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
 use crate::check::{CheckProblemCode, DefinitionSite};
-use crate::check_words::declared::DeclaredDefinitions;
-use crate::client_settings::worker_settings::{
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::client_settings::worker_settings::{
     DatabaseStepConnectionsSetting, SharedProcessesSettings, WorkerSettings,
 };
-use crate::core::config::queue::DEFAULT_QUEUE_NAME;
-use crate::core::declarations::{TaskKind, WaitTarget};
-use crate::core::task::execution::ExecutionMode;
-use crate::worker_manifest::{
+use perennial_core_model::core::config::queue::DEFAULT_QUEUE_NAME;
+use perennial_core_model::core::declarations::{TaskKind, WaitTarget};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::worker_manifest::{
     DatabaseStepModes, DatabaseStepUse, Isolated, Queues, SharedAsync, SharedThread,
     WorkerProfileManifest,
 };

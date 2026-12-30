@@ -4,11 +4,11 @@ use std::io::{self, IoSlice, Write};
 
 use serde::Serialize;
 
-use crate::core::codec::to_json_bytes;
 use crate::operations::wire::frame_bounds::MAX_META_BYTES;
+use perennial_core_model::core::codec::to_json_bytes;
 
-use crate::core::bounded_values::MAX_BODY_BYTES;
-use crate::core::frame_values::{ReportedResult, ReportedValue};
+use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
+use perennial_core_model::core::frame_values::{ReportedResult, ReportedValue};
 
 /// The header: the metadata length (`u32`) and the body length (`u64`),
 /// big-endian (Python `struct.Struct('>IQ')`).

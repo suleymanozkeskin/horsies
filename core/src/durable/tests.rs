@@ -26,21 +26,6 @@ use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
-    BuiltInCode, InvalidCallCode, QuarantineReason, SeatEndCode, WorkflowRunState,
-};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_STEPS,
-};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::DeadlineScope;
-use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::CodedArgument;
@@ -49,7 +34,6 @@ use crate::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendDue, TaskSendItem,
 };
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::refusal::CallField;
 use crate::test_support::{PreparedDatabase, TestDatabase, WORKERS_START_NOW_SQL};
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::start::{
@@ -59,6 +43,22 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{
+    BuiltInCode, InvalidCallCode, QuarantineReason, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::refusal::CallField;
 
 use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
 
@@ -230,7 +230,7 @@ fn durable_registration() -> RegistrationRequest {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 8,
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["status".to_owned()],
             },
@@ -240,7 +240,7 @@ fn durable_registration() -> RegistrationRequest {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 8,
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec![],
             },
@@ -267,7 +267,8 @@ fn durable_registration() -> RegistrationRequest {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: parent_steps(),
                 signals: vec!["approval".to_owned()],
@@ -285,7 +286,8 @@ fn durable_registration() -> RegistrationRequest {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: parent_steps(),
                 signals: vec!["approval".to_owned()],
@@ -303,7 +305,8 @@ fn durable_registration() -> RegistrationRequest {
                 wake_up_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: task_steps(),
                 signals: vec!["approval".to_owned()],
@@ -324,14 +327,15 @@ fn durable_registration() -> RegistrationRequest {
                     limit_name: "refuse_one".to_owned(),
                     scope: RunLimitScope::WholeLimit,
                 }),
-                run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+                run_deadline:
+                    perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
                 run_hooks: vec![],
                 step_definitions: task_steps(),
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             },
         ],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -339,7 +343,8 @@ fn durable_registration() -> RegistrationRequest {
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -459,7 +464,7 @@ impl DurableFixture {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 runs_held_by_worker: Vec::new(),
             },
         )
@@ -499,7 +504,7 @@ impl DurableFixture {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+                limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
                 runs_held_by_worker: Vec::new(),
@@ -1777,7 +1782,7 @@ async fn a_database_step_pokes_the_notice_pump_when_it_commits() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let _run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -1853,7 +1858,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let same_target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: app_db_name.clone(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
 
     // Prepare an unkeyed caller-tx task send (pre-insert route priority in autocommit first).
@@ -2216,7 +2221,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -2331,7 +2336,7 @@ async fn a_database_step_that_raises_ends_failed_and_the_function_goes_on() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -2455,7 +2460,7 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let flaky = |retries: u32, delay_seconds: u32| DatabaseStepConfig {
         retry: StepRetry::from_stored_options(&flaky_retry_options(retries, delay_seconds)),
@@ -3155,9 +3160,9 @@ async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
             ),
             (
                 WorkflowRunOrigin::SentByRun {
-                    run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
-                        parent,
-                    )),
+                    run: perennial_core_model::refusal::RunId::Workflow(
+                        perennial_core_model::refusal::WorkflowRunId::new(parent,)
+                    ),
                     step: Some(1),
                 },
                 WorkflowRunOrigin::SentByCaller
@@ -3263,7 +3268,9 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
                         o1,
                         DurableStepOutcome::Cancelled {
                             ended_at: Some(_),
-                            cancel_cause: Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                            cancel_cause: Some(
+                                perennial_core_model::catalog::CancelCause::StoppedByWorkflowCode
+                            ),
                             deadline_cause: None,
                         }
                     ),
@@ -3327,7 +3334,9 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
                         o1,
                         DurableStepOutcome::Cancelled {
                             ended_at: Some(_),
-                            cancel_cause: Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                            cancel_cause: Some(
+                                perennial_core_model::catalog::CancelCause::StoppedByWorkflowCode
+                            ),
                             deadline_cause: None,
                         }
                     ),
@@ -3869,9 +3878,9 @@ async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cau
     use std::sync::Mutex;
 
     use crate::broker::expiry_and_orphans::run_deadline_pass;
-    use crate::catalog::DeadlineCause;
-    use crate::core::task::send_types::DeadlineScope;
     use crate::history::enqueue::TaskSendDeadline;
+    use perennial_core_model::catalog::DeadlineCause;
+    use perennial_core_model::core::task::send_types::DeadlineScope;
 
     let fx = DurableFixture::new().await;
     fx.db
@@ -3932,7 +3941,7 @@ async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cau
     let report = run_deadline_pass(
         &fx.pool,
         StatementLog::Off,
-        crate::core::config::bounded::PassBatchSize::from_constant(10),
+        perennial_core_model::core::config::bounded::PassBatchSize::from_constant(10),
     )
     .await
     .expect("deadline pass");

@@ -240,7 +240,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     ) in flush_rs
     assert 'pub(crate) const RECONNECT_RAMP: Duration = RECONNECT_JITTER;' in flush_rs
 
-    sizing_rs = (REPO_ROOT / 'core/src/core/config/child_sizing.rs').read_text(encoding='utf-8')
+    sizing_rs = (REPO_ROOT / 'core/model/src/core/config/child_sizing.rs').read_text(encoding='utf-8')
     assert f'pub const FINALIZE_BATCH_FLUSHERS: u32 = {cfg.FINALIZE_BATCH_FLUSHERS};' in sizing_rs
     assert f'pub const PARENT_POOL_CLAIM_CONNECTIONS: u32 = {cfg.PARENT_POOL_CLAIM_CONNECTIONS};' in sizing_rs
     assert (

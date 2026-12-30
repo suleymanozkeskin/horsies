@@ -38,13 +38,13 @@ use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::{read_prepared_workflow_start, write_prepared_workflow_start};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::{BinaryReader, TextFormKind};
 use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::history::partitions::range_of_id::range_of_id;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
 
 pub(super) const ANSWER_TAG_WORKFLOW_RERUN_STARTED: u8 = 12;
 /// The answer of a keyed rerun that replayed its key's run.
@@ -344,8 +344,8 @@ mod pure_tests {
 
     use super::*;
     use crate::broker::enqueue_task::ReplayedRunEnd;
-    use crate::catalog::RunEndKind;
     use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+    use perennial_core_model::catalog::RunEndKind;
 
     fn command() -> WorkflowRerunCommand {
         WorkflowRerunCommand {
@@ -396,7 +396,7 @@ mod pure_tests {
             let (code, detail) = encode_workflow_rerun_answer(
                 &original,
                 outcome,
-                crate::core::declarations::WorkflowForm::DurableFunction,
+                perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
             )
             .expect("encode answer");
             super::super::decode_command_answer(
@@ -410,7 +410,7 @@ mod pure_tests {
             workflow_run_id: Uuid::from_u128(5),
             workflow_version_id: 1,
             version: 2,
-            form: crate::core::declarations::WorkflowForm::DurableFunction,
+            form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
             due_at: DateTime::<Utc>::UNIX_EPOCH,
             deadline: None,
             route_id: 1,
@@ -422,7 +422,7 @@ mod pure_tests {
                 workflow_run_id: Uuid::from_u128(5),
                 rerun_of_workflow_run_id: Uuid::from_u128(3),
                 rerun_root_workflow_run_id: Uuid::from_u128(4),
-                form: crate::core::declarations::WorkflowForm::DurableFunction,
+                form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
             })
         );
         for end_kind in [
@@ -441,7 +441,7 @@ mod pure_tests {
                     workflow_run_id: Uuid::from_u128(9),
                     end_kind,
                     kept_until: None,
-                    form: crate::core::declarations::WorkflowForm::DurableFunction,
+                    form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
                 })
             );
         }
@@ -479,7 +479,7 @@ mod pure_tests {
         let (code, mut detail) = encode_workflow_rerun_answer(
             &original,
             &replayed,
-            crate::core::declarations::WorkflowForm::DurableFunction,
+            perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
         )
         .expect("encode answer");
         // version, tag, 16 bytes of run id, presence byte, then the i16 code.

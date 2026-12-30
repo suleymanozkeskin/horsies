@@ -130,7 +130,7 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 | Empty leaves created ahead of the counter | 2 |
 | Minimum retention of a feed leaf | 7 days |
 
-Source: `core/src/core/defaults.rs`.
+Source: `core/model/src/core/defaults.rs`.
 
 ## Prepared Statements of a Connection
 

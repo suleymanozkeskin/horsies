@@ -35,12 +35,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::AppDefinitions;
-use crate::core::operation_form::sealed;
-use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
@@ -50,7 +46,13 @@ use crate::host::{AppCode, WorkflowCodeKey};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{invalid_call, open_pools, read_site};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
-use crate::refusal::{CallField, Failure, RefusalCode, RegisteredName, SubjectTarget};
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::{
+    CallField, Failure, RefusalCode, RegisteredName, SubjectTarget,
+};
 
 pub use crate::operations::ops::{REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM};
 
@@ -214,7 +216,7 @@ impl ReplayTest {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReplayTest {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReplayTest {}
 
 impl CoreOperation for ReplayTest {
     const CALL: CallName = CallName::ReplayTest;
@@ -259,8 +261,8 @@ impl CoreOperation for ReplayTest {
                     log: StatementLog::Off,
                     codec: Arc::clone(on.codec()),
                     notice_pump: Arc::clone(&pools),
-                    max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT
-                        as i32,
+                    max_steps_per_segment:
+                        perennial_core_model::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT as i32,
                     run: run.run,
                     code: CodeAccess::ReplayTest(Arc::clone(&self.code)),
                 };

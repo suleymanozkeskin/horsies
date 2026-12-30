@@ -24,10 +24,10 @@ use chrono::{DateTime, Utc};
 use super::worker_facts::WORKER_FACTS_MAXIMUM;
 use crate::broker::core_rows::{checkout_batch, column, count_column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::ChildProcessExitKind;
-use crate::core::lifecycle::attempt::{ExitFacts, ExitFactsError};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::lifecycle::attempt::{ExitFacts, ExitFactsError};
 
 /// The exit kinds that an incident row can hold (the schema allows 1 to 4).
 const INCIDENT_EXIT_KINDS_MAXIMUM: usize = 4;

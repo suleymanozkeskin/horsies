@@ -124,14 +124,6 @@ use super::run_work::{
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::client_calls::attempt::AttemptHandle;
-use crate::core::length::micros_of_millis;
-use crate::core::reported_work::{BlockedWhere, DispatchNumber};
-use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
-};
-use crate::events::AttemptStart;
 use crate::host::running_body::end_path::{BlockingLatch, EndPathEntry};
 use crate::host::running_body::host_seat::HOST_SEAT_START_BOUND;
 use crate::host::running_body::host_seat::{
@@ -150,6 +142,14 @@ use crate::worker::executor::protocol::{
     RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
     StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
+use perennial_core_model::core::length::micros_of_millis;
+use perennial_core_model::core::reported_work::{BlockedWhere, DispatchNumber};
+use perennial_core_model::core::task::error::{OperationalCode, TaskError};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskModule,
+};
+use perennial_core_model::events::AttemptStart;
 
 /// How often the poll watch reads the polls in progress.
 pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
@@ -626,7 +626,7 @@ pub(super) async fn run_isolated(
         Alive::Work { count, names } => {
             let left = left_report(count, names);
             let grace = left_work_grace.unwrap_or_else(|| {
-                Duration::from_micros(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+                Duration::from_micros(perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS)
             });
             end_left_work(context, &facts, scope, &end, left, started_at, grace).await
         }
@@ -777,7 +777,7 @@ async fn end_left_work(
     facts: &RunFacts,
     scope: &RunScope,
     end: &RunEnd,
-    left: crate::core::reported_work::LoopHoldsTasks,
+    left: perennial_core_model::core::reported_work::LoopHoldsTasks,
     started_at: DateTime<Utc>,
     grace: Duration,
 ) -> RunAfter {

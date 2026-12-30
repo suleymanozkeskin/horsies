@@ -30,8 +30,6 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
-use crate::catalog::{AttemptEndedBy, SeatEndCode};
-use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::waits::{WaitFirstAnswer, WaitMember};
@@ -50,6 +48,8 @@ use crate::workflow_engine::signals::{
     SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::{AttemptEndedBy, SeatEndCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// A graph whose one node waits one second for the signal [`APPROVAL`]: the
 /// loop of rounds moves the test clock one second a round, and the start of
@@ -335,7 +335,7 @@ fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> EndTaskRunIte
         key: crate::broker::terminalization::RunKey::NoKey,
         codec_root: Some(running.ctx.tree_root),
         kind: EndTaskRunKind::Completed {
-            result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"1")),
+            result: Some(perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1")),
         },
     }
 }
@@ -684,7 +684,7 @@ async fn fast_graph_fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(1)),
                     publish_as: None,

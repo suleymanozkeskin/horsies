@@ -31,8 +31,6 @@ use crate::broker::outbox::{
     AppOutbox,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::RELAY_BATCH;
 use crate::db::{CorePool, IsolationLevel};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{
@@ -45,6 +43,8 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::RELAY_BATCH;
 
 /// The connections of the pool on the separate app database.
 const APP_POOL_SIZE: u32 = 2;

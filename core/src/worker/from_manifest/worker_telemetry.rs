@@ -23,8 +23,6 @@ use std::sync::Arc;
 
 use super::boot::BootPlan;
 use super::WorkerStart;
-use crate::core::task::DeclaredErrorCodes;
-use crate::events::WorkerIdText;
 use crate::telemetry::declared::warn_folded_names;
 use crate::telemetry::registry::WorkerFacts;
 use crate::telemetry::worker_registry::{worker_registry, WorkerNames, WorkerRegistry};
@@ -36,7 +34,11 @@ use crate::worker::telemetry::{
     EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry, EVENT_QUEUE_BYTE_BOUND,
     EVENT_QUEUE_CAPACITY,
 };
-use crate::worker_manifest::{EventHandlers, WorkerEndedSpans as ManifestWorkerEndedSpans};
+use perennial_core_model::core::task::DeclaredErrorCodes;
+use perennial_core_model::events::WorkerIdText;
+use perennial_core_model::worker_manifest::{
+    EventHandlers, WorkerEndedSpans as ManifestWorkerEndedSpans,
+};
 
 /// What a worker holds for its telemetry.
 #[derive(Clone)]
@@ -121,7 +123,7 @@ fn sent_types_of(handlers: &EventHandlers) -> SentEventTypes {
 
 /// Whether the worker starts a handler child: the app has an event handler,
 /// or it asked for the spans of the attempts that the worker ends. Pure.
-fn handler_child_wanted(manifest: &crate::worker_manifest::WorkerManifest) -> bool {
+fn handler_child_wanted(manifest: &perennial_core_model::worker_manifest::WorkerManifest) -> bool {
     match (&manifest.handlers, &manifest.worker_ended_spans) {
         (EventHandlers::Handlers { .. }, _) => true,
         (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans { .. }) => true,
@@ -276,11 +278,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::core::child_command::ChildCommand;
-    use crate::core::served_app::ServedApp;
-    use crate::model_test_support::worker_manifests::parsed;
     use crate::worker::from_manifest::boot::plan_of;
     use crate::worker::from_manifest::tests::{definitions, start_of, worker_document_on};
+    use perennial_core_model::core::child_command::ChildCommand;
+    use perennial_core_model::core::served_app::ServedApp;
+    use perennial_core_model::model_test_support::worker_manifests::parsed;
 
     #[test]
     fn a_handler_and_an_endpoint_share_one_telemetry_registry() {

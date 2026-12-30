@@ -19,9 +19,9 @@ use super::{CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::WorkflowCommand;
-use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::catalog::WorkflowCommand;
+use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
 /// `perennial_sweep_marks.record_kind` of operator commands.
 const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;

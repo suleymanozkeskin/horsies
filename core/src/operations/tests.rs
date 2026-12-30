@@ -25,19 +25,19 @@ use crate::broker::connected::Connected;
 use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_for_test_url;
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::attempt::{AttemptHandle, HeldFence};
-use crate::core::crash_points::CrashPoint;
-use crate::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
-};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::sql_state::SqlStateOf;
-use crate::core::value_codec::NoValueCodec;
 use crate::history::rerun::caller::OwedAtCommit;
 use crate::history::rerun::{CallerCommit, CallerResult, CallerStatement, CallerTransaction};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::crash_points::CrashPoint;
+use perennial_core_model::core::fault_seam::{
+    AnyAnswer, CrashOr, FaultSeam, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     Failure, PerennialDefect, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, RunId,
     SubjectTarget, TaskRunId,
@@ -112,7 +112,7 @@ impl ScriptedOp {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for ScriptedOp {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedOp {}
 
 impl CoreOperation for ScriptedOp {
     const CALL: CallName = CallName::Send;
@@ -191,7 +191,7 @@ impl Hooks {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for Hooks {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for Hooks {}
 
 impl TestFaultHooks for Hooks {
     fn guard_crash<'a>(
@@ -245,7 +245,10 @@ fn seam(hooks: &Arc<Hooks>) -> FaultSeam {
     FaultSeam::TestRuntime(Arc::clone(hooks) as Arc<dyn TestFaultHooks>)
 }
 
-async fn dispatch_once(op: ScriptedOp, faults: &FaultSeam) -> Result<u32, crate::refusal::Refusal> {
+async fn dispatch_once(
+    op: ScriptedOp,
+    faults: &FaultSeam,
+) -> Result<u32, perennial_core_model::refusal::Refusal> {
     dispatch(&connected(), op, CallMode::FIRST_FROM_APP, faults).await
 }
 
@@ -253,7 +256,10 @@ fn raised_defect<T>(outcome: Result<T, Box<dyn std::any::Any + Send>>) -> Perenn
     let Err(payload) = outcome else {
         panic!("the call should have raised a defect");
     };
-    crate::refusal::defect_of_panic(payload, DefectSubject::Component(CoreComponent::Dispatch))
+    perennial_core_model::refusal::defect_of_panic(
+        payload,
+        DefectSubject::Component(CoreComponent::Dispatch),
+    )
 }
 
 #[tokio::test]
@@ -415,7 +421,7 @@ struct ScriptedCallerOp {
     script: Script,
 }
 
-impl crate::core::operation_form::sealed::Sealed for ScriptedCallerOp {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedCallerOp {}
 
 impl CallerOperation for ScriptedCallerOp {
     const CALL: CallName = CallName::Send;
@@ -473,7 +479,7 @@ impl CallerTransaction for IdleCaller {
 async fn dispatch_in_caller(
     script: Script,
     faults: &FaultSeam,
-) -> Result<u32, crate::refusal::Refusal> {
+) -> Result<u32, perennial_core_model::refusal::Refusal> {
     let on = connected();
     let mut caller = IdleCaller;
     dispatch_caller(&on, ScriptedCallerOp { script }, &mut caller, faults).await
@@ -599,7 +605,7 @@ const NOT_KEPT: u32 = 0;
 async fn settle_progress(
     applied: Applied<u32>,
     faults: &FaultSeam,
-) -> Result<u32, crate::refusal::Refusal> {
+) -> Result<u32, perennial_core_model::refusal::Refusal> {
     let meta = ReadySettleMeta {
         subject: RefusalSubject {
             call: CallName::Send,

@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use crate::core::task::DeclaredErrorCodes;
 use crate::telemetry::declared::{
     DeclaredNames, ErrorCodeValues, FoldedNames, QueueName, ScheduleName, TaskName, WorkflowName,
 };
 use crate::telemetry::registry::{ProcessFacts, Registry, RegistryLabels, WorkerFacts};
+use perennial_core_model::core::task::DeclaredErrorCodes;
 
 /// The registry of a worker and the names that it does not declare.
 pub struct WorkerRegistry {
@@ -78,12 +78,12 @@ pub fn worker_registry(names: WorkerNames<'_>, facts: WorkerFacts) -> WorkerRegi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::execution::ExecutionMode;
     use crate::telemetry::catalog::MetricId;
     use crate::telemetry::declared::{FoldReason, FoldedName, MAX_DECLARED_NAMES};
     use crate::telemetry::labels::DeclaredSource;
     use crate::telemetry::registry::{Recorded, SampleValue};
     use crate::telemetry::series_in_tests::series_of;
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     fn facts() -> WorkerFacts {
         WorkerFacts {

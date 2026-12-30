@@ -13,19 +13,19 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::public_state::PublicRunOrigin;
-use crate::catalog::{
-    BuiltInCode, ChildProcessExitKind, EndedBy, LimitPlace, RunEndKind, TaskRunStateCode,
-};
-use crate::core::lifecycle::attempt::AttemptQueueState;
-use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
-use crate::core::task::send_types::DeadlineScope;
-use crate::core::trace_carrier::TraceIdHex;
 use crate::feed::event::TaskRunEndCause;
 use crate::history::reads::detail::{
     DecodedValue, LiveAttemptFacts, RunKeyText, RunQueue, TaskRunEndRecord, TaskRunLifecycleState,
     TaskRunRecord,
 };
 use crate::history::reads::TaskRunDetail;
+use perennial_core_model::catalog::{
+    BuiltInCode, ChildProcessExitKind, EndedBy, LimitPlace, RunEndKind, TaskRunStateCode,
+};
+use perennial_core_model::core::lifecycle::attempt::AttemptQueueState;
+use perennial_core_model::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
+use perennial_core_model::core::task::send_types::DeadlineScope;
+use perennial_core_model::core::trace_carrier::TraceIdHex;
 
 /// The operation key of a task run: the id of the first task run of its
 /// operation chain. It is equal across the retries of the run and across the
@@ -225,7 +225,7 @@ impl From<&TaskRunEndRecord> for PublicTaskRunEnd {
             began_at: end.began_at,
             ended_how: end
                 .ended_how
-                .and_then(crate::catalog::SeatEndCode::attempt_built_in_code),
+                .and_then(perennial_core_model::catalog::SeatEndCode::attempt_built_in_code),
             exit_kind: end.exit_kind,
             exit_value: end.exit_value,
             cause: end.cause.clone(),

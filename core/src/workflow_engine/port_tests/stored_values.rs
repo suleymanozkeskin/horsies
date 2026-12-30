@@ -25,11 +25,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunLocation};
-use crate::catalog::{BuiltInCode, QuarantineReason, WorkflowRunState};
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
-    CODEC_HEADER_CUSTOM,
-};
 use crate::durable::graph_steps::GraphWakeUpOutcome;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::history::reads::DecodedValue;
@@ -45,6 +40,11 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use perennial_core_model::catalog::{BuiltInCode, QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
+    CODEC_HEADER_CUSTOM,
 };
 
 const GRAPH: &str = "wf.values";
@@ -129,7 +129,7 @@ fn wait_for_go(step_seq: i32) -> GraphNodeSpec {
         "go",
         GraphSignalWaitNodeSpec {
             signal_name: GO.to_owned(),
-            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: None,

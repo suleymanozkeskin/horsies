@@ -23,8 +23,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowEventKind;
-use crate::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::frontier::LeafNames;
@@ -55,6 +53,8 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::step_events::record_durable_step_change_in;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepState};
+use perennial_core_model::catalog::WorkflowEventKind;
+use perennial_core_model::core::declarations::RESERVED_END_REQUEST_SIGNAL;
 
 static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_insert_open_wait",
@@ -1008,8 +1008,6 @@ pub(super) mod tests {
     use super::*;
     use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
     use crate::broker::core_rows::{checkout_batch, query_unnamed_in};
-    use crate::catalog::QuarantineReason;
-    use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
     use crate::db::IsolationLevel;
     use crate::db_test_support::errors::test_deadline;
     use crate::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
@@ -1023,6 +1021,8 @@ pub(super) mod tests {
         SignalSendRequest, SignalSender,
     };
     use crate::workflow_engine::stored_run::StoredObservedFact;
+    use perennial_core_model::catalog::QuarantineReason;
+    use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 
     static TEST_CHECKOUT: TypedStatement =
         TypedStatement::new("history_signal_order_test_checkout", "SELECT 1", &[]);
@@ -1203,7 +1203,9 @@ pub(super) mod tests {
                 deadline_cause: None,
                 failure: None,
                 stored_result: Some(vec![0; STORED_WRAPPER_MAXIMUM / 2]),
-                codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
+                codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                    uuid::Uuid::nil(),
+                ),
             });
             (member, answer)
         };

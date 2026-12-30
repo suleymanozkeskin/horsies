@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::published_values::TaskPublishedValue;
-use crate::core::value_codec::CodecRoot;
+use perennial_core_model::core::value_codec::CodecRoot;
 
 use super::detail::{DecodedValue, LiveAttemptFacts, TaskRunAttemptEntry, TaskRunEndRecord};
 

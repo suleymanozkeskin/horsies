@@ -36,7 +36,7 @@ use std::{fmt, io, thread};
 use uuid::Uuid;
 
 use super::WakeUpBodyDecision;
-use crate::core::reported_work::DispatchNumber;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 /// The work of one seat thread for one run: it ends when the run's seat is
 /// free again.

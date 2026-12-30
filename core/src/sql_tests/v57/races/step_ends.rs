@@ -26,9 +26,6 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::BrokerError;
-use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
@@ -39,6 +36,11 @@ use crate::workflow_engine::port_tests::run_end_support::{begin_claimed, claim_w
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{
+    AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// A graph of two root task steps; it completes when both succeed.
 const TWO_STEPS: &str = "wf.two_steps";
@@ -101,7 +103,7 @@ pub(super) fn step_end(h: &GraphTestHarness, running: &RunningTestAttempt) -> En
         key: crate::broker::terminalization::RunKey::NoKey,
         codec_root: Some(running.ctx.tree_root),
         kind: EndTaskRunKind::Completed {
-            result: Some(crate::core::value_codec::PlainStoredValue::of_plain(b"1")),
+            result: Some(perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1")),
         },
     }
 }

@@ -32,9 +32,6 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
-use crate::core::defaults::RELAY_BATCH;
 use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
 use crate::durable::waits::{
     ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
@@ -63,6 +60,9 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec, WorkflowForm};
+use perennial_core_model::core::defaults::RELAY_BATCH;
 
 /// A durable function with no hooks.
 const PLAIN: &str = "dur.fault";
@@ -214,7 +214,7 @@ async fn claim_one(h: &GraphTestHarness, workflow: &str) -> BeginWakeUpRequest {
         &ClaimWakeUpsRequest {
             worker_id: h.ids.worker_id,
             routes,
-            limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+            limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         },
     )

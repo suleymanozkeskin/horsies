@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 
 use uuid::Uuid;
 
-use crate::core::{ExecutionMode, ReportedExecution, ResultSlot, TaskInfo, TaskStatus};
+use perennial_core_model::core::{
+    ExecutionMode, ReportedExecution, ResultSlot, TaskInfo, TaskStatus,
+};
 
 use crate::broker::error::BrokerError;
 use crate::broker::result_types::StoredEnvelopeText;

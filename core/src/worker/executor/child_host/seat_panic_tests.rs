@@ -29,14 +29,14 @@ use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
 use super::stuck_hold_tests::{begun_wake_up, until_reported, wake_up_context, wake_up_frame};
-use crate::core::child_start::ChildStartHook;
-use crate::core::declarations::AppCodec;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::host::running_body::wake_up_host::BodyHosting;
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{ChildFrame, ParentFrame, RunLease, RunRef};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 
 /// The seats of the child of a test.
 const SEATS: usize = 2;

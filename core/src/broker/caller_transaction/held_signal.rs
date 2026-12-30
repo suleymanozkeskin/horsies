@@ -28,11 +28,6 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
     HeldPayloadTooLarge, HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::value_codec::ValueCodec;
 use crate::db::{ParameterType, TypedStatement};
 use crate::history::identity::call_clock::CallClock;
 use crate::history::partitions::range_of_id::range_of_id;
@@ -42,6 +37,11 @@ use crate::history::rerun::{
     RowShape,
 };
 use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 static RESOLVE_WORKFLOW_RANGE: TypedStatement = TypedStatement::new(
     "signal_held_resolve_range",
@@ -397,7 +397,7 @@ fn held_statement_error(error: OutboxError) -> SignalCallerError {
         }
         .into(),
         other => SignalCallerError::Tx(CallerTxError::Driver {
-            sqlstate: crate::core::sql_state::SqlStateOf::NotADatabaseError,
+            sqlstate: perennial_core_model::core::sql_state::SqlStateOf::NotADatabaseError,
             message: other.to_string(),
         }),
     }

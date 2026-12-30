@@ -10,15 +10,15 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
 use crate::operations::ops::install_outbox::InstallOutbox;
 use crate::operations::ops::OutboxInstallAnswer;
 use crate::operations::wire::operation::{
     BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
-use crate::refusal::{CallField, SubjectTarget};
-use crate::wire::scalars::Text;
-use crate::{wire_request, wire_union_rw};
+use perennial_core_model::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
+use perennial_core_model::refusal::{CallField, SubjectTarget};
+use perennial_core_model::wire::scalars::Text;
+use perennial_core_model::{wire_request, wire_union_rw};
 
 /// The members of an `install_outbox` call.
 #[derive(Debug, Clone, PartialEq, Eq)]

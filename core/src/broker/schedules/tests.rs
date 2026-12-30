@@ -13,17 +13,19 @@ use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partiti
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::code_schedules::declare_code_schedules;
 use crate::broker::registries::RegistrationError;
-use crate::core::config::{DailySchedule, HourlySchedule, IntervalSchedule};
-use crate::core::declarations::{CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec};
-use crate::core::value_codec::{
-    CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
-};
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::history::reads::{DecodedValue, TaskListCursor, TaskReadOutcome};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::{DailySchedule, HourlySchedule, IntervalSchedule};
+use perennial_core_model::core::declarations::{
+    CodeScheduleDeclaration, RetentionKind, ScheduleTargetSpec,
+};
+use perennial_core_model::core::value_codec::{
+    CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+};
 
 struct RootKeyedXorCodec(AtomicU8);
 

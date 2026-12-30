@@ -46,10 +46,6 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::config::bounded::PassBatchSize;
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{IsolationLevel, PermitReturns, TransactionCommand};
 use crate::test_support::partitions::covered_workflow_range;
 use crate::workflow_engine::graph_runtime::{
@@ -59,6 +55,10 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::give_back_unbegun_wake_up;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::bounded::PassBatchSize;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 
 pub(super) const DURABLE: &str = "dur.kept";
 pub(super) const GRAPH: &str = "wf.main";

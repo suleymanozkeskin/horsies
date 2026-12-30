@@ -11,8 +11,8 @@
 )]
 
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::refusal::RefusalCode;
 use crate::refusal_set;
+use perennial_core_model::refusal::RefusalCode;
 
 /// `SendError` and `KeyedSendError`: the key refusal is the one member that an
 /// unkeyed send cannot meet, and only a send of `attempt.app` meets

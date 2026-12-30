@@ -20,21 +20,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::WorkflowRunState;
 use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
-use crate::core::child_start::ChildStartHook;
-use crate::core::declarations::AppCodec;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_STEPS,
-};
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::durable::database_step::DatabaseStepConfig;
 use crate::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
@@ -56,6 +42,20 @@ use crate::workflow_engine::graph_runtime::{
     GraphTaskNodeSpec,
 };
 use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, EndHookDeadline, HookTargetSpec, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use std::collections::BTreeMap;
 
 pub(super) const ECHO: &str = "t.echo";
@@ -168,7 +168,7 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
             true => vec![SignalDeclaration {
                 name: APPROVAL.to_owned(),
                 buffer_limit: 4,
-                match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             }],
             false => Vec::new(),
         },
@@ -264,7 +264,7 @@ fn app() -> AppDefinitions {
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -272,7 +272,8 @@ fn app() -> AppDefinitions {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -601,7 +602,8 @@ fn register(code: &mut WorkflowCode, name: &str, body: Arc<dyn DurableBody>) {
 fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc<dyn DurableBody>) {
     let key = WorkflowCodeKey {
         name: RegisteredName::new(name.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(version).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(version)
+            .expect("a version"),
     };
     code.register_durable(key, body)
         .expect("the durable function registers");
@@ -643,13 +645,15 @@ pub(super) fn code_with_hooks(
     register(&mut code, REPLAY_FLOW_TWO, replay_flow(second));
     let graph = WorkflowCodeKey {
         name: RegisteredName::new(GRAPH_FLOW.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
     };
     code.register_graph(&graph, Arc::new(single_node_graph))
         .expect("the graph registers");
     let nested = WorkflowCodeKey {
         name: RegisteredName::new(NESTED_GRAPH_FLOW.to_owned()).expect("a name"),
-        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+        version: perennial_core_model::core::workflow::WorkflowVersionNumber::new(1)
+            .expect("a version"),
     };
     code.register_graph(&nested, Arc::new(nested_join_graph))
         .expect("the nested graph registers");
@@ -719,7 +723,7 @@ fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBu
 
 /// The place that the body of each run saw, by the id of the task run. The
 /// echo tasks write it; a test reads the entry of its own run.
-static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, crate::core::task::AttemptPlace)>> =
+static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, perennial_core_model::core::task::AttemptPlace)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn note_place() {
@@ -732,7 +736,7 @@ fn note_place() {
 }
 
 /// The place that the body of the task run `run` saw.
-fn place_seen_by(run: Uuid) -> Option<crate::core::task::AttemptPlace> {
+fn place_seen_by(run: Uuid) -> Option<perennial_core_model::core::task::AttemptPlace> {
     SEEN_PLACES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -770,8 +774,8 @@ struct FailTask;
 impl AsyncTaskFn for FailTask {
     fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         Box::pin(async {
-            RawTaskResult::Err(crate::core::task::TaskError::built_in(
-                crate::core::OperationalCode::UnhandledException,
+            RawTaskResult::Err(perennial_core_model::core::task::TaskError::built_in(
+                perennial_core_model::core::OperationalCode::UnhandledException,
                 "the task always fails",
             ))
         })
@@ -1765,8 +1769,8 @@ async fn the_attempt_of_a_test_run_carries_the_retention_class_of_its_run() {
     let async_run = send_named(&runtime, ECHO, b"1").await;
     let blocking_run = send_named(&runtime, BLOCKING, b"2").await;
     idle(&runtime).await;
-    let expected = Some(crate::core::task::AttemptPlace::TestRun(
-        crate::core::task::TestRunPlace::OfRuntimeRun {
+    let expected = Some(perennial_core_model::core::task::AttemptPlace::TestRun(
+        perennial_core_model::core::task::TestRunPlace::OfRuntimeRun {
             retention_class_id: class,
         },
     ));

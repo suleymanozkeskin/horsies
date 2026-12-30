@@ -23,17 +23,17 @@ use uuid::Uuid;
 
 use super::{StartLimitDisposition, StartMode, StartWorkflowError};
 use crate::broker::error::BrokerError;
-use crate::core::declarations::{WorkflowForm, WorkflowRunDeadline};
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::width::item_index_i32;
 use crate::db::row_decode::RowDecodeError;
 use crate::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::history::identity::uuid7::uuid7_birth_at;
-use crate::wire::scalars::{every_client_reads, latest_readable_time};
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartValidationError,
 };
+use perennial_core_model::core::declarations::{WorkflowForm, WorkflowRunDeadline};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::width::item_index_i32;
+use perennial_core_model::wire::scalars::{every_client_reads, latest_readable_time};
 
 /// What a start item resolves to before its version is known.
 pub(super) struct ResolvedTiming {
@@ -638,11 +638,11 @@ pub(super) fn resolve_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::declarations::{WorkflowForm, WorkflowRunDeadline};
     use crate::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
     use crate::workflow_engine::start::{
         PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue,
     };
+    use perennial_core_model::core::declarations::{WorkflowForm, WorkflowRunDeadline};
 
     fn meta(key_field: &str) -> RegisteredVersionMeta {
         RegisteredVersionMeta {

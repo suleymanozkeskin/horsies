@@ -27,18 +27,7 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredVerb, HeldCallOrigin, Keying, OutboxError, PayloadBound,
     RunDefinition,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{
-    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitDeclaration, TaskDeclaration, TaskPlacement, WorkflowForm,
-};
-use crate::core::defaults::KEY_TEXT_STORED_MAXIMUM;
-use crate::core::keys::key_horizon::KeyKeepWindow;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodecError,
-};
 use crate::history::enqueue::{
     DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
     TaskSendBatch, TaskSendItem, TaskSendTrace,
@@ -67,22 +56,35 @@ use crate::operations::wire::families::sends::resolve::{
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
-use crate::refusal::{CallField, Failure, Refusal, RefusalKind, RunId, SubjectTarget};
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{SignalSendRequest, SignalSender};
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PreparedWorkflowStart,
     WorkflowStartBatch, WorkflowStartItem,
 };
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    RunLimitDeclaration, TaskDeclaration, TaskPlacement, WorkflowForm,
+};
+use perennial_core_model::core::defaults::KEY_TEXT_STORED_MAXIMUM;
+use perennial_core_model::core::keys::key_horizon::KeyKeepWindow;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodecError,
+};
+use perennial_core_model::refusal::{
+    CallField, Failure, Refusal, RefusalKind, RunId, SubjectTarget,
+};
 
 fn to_i16(value: i64) -> i16 {
     i16::try_from(value).unwrap_or_else(|_| {
-        crate::refusal::PerennialDefect {
-            subject: crate::refusal::DefectSubject::Component(
-                crate::refusal::CoreComponent::Dispatch,
+        perennial_core_model::refusal::PerennialDefect {
+            subject: perennial_core_model::refusal::DefectSubject::Component(
+                perennial_core_model::refusal::CoreComponent::Dispatch,
             ),
-            cause: crate::refusal::DefectCause::ContractBroken {
-                what: crate::refusal::ContractDefect::ConstantOutsideItsBound,
+            cause: perennial_core_model::refusal::DefectCause::ContractBroken {
+                what: perennial_core_model::refusal::ContractDefect::ConstantOutsideItsBound,
             },
         }
         .raise()
@@ -195,7 +197,7 @@ fn check_run_limit(
 fn workflow_version_declaration<'a>(
     defs: &'a AppDefinitions,
     target: &WorkflowTarget,
-) -> Result<&'a crate::core::declarations::WorkflowVersionDeclaration, Failure> {
+) -> Result<&'a perennial_core_model::core::declarations::WorkflowVersionDeclaration, Failure> {
     let Some(workflow) = defs
         .workflows
         .iter()
@@ -648,7 +650,7 @@ fn key_failure(error: &ValueCodecError, call: CallName) -> Failure {
 fn encode_rerun_key(
     context: &BuildContext<'_>,
     command_id: Uuid,
-    once: &crate::core::task::SendOnce,
+    once: &perennial_core_model::core::task::SendOnce,
     call: CallName,
 ) -> Result<OutboxOnce, BuildFailure> {
     let keep = KeyKeepWindow::from_send_once(once).map_err(|_| {

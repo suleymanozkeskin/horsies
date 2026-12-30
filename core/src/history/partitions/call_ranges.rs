@@ -257,8 +257,8 @@ fn windows_that_began(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::core::declarations::RetentionFamily;
     use crate::history::periods::boundary_uuid;
+    use perennial_core_model::core::declarations::RetentionFamily;
 
     const DAILY: i16 = 3;
     const EVERY_TWO_DAYS: i16 = 4;

@@ -22,8 +22,8 @@ use crate::broker::task_run_cancel::test_cancels::cancel_of;
 use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
-use crate::core::config::bounded::PassBatchSize;
 use crate::db::CorePool;
+use perennial_core_model::core::config::bounded::PassBatchSize;
 
 const TWO_MINUTES: Duration = Duration::from_secs(2 * 60);
 pub(super) const TWENTY_MINUTES: Duration = Duration::from_secs(20 * 60);

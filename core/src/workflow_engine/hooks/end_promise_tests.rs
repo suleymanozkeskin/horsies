@@ -30,8 +30,6 @@ use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunCause, CancelTaskRunOutcome};
-use crate::catalog::EndingTaskPolicy;
-use crate::core::id_texts::QuarantineId;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
@@ -47,6 +45,8 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// The step state that the reference of the step hook task run of `owner`
 /// resolves to.
@@ -454,7 +454,7 @@ pub(super) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)

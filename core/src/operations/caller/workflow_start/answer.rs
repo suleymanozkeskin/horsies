@@ -19,9 +19,9 @@ use crate::client_calls::refusal_of::RefusalOf;
 use crate::operations::CallName;
 use crate::operations::LostReplyRepair;
 use crate::operations::{CallSite, StatementAccess};
-use crate::refusal::Failure;
 use crate::workflow_engine::start_statement::inline::InlineStartError;
 use crate::workflow_engine::start_statement::StartLimitDisposition;
+use perennial_core_model::refusal::Failure;
 
 /// One run that a start wrote in the caller's transaction. It exists when, and
 /// only when, that transaction commits.

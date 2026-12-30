@@ -9,7 +9,7 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use uuid::{Uuid, Variant, Version};
 
-use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
+use perennial_core_model::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
 /// The last time that the 48 bits of an id can hold.
 pub(crate) const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;

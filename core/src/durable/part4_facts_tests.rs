@@ -25,12 +25,12 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, WorkflowEventKind};
-use crate::core::value_codec::{CodecRole, NoValueCodec};
 use crate::db::row_decode::RowDecodeError;
 use crate::test_support::broken_rows::breach_text;
 use crate::workflow_engine::step_events::DroppedInboxKind;
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata, DurableStepState};
+use perennial_core_model::catalog::{QuarantineReason, WorkflowEventKind};
+use perennial_core_model::core::value_codec::{CodecRole, NoValueCodec};
 
 async fn insert_inbox_step_end(fx: &DurableFixture, run: Uuid, step_seq: i32, kind: i16) {
     let written = fx

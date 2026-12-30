@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use crate::core::length::{duration_millis_rounded_up, postgres_millis_setting};
+use perennial_core_model::core::length::{duration_millis_rounded_up, postgres_millis_setting};
 
 /// The bound of an idle transaction that the server, the database, the role or the
 /// URL gives.

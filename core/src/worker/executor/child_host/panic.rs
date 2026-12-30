@@ -18,9 +18,11 @@ use std::pin::Pin;
 use std::sync::Once;
 use std::task::{Context, Poll};
 
-use crate::core::task::error::{ExceptionRecord, OperationalCode, TaskError};
-use crate::core::task::exception_text::{cut_exception_text_head as cut, ExceptionTextBound};
-use crate::core::task::fn_trait::TaskModule;
+use perennial_core_model::core::task::error::{ExceptionRecord, OperationalCode, TaskError};
+use perennial_core_model::core::task::exception_text::{
+    cut_exception_text_head as cut, ExceptionTextBound,
+};
+use perennial_core_model::core::task::fn_trait::TaskModule;
 
 /// The `type` of the exception record of a panic, and its
 /// `data.exception_type`.
@@ -47,7 +49,7 @@ pub(super) struct PanicRecord {
     /// The panic message, cut to [`MAX_EXCEPTION_TEXT_BYTES`] (the mark of the cut
     /// inside the bound).
     ///
-    /// [`MAX_EXCEPTION_TEXT_BYTES`]: crate::core::task::MAX_EXCEPTION_TEXT_BYTES
+    /// [`MAX_EXCEPTION_TEXT_BYTES`]: perennial_core_model::core::task::MAX_EXCEPTION_TEXT_BYTES
     pub(super) text: String,
     pub(super) backtrace: PanicBacktrace,
 }
@@ -89,7 +91,7 @@ fn captured_backtrace() -> PanicBacktrace {
 /// `text`: the text cut to [`MAX_TRACEBACK_BYTES`], the head kept, because a
 /// Rust backtrace prints the newest frame first. Pure.
 ///
-/// [`MAX_TRACEBACK_BYTES`]: crate::core::task::MAX_TRACEBACK_BYTES
+/// [`MAX_TRACEBACK_BYTES`]: perennial_core_model::core::task::MAX_TRACEBACK_BYTES
 pub(super) fn backtrace_record(text: String) -> PanicBacktrace {
     PanicBacktrace::Captured(cut(text, ExceptionTextBound::Traceback))
 }
@@ -175,9 +177,11 @@ pub(super) fn panic_error(task_name: &str, module: TaskModule, record: PanicReco
             record.text
         ),
     );
-    error.data = Some(crate::core::codec::JsonText::of_engine_value(
-        &serde_json::json!({ "exception_type": PANIC_TYPE_NAME }),
-    ));
+    error.data = Some(
+        perennial_core_model::core::codec::JsonText::of_engine_value(
+            &serde_json::json!({ "exception_type": PANIC_TYPE_NAME }),
+        ),
+    );
     error.exception = Some(Box::new(ExceptionRecord {
         type_name: PANIC_TYPE_NAME.to_owned(),
         module: match module {
@@ -197,7 +201,9 @@ pub(super) fn panic_error(task_name: &str, module: TaskModule, record: PanicReco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
+    use perennial_core_model::core::task::{
+        EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES,
+    };
 
     #[test]
     fn a_blocking_panic_keeps_its_text() {
@@ -255,7 +261,7 @@ mod tests {
         );
         assert_eq!(
             error.error_code,
-            crate::core::task::error::TaskErrorCode::BuiltIn(
+            perennial_core_model::core::task::error::TaskErrorCode::BuiltIn(
                 OperationalCode::UnhandledException.into()
             )
         );

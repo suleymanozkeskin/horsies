@@ -36,19 +36,19 @@ use super::wake_up_tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{
+use crate::history::reads::detail::DecodedValue;
+use crate::test_support::TestDatabase;
+use crate::worker::linger_wakes::LingerWakeEnd;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::{
     test_durable_body, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskDeclaration,
     TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
     WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     TEST_DURABLE_SEGMENT_STEPS,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
-use crate::test_support::TestDatabase;
-use crate::worker::linger_wakes::LingerWakeEnd;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The step kinds of [`GRAPH_FLOW`], in node order: two task nodes, a join
 /// node, a child workflow node.
@@ -180,10 +180,10 @@ pub(super) struct Children {
 /// with `children` and the tasks `tasks`.
 pub(super) fn manifest_of(
     database: &TestDatabase,
-    command: &crate::core::child_command::ChildCommand,
+    command: &perennial_core_model::core::child_command::ChildCommand,
     children: &Children,
     tasks: &[(&str, ExecutionMode)],
-) -> crate::worker_manifest::WorkerManifest {
+) -> perennial_core_model::worker_manifest::WorkerManifest {
     parsed(&manifest_document_of(
         database.url(),
         command,
@@ -196,7 +196,7 @@ pub(super) fn manifest_of(
 /// `url`, as JSON.
 pub(super) fn manifest_document_of(
     url: &str,
-    command: &crate::core::child_command::ChildCommand,
+    command: &perennial_core_model::core::child_command::ChildCommand,
     children: &Children,
     _definitions_give_the_tasks: &[(&str, ExecutionMode)],
 ) -> Value {

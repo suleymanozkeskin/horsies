@@ -16,17 +16,19 @@
 //! metric handle takes its label values as these types, so a value outside
 //! the set of its label does not type-check.
 
-use crate::catalog::{
+use crate::telemetry::catalog::MetricId;
+use perennial_core_model::catalog::{
     BuiltInCode, CodeCatalog, CodeEnum, QuarantineReason, RunEndKind, SeatEndCode,
 };
-use crate::core::task::error::UNDECLARED_LABEL;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::types::status::TaskAttemptOutcome;
-use crate::events::feed_codes::{FeedEventKind, HookNotStartedCause, ScheduleRefusalCause};
-use crate::events::held_call_codes;
-use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
-pub use crate::events::{RecoveryAction, ReleaseReason};
-use crate::telemetry::catalog::MetricId;
+use perennial_core_model::core::task::error::UNDECLARED_LABEL;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::types::status::TaskAttemptOutcome;
+use perennial_core_model::events::feed_codes::{
+    FeedEventKind, HookNotStartedCause, ScheduleRefusalCause,
+};
+use perennial_core_model::events::held_call_codes;
+use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
+pub use perennial_core_model::events::{RecoveryAction, ReleaseReason};
 
 /// The name of a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

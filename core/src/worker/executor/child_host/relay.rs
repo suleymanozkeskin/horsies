@@ -40,11 +40,11 @@ use crate::client_calls::attempt::{
 use crate::operations::wire::frame_bounds::ATTEMPT_CALL_BODY_MAXIMUM;
 use crate::operations::wire::run::raise_shape;
 use crate::operations::wire::WireCall;
-use crate::wire::read::{ShapeCause, ShapeRefused};
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
     CallNotFramed, ChildFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
+use perennial_core_model::wire::read::{ShapeCause, ShapeRefused};
 
 /// What the control thread does with an `attempt_reply` frame.
 #[derive(Clone)]

@@ -28,13 +28,13 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
-use crate::catalog::RunEndKind;
-use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::{ParameterType, PooledConnection, Transaction, WorkDeadline};
 use crate::history::reads::{DecodedValue, TaskRunEndRecord};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::task::TaskRunOrigin;
+use perennial_core_model::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
 
 /// The name of the statement that reads the outcome row of a step.
 pub(super) const STEP_OUTCOME_STATEMENT: &str = "history_reads_step_outcome_of_task_run";

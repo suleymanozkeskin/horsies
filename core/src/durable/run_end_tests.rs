@@ -25,13 +25,6 @@ use super::{
 use crate::broker::connected::Connected;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::run_limits::run_workflow_arrival_pass;
-use crate::catalog::{BuiltInCode, WorkflowEventKind, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{
-    EndHookDeadline, HookTargetSpec, PlaceReuse, RunLimitBinding, RunLimitDeclaration,
-    RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
-use crate::core::fault_seam::FaultSeam;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -61,6 +54,13 @@ use crate::workflow_engine::start_statement::{
 };
 use crate::workflow_engine::stored_run::DurableStepState;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{BuiltInCode, WorkflowEventKind, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{
+    EndHookDeadline, HookTargetSpec, PlaceReuse, RunLimitBinding, RunLimitDeclaration,
+    RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use perennial_core_model::core::fault_seam::FaultSeam;
 
 type Seen<T> = Arc<Mutex<Vec<T>>>;
 
@@ -1366,7 +1366,7 @@ async fn a_pause_or_resume_of_a_quarantined_or_ending_run_is_refused_not_allowed
     assert!(matches!(parked.outcome, DurableTurnOutcome::Suspend { .. }));
     let _running = begin_next_attempt(&h).await;
     let cancel = WorkflowRunCommandAction::Cancel {
-        running_steps: crate::catalog::EndingTaskPolicy::IncludeRunning,
+        running_steps: perennial_core_model::catalog::EndingTaskPolicy::IncludeRunning,
     };
     h.command_applies(ending, cancel).await;
     assert_eq!(state_of(&h, ending).await, WorkflowRunState::Ending);
@@ -1463,7 +1463,11 @@ async fn an_inline_rerun_of_a_limited_workflow_that_arrives_at_a_full_refuse_key
     let ended = h.read_run(rerun, None).await;
     assert_eq!(ended.run.state, WorkflowRunState::Cancelled);
     let refused = h.read_events(rerun).await.into_iter().any(|event| {
-        event.code == Some(crate::catalog::WorkflowStateChangeCause::RefusedByRunLimit.to_db_code())
+        event.code
+            == Some(
+                perennial_core_model::catalog::WorkflowStateChangeCause::RefusedByRunLimit
+                    .to_db_code(),
+            )
     });
     assert!(refused, "the end event names the refusal by the run limit");
     h.teardown().await;
@@ -1503,7 +1507,7 @@ async fn a_raising_wake_up_of_an_ending_run_keeps_the_ending_and_ends_cancelled(
         h.command_applies(
             run,
             WorkflowRunCommandAction::Cancel {
-                running_steps: crate::catalog::EndingTaskPolicy::IncludeRunning,
+                running_steps: perennial_core_model::catalog::EndingTaskPolicy::IncludeRunning,
             },
         )
         .await;

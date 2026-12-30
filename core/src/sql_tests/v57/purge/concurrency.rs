@@ -25,12 +25,12 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use crate::core::defaults::{LOCK_NS_ID_RANGE, LOCK_NS_WORKFLOW_RUN};
 use crate::history::purge::test_fixture::{
     assert_other_paths_go_on, finishes_without_waiting, members_of, purge_until_idle,
     purged_counts, range_id_of, rows_of, BlockedPurge, PinnedLeaf,
 };
 use crate::history::purge::{PurgeOptions, RangePurgeOutcome};
+use perennial_core_model::core::defaults::{LOCK_NS_ID_RANGE, LOCK_NS_WORKFLOW_RUN};
 
 /// An open run whose wake-up holds its run lock does not slow the purge: the
 /// purge never names an open tree, and takes no lock on it. The promise is

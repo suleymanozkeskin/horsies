@@ -21,13 +21,13 @@ use crate::check::{
 };
 use crate::live_check::call::{LiveCheck, LiveCheckReach};
 use crate::live_check::findings::ShortSample;
-use crate::wire::forms::feed_ops_kit::bounded_text;
-use crate::wire::forms::sends_answers::{raise_unreadable, u32_of};
-use crate::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Items, Text};
-use crate::wire::shape::{WireShape, WireType};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer_rw, wire_union_rw};
+use perennial_core_model::wire::forms::feed_ops_kit::bounded_text;
+use perennial_core_model::wire::forms::sends_answers::{raise_unreadable, u32_of};
+use perennial_core_model::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{Items, Text};
+use perennial_core_model::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{wire_answer_rw, wire_union_rw};
 
 wire_answer_rw!(ShortSample {
     values_of: Text<CHECK_TEXT_MAXIMUM_BYTES> = |sample| cut_text(&sample.values_of),

@@ -33,8 +33,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::child_command::ChildCommand;
-use crate::core::reported_work::RssReading;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::labels::{EventDropCause, MemoryProcess};
 use crate::telemetry::registry::{Counter, Gauge, HandleRefused, Registry};
@@ -45,6 +43,8 @@ use crate::worker::executor::supervisor::{
     ChildSource, SpawnFuture, SpawnerHandle, CHILD_STOP_TIMEOUT,
 };
 use crate::worker::telemetry::{EventQueue, EVENT_QUEUE_CAPACITY};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::RssReading;
 
 mod forward;
 mod serve;

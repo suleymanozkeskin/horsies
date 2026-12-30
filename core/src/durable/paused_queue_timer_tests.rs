@@ -26,7 +26,6 @@ use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueu
 use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseRequest, QueueResumeRequest,
 };
-use crate::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 use crate::durable::wake_up::BeginWakeUpOutcome;
 use crate::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
 use crate::history::identity::uuid7::mint_task_id;
@@ -36,6 +35,7 @@ use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfi
 use crate::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, BegunWakeUp, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 
 const MAIN: &str = "dur.main";
 /// The queue of the wake-ups of `MAIN`.

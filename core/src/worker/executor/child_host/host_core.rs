@@ -280,14 +280,14 @@ mod tests {
     async fn a_core_stop_after_a_body_writes_the_frame_then_logs_the_cause() {
         use std::os::unix::net::UnixStream;
 
-        use crate::core::reported_work::RssReading;
         use crate::host::running_body::wake_up_report::ChildAfterFrame;
-        use crate::process_exit::ProcessExit;
         use crate::test_support::LogCapture;
         use crate::worker::executor::protocol::{
             decode_child_frame, ChildFrame, FrameReader, NoLeftWork, ReportedResult, ResultFrame,
             RunEnd,
         };
+        use perennial_core_model::core::reported_work::RssReading;
+        use perennial_core_model::process_exit::ProcessExit;
 
         let capture = LogCapture::new();
         let _default = capture.set_default();
@@ -305,7 +305,7 @@ mod tests {
             .send(ChildFrame::Result(ResultFrame {
                 task_id,
                 end: RunEnd::Result(ReportedResult::value(br#"{"ok":1}"#)),
-                started_at: crate::events::AttemptStart::Reported {
+                started_at: perennial_core_model::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
                 rss: RssReading::Unreadable,

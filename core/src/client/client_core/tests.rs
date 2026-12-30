@@ -20,20 +20,20 @@ use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
     LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::child_start::ChildStartHook;
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::declarations::ClusterSettingsDeclaration;
-use crate::core::declarations::{AppCodec, AppDefinitions};
-use crate::core::operation_form::sealed;
-use crate::core::sql_state::SqlStateOf;
-use crate::core::PostgresConfig;
 use crate::history::rerun::caller::OwedAtCommit;
 use crate::history::rerun::{CallerCommit, CallerResult, CallerStatement};
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{Failure, RefusalCode, RefusalKind, SubjectTarget};
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.
@@ -54,7 +54,7 @@ pub(crate) fn small_config(url: &str) -> PostgresConfig {
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(5);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(5);
     config
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn empty_definitions() -> AppDefinitions {
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,
@@ -75,14 +75,15 @@ pub(crate) fn empty_definitions() -> AppDefinitions {
             incident_record_days: 30,
             request_record_days: 1,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
 
 pub(crate) fn app_code() -> AppCode {
     AppCode::new(AppCodeParts {
-        tasks: crate::core::TaskRegistry::new(),
+        tasks: perennial_core_model::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
         workflows: WorkflowCode::new(),
         value_types: BTreeMap::new(),
@@ -143,7 +144,7 @@ fn checked_with_telemetry(
 ) -> CheckedClient {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
+            perennial_core_model::manifest::core_database_url(&config.database_url),
         ),
         app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test helper
@@ -157,7 +158,7 @@ fn checked_with_telemetry(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after,
         sites: crate::client::ConfigSites::not_captured(),
     };
@@ -226,7 +227,7 @@ macro_rules! probe_operation {
         #[derive(Clone)]
         struct $name;
 
-        impl crate::core::operation_form::sealed::Sealed for $name {}
+        impl perennial_core_model::core::operation_form::sealed::Sealed for $name {}
 
         impl CoreOperation for $name {
             const CALL: CallName = $call;
@@ -262,7 +263,7 @@ probe_operation!(ProbeRerun, CallName::Rerun);
 #[derive(Clone)]
 struct ProbeStatement;
 
-impl crate::core::operation_form::sealed::Sealed for ProbeStatement {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ProbeStatement {}
 
 impl CoreOperation for ProbeStatement {
     const CALL: CallName = CallName::Wait;
@@ -295,7 +296,7 @@ macro_rules! probe_caller_operation {
         /// A call in the caller's transaction that answers nothing.
         struct $name;
 
-        impl crate::core::operation_form::sealed::Sealed for $name {}
+        impl perennial_core_model::core::operation_form::sealed::Sealed for $name {}
 
         impl CallerOperation for $name {
             const CALL: CallName = $call;
@@ -353,7 +354,7 @@ impl CallerTransaction for NoStatements {
 #[derive(Clone)]
 struct WaitsForClose;
 
-impl crate::core::operation_form::sealed::Sealed for WaitsForClose {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for WaitsForClose {}
 
 impl CoreOperation for WaitsForClose {
     const CALL: CallName = CallName::Wait;
@@ -385,7 +386,7 @@ struct SlowWrite {
     ended: Arc<AtomicBool>,
 }
 
-impl crate::core::operation_form::sealed::Sealed for SlowWrite {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for SlowWrite {}
 
 impl CoreOperation for SlowWrite {
     const CALL: CallName = CallName::Send;
@@ -418,7 +419,7 @@ where
 {
     match AssertUnwindSafe(call).catch_unwind().await {
         Ok(_answered) => None,
-        Err(payload) => Some(crate::refusal::defect_of_panic(
+        Err(payload) => Some(perennial_core_model::refusal::defect_of_panic(
             payload,
             DefectSubject::Component(CoreComponent::ClientHandle),
         )),
@@ -566,7 +567,7 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     let database = crate::test_support::installed_database().await;
     let holder = InstallLockHolder::take(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(1);
     let client = Arc::new(ClientCore::create(checked_on(
         config,
         SendsAndStarts::Allowed,
@@ -781,7 +782,7 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
     assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
     assert_eq!(
         refused.subject.target,
-        SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+        SubjectTarget::SchemaVersions(perennial_core_model::refusal::SchemaVersions {
             found: 2,
             build: 1,
             oldest_served: Some(2),
@@ -807,7 +808,7 @@ async fn client_of_one_connection_with_a_due_check(url: &str) -> ClientCore {
     let mut config = small_config(url);
     config.pool_size = 1;
     config.pool_timeout =
-        crate::manifest::WholeMicroseconds::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS);
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(SHORT_ACQUIRE_TIMEOUT_SECONDS);
     let client = ClientCore::create(checked_giving_up_after(
         config,
         SendsAndStarts::Allowed,
@@ -1157,7 +1158,7 @@ async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
     }));
 
     let payload = panicked.expect_err("the guard raises on the first poll");
-    let defect = crate::refusal::defect_of_panic(
+    let defect = perennial_core_model::refusal::defect_of_panic(
         payload,
         DefectSubject::Component(CoreComponent::ClientHandle),
     );
@@ -1280,7 +1281,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
 async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
     #[derive(Clone)]
     struct ReadsMode;
-    impl crate::core::operation_form::sealed::Sealed for ReadsMode {}
+    impl perennial_core_model::core::operation_form::sealed::Sealed for ReadsMode {}
     impl CoreOperation for ReadsMode {
         const CALL: CallName = CallName::Wait;
         const REFUSALS: &'static [RefusalCode] = CONNECT_REFUSALS;
@@ -1313,7 +1314,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
 // ---- The notice handlers ----
 
 fn worker_choice() -> CheckedWorker {
-    use crate::model_test_support::worker_manifests::{manifest, named, parsed};
+    use perennial_core_model::model_test_support::worker_manifests::{manifest, named, parsed};
     let profile = serde_json::json!({
         "shared_async": {"kind": "NO_CHILDREN"},
         "isolated": {"kind": "NO_CHILDREN"},
@@ -1365,7 +1366,9 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
         worker_choice(),
     ));
     let registered = client.register_notice_handler(|set| {
-        set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("first".to_owned(), |_event| {
+            Ok(())
+        })
     });
     assert_eq!(registered, Ok(()));
     assert_eq!(names_of(&client.handlers_of_served_worker()), ["first"]);
@@ -1389,7 +1392,9 @@ async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
         worker_choice(),
     ));
     let registered = client.register_notice_handler(|set| {
-        set.add_blocking::<crate::events::FeedNotice>("audit".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("audit".to_owned(), |_event| {
+            Ok(())
+        })
     });
     assert_eq!(registered, Ok(()));
 
@@ -1410,9 +1415,10 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
     ));
     for position in 0..MAX_EVENT_HANDLERS {
         let registered = client.register_notice_handler(|set| {
-            set.add_blocking::<crate::events::FeedNotice>(format!("handler_{position}"), |_event| {
-                Ok(())
-            })
+            set.add_blocking::<perennial_core_model::events::FeedNotice>(
+                format!("handler_{position}"),
+                |_event| Ok(()),
+            )
         });
         assert_eq!(registered, Ok(()));
     }
@@ -1436,7 +1442,9 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
         worker_choice(),
     ));
     let add = |set: &mut EventHandlerSet| {
-        set.add_blocking::<crate::events::FeedNotice>("same".to_owned(), |_event| Ok(()))
+        set.add_blocking::<perennial_core_model::events::FeedNotice>("same".to_owned(), |_event| {
+            Ok(())
+        })
     };
     assert_eq!(client.register_notice_handler(add), Ok(()));
 
@@ -1507,8 +1515,8 @@ async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_n
     assert_eq!(defect.subject, DefectSubject::Call(CallName::Send));
     assert_eq!(
         defect.cause,
-        crate::refusal::DefectCause::CallerTransactionNotAborted {
-            cause: crate::refusal::AbortNotConfirmed::NoServerAnswer
+        perennial_core_model::refusal::DefectCause::CallerTransactionNotAborted {
+            cause: perennial_core_model::refusal::AbortNotConfirmed::NoServerAnswer
         }
     );
 }
@@ -1531,7 +1539,7 @@ async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alon
 /// connected value that it ran on.
 struct OutboxProbe;
 
-impl crate::core::operation_form::sealed::Sealed for OutboxProbe {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for OutboxProbe {}
 
 impl CallerOperation for OutboxProbe {
     const CALL: CallName = CallName::Send;
@@ -1563,9 +1571,11 @@ async fn every_outbox_call_of_a_client_runs_on_its_one_detached_value() {
     let detached = client.calls().detached_connected();
     let expected = Arc::as_ptr(&detached) as usize;
 
-    let held_before = crate::model_test_support::allocator::held_bytes_of_this_thread();
+    let held_before =
+        perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
     let again = client.calls().detached_connected();
-    let held_after = crate::model_test_support::allocator::held_bytes_of_this_thread();
+    let held_after =
+        perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
     assert!(Arc::ptr_eq(&detached, &again));
     assert_eq!(held_after - held_before, 0, "a later call builds no value");
 

@@ -46,23 +46,10 @@ use crate::broker::schedules::{
 use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunOutcome, TaskRunCancel,
 };
-use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::child_command::ChildCommand;
-use crate::core::config::app_databases::{
-    AppDatabaseName, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
-};
-use crate::core::config::{IntervalSchedule, SchedulePattern};
-use crate::core::declarations::{
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm, WorkflowRunDeadline,
-};
-use crate::core::served_app::ServedApp;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::executor::slots::scripted::{
@@ -77,6 +64,19 @@ use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowError, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
+};
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
+use perennial_core_model::core::declarations::{
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkflowForm, WorkflowRunDeadline,
+};
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("from_manifest_serve_tests_checkout", "SELECT 1", &[]);
@@ -720,7 +720,7 @@ async fn an_ended_attempt_wakes_the_claim_wait_before_the_poll_interval() {
 
     assert_eq!(r2.outcome, RunEndKind::Completed);
     assert!(
-        gap < crate::core::worker_bounds::CLAIM_POLL_INTERVAL,
+        gap < perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL,
         "second task waited {gap:?}, past CLAIM_POLL_INTERVAL"
     );
     let stopped = worker.stop().await;
@@ -747,13 +747,15 @@ fn split_shared_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest
 }
 
 fn shared_thread_definitions() -> AppDefinitions {
-    use crate::core::declarations::{TaskOptionsSpec, TaskPlacement};
+    use perennial_core_model::core::declarations::{TaskOptionsSpec, TaskPlacement};
     let mut defs = definitions();
     defs.tasks[0].placement = TaskPlacement::Queued {
         queue_name: "default".to_owned(),
         execution_mode: ExecutionMode::SharedThread,
         run_limit: None,
-        retention: Some(crate::core::declarations::RetentionKind::Period { days: 14 }),
+        retention: Some(
+            perennial_core_model::core::declarations::RetentionKind::Period { days: 14 },
+        ),
     };
     defs.tasks[0].options =
         TaskOptionsSpec::from_encoded(br#"{"timeout_micros":30000000}"#.to_vec());

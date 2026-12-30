@@ -16,8 +16,8 @@ use crate::broker::terminalization::{
     end_task_run_batch_on, EndBatchOptions, EndTaskRunBatchOutcome, HeldLocks,
     TerminalizationError, ERROR_CODE_NOT_REGISTERED_SQLSTATE,
 };
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, NotSentCause, RefusalCause, StatementFailure, Transience, WorkDeadline};
+use perennial_core_model::core::value_codec::ValueCodec;
 
 use super::{BatchLocks, EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
 

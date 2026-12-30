@@ -61,27 +61,11 @@ use crate::broker::registries::{
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::worker_state::HandlerChildSnapshotState;
 use crate::broker::PoolProfile;
-use crate::catalog::engine_written_error_codes;
-use crate::check_words::inputs::WakeUpTimeLimit;
 use crate::client_calls::attempt::AttemptApp;
 use crate::client_calls::connect_stage::value_codec_of;
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::child_command::ChildCommand;
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::config::recovery::RecoveryConfig;
-use crate::core::config::worker_profile::SelectedProfile;
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::TaskKind;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::served_app::ServedApp;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::worker_liveness::{recovery_turn_interval, WorkerLivenessTiming};
-use crate::core::PostgresConfig;
 use crate::db::{CheckoutClass, ConnectionEnvironment, CorePool, LoopWork};
 use crate::durable::wake_up::WakeUpPolicy;
 use crate::history::commands::CoverageOptions;
-use crate::process_exit::ProcessExit;
 use crate::worker::backoff::{start_database, DatabaseStart, StartRetrySchedule};
 use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
@@ -124,7 +108,23 @@ use crate::worker::runner_beats::{
 };
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
-use crate::worker_manifest::{
+use perennial_core_model::catalog::engine_written_error_codes;
+use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::config::recovery::RecoveryConfig;
+use perennial_core_model::core::config::worker_profile::SelectedProfile;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::TaskKind;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_liveness::{recovery_turn_interval, WorkerLivenessTiming};
+use perennial_core_model::core::PostgresConfig;
+use perennial_core_model::process_exit::ProcessExit;
+use perennial_core_model::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
     EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
@@ -422,7 +422,7 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
 async fn register(
     session_work: &CorePool,
     request: &RegistrationRequest,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationRefused> {
     let bound = session_work.caller_work_bound();
     let mut connection = session_work
@@ -773,7 +773,7 @@ pub(super) async fn boot_worker(
     stop: &CancellationToken,
     endpoint: &WorkerEndpoint,
 ) -> Result<Booted, WorkerStartRefused> {
-    if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
+    if let perennial_core_model::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
     {
         crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
@@ -870,8 +870,8 @@ async fn boot_connected(
     let _idle_timeout = log_idle_timeout_at_start(pools.main(), log, wake_up_time_limit).await;
     log_boot_step(BootStep::Registration);
     let codec = match &start.codec {
-        crate::core::declarations::AppCodec::PlainValues => None,
-        crate::core::declarations::AppCodec::Codec(codec) => Some(codec.as_ref()),
+        perennial_core_model::core::declarations::AppCodec::PlainValues => None,
+        perennial_core_model::core::declarations::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
     let ids = register(
         pools.pools().session_work(),

@@ -6,7 +6,7 @@
 //! does with them.
 
 use super::scripted::seat_end_of;
-use crate::catalog::SeatEndCode;
+use perennial_core_model::catalog::SeatEndCode;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -28,9 +28,7 @@ use super::seat_runs::{
     LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
 };
 use super::*;
-use crate::core::reported_work::{RssMb, RssReading};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{
     ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RunEnd, SeatEnd,
     SharedResultFrame, SharedWork, StoredOptionsRefusal, CORE_STOPPED_EXIT_CODE,
@@ -38,6 +36,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
+use perennial_core_model::core::reported_work::{RssMb, RssReading};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// A long deadline: no backstop of such a run comes due in a test.
 const LONG_MICROS: u64 = 60_000_000;
@@ -141,7 +141,7 @@ fn timed_out_in_child(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEn
         retry,
         cancel,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: super::scripted::started_at(),
             },
         },
@@ -248,7 +248,7 @@ async fn a_shared_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
     let stopped = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(&tasks[0], 1),
         end: SeatEnd::Finished(RunEnd::StoppedAtDrain),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: super::scripted::started_at(),
         },
         rss: RssReading::Unreadable,
@@ -281,7 +281,7 @@ async fn a_shared_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
     assert_eq!(
         answers[0],
         AttemptEnd::ReleasedAtDrain {
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: super::scripted::started_at(),
             },
         }
@@ -544,7 +544,7 @@ async fn a_run_of_a_closing_child_hears_the_stop_of_its_worker() {
     let given_back = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(&last, 1),
         end: SeatEnd::Finished(RunEnd::StoppedAtDrain),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -595,7 +595,7 @@ async fn a_run_of_a_closing_child_hears_the_stop_of_its_worker() {
     assert_eq!(
         answer_of(last_answer).await,
         AttemptEnd::ReleasedAtDrain {
-            start: crate::events::AttemptStart::Reported {
+            start: perennial_core_model::events::AttemptStart::Reported {
                 started_at: started_at(),
             },
         }
@@ -619,7 +619,7 @@ async fn a_shared_child_that_ends_itself_gets_no_next_run() {
     let ending = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(&first, 1),
         end: SeatEnd::Finished(RunEnd::Result(ok_envelope(1))),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -664,7 +664,7 @@ async fn a_child_that_ends_itself_drains_beside_a_replacement() {
     let ending = ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(&first, 1),
         end: SeatEnd::Finished(RunEnd::Result(ok_envelope(1))),
-        started_at: crate::events::AttemptStart::Reported {
+        started_at: perennial_core_model::events::AttemptStart::Reported {
             started_at: started_at(),
         },
         rss: RssReading::Unreadable,
@@ -926,7 +926,7 @@ async fn the_timeout_json_log_line_carries_the_task_run_id() {
         .expect("the timeout log line");
     assert_eq!(
         line["task_run_id"],
-        crate::core::id_texts::TaskRunIdText(late.task_id)
+        perennial_core_model::core::id_texts::TaskRunIdText(late.task_id)
             .to_text()
             .expect("a task run id has a text form")
     );

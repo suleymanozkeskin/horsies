@@ -22,9 +22,9 @@ use super::waits::{WaitMember, WaitUntil};
 use super::*;
 use crate::broker::claims::{has_due_unclaimed_wake_up, WakeUpClaimRouteInput};
 use crate::broker::core_rows::StatementLog;
-use crate::core::task::execution::ExecutionMode;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The most time between the write of a due time and the statement that
 /// reads it. It is far below the distance between two due times of a case,

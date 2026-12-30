@@ -19,14 +19,14 @@ pub use crate::client_calls::connect_stage;
 pub mod connected;
 pub use crate::client_calls::creating;
 pub use crate::client_calls::give_up;
-pub use crate::client_settings::defaults;
-pub use crate::core::fault_seam as faults;
+pub use perennial_core_model::client_settings::defaults;
+pub use perennial_core_model::core::fault_seam as faults;
 
 pub use crate::client_calls::guards;
 pub mod serve;
 
 pub(crate) mod wire_calls;
-pub use crate::client_settings::worker_settings;
+pub use perennial_core_model::client_settings::worker_settings;
 
 pub use crate::client_calls::attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
@@ -39,19 +39,19 @@ pub use crate::client_calls::config::{
     OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings, WorkerChoice,
     OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
-pub use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 pub use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, StatementValue,
 };
 pub use app_code::AppCodeOperation;
 pub use client_core::ClientCore;
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 // The metrics endpoint of the telemetry settings: the worker manifest holds the
 // same value.
-pub use crate::worker_manifest::MetricsEndpoint;
+pub use perennial_core_model::worker_manifest::MetricsEndpoint;
 // The v9 `Worker` of a client, with the queues it serves and how its child
 // processes start: the check builds the worker manifest of it.
-pub use crate::client_settings::worker_settings::{
+pub use perennial_core_model::client_settings::worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
     IsolatedProcessesSettings, ParentCpu, PreloadImports, PreloadSettings, RecycleAboveMemory,
     RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
@@ -61,12 +61,12 @@ pub use crate::client_settings::worker_settings::{
 // of a refused database config.
 pub use crate::broker::PoolProfile;
 pub use crate::client_calls::config::{ConfigSites, NamedSite};
-pub use crate::core::client_family::ClientFamily;
-pub use crate::core::config::socket::input::SocketValueRefused;
-pub use crate::core::PostgresConfigError;
+pub use perennial_core_model::core::client_family::ClientFamily;
+pub use perennial_core_model::core::config::socket::input::SocketValueRefused;
+pub use perennial_core_model::core::PostgresConfigError;
 
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
-pub use crate::core::config::app_databases::{
+pub use perennial_core_model::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
     AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMicros,
     RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES,
@@ -74,7 +74,7 @@ pub use crate::core::config::app_databases::{
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The process-exit choice of a self-stopping worker on `ClientConfigData`.
-pub use crate::process_exit::{ExitDrain, ProcessExit};
+pub use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
 use crate::broker::connected::{ConnectedScope, ListenerAccess};
 pub use crate::client_calls::connect_stage::ConnectWait;
@@ -85,16 +85,16 @@ pub use crate::client_calls::give_up::{
 pub use crate::client_calls::guards::{
     check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread,
 };
-pub use crate::client_settings::defaults::{
+pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
+pub use connected::Connected;
+pub use perennial_core_model::client_settings::defaults::{
     CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, QueueDefaults,
     SchedulerDefaults, WorkerDefaults, WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
-pub use crate::core::fault_seam::{
+pub use perennial_core_model::core::fault_seam::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
     TestFaultHooks,
 };
-pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
-pub use connected::Connected;
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
 

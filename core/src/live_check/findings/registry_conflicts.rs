@@ -26,12 +26,12 @@ use crate::broker::registries::conflicts::{
     READ_VERSION_WAIT_EDGES_SQL,
 };
 use crate::broker::registries::{RegistrationError, RegistrationRequest};
-use crate::core::declarations::{
+use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
+use crate::workflow_engine::hooks::target_ids::COUNT_HOOK_TARGETS_SQL;
+use perennial_core_model::core::declarations::{
     CodeSchedules, EndHookDeadline, HookTargetSpec, RunLimitScope, WaitEdgeSpec, WorkflowForm,
     WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
 };
-use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
-use crate::workflow_engine::hooks::target_ids::COUNT_HOOK_TARGETS_SQL;
 
 static RUN_LIMIT_ROWS: TypedStatement = TypedStatement::new(
     "check_live_run_limit_rows",
@@ -377,7 +377,7 @@ fn registry_row_failure(row: impl Display, error: RegistrationError) -> BrokerEr
 }
 
 fn binding_of(
-    binding: Option<&crate::core::declarations::RunLimitBinding>,
+    binding: Option<&perennial_core_model::core::declarations::RunLimitBinding>,
     limits: &HashMap<String, i32>,
 ) -> TaskRunLimitBinding {
     match binding {

@@ -30,9 +30,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::core::keys::MatchKeyRule;
-use crate::core::task::DeadlineScope;
 use crate::durable::child_cascade::ChildCommand;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::history::enqueue::TaskSendDeadline;
@@ -55,6 +52,9 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::core::keys::MatchKeyRule;
+use perennial_core_model::core::task::DeadlineScope;
 
 /// The graph of these tests, and the signal that its first node waits for.
 const GRAPH: &str = "wf.signalled";

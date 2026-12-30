@@ -5,13 +5,13 @@
 use super::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::bounded::ClaimLimit;
 use crate::test_support::isolation::{
     answer_after_a_lock_wait, begin_to_wait, change_notices_of, pool_at_server_level,
     LEVELS_WITH_ONE_SNAPSHOT,
 };
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_model::core::config::bounded::ClaimLimit;
 
 const FLOW: &str = "dur.watched";
 const CRASH_LIMIT: i16 = 3;

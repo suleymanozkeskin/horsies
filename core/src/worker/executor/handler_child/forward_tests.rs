@@ -10,7 +10,6 @@ use std::time::Duration;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::events::{FeedEventNotice, FeedNotice, OriginNotice, TaskRunNotice};
 use crate::feed::support::{feed_fixture, send_plain, PLAIN_TASK};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
@@ -21,6 +20,7 @@ use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 use crate::worker::telemetry::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
+use perennial_core_model::events::{FeedEventNotice, FeedNotice, OriginNotice, TaskRunNotice};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -119,7 +119,8 @@ async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registr
         panic!("one event: {batch:?}");
     };
     assert_eq!(events.len(), 1);
-    let crate::events::AnyEvent::FeedNotice(FeedNotice { event }) = events[0].event();
+    let perennial_core_model::events::AnyEvent::FeedNotice(FeedNotice { event }) =
+        events[0].event();
     let FeedEventNotice::TaskRun {
         event:
             TaskRunNotice::Sent {

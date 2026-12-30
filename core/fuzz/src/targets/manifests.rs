@@ -1,9 +1,9 @@
 //! The producer, worker, scheduler and worker-profile manifest parsers: no
 //! panic and a typed refusal for every input.
 
-use perennial_core::manifest::parse_producer_manifest;
-use perennial_core::scheduler_manifest::parse_scheduler_manifest;
-use perennial_core::worker_manifest::{parse_worker_manifest, parse_worker_profiles};
+use perennial_core_model::manifest::parse_producer_manifest;
+use perennial_core_model::scheduler_manifest::parse_scheduler_manifest;
+use perennial_core_model::worker_manifest::{parse_worker_manifest, parse_worker_profiles};
 
 use crate::{targets::Outcome, Target};
 

@@ -49,7 +49,6 @@ use tokio_postgres::error::{DbError, SqlState};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 use crate::db::{
     sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, StatementFailure,
     Transience, IN_FAILED_SQL_TRANSACTION,
@@ -61,6 +60,7 @@ use crate::workflow_engine::quarantine::{
     QuarantineAtCrashLimit, QuarantineDetail, UnreadableRecord,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 
 /// What an error that stopped an engine means for the run of its wake-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,11 +327,11 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::catalog::QuarantineReason;
     use crate::db::row_decode::RowDecodeError;
     use crate::db::{
         CancelRequestOutcome, CheckoutFailure, PoolRole, RefusalCause, UnknownOutcomeCause,
     };
+    use perennial_core_model::catalog::QuarantineReason;
 
     fn refused_with(server: DbError) -> BrokerError {
         BrokerError::Statement(StatementFailure::StatementRefused {

@@ -54,11 +54,6 @@ use crate::broker::outbox::{
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::defaults::SIGNAL_OR_START_TRIES;
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-};
 use crate::db::{Transaction, WorkDeadline};
 use crate::history::partitions::call_ranges::RunOfCall;
 use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
@@ -68,6 +63,11 @@ use crate::workflow_engine::signals::{
     PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalApplyOutcome, SignalMatchKey,
     SignalOrStartAnswer, SignalOrStartError, SignalOrStartRefusal, SignalOrStartTry, SignalRefusal,
     SignalSendAnswer, SignalSendError, SignalTargetKnowledge,
+};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode};
+use perennial_core_model::core::defaults::SIGNAL_OR_START_TRIES;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 
 /// The inputs of one held signal apply.

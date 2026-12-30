@@ -6,7 +6,7 @@ use serde_json::json;
 use super::version_three::handler_init;
 use super::*;
 use crate::client_calls::config::OtlpEndpointText;
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 fn make_spans() -> WorkerEndedSpans {
     WorkerEndedSpans::MakeSpans {

@@ -17,12 +17,6 @@ use crate::broker::registries::{
 use crate::broker::worker_state::{
     write_worker_state_snapshot, HandlerChildSnapshotState, TelemetryState, WorkerStateSnapshot,
 };
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
-};
-use crate::core::task::execution::ExecutionMode;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, WorkDeadline,
@@ -33,6 +27,12 @@ use crate::worker::recovery::{
     run_reaper_pass, sweep_operational_tables, ReaperPassContext, ReaperPassMemory,
     ReaperPassOptions, ReaperRelayInputs, DEFAULT_OPERATIONAL_SWEEP_BATCH,
 };
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 fn core_pool_for(url: &str) -> CorePool {
     let env = ConnectionEnvironment::isolated();
@@ -42,7 +42,7 @@ fn core_pool_for(url: &str) -> CorePool {
     let connect = ConnectPlan::load(
         &settings,
         &env,
-        &crate::core::config::socket::DEFAULT_SOCKET_SETTINGS,
+        &perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
     )
     .expect("connect plan");
@@ -52,7 +52,7 @@ fn core_pool_for(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(5),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::core::config::idle_close::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
@@ -78,7 +78,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -86,7 +86,8 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -151,24 +152,27 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             wake_up_priority: 50,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
-            run_deadline: crate::core::declarations::WorkflowRunDeadline::NoDeadline,
+            run_deadline: perennial_core_model::core::declarations::WorkflowRunDeadline::NoDeadline,
             run_hooks: vec![],
             step_definitions: vec![],
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
-            cluster_cap: Some(crate::core::declarations::ClusterCapDeclaration {
-                limit: 6,
-                stripes: Some(2),
-            }),
+            cluster_cap: Some(
+                perennial_core_model::core::declarations::ClusterCapDeclaration {
+                    limit: 6,
+                    stripes: Some(2),
+                },
+            ),
             worker_snapshot_days: 7,
             incident_record_days: 14,
             request_record_days: 10,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }

@@ -20,8 +20,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
+use perennial_core_model::core::task::ExecutionMode;
 
 use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -43,7 +43,7 @@ pub const WORKER_FACTS_MAXIMUM: usize = 10_000;
 /// snapshots. Past it, the row is no longer listed. A dead worker that no
 /// reaper has reaped stays listed until a reaper finishes it.
 pub const ENDED_WORKER_LISTED_SECONDS: f64 =
-    crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS as f64;
+    perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS as f64;
 
 /// The state of a worker row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

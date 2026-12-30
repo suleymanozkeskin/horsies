@@ -33,24 +33,24 @@ pub use crate::broker::outbox::{
     CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
     DeferredRunEntry, DeferredVerb, RunDefinition,
 };
-pub use crate::core::sql_state::{SqlStateCode, SqlStateOf};
 pub use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerCommit, CallerRerunOutcome, CallerResult, CallerRow,
     CallerStatement, CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape,
     StatementValue,
 };
+pub use perennial_core_model::core::sql_state::{SqlStateCode, SqlStateOf};
 
 use crate::broker::connected::Connected;
 use crate::broker::owed_notices::WatchStart;
-use crate::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam};
-use crate::core::operation_form::sealed;
 use crate::history::rerun::caller::OwedAtCommit;
 use crate::operations::caller::failure::lift_perennial_database_fault;
 use crate::operations::dispatch::{
     lost_caller_reply_kind, settle, AllowedRefusals, Applied, ReadySettleMeta,
 };
 use crate::operations::{CallName, OperationFuture};
-use crate::refusal::{
+use perennial_core_model::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalCode, RefusalSubject, SubjectTarget,
 };
@@ -58,7 +58,7 @@ use crate::refusal::{
 /// A call inside the caller's transaction. Sealed: only the core implements
 /// it.
 pub trait CallerOperation:
-    crate::core::operation_form::sealed::Sealed + Send + Sized + 'static
+    perennial_core_model::core::operation_form::sealed::Sealed + Send + Sized + 'static
 {
     /// The call name.
     const CALL: CallName;

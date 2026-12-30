@@ -39,8 +39,6 @@ use crate::broker::terminalization::{
     end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     EndTaskRunRetry,
 };
-use crate::catalog::{SeatEndCode, TransientCode};
-use crate::core::lifecycle::AttemptFence;
 use crate::db::claim_of_call::{is_claim_of_call_lost, with_claim_of_call, ClaimOfCall};
 use crate::db::{
     classify_transient_or_deploy, IsolationLevel, SqlStateClassification, StatementFailure,
@@ -48,6 +46,8 @@ use crate::db::{
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, PreparedTaskSend};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::signals::{send_signal, SignalDedup, SignalSendAnswer};
+use perennial_core_model::catalog::{SeatEndCode, TransientCode};
+use perennial_core_model::core::lifecycle::AttemptFence;
 
 /// A begun first attempt of a new plain task run.
 async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence {

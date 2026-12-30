@@ -27,15 +27,15 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::RunEndKind;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::process_runtime::RUNTIME_THREAD_STACK_BYTES;
 use crate::test_support::TestDatabase;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::scripted::child_answering_every_run;
 use crate::worker::executor::slots::PoolStopReport;
 use crate::worker::worker::EndsAtStop;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// A loop that panics when it starts stops the worker, and the end names
 /// that loop, the text of its panic, and the error of the death; the stop
@@ -228,11 +228,11 @@ fn a_unit_of_work_on_its_own_task_does_not_run_under_the_stack_of_its_loop() {
 /// waits for it, with its text: the supervision of the loop records it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panic_of_a_unit_of_work_on_its_own_task_is_the_panic_of_its_loop() {
-    let ended = crate::caught_future::caught(on_own_task(async {
+    let ended = perennial_core_model::caught_future::caught(on_own_task(async {
         panic!("the unit of work failed");
     }))
     .await;
-    let Err(crate::caught_future::Panicked(text)) = ended else {
+    let Err(perennial_core_model::caught_future::Panicked(text)) = ended else {
         panic!("the panic of the unit of work reached its loop: {ended:?}");
     };
     assert!(text.contains("the unit of work failed"), "{text}");
@@ -314,7 +314,7 @@ const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 10] = [
 async fn every_service_loop_runs_its_work_outside_the_task_of_the_serve() {
     use super::fresh_child_tests::SHORT_CLAIM_LEASE_MICROS;
     use super::loop_tasks::units_of;
-    use crate::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
+    use perennial_core_model::core::config::recovery::BEAT_INTERVAL_MIN_MICROS;
 
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();

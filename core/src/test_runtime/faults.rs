@@ -22,14 +22,14 @@ use super::engine::Worker;
 use crate::client::{
     AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
-use crate::core::client_family::ClientFamily;
-use crate::core::crash_points::{run_with_plan, CrashPlan, CrashPoint};
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::QueueDeclaration;
-use crate::core::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
-use crate::core::operation_form::sealed;
 use crate::db::ConnectPlan;
 use crate::operations::{CallName, OperationFuture};
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::crash_points::{run_with_plan, CrashPlan, CrashPoint};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::QueueDeclaration;
+use perennial_core_model::core::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
+use perennial_core_model::core::operation_form::sealed;
 
 /// The calls whose lost reply `lose_next_reply` refuses: no operation of the
 /// client runs under them.
@@ -63,7 +63,7 @@ pub(crate) struct BootFacts {
     pub(crate) queues: Vec<QueueDeclaration>,
     pub(crate) wake_up_crash_limit: i16,
     /// The codec that the claim decodes inputs with; none for plain values.
-    pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
+    pub(crate) codec: Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>>,
 }
 
 /// How long an armed lost reply lasts.
@@ -236,7 +236,7 @@ impl RuntimeShared {
     }
 }
 
-impl crate::core::operation_form::sealed::Sealed for RuntimeShared {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RuntimeShared {}
 
 impl TestFaultHooks for RuntimeShared {
     fn guard_crash<'a>(
@@ -284,7 +284,7 @@ pub(crate) struct AttemptFaults {
     pub(crate) shared: Arc<RuntimeShared>,
 }
 
-impl crate::core::operation_form::sealed::Sealed for AttemptFaults {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for AttemptFaults {}
 
 impl TestFaultHooks for AttemptFaults {
     fn guard_crash<'a>(

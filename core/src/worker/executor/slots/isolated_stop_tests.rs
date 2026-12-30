@@ -13,12 +13,12 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
-use crate::core::child_command::ChildCommand;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::executor::protocol::{IsolatedWork, ProcessId};
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildExit, LossCause, ReapedExit, Spawner, CHILD_BOOT_ATTEMPTS,
 };
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
     let _ = pool.stop(Duration::from_secs(5)).await;
@@ -474,7 +474,7 @@ async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
         input(),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -509,7 +509,7 @@ async fn a_task_after_the_stop_began_is_not_dispatched() {
         input(),
         IsolatedWork::Run {
             cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
             )
             .expect("default grace"),
         },
@@ -599,7 +599,7 @@ async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS
                 )
                 .expect("default grace")
             },

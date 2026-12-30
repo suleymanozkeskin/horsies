@@ -19,13 +19,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::read_task_run_attempts;
 use crate::broker::terminalization::RunKey;
-use crate::catalog::{BuiltInCode, RunEndKind};
-use crate::core::config::payload::PayloadPolicy;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::retry::read_stored_options;
-use crate::core::trace_carrier::StoredTraceId;
-use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::events::{AttemptStart, RunTrace};
 use crate::feed::event::TaskRunEndCause;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
@@ -36,6 +29,13 @@ use crate::worker::executor::protocol::ReportedResult;
 use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker::held_ends::test_held_ends_with;
 use crate::worker::reconnect_flush::LockRegains;
+use perennial_core_model::catalog::{BuiltInCode, RunEndKind};
+use perennial_core_model::core::config::payload::PayloadPolicy;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::read_stored_options;
+use perennial_core_model::core::trace_carrier::StoredTraceId;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_model::events::{AttemptStart, RunTrace};
 
 pub(super) async fn seed_codes(fx: &TaskSendFixture) {
     let mut codes: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -112,10 +112,10 @@ pub(super) async fn make_claimed_task(
     let now = Utc::now();
     ClaimedTask {
         task_id,
-        tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: task_id,
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "plain_task".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: now,
@@ -1247,9 +1247,9 @@ async fn seed_plain_begun_tasks(
                 .expect("mark begun")
                 .get(0);
         tasks.push(ClaimedTask {
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             task_id,
-            tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(task_id),
             key: crate::broker::terminalization::RunKey::NotRead,
             operation_chain_root: task_id,
             task_name: "t.echo".to_owned(),
@@ -1283,9 +1283,11 @@ fn step_claimed_tasks(
         .map(|running| {
             let c = &running.claimed;
             ClaimedTask {
-                lineage: crate::core::task::AttemptLineage::of_plain_send(),
+                lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
                 task_id: c.task_run_id,
-                tree_root: crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
+                tree_root: perennial_core_model::core::value_codec::CodecRoot::workflow_run(
+                    wf_run_id,
+                ),
                 key: crate::broker::terminalization::RunKey::NotRead,
                 operation_chain_root: c.task_run_id,
                 task_name: "t.slow".to_owned(),
@@ -1298,7 +1300,7 @@ fn step_claimed_tasks(
                 execution: ExecutionMode::SharedAsync,
                 workflow: RunWorkflow::InWorkflow {
                     workflow_id: uuid::Uuid::from_u128(0x57),
-                    step_seq: crate::events::StepNumber::SMALLEST,
+                    step_seq: perennial_core_model::events::StepNumber::SMALLEST,
                     root_workflow_id: uuid::Uuid::from_u128(0x58),
                 },
                 retry: RetryFacts {

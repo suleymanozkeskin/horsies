@@ -16,15 +16,15 @@
 )]
 
 use crate::broker::wire_forms::shared::{run_of, subject_of, INT2_MAXIMUM};
-use crate::wire::forms::shared::INT8_MAXIMUM;
 use chrono::{DateTime, Utc};
+use perennial_core_model::wire::forms::shared::INT8_MAXIMUM;
 
 use crate::broker::ops::list_runs::{RunForm, RunState};
 use crate::broker::public_state::PublicQuarantine;
-use crate::catalog::{
+use perennial_core_model::catalog::{
     PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
 };
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM};
+use perennial_core_model::core::defaults::{DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM};
 
 use crate::broker::wire_forms::sends_answers::int2_of;
 use crate::operations::commands::types::{
@@ -32,14 +32,14 @@ use crate::operations::commands::types::{
 };
 use crate::operations::ops::public_runs::PublicRunSummary;
 
-use crate::refusal::{
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, RunId,
 };
-use crate::wire::read::ShapeCause;
-use crate::wire::scalars::{Decimal, Int, Text};
-use crate::wire::shape::{WireShape, WireType};
+use perennial_core_model::wire::read::ShapeCause;
+use perennial_core_model::wire::scalars::{Decimal, Int, Text};
+use perennial_core_model::wire::shape::{WireShape, WireType};
 
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union, wire_union_rw};
+use perennial_core_model::{wire_answer, wire_answer_rw, wire_choice, wire_union, wire_union_rw};
 
 wire_choice!(CommandEffect {
     CommandEffect::Applied => "APPLIED",

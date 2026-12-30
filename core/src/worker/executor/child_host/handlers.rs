@@ -31,14 +31,16 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::ended_spans::{EndedSpanScope, HandlerSpanSource};
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
-use crate::core::child_start::ChildStartHook;
-use crate::core::error::EngineErrorCode;
-use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::worker::executor::protocol::{
     HandlerCounts, HandlerCountsList, HandlerName, MAX_EVENT_HANDLERS,
 };
 use crate::worker::executor::supervisor::CHILD_STOP_TIMEOUT;
-use crate::worker_manifest::{EventHandlers, HandlerList, HandlerManifest, HandlerNameText};
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::error::EngineErrorCode;
+use perennial_core_model::events::{AnyEvent, EventTypeName, UnionEvent};
+use perennial_core_model::worker_manifest::{
+    EventHandlers, HandlerList, HandlerManifest, HandlerNameText,
+};
 
 /// The events that the queue of one handler holds. When it is full, the
 /// next event of that handler drops and is counted.

@@ -2,8 +2,8 @@
 //! child process facts.
 
 use super::{ChildProcessFact, ChildState, WorkerStateRow};
-use crate::core::frame_values::ProcessId;
-use crate::core::task::ExecutionMode;
+use perennial_core_model::core::frame_values::ProcessId;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// Counts partitioned by the three execution modes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

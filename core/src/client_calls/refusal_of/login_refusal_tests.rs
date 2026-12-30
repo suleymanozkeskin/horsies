@@ -1,16 +1,16 @@
 //! The refusal that a failed login gives.
 
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::database::connect_error_failure;
-use crate::core::call_name::CallName;
-use crate::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     open_connection, parse_connection_url, ConnectError, ConnectFailure, ConnectPlan,
     ConnectPurpose, ConnectionEnvironment, Transience,
 };
-use crate::refusal::failure::Failure;
-use crate::refusal::kind::RefusalKind;
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::core::call_name::CallName;
+use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::refusal::failure::Failure;
+use perennial_core_model::refusal::kind::RefusalKind;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;

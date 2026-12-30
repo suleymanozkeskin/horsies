@@ -1,7 +1,7 @@
 //! How types of this layer stand on the wire.
 
-use crate::catalog::InvalidCallCode;
-use crate::refusal::call_field::CallField;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::refusal::call_field::CallField;
 
 /// Why a version number is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

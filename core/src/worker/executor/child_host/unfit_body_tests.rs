@@ -16,11 +16,11 @@ use super::run::HostContext;
 use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
 use crate::worker::executor::protocol::{
     ChildFrame, ParentFrame, RunEnd, RunLease, RunRef, SeatEnd, SharedWork,
 };
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 
 /// The seats of the child of these tests.
 const SEATS: usize = 2;

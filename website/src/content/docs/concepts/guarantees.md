@@ -444,10 +444,10 @@ These tests exist by name in this tree. They did not run for this page, so they 
 
 | Area | Test | File |
 | ---- | ---- | ---- |
-| Fencing token | `a_later_attempt_of_one_task_has_a_greater_value` | `core/src/core/task/fencing.rs` |
-| Fencing token | `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` | `core/src/core/task/fencing.rs` |
-| Fencing token | `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64` | `core/src/core/task/fencing.rs` |
-| Operation key | `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain` | `core/src/core/task/fencing.rs` |
+| Fencing token | `a_later_attempt_of_one_task_has_a_greater_value` | `core/model/src/core/task/fencing.rs` |
+| Fencing token | `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` | `core/model/src/core/task/fencing.rs` |
+| Fencing token | `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64` | `core/model/src/core/task/fencing.rs` |
+| Operation key | `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain` | `core/model/src/core/task/fencing.rs` |
 | Operation key | `a_steps_operation_key_is_the_same_on_every_replay_and_retry` | `core/src/durable/semantics_tests.rs` |
 | Replay | `a_replayed_queued_step_writes_no_second_task_run` | `core/src/durable/exactly_once_tests.rs` |
 | Replay | `a_body_that_suspends_replays_to_the_same_frontier` | `core/src/durable/host_contract_tests.rs` |

@@ -14,20 +14,20 @@ use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::Connected;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::operation_form::sealed;
 use crate::db_test_support::own_process::OwnProcess;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalCode, RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
 
 /// The module runs in a process of its own: a client call is refused in a
 /// process that an in-process child host test marked as one that runs task
@@ -456,7 +456,7 @@ enum Script {
 #[derive(Clone)]
 struct ScriptedCall(Script);
 
-impl crate::core::operation_form::sealed::Sealed for ScriptedCall {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ScriptedCall {}
 
 impl CoreOperation for ScriptedCall {
     const CALL: CallName = CallName::PauseQueue;
@@ -929,10 +929,10 @@ async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
 #[test]
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
-    use crate::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
-    use crate::core::id_texts::QuarantineId;
     use crate::operations::{LostCallRecord, LostCallText};
-    use crate::refusal::{
+    use perennial_core_model::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
+    use perennial_core_model::core::id_texts::QuarantineId;
+    use perennial_core_model::refusal::{
         BoundedRunIds, CurrentQuarantine, RegisteredName, RunStateCode, RunsToReconcile,
         WorkflowRunId,
     };

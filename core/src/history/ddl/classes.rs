@@ -1,9 +1,9 @@
 //! Retention-class partition naming and class-level DDL builders.
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::core::periods::FOREVER_CLASS_KEY;
 use crate::db::{PartitionDdl, SqlIdentifier};
 use crate::history::names::FactTableSpec;
+use perennial_core_model::core::periods::FOREVER_CLASS_KEY;
 
 /// Resolves an optional caller retention class key, defaulting to `forever`.
 pub fn resolve_retention_class_key(requested: Option<&str>) -> &str {

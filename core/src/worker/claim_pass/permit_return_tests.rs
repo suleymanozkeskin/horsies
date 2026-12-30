@@ -33,11 +33,11 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::task::execution::ExecutionMode;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// A queue with a cap of its own.
 const CAPPED_QUEUE: &str = "capped";

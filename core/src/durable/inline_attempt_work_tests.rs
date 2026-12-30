@@ -26,12 +26,12 @@ use super::step_attempt_tests::{
 };
 use super::tests::DurableFixture;
 use super::*;
-use crate::catalog::WorkflowRunState;
 use crate::host::running_body::run_work::{
     current_run, run_cancel_signal, run_cancel_state, spawn_in_run, CancelCause, HostWork,
     RunCancelState,
 };
 use crate::test_support::pass_time;
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// The timeout of an attempt whose body does not end.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(50);

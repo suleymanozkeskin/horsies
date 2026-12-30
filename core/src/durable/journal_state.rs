@@ -38,17 +38,8 @@ use uuid::Uuid;
 use crate::broker::public_state::{
     PublicLiveWakeUp, PublicTaskRunLifecycle, PublicWorkflowRunFacts,
 };
-use crate::catalog::{CancelCause, DeadlineCause, LimitPlace, RunEndKind, WorkflowRunState};
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
-use crate::core::value_codec::{
-    CodecRole, CodecRoot, ValueCodec, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN,
-    STORED_WRAPPER_MAXIMUM,
-};
 use crate::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
 use crate::durable::waits::ChangeAnswer;
-use crate::wire::code::Code;
-use crate::wire::read::{ReadWire, Reader, ValueArea};
-use crate::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, EndFailure, TaskEndFailure, TaskEndOutcome,
 };
@@ -57,6 +48,17 @@ use crate::workflow_engine::stored_run::{
     StoredObservedFact, StoredTaskRunState, StoredValueNotDecoded, StoredWorkflowRunEnd,
     StoredWorkflowRunState,
 };
+use perennial_core_model::catalog::{
+    CancelCause, DeadlineCause, LimitPlace, RunEndKind, WorkflowRunState,
+};
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::value_codec::{
+    CodecRole, CodecRoot, ValueCodec, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN,
+    STORED_WRAPPER_MAXIMUM,
+};
+use perennial_core_model::wire::code::Code;
+use perennial_core_model::wire::read::{ReadWire, Reader, ValueArea};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// Binary magic for step kind 11 (`RecordedRead`) outcome envelopes.
 pub(crate) const JOURNAL_READ_MAGIC: &[u8; 4] = b"HJR1";
@@ -1511,14 +1513,16 @@ mod pure_tests {
         OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd, PublicTaskRunFacts,
         PublicWorkflowRunEnd,
     };
-    use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
-    use crate::core::declarations::WorkflowForm;
-    use crate::core::defaults::{ERROR_MESSAGE_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-    use crate::core::lifecycle::attempt::AttemptQueueState;
-    use crate::core::task::info::{InvocationKind, TaskRunOrigin};
-    use crate::core::value_codec::{encode_stored_bytes, CodecContext, CODEC_HEADER_CUSTOM};
     use crate::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
     use crate::workflow_engine::change_waiters::{FailureMessage, TokenMismatch};
+    use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::defaults::{ERROR_MESSAGE_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+    use perennial_core_model::core::lifecycle::attempt::AttemptQueueState;
+    use perennial_core_model::core::task::info::{InvocationKind, TaskRunOrigin};
+    use perennial_core_model::core::value_codec::{
+        encode_stored_bytes, CodecContext, CODEC_HEADER_CUSTOM,
+    };
 
     struct XorCodec {
         key: u8,
@@ -1627,7 +1631,7 @@ mod pure_tests {
                 task_run_id: id,
                 origin: TaskRunOrigin::Send,
                 outcome: RunEndKind::Completed,
-                ended_by: crate::catalog::EndedBy::Worker,
+                ended_by: perennial_core_model::catalog::EndedBy::Worker,
                 ended_at: ts(4_000_000),
                 final_attempt: Some(1),
                 claims: Some(1),
@@ -1816,7 +1820,8 @@ mod pure_tests {
     #[test]
     fn a_refused_read_keeps_the_definition_that_the_run_has_through_the_journal() {
         let refused = StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition {
-            found: crate::refusal::RegisteredName::new("dur.peer".to_owned()).expect("a name"),
+            found: perennial_core_model::refusal::RegisteredName::new("dur.peer".to_owned())
+                .expect("a name"),
         });
         let bytes = refused.encode().expect("encode");
         assert_eq!(StoredRecordedRead::decode(&bytes).expect("decode"), refused);
@@ -1824,7 +1829,8 @@ mod pure_tests {
 
     #[test]
     fn each_refusal_of_a_wait_member_is_the_same_after_the_journal() {
-        let found = crate::refusal::RegisteredName::new("dur.peer".to_owned()).expect("a name");
+        let found = perennial_core_model::refusal::RegisteredName::new("dur.peer".to_owned())
+            .expect("a name");
         let mut refusals = vec![
             ChangeMemberRefusal::RunNotFound,
             ChangeMemberRefusal::RunNotFoundMayStillCommit,
@@ -2019,7 +2025,7 @@ mod pure_tests {
 
     #[test]
     fn journal_state_framed_encode_and_decode_skip_intermediate_value_dom() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let answer = StoredRecordedWaitAnswer::StepEnded { member: 3 };
         let before_encode = alloc_count_of_this_thread();

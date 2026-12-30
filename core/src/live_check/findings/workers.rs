@@ -19,11 +19,11 @@ use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::worker_state::ChildState;
-use crate::core::declarations::{
+use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::core::declarations::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, TaskDeclaration,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
     "check_live_task_registrations",
@@ -207,7 +207,7 @@ pub(super) async fn registration_findings(
                 request_record_days: column(row, &CLUSTER_REGISTRATION, "request_record_days")?,
                 batches_at_once: column(row, &CLUSTER_REGISTRATION, "batches_at_once")?,
                 lock_entries_for_other_apps:
-                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                    perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
             },
             registered_by: column(row, &CLUSTER_REGISTRATION, "registered_by")?,
         };

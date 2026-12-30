@@ -30,10 +30,6 @@ use super::tests::{
 use crate::broker::claims::{ClaimAttemptsRequest, SkippedTaskNameIds};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::RegistrationError;
-use crate::catalog::QuarantineReason;
-use crate::core::declarations::{HookTargetSpec, WorkflowForm};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::value_codec::ValueCodec;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome,
@@ -45,6 +41,10 @@ use crate::workflow_engine::graph_runtime::GraphTaskNodeSpec;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::declarations::{HookTargetSpec, WorkflowForm};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 pub(super) type Inputs = Arc<Mutex<Vec<Vec<u8>>>>;
 
@@ -57,7 +57,7 @@ pub(super) async fn begin_hook_attempts(
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(16),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),

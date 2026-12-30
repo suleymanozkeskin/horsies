@@ -13,8 +13,8 @@ use crate::broker::schedules::{
     create_data_schedule, fire_schedule_slot, CreateDataScheduleOutcome, CreateDataScheduleRequest,
     ScheduleTarget,
 };
-use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::config::{IntervalSchedule, SchedulePattern};
 
 const SINCE: &str = "since=2020-01-01T00:00:00Z";
 

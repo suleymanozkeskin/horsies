@@ -41,17 +41,6 @@ use crate::broker::outbox::{
 };
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::DeployCode;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueErased,
-};
 use crate::db::{CorePool, IsolationLevel, PooledConnection, TypedStatement};
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
@@ -69,6 +58,17 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
+};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecOperation, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 
 static TEST_CHECKOUT: TypedStatement =
@@ -685,7 +685,7 @@ fn only_a_property_of_the_value_ends_the_command() {
                 role,
                 root,
                 operation,
-                crash: crate::core::value_codec::CodecCrash::Panicked,
+                crash: perennial_core_model::core::value_codec::CodecCrash::Panicked,
             },
             None,
         ),

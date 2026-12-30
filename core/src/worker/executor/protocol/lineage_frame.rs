@@ -27,8 +27,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::metadata::{time_text, Fields, MalformedFrame};
-use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// The most characters of the schedule name that an origin carries: the bound
 /// of a stored schedule name.

@@ -20,15 +20,15 @@
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::catalog::SeatEndCode;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::width::u64_of_usize;
-use crate::events::feed_codes::ScheduleRefusalCause;
 use crate::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
 use crate::worker::relay::RelayPassReport;
 use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::width::u64_of_usize;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 /// What the end of a wake-up counts as. Pure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,7 +290,7 @@ impl TelemetryOn {
 #[cfg(test)]
 mod ended_count_tests {
     use super::{ended_count, WakeUpCount};
-    use crate::catalog::SeatEndCode;
+    use perennial_core_model::catalog::SeatEndCode;
 
     /// An end that recorded a negative number of steps is corrupt: it is not
     /// counted as an end with zero steps.

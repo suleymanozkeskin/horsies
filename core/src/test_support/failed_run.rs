@@ -4,10 +4,10 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 
 /// Sends the run `item`, begins its attempt and ends it failed. The input may
 /// have any size that the registered limit accepts.

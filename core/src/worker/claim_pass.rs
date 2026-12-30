@@ -73,16 +73,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::RunKey;
-use crate::catalog::{BuiltInCode, WorkflowRunState};
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::declarations::WorkflowForm;
-use crate::core::logged_step::LoggedStep;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::{AttemptLineage, TaskRunOrigin};
-use crate::core::value_codec::{
-    decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
-};
-use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::db::{CorePool, StatementFailure};
 use crate::durable::engine_failure::EngineFailure;
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -97,6 +87,16 @@ use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, Stored
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 use crate::workflow_engine::unbegun_wake_up::release_wake_up_unhosted;
+use perennial_core_model::catalog::{BuiltInCode, WorkflowRunState};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::{AttemptLineage, TaskRunOrigin};
+use perennial_core_model::core::value_codec::{
+    decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
+};
+use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 
 #[cfg(test)]
 mod broken_row_tests;
@@ -242,7 +242,7 @@ pub struct PreparedBegunAttempt {
     /// The rerun epoch, the origin and the root origin of the task run.
     pub lineage: AttemptLineage,
     /// The codec root of the task run's tree
-    /// ([`crate::core::value_codec::value_tree_root`]): every value that the
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]): every value that the
     /// attempt writes is encoded under it.
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.

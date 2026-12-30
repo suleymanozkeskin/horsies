@@ -34,13 +34,6 @@ use crate::broker::enqueue_task::SendItemOutcome;
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::repeat::OutcomeUnknownTaskSend;
 use crate::client_calls::attempt::{AttemptAppFacts, AttemptHandle, HeldFence};
-use crate::client_settings::app_settings::SendsAndStarts;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::PostgresConfig;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::db::{ConnectionEnvironment, CorePool, KeptOpen};
 use crate::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
@@ -59,9 +52,16 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::operation::BuildFacts;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallName, CallOrigin};
-use crate::refusal::{RunId, TaskRunId};
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::PostgresConfig;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_model::refusal::{RunId, TaskRunId};
 
 const STEP_OUTPUT: &[u8] = b"{\"called\":true}";
 const WAKE_UP_WAIT: Duration = Duration::from_secs(60);
@@ -525,7 +525,9 @@ async fn an_inline_step_creates_no_run_when_the_sends_and_starts_are_turned_off(
 /// notice pump is held, so only the wake-up and the calls of the step use it.
 fn pool_of_one(fx: &DurableFixture) -> (CoreHandle, StepHost) {
     let config = PostgresConfig {
-        pool_timeout: crate::manifest::WholeMicroseconds::from_secs(CHECKOUT_WAIT_SECONDS),
+        pool_timeout: perennial_core_model::manifest::WholeMicroseconds::from_secs(
+            CHECKOUT_WAIT_SECONDS,
+        ),
         ..PostgresConfig::from_database_url(fx.db.url()).with_exact_pool(NonZeroU32::MIN)
     };
     let profile = PoolProfile::Child {

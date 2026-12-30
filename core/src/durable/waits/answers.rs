@@ -36,12 +36,12 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, WAIT_MEMBER_MAXIMUM};
-use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::durable::journal_state::{StoredChangeAnswer, FRAME_HEADER_BYTES};
 use crate::workflow_engine::signals::LeftInDatabase;
+use perennial_core_model::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, WAIT_MEMBER_MAXIMUM};
+use perennial_core_model::core::value_codec::STORED_WRAPPER_MAXIMUM;
 
 static INSERT_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_answers",
@@ -582,10 +582,10 @@ pub(in crate::durable) async fn delete_member_answers_in_tx(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
     use crate::durable::journal_state::StoredRecordedWaitAnswer;
     use crate::workflow_engine::change_waiters::TaskEndOutcome;
     use crate::workflow_engine::stored_run::StoredObservedFact;
+    use perennial_core_model::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 
     #[test]
     fn a_member_position_covers_zero_to_the_member_maximum_minus_one() {
@@ -618,7 +618,9 @@ mod pure_tests {
             deadline_cause: None,
             failure: None,
             stored_result: Some(vec![b'1'; bytes]),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                uuid::Uuid::nil(),
+            ),
         })
     }
 

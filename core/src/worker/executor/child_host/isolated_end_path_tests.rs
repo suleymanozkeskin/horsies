@@ -16,12 +16,12 @@ use super::cancel_tests::{
 };
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_isolated, TaskServeEnd};
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::host::running_body::end_path::{EndPathEntry, EndPathStep};
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, IsolatedEndPathFrame, ParentFrame,
     RunEnd, RunLease,
 };
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 
 /// How long a body holds its end path: longer than one progress interval.
 const END_PATH_HOLD: Duration = Duration::from_millis(1_600);
@@ -399,8 +399,11 @@ impl AsyncTaskFn for LatchesThenReturnsAnError {
             assert_eq!(entry, EndPathEntry::Latched);
             self.latch_read.notified().await;
             RawTaskResult::Err(
-                crate::core::task::TaskError::custom("PAYMENT_REFUSED", "the card was refused")
-                    .expect("a custom error"),
+                perennial_core_model::core::task::TaskError::custom(
+                    "PAYMENT_REFUSED",
+                    "the card was refused",
+                )
+                .expect("a custom error"),
             )
         })
     }

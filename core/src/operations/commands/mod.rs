@@ -26,7 +26,7 @@ pub use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleTarget,
 };
 pub use crate::broker::task_run_cancel::CancelScope;
-pub use crate::events::feed_codes::ScheduleRefusalCause;
+pub use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 // The failure of the mint of a command id.
 pub use crate::history::identity::uuid7::Uuid7Error;
 #[cfg(test)]

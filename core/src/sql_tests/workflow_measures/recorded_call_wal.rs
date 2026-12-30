@@ -23,8 +23,6 @@ use tokio_postgres::Client;
 use super::support::{install_window_reads, wal_parts, wal_position};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
-use crate::core::task::send_types::SendOnce;
 use crate::durable::recorded_calls::{
     RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedStart,
 };
@@ -38,6 +36,8 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::send_types::SendOnce;
 
 /// The durable function that records the calls.
 const CALLER: &str = "dur.wal.caller";

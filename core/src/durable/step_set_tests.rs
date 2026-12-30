@@ -23,7 +23,6 @@ use super::step_ends::{end_step_rows_sql, write_step_ends_in, StepEnd, END_STEP_
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::{CancelCause, EndingTaskPolicy, WorkflowEventKind};
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::db_test_support::errors::test_deadline;
 use crate::durable::waits::{WaitAllAnswer, WaitMember, WaitUntil};
@@ -39,6 +38,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
 use crate::workflow_engine::step_events::StepEventScope;
+use perennial_core_model::catalog::{CancelCause, EndingTaskPolicy, WorkflowEventKind};
 
 /// The durable function of these tests, and the durable function that it starts as
 /// a child.

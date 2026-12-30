@@ -115,7 +115,7 @@ async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_i
 #[tokio::test]
 async fn the_oldest_due_entry_across_priorities_is_the_wait_of_its_class() {
     use crate::cluster_gauges::fleet::ClassKey;
-    use crate::core::task::ExecutionMode;
+    use perennial_core_model::core::task::ExecutionMode;
     let fx = TaskSendFixture::new().await;
     for (priority, due_in_seconds) in [(1, -30), (50, -300), (50, -100), (90, 600)] {
         send_due_in(&fx, "plain_task", priority, due_in_seconds).await;
@@ -275,11 +275,11 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
     use crate::db::{
         parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
         CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };
+    use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
     let fx = TaskSendFixture::new().await;
     let env = ConnectionEnvironment::isolated();
@@ -301,7 +301,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
             checkout_wait: Duration::from_secs(2),
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::core::config::idle_close::IdleClose::Never,
+            idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         },
         Arc::new(connect),
@@ -543,9 +543,9 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     use crate::cluster_gauges::fleet::{ClassKey, ClusterCap, SeatedWork};
-    use crate::core::task::ExecutionMode;
     use crate::telemetry::labels::LiveTaskStatus;
     use crate::test_support::sql;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let fx = TaskSendFixture::new().await;
     for _ in 0..3 {
@@ -736,8 +736,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
         ChildDrainClock, ChildProcessFact, ChildState, TelemetryState,
     };
     use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
-    use crate::core::task::ExecutionMode;
     use crate::test_support::sql;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let fx = TaskSendFixture::new().await;
     let w1 = fx.ids.worker_id;
@@ -871,7 +871,7 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
 /// workflow `wf.main`.
 async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, String) {
     use crate::cluster_gauges::fleet::{render_fleet, FleetErrors};
-    use crate::core::task::ExecutionMode;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let reading = read_fleet(&harness.pool).await;
     let (_class, work) = answered(&reading.wake_up_backlog)
@@ -919,8 +919,8 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
 #[tokio::test]
 async fn an_entry_that_is_due_later_is_not_waiting_work() {
     use crate::cluster_gauges::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
-    use crate::core::task::ExecutionMode;
     use crate::test_support::sql;
+    use perennial_core_model::core::task::ExecutionMode;
 
     let fx = TaskSendFixture::new().await;
     let _due = send_plain_task(&fx).await;

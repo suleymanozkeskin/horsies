@@ -24,14 +24,6 @@ use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
-use crate::catalog::QuarantineReason;
-use crate::catalog::{EndingTaskPolicy, RunEndKind, WorkflowRunState};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::declarations::WorkflowForm;
-use crate::core::declarations::{EndHookDeadline, WorkflowRunDeadline};
-use crate::core::declarations::{
-    HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -40,7 +32,6 @@ use crate::durable::{
     DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome, InlineStepConfig,
 };
-use crate::events::feed_codes::HookNotStartedCause;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -57,6 +48,15 @@ use crate::workflow_engine::start::{
 use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::catalog::{EndingTaskPolicy, RunEndKind, WorkflowRunState};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::declarations::{EndHookDeadline, WorkflowRunDeadline};
+use perennial_core_model::core::declarations::{
+    HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
 
 static TEST_CHECKOUT: TypedStatement = TypedStatement::new("hooks_tests_checkout", "SELECT 1", &[]);
 
@@ -458,7 +458,7 @@ pub(super) async fn begin_durable(
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -1111,9 +1111,9 @@ async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chro
 #[tokio::test]
 async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_a_time_with_nothing_recorded(
 ) {
-    use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
     use crate::durable::DurableTurnOutcome;
     use crate::history::enqueue::TaskSendItem;
+    use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let now_id = crate::history::identity::uuid7::mint_task_id().expect("id");
@@ -1571,7 +1571,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let _report = run_durable_wake_up(
         Arc::clone(&h.pool),

@@ -17,16 +17,16 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use super::*;
-use crate::check_words::problem::CheckText;
-use crate::core::child_start::ChildStartHook;
-use crate::core::declarations::AppCodec;
-use crate::core::workflow::WorkflowVersionNumber;
-use crate::core::TaskRegistry;
 use crate::durable::DurableBodyResult;
-use crate::refusal::{DefectCause, RegisteredName};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use perennial_core_model::check_words::problem::CheckText;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::core::TaskRegistry;
+use perennial_core_model::refusal::{DefectCause, RegisteredName};
 
 fn key(name: &str, version: i16) -> WorkflowCodeKey {
     WorkflowCodeKey {

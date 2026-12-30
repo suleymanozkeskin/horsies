@@ -304,7 +304,7 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
 mod tests {
     use super::*;
     use crate::broker::registries::RegistrationError;
-    use crate::core::worker_liveness::LivenessTimingError;
+    use perennial_core_model::core::worker_liveness::LivenessTimingError;
 
     #[test]
     fn worker_exit_codes_match_public_contract() {

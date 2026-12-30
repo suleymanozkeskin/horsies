@@ -29,11 +29,11 @@ use super::tests::{database_step_attempts, flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::config::app_databases::AppDatabaseName;
 use crate::db::{CheckoutClass, CorePool, StatementFailure};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
 const LEDGER_ROW: &str = "INSERT INTO app_ledger VALUES (1, 'once')";
 
@@ -365,7 +365,7 @@ async fn a_lost_commit_reply_keeps_the_committed_step_outcome_and_the_next_wake_
     let target = DatabaseStepTarget {
         pool: Arc::clone(&proxied),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -865,7 +865,7 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
     let through_proxy = DatabaseStepTarget {
         pool: Arc::clone(&proxied),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     let cut = step_turn(
         Arc::clone(&proxied),

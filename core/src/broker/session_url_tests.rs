@@ -17,11 +17,11 @@ use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::process_listener::SESSION_CAPABILITY_TIMEOUT;
 use crate::broker::PoolProfile;
 use crate::broker::SessionCheckFailure;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;
 use crate::db_test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::PostgresConfig;
 
 /// The loops of a worker parent, as the worker builder passes them.
 const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {

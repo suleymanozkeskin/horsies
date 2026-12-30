@@ -4,11 +4,11 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::id_texts::TextFormKind;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
+use perennial_core_model::core::id_texts::TextFormKind;
 
 fn prepared(match_key: SignalMatchKey, dedup: SignalDedup) -> PreparedSignal {
     prepare_signal(

@@ -10,7 +10,7 @@
 //! execution mode ([`ClaimPlan`]). A worker is live while
 //! `perennial_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state
 //! snapshot is at most
-//! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old. A live worker
+//! [`perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old. A live worker
 //! with a drain request claims nothing more, so it serves no stream.
 //!
 //! The live check and the gauge `perennial.fleet.unserved_classes` both answer
@@ -23,7 +23,7 @@ use serde::Serialize;
 
 use crate::broker::claim_plan::ClaimPlan;
 use crate::broker::contract_breach::ContractBreach;
-use crate::core::task::ExecutionMode;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// One execution-class seat budget reported by a live worker snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]

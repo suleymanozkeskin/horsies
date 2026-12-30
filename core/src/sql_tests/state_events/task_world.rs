@@ -36,15 +36,6 @@ use crate::broker::registries::{
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::test_clock::INSTALL_TEST_CLOCK_SQL;
-use crate::catalog::engine_written_error_codes;
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-};
-use crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS;
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::{DeadlineScope, SendOnce};
 use crate::db::CorePool;
 use crate::history::commands::CoverageOptions;
 use crate::history::enqueue::{
@@ -54,6 +45,15 @@ use crate::history::enqueue::{
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::TestDatabase;
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
+use perennial_core_model::catalog::engine_written_error_codes;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::{DeadlineScope, SendOnce};
 
 const QUEUE: &str = "walk";
 const QUEUE_PRIORITY: i16 = 50;
@@ -405,7 +405,7 @@ fn registration(pid: i32) -> RegistrationRequest {
         tasks: vec![task(PLAIN_TASK, None), task(LIMITED_TASK, Some(one_place))],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

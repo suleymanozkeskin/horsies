@@ -30,19 +30,19 @@ use super::{
     DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, DurableTurnOutcome,
     DurableWakeUpReport, InlineStepConfig, StepRetry,
 };
-use crate::catalog::{BuiltInCode, QuarantineReason};
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
 use crate::host::{
     AppCode, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody,
     DurableBodyFuture, DurableContextHandle, InlineStepCall,
 };
-use crate::refusal::RegisteredName;
 use crate::workflow_engine::call_candidates::CallCandidates;
 use crate::workflow_engine::quarantine::{
     CodePlace, DetailTarget, QuarantineDetail, StepDefinitionMiss,
 };
+use perennial_core_model::catalog::{BuiltInCode, QuarantineReason};
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
+use perennial_core_model::refusal::RegisteredName;
 
 /// A task that no definitions of the fixture name.
 const UNKNOWN_TASK: &str = "work.unknown";

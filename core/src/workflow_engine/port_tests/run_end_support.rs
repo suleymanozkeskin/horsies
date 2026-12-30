@@ -24,7 +24,6 @@ use crate::broker::workflow_reads::{
     StepFailureCode, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome,
     WorkflowStepRecord,
 };
-use crate::core::declarations::WorkflowForm;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -34,6 +33,7 @@ use crate::workflow_engine::signals::{
     SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A durable function workflow of version 1 with no signal and no limit.
 pub(crate) fn durable_spec(name: &str) -> WorkflowSpecConfig {
@@ -128,7 +128,7 @@ pub(crate) async fn try_begin_wake_up_of(
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -195,7 +195,7 @@ pub(crate) async fn claim_without_begin(h: &GraphTestHarness) -> ClaimedAttempt 
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         lease: std::time::Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
         runs_held_by_worker: Vec::new(),

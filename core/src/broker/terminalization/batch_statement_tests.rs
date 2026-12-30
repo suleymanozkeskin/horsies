@@ -16,8 +16,6 @@ use super::{
 use crate::broker::core_rows::{query_on, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::round_trip_ceilings::{END_BATCH_AT_ANOTHER_LEVEL, END_BATCH_ONE_ITEM};
-use crate::catalog::SeatEndCode;
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
@@ -28,6 +26,8 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN};
 
 const LOG: StatementLog = StatementLog::Off;
 

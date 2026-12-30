@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use uuid::Uuid;
 
-use crate::core::value_codec::{
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::fingerprint::{task_request_digest, task_rerun_request_digest};
+use crate::history::identity::uuid7::mint_task_id;
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
     ValueErased, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, KEY_TEXT_STORED_MAXIMUM,
     OUTPUT_CHUNK_BYTES_MAXIMUM,
 };
-use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::history::identity::fingerprint::{task_request_digest, task_rerun_request_digest};
-use crate::history::identity::uuid7::mint_task_id;
 
 struct NoncePrefixCodec(AtomicU8);
 
@@ -67,7 +67,10 @@ fn plain_and_custom_codec_headers_round_trip_across_task_roles() {
         CodecRole::PublishedValue,
         CodecRole::KeyText,
     ] {
-        let ctx = CodecContext::new(role, crate::core::value_codec::CodecRoot::task_run(root));
+        let ctx = CodecContext::new(
+            role,
+            perennial_core_model::core::value_codec::CodecRoot::task_run(root),
+        );
 
         // Plain framing: 0x00 || plain_bytes
         let plain_stored = encode_stored_bytes(None, sample, &ctx, None).unwrap();
@@ -98,7 +101,7 @@ fn plain_and_custom_codec_headers_round_trip_across_task_roles() {
     // Empty bytes and unknown header byte are refused.
     let ctx = CodecContext::new(
         CodecRole::Input,
-        crate::core::value_codec::CodecRoot::task_run(root),
+        perennial_core_model::core::value_codec::CodecRoot::task_run(root),
     );
     assert!(decode_stored_bytes(None, &[], &ctx).is_err());
     assert!(decode_stored_bytes(None, &[0x02, b'x'], &ctx).is_err());
@@ -106,7 +109,8 @@ fn plain_and_custom_codec_headers_round_trip_across_task_roles() {
 
 #[test]
 fn erased_codec_surfaces_value_erased_and_size_caps_are_enforced() {
-    let root = crate::core::value_codec::CodecRoot::task_run(mint_task_id().unwrap());
+    let root =
+        perennial_core_model::core::value_codec::CodecRoot::task_run(mint_task_id().unwrap());
     let ctx = CodecContext::new(CodecRole::Output, root);
     let stored = encode_stored_bytes(Some(&AlwaysErasedCodec), b"secret", &ctx, None).unwrap();
     assert_eq!(stored[0], CODEC_HEADER_CUSTOM);

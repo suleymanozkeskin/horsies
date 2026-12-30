@@ -12,21 +12,21 @@ use crate::broker::wire_forms::reads_task_records::{
     text, DefinitionNameText, ErrorCodeText, ErrorMessageText, TraceIdText,
 };
 use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepKind, WorkflowStepState};
-use crate::catalog::{
+use crate::history::reads::detail::{DecodedValue, RunKeyText};
+use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
+use chrono::{DateTime, Utc};
+use perennial_core_model::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
     WorkflowFailureCause, WorkflowRunState, WorkflowRunStateCode,
 };
-use crate::core::declarations::WorkflowForm;
-use crate::core::defaults::{END_JOIN_NOT_MET_CAP, QUARANTINE_DETAIL_MAXIMUM};
-use crate::core::id_texts::QuarantineId;
-use crate::core::value_codec::ValueErased;
-use crate::history::reads::detail::{DecodedValue, RunKeyText};
-use crate::wire::code::Code;
-use crate::wire::scalars::{Items, Text};
-use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
-use crate::{wire_answer_rw, wire_union_rw};
-use chrono::{DateTime, Utc};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::{END_JOIN_NOT_MET_CAP, QUARANTINE_DETAIL_MAXIMUM};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::value_codec::ValueErased;
+use perennial_core_model::wire::code::Code;
+use perennial_core_model::wire::scalars::{Items, Text};
+use perennial_core_model::{wire_answer_rw, wire_union_rw};
 use uuid::Uuid;
 
 /// The most commands that a workflow run can allow.

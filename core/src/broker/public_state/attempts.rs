@@ -12,10 +12,10 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, EndedBy};
 use crate::feed::event::TaskRunEndCause;
 use crate::history::reads::detail::{DecodedValue, TaskAttemptEntryStatus, TaskRunAttemptEntry};
 use crate::history::reads::TaskAttemptsRead;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, EndedBy};
 
 /// One attempt of a task run. The stored entry also holds the claim
 /// generation, the registry id of the error code and (in the read) the
@@ -63,7 +63,7 @@ impl From<&TaskRunAttemptEntry> for PublicTaskAttempt {
             ended_by: entry.ended_by.map(AttemptEndedBy::ended_by),
             ended_how: entry
                 .ended_how
-                .and_then(crate::catalog::SeatEndCode::attempt_built_in_code),
+                .and_then(perennial_core_model::catalog::SeatEndCode::attempt_built_in_code),
             exit_kind: entry.exit_kind,
             exit_value: entry.exit_value,
             cause: entry.cause.clone(),

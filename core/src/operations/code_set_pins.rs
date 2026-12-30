@@ -29,12 +29,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use crate::broker::outbox::DeferredVerb;
-use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 use crate::client::operation_list::OPERATION_SCHEMAS;
-use crate::events::held_call_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::schema::WireEntry;
-use crate::refusal::{ApplyRefusedCause, Refusal, RefusalCode, RefusalKind};
+use perennial_core_model::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::events::held_call_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
+use perennial_core_model::refusal::{ApplyRefusedCause, Refusal, RefusalCode, RefusalKind};
 
 const MODEL_CODE_SETS: &str = include_str!("../../tests/fixtures/model/code-sets.toml");
 
@@ -850,7 +850,7 @@ fn the_refusals_of_every_held_verb_are_the_reasons_of_its_answer() {
 
 #[test]
 fn a_refusal_outside_the_sets_of_its_calls_is_found_by_its_reason_and_by_its_code() {
-    use crate::refusal::{CallField, CallerStatementCause};
+    use perennial_core_model::refusal::{CallField, CallerStatementCause};
     let invalid = |code| RefusalKind::InvalidCall {
         code,
         field: CallField::Items,

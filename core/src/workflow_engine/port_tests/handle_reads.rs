@@ -8,12 +8,12 @@ use crate::broker::workflow_reads::{
     GraphShapeReadOutcome, StepSelector, WorkflowStepKind, WorkflowStepOutcomeRead,
     WorkflowStepReadOutcome, WorkflowStepState, WorkflowStepsReadOutcome,
 };
-use crate::catalog::{GraphBuildStage, WorkflowRunState};
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use perennial_core_model::catalog::{GraphBuildStage, WorkflowRunState};
 
 #[tokio::test]
 async fn step_and_shape_reads_cover_unbuilt_built_succeeded_failed_skipped_and_child_runs() {

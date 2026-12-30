@@ -6,13 +6,13 @@
 //! drop of its guard, and so does a connection that another task cancelled.
 
 use super::*;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 use crate::db::{
     parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, ParameterType,
     TypedStatement,
 };
 use crate::db_test_support::databases::TestDatabase;
 use crate::db_test_support::large_rows::{read_row, send_text, COLUMN_LENGTH_BYTES};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
 /// The checkout wait of the test pools, and the bound of each unit of work.
 const CHECKOUT_WAIT: Duration = Duration::from_secs(30);
@@ -100,7 +100,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
             checkout_wait: CHECKOUT_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
-            idle_close: crate::core::config::idle_close::IdleClose::Never,
+            idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
             protocol,
         },
         Arc::new(connect),
@@ -587,7 +587,7 @@ async fn send_bytes_and_numbers(connection: &mut PooledConnection, pool: &CorePo
 /// The heap of this thread has the driver's task too (one thread).
 #[tokio::test]
 async fn a_kept_connection_holds_the_size_of_its_largest_statement_once() {
-    use crate::model_test_support::allocator::held_bytes_of_this_thread;
+    use perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread;
 
     let database = TestDatabase::create_empty().await;
     let value = vec![b'x'; 4 * 1_048_576];

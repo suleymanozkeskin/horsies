@@ -188,8 +188,8 @@ mod wake_ups;
 mod worker_telemetry;
 mod workflows;
 
-use crate::core::declarations::{AppCodec, AppDefinitions};
 pub use notices::HeldCommandRelayEnd;
+use perennial_core_model::core::declarations::{AppCodec, AppDefinitions};
 pub(crate) use serve::log_settlement;
 #[cfg(test)]
 pub(in crate::worker) use serve::reconcile_claimed_wake_ups_at_the_stop;
@@ -215,11 +215,6 @@ use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::RegistrationError;
 use crate::broker::schema_admission::SchemaStop;
 use crate::client_calls::attempt::AttemptApp;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::worker_profile::ProfileSelectionRefused;
-use crate::core::served_app::ServedApp;
-use crate::core::worker_liveness::LivenessTimingError;
-use crate::core::PostgresConfigError;
 use crate::db::CheckoutFailure;
 use crate::durable::wake_up::WakeUpPolicyError;
 use crate::history::errors::HistoryError;
@@ -236,7 +231,12 @@ use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
 use crate::worker::worker::CoordinatorStopped;
-use crate::worker_manifest::WorkerManifest;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
+use perennial_core_model::core::served_app::ServedApp;
+use perennial_core_model::core::worker_liveness::LivenessTimingError;
+use perennial_core_model::core::PostgresConfigError;
+use perennial_core_model::worker_manifest::WorkerManifest;
 
 /// The log target of the boot step records: the worker logger of the clients.
 pub const WORKER_BOOT: &str = "perennial.worker";
@@ -354,8 +354,8 @@ pub enum WorkerStartRefused {
     /// outside the bounds of `perennial_cluster_settings.stored_value_limit`.
     #[error(
         "the stored value limit {bytes} of the cluster settings is outside {}..={} bytes",
-        crate::core::declarations::STORED_VALUE_MIN_BYTES,
-        crate::core::defaults::STORED_VALUE_MAXIMUM
+        perennial_core_model::core::declarations::STORED_VALUE_MIN_BYTES,
+        perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM
     )]
     StoredValueLimit { bytes: i64 },
     /// The scheduler settings are outside the bounds of the scheduler.
@@ -384,14 +384,14 @@ pub enum WorkerStartRefused {
         "separate app database {database} is the Perennial database itself (installation {installation_id})"
     )]
     SeparateAppDatabaseIsEngineDatabase {
-        database: crate::core::config::app_databases::AppDatabaseName,
+        database: perennial_core_model::core::config::app_databases::AppDatabaseName,
         installation_id: InstallationId,
     },
     /// The outbox table of a separate app database belongs to another Perennial
     /// installation: a relay of this worker would refuse and delete its calls.
     #[error("app database {database}: {detail}")]
     AppOutboxOfAnotherInstallation {
-        database: crate::core::config::app_databases::AppDatabaseName,
+        database: perennial_core_model::core::config::app_databases::AppDatabaseName,
         detail: String,
     },
     /// The listener refused the subscription of one of its channels: a
@@ -557,7 +557,7 @@ async fn run_worker_with(
     fault: supervision::LoopFault,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {
-    crate::refusal::install_defect_panic_hook();
+    perennial_core_model::refusal::install_defect_panic_hook();
     // The endpoint answers the probes from the start of the boot to the end of
     // the drain: a start can take minutes, when the database is away.
     let endpoint = WorkerEndpoint::of_setting(&start.manifest.metrics_endpoint);

@@ -24,10 +24,6 @@ use super::{
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::BuiltInCode;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::durable::DurableStepOutcome;
 use crate::host::running_body::run_work::run_cancel_signal;
 use crate::host::{
@@ -37,6 +33,10 @@ use crate::host::{
     RecordedStart, TaskRunLocation, TaskSendItem, WaitAllAnswer, WaitFirstAnswer, WaitMember,
     WaitUntil, WorkflowCode, WorkflowRunCommandAction, WorkflowStartItem,
 };
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask};
 
 /// The durable function that makes one call of each kind and returns
 /// [`FLOW_OUTPUT`]: recorded values, a published value, an inline step, a

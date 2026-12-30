@@ -6,9 +6,9 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::WorkflowForm;
-use crate::events::RunTrace;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::events::RunTrace;
 
 fn wake_up() -> WakeUpFrame {
     WakeUpFrame {
@@ -19,7 +19,9 @@ fn wake_up() -> WakeUpFrame {
         workflow_name: "app.flows.durable".to_owned(),
         workflow_version: 2,
         form: WorkflowForm::DurableFunction,
-        max_steps_per_segment: Some(crate::core::declarations::TEST_DURABLE_SEGMENT_STEPS),
+        max_steps_per_segment: Some(
+            perennial_core_model::core::declarations::TEST_DURABLE_SEGMENT_STEPS,
+        ),
         run_state: WorkflowRunState::Active,
         wake_up_placement: 1,
         wake_up_crash_count: 0,

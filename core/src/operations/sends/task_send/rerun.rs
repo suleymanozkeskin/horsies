@@ -19,7 +19,6 @@ use uuid::Uuid;
 use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::{SendMode, SendTaskError};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::operation_form::sealed;
 use crate::history::identity::uuid7::{is_client_uuid7, mint_task_id};
 use crate::history::rerun::{
     rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
@@ -34,8 +33,11 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
     LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{CallField, Failure, Refusal, RefusalCode, RunId, SubjectTarget, TaskRunId};
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    CallField, Failure, Refusal, RefusalCode, RunId, SubjectTarget, TaskRunId,
+};
 
 /// One rerun of a task run (v9 `rerun` and `rerun_keyed`, call `RERUN`).
 #[derive(Debug, Clone)]
@@ -148,7 +150,7 @@ pub(crate) fn assigned_ids(
     Ok((command_id, new_run_id))
 }
 
-impl crate::core::operation_form::sealed::Sealed for RerunTaskRun {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RerunTaskRun {}
 
 impl CoreOperation for RerunTaskRun {
     const CALL: CallName = CallName::Rerun;

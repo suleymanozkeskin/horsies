@@ -40,7 +40,6 @@ use super::{
 use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
 use crate::broker::caller_transaction::values::{param, read, read_opt};
 use crate::broker::error::BrokerError;
-use crate::core::declarations::WorkflowRunDeadline;
 use crate::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
@@ -48,6 +47,7 @@ use crate::history::rerun::{
 };
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_model::core::declarations::WorkflowRunDeadline;
 
 /// Why the inline start did not write its run.
 #[derive(Debug, thiserror::Error)]
@@ -198,7 +198,7 @@ async fn read_classes<T: CallerTransaction>(
         .collect();
     let shape = at_most(classes.len());
     let tables = crate::history::partitions::forever::fact_table_names(
-        crate::core::declarations::RetentionFamily::Workflow,
+        perennial_core_model::core::declarations::RetentionFamily::Workflow,
     );
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,

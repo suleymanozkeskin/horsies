@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, one_row, query_in, read_on, StatementLog};
-use crate::core::declarations::RetentionFamily;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
@@ -17,6 +16,7 @@ use crate::history::errors::HistoryError;
 #[cfg(test)]
 use crate::history::outcomes::RangeAbsenceReason;
 use crate::history::outcomes::{PartitionRangeRow, RangeState};
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Maximum retry attempts when two concurrent coverage passes race on
 /// `max(range_id) + 1` in `perennial_partition_ranges`.

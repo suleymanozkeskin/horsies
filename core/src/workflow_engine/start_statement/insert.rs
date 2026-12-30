@@ -29,13 +29,15 @@ use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
 use crate::broker::core_rows::{execute_in, StatementLog};
 use crate::broker::doorbells::route_doorbell_channel;
-use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::history::rerun::caller::RunsToArrive;
 use crate::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_model::core::defaults::{
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+};
 
 /// Inserts the runs, their wake-up entries and their feed event, in one
 /// statement: a caller that drops the call (a timeout) and then commits its
@@ -972,11 +974,11 @@ pub(super) fn owe_notices_statement(
 #[cfg(test)]
 mod borrowed_insert_tests {
     use super::*;
-    use crate::core::declarations::WorkflowForm;
-    use crate::core::SendOnce;
     use crate::workflow_engine::start::{
         prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem, WorkflowStartTrace,
     };
+    use perennial_core_model::core::declarations::WorkflowForm;
+    use perennial_core_model::core::SendOnce;
 
     #[test]
     fn engine_insert_columns_borrow_payload_key_and_trace_without_copying() {

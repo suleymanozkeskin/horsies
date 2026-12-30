@@ -20,9 +20,6 @@ use super::support::{checkout_statement, pid_in};
 use super::task_support::entry_state;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{apply_send_items_on_tx, SendMode};
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::db::IsolationLevel;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::history::enqueue::{
@@ -35,6 +32,9 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::run_end_support::step_of;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
 
 /// The run limit of the race: one place for each value of [`KEY_FIELD`], and a

@@ -19,9 +19,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::DeployCode;
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::db::{ParameterType, TypedStatement};
 use crate::durable::recorded_calls::{
     RecordedReadTargetRequest, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
@@ -57,10 +54,13 @@ use crate::host::{ContextAnswer, ContextCall};
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::run::encode_answer;
-use crate::wire::scalars::Items;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::signals::SentSignalRef;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::BATCH_ITEM_MAXIMUM;
+use perennial_core_model::wire::scalars::Items;
 
 /// An answer that has had any internal registry ids resolved to their wire
 /// form, ready to be wrapped in [`WireReply::Answered`].
@@ -552,7 +552,7 @@ async fn encode_signal_or_started(
 #[cfg(test)]
 mod missing_definition_tests {
     use super::*;
-    use crate::catalog::QuarantineReason;
+    use perennial_core_model::catalog::QuarantineReason;
 
     /// The quarantine that `error` asks for.
     fn quarantine_of(error: &DurableBodyError) -> &QuarantineDetail {

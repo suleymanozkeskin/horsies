@@ -41,7 +41,6 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::declarations::WorkflowForm;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
@@ -67,6 +66,7 @@ use crate::workflow_engine::start_statement::{
     start_workflow, start_workflow_batch, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// The graph workflow of the census.
 const GRAPH: &str = "wf.census";
@@ -180,7 +180,7 @@ async fn begin(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
     let claim = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, LOG, &claim)

@@ -7,13 +7,15 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::schedules::ScheduleFiredBy;
-use crate::catalog::{
+use crate::feed::event::TaskRunEndCause;
+use perennial_core_model::catalog::{
     AttemptEndedBy, ChildProcessExitKind, LimitPlace, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
-use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
-use crate::core::value_codec::ValueErased;
-use crate::feed::event::TaskRunEndCause;
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::task::{
+    AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin,
+};
+use perennial_core_model::core::value_codec::ValueErased;
 
 /// Why a by-id read found neither a live queue entry nor a stored task run row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
@@ -255,7 +257,7 @@ impl TaskRunRecord {
     /// Operation chain root ID: `rerun_root_task_run_id` if this run is a rerun,
     /// otherwise its own `task_run_id`.
     pub const fn chain_root_id(&self) -> Uuid {
-        crate::core::task::fencing::operation_chain_root(
+        perennial_core_model::core::task::fencing::operation_chain_root(
             self.rerun_root_task_run_id,
             self.task_run_id,
         )

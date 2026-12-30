@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::check::{CheckProblemCode, CheckSeverity};
-use crate::core::declarations::{CodeSchedules, ScheduleSetDeclaration};
 use crate::live_check::findings::ScheduleSetDifferences;
+use perennial_core_model::core::declarations::{CodeSchedules, ScheduleSetDeclaration};
 
 /// The task and the workflow of [`own_registry`] that the schedules target.
 const TARGET_TASK: &str = "t.live";
@@ -185,9 +185,11 @@ fn changes_of_one_fact() -> Vec<(&'static str, CodeScheduleDeclaration)> {
         (
             "pattern",
             CodeScheduleDeclaration {
-                pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-                    every: Duration::from_secs(61),
-                }),
+                pattern: perennial_core_model::core::SchedulePattern::Interval(
+                    perennial_core_model::core::IntervalSchedule {
+                        every: Duration::from_secs(61),
+                    },
+                ),
                 ..daily()
             },
         ),

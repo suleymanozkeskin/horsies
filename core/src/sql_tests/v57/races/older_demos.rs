@@ -15,10 +15,6 @@ use uuid::Uuid;
 use super::harness::{wait_until_blocked_by, Holder, LockWait};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, ClaimedWakeUp};
 use crate::broker::core_rows::StatementLog;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::durable::graph_steps::execute_graph_wake_up;
 use crate::durable::wake_up::{
     begin_wake_up, yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, YieldWakeUpRequest,
@@ -30,6 +26,10 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 
 /// A graph of one task step with its own priority.
 const PRIORITIZED: &str = "wf.prioritized";
@@ -390,7 +390,7 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let (late, first_generation) = tokio::join!(
@@ -428,8 +428,8 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
 /// count stay.
 #[tokio::test]
 async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_its_placement() {
-    use crate::core::id_texts::QuarantineId;
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use perennial_core_model::core::id_texts::QuarantineId;
     const CRASH_LIMIT: i16 = 3;
     const ISOLATED_MODE: i16 = 1;
     let h = deadlock_fixture().await;

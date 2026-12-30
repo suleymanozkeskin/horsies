@@ -17,10 +17,10 @@ use uuid::Uuid;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::QuarantineReason;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
 
 /// A step that stores an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ async fn wake_up(
     let database = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("a name"),
-        ids: crate::core::fault_seam::IdClock::Wall,
+        ids: perennial_core_model::core::fault_seam::IdClock::Wall,
     };
     run_durable_wake_up(
         Arc::clone(&fx.pool),

@@ -32,18 +32,11 @@ use crate::broker::registries::{
     register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     TEST_SETTLE_SPAN,
 };
-use crate::core::declarations::{
-    ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-};
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::ChangeTokenText;
-use crate::core::registry::task::TaskRegistry;
 use crate::history::commands::CoverageOptions;
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::host::{AppCode, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::wire::write::WireOut;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
@@ -51,6 +44,13 @@ use crate::workflow_engine::start_statement::{
     start_workflow, StartMode, StartWorkflowItemOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
+};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::ChangeTokenText;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::wire::write::WireOut;
 
 const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
 
@@ -93,7 +93,7 @@ impl NotKnownEnv {
                 tasks: vec![],
                 workflows: vec![],
                 workflow_versions: vec![],
-                code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+                code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8_388_608,
                     cluster_cap: None,
@@ -102,7 +102,7 @@ impl NotKnownEnv {
                     request_record_days: 1,
                     batches_at_once: 4,
                     lock_entries_for_other_apps:
-                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                        perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
                 },
             },
         )
@@ -721,7 +721,10 @@ async fn assert_each_call_on_a_run_is_refused(refs: Refs, found_task: Option<&st
         .await
         .expect("the run row")
         .get(0);
-    assert_eq!(state, crate::catalog::WorkflowRunState::Active.to_db_code());
+    assert_eq!(
+        state,
+        perennial_core_model::catalog::WorkflowRunState::Active.to_db_code()
+    );
     let ended: i64 = env
         .fx
         .db

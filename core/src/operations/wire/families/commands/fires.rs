@@ -23,9 +23,9 @@ use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 
-use crate::refusal::{CallField, NameKind, RegisteredName, SubjectTarget};
+use perennial_core_model::refusal::{CallField, NameKind, RegisteredName, SubjectTarget};
 
-use crate::wire_request;
+use perennial_core_model::wire_request;
 
 /// The arguments of `fires`.
 pub struct FiresArgs {

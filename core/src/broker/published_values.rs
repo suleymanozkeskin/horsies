@@ -38,14 +38,14 @@ use crate::broker::core_rows::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueErased,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 
 mod named;
@@ -113,7 +113,7 @@ pub struct PublishTaskValueRequest {
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
     /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
-    /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
+    /// tree ([`perennial_core_model::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the publish reads no statement for it.
     pub codec_root: CodecRoot,
     /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
@@ -1031,8 +1031,8 @@ mod tests {
         use crate::broker::task_waits::{
             wait_task_run_published, TaskPublishedWaitOutcome, TaskWaitOptions,
         };
-        use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
         use crate::db::ConnectPurpose;
+        use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
 
         let fx = TaskSendFixture::new().await;
         let progress_id = register_value_name(&fx, "plain_task", "progress").await;
@@ -1129,7 +1129,7 @@ mod tests {
             last_input_len: AtomicUsize::new(0),
         };
         let mut stored = Vec::with_capacity(64 * 1024 + 1);
-        stored.push(crate::core::value_codec::CODEC_HEADER_CUSTOM);
+        stored.push(perennial_core_model::core::value_codec::CODEC_HEADER_CUSTOM);
         stored.extend_from_slice(&vec![b'p'; 64 * 1024]);
 
         let stmt = crate::db::TypedStatement::new(

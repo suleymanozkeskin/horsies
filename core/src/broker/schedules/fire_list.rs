@@ -44,17 +44,21 @@ use super::{
     SCHEDULE_CURSOR_VERSION,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
-use crate::core::declarations::RetentionFamily;
-use crate::core::id_texts::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
-use crate::core::lifecycle::AttemptQueueState;
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::{CorePool, IsolationLevel, ParameterType, Row, SqlIdentifier, TypedStatement};
-use crate::events::feed_codes::ScheduleRefusalCause;
 use crate::history::ddl::classes::class_partition_name;
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::periods::boundary_uuid_from_millis;
 use crate::history::reads::{validate_page_size, PageRequestError};
+use perennial_core_model::catalog::{
+    RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode,
+};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::id_texts::{
+    BinaryReader, PageCursorText, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 /// The list tag of a fire list cursor's text form.
 const SCHEDULE_FIRES_CURSOR_LIST_TAG: u8 = 3;

@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, read_on, StatementLog};
-use crate::core::declarations::RetentionFamily;
 use crate::db::{CorePool, PartitionDdlBound, SqlIdentifier, TypedStatement, WorkDeadline};
 use crate::history::ddl::runtime_names::period_leaf_name;
 use crate::history::errors::HistoryError;
@@ -23,6 +22,7 @@ use crate::history::outcomes::RangeState;
 use crate::history::partitions::catalog::{checkout_maintenance, family_of_class};
 use crate::history::periods::{first_day_of_range, sql_days};
 use crate::history::purge::options::PurgeOptions;
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The ranges of period classes that qualify for a purge now: open or pinned
 /// ranges past `upper + period` (the period of their class has passed since

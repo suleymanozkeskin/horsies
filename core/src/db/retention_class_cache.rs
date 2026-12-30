@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
-use crate::core::declarations::RetentionFamily;
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// Retention class partition geometry loaded from `perennial_retention_classes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

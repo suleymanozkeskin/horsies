@@ -6,9 +6,9 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::pools::PoolSettingsError;
-use crate::core::value_codec::ValueCodecError;
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{StatementFailure, Transience};
+use perennial_core_model::core::value_codec::ValueCodecError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BrokerError {
@@ -38,7 +38,7 @@ pub enum BrokerError {
     /// URL the driver cannot parse, or a config rule. The same settings are
     /// refused again, so it is not retryable.
     #[error("invalid connection settings: {0}")]
-    InvalidConnectionSettings(#[from] crate::core::config::PostgresConfigError),
+    InvalidConnectionSettings(#[from] perennial_core_model::core::config::PostgresConfigError),
 
     /// The database records another client family. Nothing was written.
     /// Not retryable: the database stays of its family.
@@ -49,7 +49,7 @@ pub enum BrokerError {
     )]
     ClientFamilyMismatch {
         stored: crate::broker::client_family::RecordedFamily,
-        own: crate::core::client_family::ClientFamily,
+        own: perennial_core_model::core::client_family::ClientFamily,
     },
 
     /// The schema install refused the database: its migration chain is not
@@ -100,7 +100,7 @@ pub enum BrokerError {
     )]
     EndingCauseMissing {
         workflow_run_id: Uuid,
-        end_state: crate::catalog::WorkflowRunState,
+        end_state: perennial_core_model::catalog::WorkflowRunState,
     },
 
     /// A statement on a core pool failed with one of the statement layer's
@@ -404,7 +404,9 @@ mod tests {
     #[test]
     fn refused_connection_settings_are_not_retryable() {
         let error = BrokerError::InvalidConnectionSettings(
-            crate::core::config::PostgresConfigError::InvalidUrlScheme("mysql".to_owned()),
+            perennial_core_model::core::config::PostgresConfigError::InvalidUrlScheme(
+                "mysql".to_owned(),
+            ),
         );
         assert!(!error.is_retryable());
     }

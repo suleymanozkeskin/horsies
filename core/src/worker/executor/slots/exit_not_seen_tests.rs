@@ -28,13 +28,6 @@ use super::scripted::{
 };
 use super::RetryPlacement;
 use super::*;
-use crate::catalog::{ChildProcessExitKind, SeatEndCode};
-use crate::core::boot_failure::ShortageErrno;
-use crate::core::lifecycle::ExitFacts;
-use crate::core::reported_work::{LeftoverName, LoopHoldsTasks};
-use crate::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
-use crate::events::LostClaimEnd;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, CancelGraceMicros, ChildFrame, InitFrame,
@@ -42,6 +35,13 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
+use perennial_core_model::catalog::{ChildProcessExitKind, SeatEndCode};
+use perennial_core_model::core::boot_failure::ShortageErrno;
+use perennial_core_model::core::lifecycle::ExitFacts;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::events::LostClaimEnd;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The kill wait of the pools of these tests, in place of the one of a
 /// worker.
@@ -668,7 +668,7 @@ async fn a_parent_short_of_descriptors_takes_only_the_replacing_slot_down() {
             input(),
             IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },

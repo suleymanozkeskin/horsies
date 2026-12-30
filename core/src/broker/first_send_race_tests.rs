@@ -19,10 +19,10 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::task::SendOnce;
 use crate::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig, TaskSendItem};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::SendOnce;
 
 /// How many sends of one key run at once.
 const CONCURRENT_SENDS: usize = 64;

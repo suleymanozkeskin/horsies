@@ -24,9 +24,9 @@
 )]
 
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry};
-use crate::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
-use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::worker::finalize_batch::RowFault;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
+use perennial_core_model::core::task::unstorable_result::StorageRefusedBy;
 
 /// The code of an end whose reported error code is in no registered
 /// definition.

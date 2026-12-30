@@ -28,11 +28,7 @@ use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::repeat::{
     OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::NoValueCodec;
-use crate::core::SendOnce;
 use crate::history::commands::CloseOptions;
 use crate::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, SendValidationError,
@@ -44,12 +40,16 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::WhyUnknown;
-use crate::refusal::{CallField, Failure};
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::NoValueCodec;
+use perennial_core_model::core::SendOnce;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{CallField, Failure};
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, RunId, TaskRunId};
 
 const REPEAT_MODE: CallMode = CallMode {
     origin: CallOrigin::App,
@@ -103,7 +103,7 @@ async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_ru
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let sender_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0042);
-    let fence = crate::core::lifecycle::AttemptFence {
+    let fence = perennial_core_model::core::lifecycle::AttemptFence {
         task_run_id: sender_id,
         attempt: 1,
         worker_id: 1,
@@ -180,7 +180,7 @@ async fn a_repeat_of_a_send_and_of_a_batch_of_a_task_body_records_the_run_that_s
     let sender = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0043);
     let from_attempt = CallMode {
         origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(
-            crate::core::lifecycle::AttemptFence {
+            perennial_core_model::core::lifecycle::AttemptFence {
                 task_run_id: sender,
                 attempt: 1,
                 worker_id: 1,
@@ -900,7 +900,7 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
 
 #[test]
 fn a_text_over_the_byte_cap_is_refused_before_it_is_decoded() {
-    let cap = crate::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes();
+    let cap = perennial_core_model::core::id_texts::TextFormKind::OutcomeUnknown.max_bytes();
     let text = format!("ou_{}", "A".repeat(cap));
     assert!(OutcomeUnknownTaskRerun::parse(&text).is_err());
 }

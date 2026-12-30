@@ -21,23 +21,25 @@ use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::DeployCode;
-use crate::catalog::{CancelCause, RunEndKind, WorkflowRunStateCode, WorkflowStateChangeCause};
 use crate::durable::waits::{SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use crate::durable::DurableBodyResult;
-use crate::events::{
-    EndRequestReasonNotice, FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
-};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::PageSize;
-use crate::refusal::RefusalKind;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::CommandIssuer as EndRequestIssuer;
 use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::catalog::{
+    CancelCause, RunEndKind, WorkflowRunStateCode, WorkflowStateChangeCause,
+};
+use perennial_core_model::events::{
+    EndRequestReasonNotice, FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
+};
+use perennial_core_model::refusal::RefusalKind;
 
 /// The name of the event kind of `event`, as a test compares it.
 fn label(event: &HistoryEventRead) -> &'static str {
@@ -64,7 +66,10 @@ fn label(event: &HistoryEventRead) -> &'static str {
     }
 }
 
-fn page(size: usize, after: Option<crate::core::id_texts::PageCursorText>) -> PageAsked {
+fn page(
+    size: usize,
+    after: Option<perennial_core_model::core::id_texts::PageCursorText>,
+) -> PageAsked {
     PageAsked {
         size: PageSize(size),
         after,
@@ -337,7 +342,7 @@ async fn an_end_request_with_an_erased_key_says_so_and_the_history_stays_readabl
     let (h, plain) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let codec = ErasableCodec::new();
-    let codec_ref: &dyn crate::core::value_codec::ValueCodec = codec.as_ref();
+    let codec_ref: &dyn perennial_core_model::core::value_codec::ValueCodec = codec.as_ref();
     request_end(
         &h.pool,
         StatementLog::Off,

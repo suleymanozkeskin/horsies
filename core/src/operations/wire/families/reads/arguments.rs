@@ -23,24 +23,28 @@ use uuid::Uuid;
 
 use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
 use crate::broker::workflow_waits::ChangeAfter;
-use crate::catalog::InvalidCallCode;
-use crate::core::defaults::PAGE_MAXIMUM;
-use crate::core::id_texts::ChangeToken;
-use crate::core::id_texts::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
 use crate::operations::reads::{OutputPosition, OutputStart, PageAsked};
-use crate::refusal::{
+use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
+use crate::workflow_engine::signals::SentSignalRef;
+use perennial_core_model::catalog::InvalidCallCode;
+use perennial_core_model::core::defaults::PAGE_MAXIMUM;
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::{
+    ChangeTokenText, PageCursorText, TextFormError, TextFormKind,
+};
+use perennial_core_model::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
     RegisteredName,
 };
-use crate::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Int, IntegerOutsideRange, LengthRefused, Span, Text, TextRefused};
-use crate::wire::shape::{
+use perennial_core_model::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
+use perennial_core_model::wire::scalars::{
+    Int, IntegerOutsideRange, LengthRefused, Span, Text, TextRefused,
+};
+use perennial_core_model::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
-use crate::wire::write::{RecordOut, WireOut, WriteWire};
-use crate::wire_request;
-use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
-use crate::workflow_engine::signals::SentSignalRef;
+use perennial_core_model::wire::write::{RecordOut, WireOut, WriteWire};
+use perennial_core_model::wire_request;
 
 use crate::broker::wire_forms::reads_codes::{StoredInteger, StoredSmallint};
 

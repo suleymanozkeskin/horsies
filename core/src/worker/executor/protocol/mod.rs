@@ -174,7 +174,7 @@
 //!
 //! Version 12 ([`PROTOCOL_VERSION`] before version 13) keeps the framing of version 11 and
 //! changes what the handler child gets. The `events` frame carries feed
-//! events (the contract of `crate::events`) and no lifecycle event of the
+//! events (the contract of `perennial_core_model::events`) and no lifecycle event of the
 //! worker. New frames:
 //!
 //! - The init frame carries `notice_forwarding`: `forwarded` for a child that
@@ -319,35 +319,6 @@ mod logged_step_tests;
 #[cfg(test)]
 mod tests;
 
-pub use crate::core::boot_failure::ShortageErrno;
-pub use crate::core::bounded_values::MAX_BODY_BYTES;
-pub use crate::core::bounded_values::{BoundedCount, BoundedText, TextOverBound};
-pub use crate::core::child_start::MemoryLimit;
-pub use crate::core::child_start::{
-    AsyncSeats, ThreadSeats, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
-};
-pub use crate::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
-pub use crate::core::frame_bounds::{
-    CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros, PoolMaxSize,
-    PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes, TaskTimeoutMicros,
-    MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS, MAX_CHILD_POOL_CONNECTIONS,
-    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
-    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_PRELOAD_REASON_CHARS,
-    MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MICROS,
-};
-pub use crate::core::frame_values::{
-    BootDetail, BootErrorName, FailureDetail, HandlerName, HeldValue, PreloadReason, ProcessId,
-    RefusalReason, ReportedError, ReportedResult, ReportedValue, TaskInputText,
-};
-pub use crate::core::reported_work::STUCK_REPORT_DELAY;
-pub use crate::core::reported_work::{
-    BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, NameCountMismatch, RssMb,
-    RssReading, StuckWork, StuckWorkInvalid,
-};
-pub use crate::core::reported_work::{
-    MAX_BLOCKED_WHERE_CHARS, MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
-};
-pub use crate::core::task::retry::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 pub use crate::host::running_body::end_path::EndWork;
 pub use crate::host::running_body::end_path::END_WORK_BOUND;
 pub use crate::host::running_body::end_path::END_WORK_PER_BYTE;
@@ -399,6 +370,37 @@ pub use parent_frames::{
     ParentFrameRefusal, PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild,
     SharedRunFrame, SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal,
     WakeUpFrame,
+};
+pub use perennial_core_model::core::boot_failure::ShortageErrno;
+pub use perennial_core_model::core::bounded_values::MAX_BODY_BYTES;
+pub use perennial_core_model::core::bounded_values::{BoundedCount, BoundedText, TextOverBound};
+pub use perennial_core_model::core::child_start::MemoryLimit;
+pub use perennial_core_model::core::child_start::{
+    AsyncSeats, ThreadSeats, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+};
+pub use perennial_core_model::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+pub use perennial_core_model::core::frame_bounds::{
+    CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros, PoolMaxSize,
+    PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes, TaskTimeoutMicros,
+    MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS, MAX_CHILD_POOL_CONNECTIONS,
+    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
+    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_PRELOAD_REASON_CHARS,
+    MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MICROS,
+};
+pub use perennial_core_model::core::frame_values::{
+    BootDetail, BootErrorName, FailureDetail, HandlerName, HeldValue, PreloadReason, ProcessId,
+    RefusalReason, ReportedError, ReportedResult, ReportedValue, TaskInputText,
+};
+pub use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
+pub use perennial_core_model::core::reported_work::{
+    BlockedWhere, DispatchNumber, LeftoverName, LoopHoldsTasks, NameCountMismatch, RssMb,
+    RssReading, StuckWork, StuckWorkInvalid,
+};
+pub use perennial_core_model::core::reported_work::{
+    MAX_BLOCKED_WHERE_CHARS, MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
+};
+pub use perennial_core_model::core::task::retry::{
+    MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

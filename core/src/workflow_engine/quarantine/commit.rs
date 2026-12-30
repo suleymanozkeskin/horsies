@@ -22,10 +22,10 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{Transaction, WorkDeadline};
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, StepsRecorded};
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 /// The quarantine of the run of a begun wake-up, as the last write of a transaction.
 #[derive(Clone, Copy)]

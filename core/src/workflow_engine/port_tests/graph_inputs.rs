@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
-use crate::catalog::{WorkflowOrigin, WorkflowRunState};
 use crate::history::reads::DecodedValue;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
@@ -24,6 +23,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::{WorkflowOrigin, WorkflowRunState};
 
 /// A child node whose input is bound to the value of an upstream node gets
 /// that value as its input field: the upstream task returns 7, the child
@@ -136,7 +136,9 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
         seen.lock().expect("seen").as_slice(),
         [(
             crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByRun {
-                run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(run)),
+                run: perennial_core_model::refusal::RunId::Workflow(
+                    perennial_core_model::refusal::WorkflowRunId::new(run)
+                ),
                 step: Some(1),
             },
             crate::workflow_engine::run_origin::WorkflowRunOrigin::SentByCaller,

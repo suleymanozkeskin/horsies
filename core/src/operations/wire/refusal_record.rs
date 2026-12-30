@@ -20,16 +20,16 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::catalog::CodeEnum;
-use crate::core::client_family::ClientFamily;
 use crate::operations::wire::run::raise_unwritable;
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_model::catalog::CodeEnum;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, NameKind, Refusal,
     RefusalKind, RunStateCode, RunsToReconcile, SubjectTarget,
 };
-use crate::wire::scalars::*;
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire::scalars::*;
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The name of the class of `kind`: its variant name.
 pub fn class_name(kind: &RefusalKind) -> &'static str {
@@ -99,15 +99,15 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
     }
 }
 
-fn run_json(run: &crate::refusal::RunId) -> Value {
+fn run_json(run: &perennial_core_model::refusal::RunId) -> Value {
     run.write(&mut WireOut::new())
 }
 
-fn runs_json(runs: &[crate::refusal::RunId]) -> Value {
+fn runs_json(runs: &[perennial_core_model::refusal::RunId]) -> Value {
     Value::Array(runs.iter().map(run_json).collect())
 }
 
-fn workflow_json(run: &crate::refusal::WorkflowRunId) -> Value {
+fn workflow_json(run: &perennial_core_model::refusal::WorkflowRunId) -> Value {
     run.write(&mut WireOut::new())
 }
 
@@ -126,7 +126,7 @@ const fn name_kind_text(kind: NameKind) -> &'static str {
     }
 }
 
-fn named_json(target: &crate::refusal::NamedTarget) -> Value {
+fn named_json(target: &perennial_core_model::refusal::NamedTarget) -> Value {
     json!({"name_kind": name_kind_text(target.kind), "name": target.name.as_str()})
 }
 

@@ -17,12 +17,12 @@ use crate::broker::enqueue_task::SendLimitDisposition;
 use crate::broker::outbox::{
     CallerCommandKind, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying, RunDefinition,
 };
-use crate::catalog::RunEndKind;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::task::TaskRunOrigin;
 use crate::history::reads::DecodedValue;
 use crate::history::rerun::steps::RerunSourceSnapshot;
 use crate::history::rerun::tests::{sample_definition, sample_end, sample_run};
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::task::TaskRunOrigin;
 
 fn prepared_rerun() -> PreparedTaskRerun {
     let run = sample_run(TaskRunOrigin::Send, None);

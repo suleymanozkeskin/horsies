@@ -23,15 +23,17 @@ use crate::broker::output_chunks::{
     append_output_chunk, cut_output_for_test, AppendOutputChunkRequest, OutputChunkData,
 };
 use crate::broker::workflow_waits::ChangeAfter;
-use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
-use crate::core::id_texts::ChangeToken;
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::ValueCodec;
 use crate::db_test_support::listening::until_the_wait_listens;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
-use crate::refusal::{CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::refusal::{
+    CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId,
+};
 
 /// The slice that the waits of the family use between two reads (the default
 /// of the broker wait): a notice answers well before it.
@@ -322,7 +324,7 @@ async fn publish_with_codec(
     fx: &TaskSendFixture,
     run: TaskRunId,
     generation: i64,
-    codec: &dyn crate::core::value_codec::ValueCodec,
+    codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
 ) {
     use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
@@ -342,7 +344,9 @@ async fn publish_with_codec(
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: b"2".to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence.task_run_id,
+            ),
             stored_value_limit: None,
         },
         Some(codec),
@@ -384,8 +388,10 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             fence,
             retention_class_id: fx.period_14d_class,
             data: b"chunk-one".to_vec(),
-            codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
-            limit: crate::core::task::OutputLimit::Unlimited,
+            codec_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+                fence.task_run_id,
+            ),
+            limit: perennial_core_model::core::task::OutputLimit::Unlimited,
         },
         None,
     )

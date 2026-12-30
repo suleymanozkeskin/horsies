@@ -24,8 +24,6 @@ use std::sync::Arc;
 use crate::broker::connected::Connected;
 use crate::client_calls::connect_stage::StageCell;
 use crate::client_calls::guarded_call::{admitted_subject, check_open};
-use crate::core::client_family::ClientFamily;
-use crate::core::fault_seam::FaultSeam;
 use crate::db::claim_of_call::{with_claim_of_call, ClaimOfCall, ClaimOfInlineStep};
 use crate::operations::wire::families::attempts::app::run_app_here;
 use crate::operations::wire::families::attempts::relayed::read_reply;
@@ -39,8 +37,10 @@ use crate::operations::{
     dispatch, AttemptOwnOperation, CallCopy, CallMode, CallName, CallOrigin, CoreOperation,
     RelayedCall,
 };
-use crate::own_frame::EntryFuture;
-use crate::refusal::{
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalSubject, SubjectTarget,
 };

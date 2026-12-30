@@ -12,16 +12,16 @@ use tokio::time::Instant;
 use super::end_points::EndNoted;
 use super::points::QueueWaitFacts;
 use super::*;
-use crate::catalog::ChildProcessExitKind;
-use crate::core::bounded_values::BoundedText;
-use crate::core::config::bounded::BoundedU32;
-use crate::events::{
-    AnyEvent, FeedEventNotice, FeedNotice, IncidentModeNotice, IncidentSuspectsNotice,
-    OptionalCount, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
-};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::notices::{numbered_notice, numbers_of_encoded};
 use crate::test_support::telemetry::{counted_series_of, worker_registry, WatchedTelemetry};
+use perennial_core_model::catalog::ChildProcessExitKind;
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::events::{
+    AnyEvent, FeedEventNotice, FeedNotice, IncidentModeNotice, IncidentSuspectsNotice,
+    OptionalCount, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
+};
 
 fn capacity(events: usize) -> NonZeroUsize {
     NonZeroUsize::new(events).unwrap()
@@ -174,9 +174,6 @@ fn with_no_handler_child_a_point_builds_no_event() {
 
 use std::time::Duration;
 
-use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::config::ByteSize;
-use crate::events::feed_codes::ScheduleRefusalCause;
 use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, RelaySource, ResendCause};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::protocol::RunWorkflow;
@@ -186,15 +183,20 @@ use crate::worker::executor::slots::{
     Settlement, TerminalState, WakeUpEnd, WrittenEnd,
 };
 use crate::worker::recovery::ReaperPassReport;
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode};
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 /// A plain task of `execution` at attempt 3, on queue `default`.
 fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::from_u128(7)),
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(
+            uuid::Uuid::from_u128(7),
+        ),
         key: crate::broker::terminalization::RunKey::NotRead,
         operation_chain_root: uuid::Uuid::from_u128(7),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.send_email".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
@@ -208,19 +210,19 @@ fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
             retry_count: 2,
             max_retries: 3,
         },
-        options: crate::core::task::retry::read_stored_options(None),
-        trace: crate::events::RunTrace::NoCarrier,
-        trace_id: crate::core::trace_carrier::StoredTraceId::NoTraceId,
+        options: perennial_core_model::core::task::retry::read_stored_options(None),
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
+        trace_id: perennial_core_model::core::trace_carrier::StoredTraceId::NoTraceId,
     }
 }
 
 /// A begun wake-up of the workflow `workflow_name` on a route of `mode`.
 fn begun_wake_up(
     workflow_name: &str,
-    mode: crate::core::task::execution::ExecutionMode,
+    mode: perennial_core_model::core::task::execution::ExecutionMode,
 ) -> crate::worker::claim_pass::PreparedBegunWakeUp {
-    use crate::catalog::WorkflowRunState;
-    use crate::core::declarations::WorkflowForm;
+    use perennial_core_model::catalog::WorkflowRunState;
+    use perennial_core_model::core::declarations::WorkflowForm;
     crate::worker::claim_pass::PreparedBegunWakeUp {
         workflow_run_id: uuid::Uuid::from_u128(1),
         worker_id: 1,
@@ -263,9 +265,9 @@ fn placed_after(read: ClaimRead, after: Duration) -> Placed {
 /// A watched telemetry value whose registry declares the queue `default`,
 /// the task `app.tasks.send_email` and the custom code `RATE_LIMITED`.
 fn declaring_telemetry() -> WatchedTelemetry {
-    use crate::core::task::DeclaredErrorCodes;
     use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
     use crate::telemetry::registry::{ProcessFacts, RegistryLabels, WorkerFacts};
+    use perennial_core_model::core::task::DeclaredErrorCodes;
     let declared = DeclaredErrorCodes::parse(["RATE_LIMITED"]).unwrap();
     let registry = Registry::for_worker(RegistryLabels {
         tasks: DeclaredNames::new(["app.tasks.send_email"]).declared,
@@ -438,7 +440,7 @@ fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
     let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
     let ends = [
         ReadEnd::Completed {
-            value: crate::core::value_codec::PlainStoredValue::of_plain(b"1"),
+            value: perennial_core_model::core::value_codec::PlainStoredValue::of_plain(b"1"),
         },
         failed_end(SeatEndCode::BodyEnded, "RATE_LIMITED"),
         failed_end(SeatEndCode::BodyEnded, "NOT_DECLARED"),
@@ -859,14 +861,14 @@ fn each_failed_step_counts_under_the_label_of_its_name() {
 
 #[test]
 fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten_one_its_cause() {
-    use crate::core::reported_work::RssReading;
     use crate::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
+    use perennial_core_model::core::reported_work::RssReading;
     let watched = declaring_telemetry();
     let wake_up = begun_wake_up(
         "wf.orders",
-        crate::core::task::execution::ExecutionMode::SharedAsync,
+        perennial_core_model::core::task::execution::ExecutionMode::SharedAsync,
     );
     let frame = |ended_how: SeatEndCode, steps: i32| WakeUpEndedFrame {
         dispatch: None,
@@ -887,7 +889,7 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
         pid: ProcessId::new(4242).unwrap(),
     };
     let exit = crate::worker::executor::slots::ChildExitReport::new(
-        crate::core::task::execution::ExecutionMode::SharedAsync,
+        perennial_core_model::core::task::execution::ExecutionMode::SharedAsync,
         0,
         crate::worker::executor::slots::child_exit::trigger_of_loss(&child_lost),
         Vec::new(),
@@ -951,14 +953,14 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
 /// the number in the frame is not the count.
 #[test]
 fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
-    use crate::core::reported_work::RssReading;
     use crate::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
+    use perennial_core_model::core::reported_work::RssReading;
     let watched = WatchedTelemetry::new();
     let wake_up = begun_wake_up(
         "wf.orders",
-        crate::core::task::execution::ExecutionMode::Isolated,
+        perennial_core_model::core::task::execution::ExecutionMode::Isolated,
     );
     for ended_how in SeatEndCode::ALL {
         if !ended_how.is_wake_up_code() {
@@ -987,14 +989,14 @@ fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
 
 #[test]
 fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
-    use crate::core::reported_work::RssReading;
     use crate::host::running_body::wake_up_report::{
         ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase,
     };
+    use perennial_core_model::core::reported_work::RssReading;
     let watched = WatchedTelemetry::new();
     let wake_up = begun_wake_up(
         "wf.orders",
-        crate::core::task::execution::ExecutionMode::Isolated,
+        perennial_core_model::core::task::execution::ExecutionMode::Isolated,
     );
     let end = WakeUpEnd::Ended(WakeUpEndedFrame {
         dispatch: None,
@@ -1071,7 +1073,7 @@ fn a_wake_up_lost_with_its_child_counts_under_its_settled_seat_end_and_not_as_un
     let watched = declaring_telemetry();
     let wake_up = begun_wake_up(
         "wf.orders",
-        crate::core::task::execution::ExecutionMode::Isolated,
+        perennial_core_model::core::task::execution::ExecutionMode::Isolated,
     );
 
     for (seat_end, settlement) in [
@@ -1113,9 +1115,9 @@ fn a_wake_up_lost_with_its_child_counts_under_its_settled_seat_end_and_not_as_un
 
 #[test]
 fn a_relay_pass_counts_each_result_that_handled_a_command() {
-    use crate::catalog::InvalidCallCode;
-    use crate::events::HeldCallReasonNotice;
     use crate::worker::relay::{RefusedCall, RelayPassReport};
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::events::HeldCallReasonNotice;
     let watched = WatchedTelemetry::new();
     let refused = |verb, refusal| RefusedCall { verb, refusal };
     let limit_full = HeldCallRefusalNotice::Reason {

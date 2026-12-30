@@ -16,12 +16,12 @@ use super::{
 use crate::broker::claims::SkippedTaskNameIds;
 use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::{CorePool, IsolationLevel, PooledConnection};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// How many entries one take asks for.
 const TAKEN_AT_ONCE: usize = 4;

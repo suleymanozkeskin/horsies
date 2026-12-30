@@ -208,7 +208,7 @@ meaning = "A stored held call read back by HeldCall.parse, with its values left 
 
 [enum.PauseReason]
 members = ["OPERATOR", "RUN", "PARENT"]
-meaning = "Who paused a workflow run (core/src/catalog/closed_codes.rs PauseReason)."
+meaning = "Who paused a workflow run (core/model/src/catalog/closed_codes.rs PauseReason)."
 
 [enum.RunForm]
 members = ["TASK", "DURABLE_FUNCTION", "GRAPH"]
@@ -232,7 +232,7 @@ meaning = "The call that a reason subject names, or that TestRuntime.lose_next_r
 [record.CheckSubject]
 fields = ["text"]
 meaning = "What a problem or a finding of create, check or the live check is about (a task, a workflow version, a schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`, `schedule nightly`. 1..1,024 bytes; a longer text is cut and ends with the truncation mark (core/src/check/types.rs CheckText)."
-decision = "ConfigProblem carries its CheckSubject, the same subject as a check finding. A program reads the rendered text of every subject. The core's typed CheckSubject (core/src/check_words/client_problem.rs: Task, WorkflowVersion, CheckInput, Schedule, AppModule, Program, one rendering) is what a client sends for a client problem; the core's static and live rules write text subjects only, so a typed public subject waits for the core to type those too."
+decision = "ConfigProblem carries its CheckSubject, the same subject as a check finding. A program reads the rendered text of every subject. The core's typed CheckSubject (core/model/src/check_words/client_problem.rs: Task, WorkflowVersion, CheckInput, Schedule, AppModule, Program, one rendering) is what a client sends for a client problem; the core's static and live rules write text subjects only, so a typed public subject waits for the core to type those too."
 
 [record.SourceLocation]
 fields = ["file", "line", "column"]

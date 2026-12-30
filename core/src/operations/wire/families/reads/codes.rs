@@ -18,7 +18,7 @@
 
 use crate::broker::wire_forms::reads_codes::narrow;
 
-use crate::wire::scalars::Int;
+use perennial_core_model::wire::scalars::Int;
 
 /// The number of an attempt of a task run: 1 to the largest stored attempt.
 pub type AttemptNumberWire = Int<1, { i16::MAX as i64 }>;

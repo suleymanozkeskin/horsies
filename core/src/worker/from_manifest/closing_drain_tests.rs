@@ -43,14 +43,16 @@ use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::broker::worker_state::ChildState;
-use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::AppDefinitions;
-use crate::core::declarations::{TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm};
-use crate::core::task::execution::ExecutionMode;
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::{
+    TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The stored options of the tasks of the tests: a timeout far past every
 /// bound of the tests (so no task is stuck), and on an async seat a cancel

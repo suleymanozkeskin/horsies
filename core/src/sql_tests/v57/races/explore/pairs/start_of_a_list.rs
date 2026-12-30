@@ -34,11 +34,6 @@ use super::walk_plan;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
-};
-use crate::core::keys::key_text::canonical_key_text;
 use crate::db::step_gate::SessionIndex;
 use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTaskBatch,
@@ -47,6 +42,11 @@ use crate::durable::{
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use perennial_core_model::core::keys::key_text::canonical_key_text;
 
 const SESSIONS: &[&str] = &["turn", "other"];
 const TURN_SESSION: SessionIndex = SessionIndex(0);

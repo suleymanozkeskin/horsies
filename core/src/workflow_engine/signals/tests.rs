@@ -11,8 +11,6 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::WorkflowForm;
 use crate::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
     WaitFirstAnswer, WaitMember, WaitUntil,
@@ -36,6 +34,8 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 pub(super) type BodyFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
@@ -65,7 +65,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
-                    match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -117,7 +117,7 @@ pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: crate::core::config::bounded::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
@@ -894,8 +894,10 @@ async fn signal_or_start_starts_one_run_with_the_signal_then_signals_the_open_ru
             h.workflow_class_id,
             b"{}".to_vec(),
         );
-        item.once =
-            Some(crate::core::task::send_types::SendOnce::new("customer-9", 3600).expect("once"));
+        item.once = Some(
+            perennial_core_model::core::task::send_types::SendOnce::new("customer-9", 3600)
+                .expect("once"),
+        );
         let start =
             crate::workflow_engine::start::prepare_workflow_start(&item, &Default::default())
                 .expect("start");
@@ -1248,7 +1250,7 @@ async fn waits_on_member(
 
 #[test]
 fn a_match_key_rule_keeps_its_stored_code_and_another_code_is_no_rule() {
-    use crate::core::keys::MatchKeyRule;
+    use perennial_core_model::core::keys::MatchKeyRule;
 
     for rule in [MatchKeyRule::NotTaken, MatchKeyRule::Required] {
         assert_eq!(MatchKeyRule::of_stored_code(rule.stored_code()), Ok(rule));
@@ -1270,7 +1272,8 @@ async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
             b"{}".to_vec(),
         );
         item.once = Some(
-            crate::core::task::send_types::SendOnce::new("customer-open-key", 3600).expect("once"),
+            perennial_core_model::core::task::send_types::SendOnce::new("customer-open-key", 3600)
+                .expect("once"),
         );
         let start =
             crate::workflow_engine::start::prepare_workflow_start(&item, &Default::default())

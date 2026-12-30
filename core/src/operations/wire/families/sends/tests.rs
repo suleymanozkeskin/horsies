@@ -28,10 +28,6 @@ use crate::broker::outbox::{
     ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::config::app_databases::{
-    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
-};
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
 use crate::db::{CorePool, IsolationLevel};
 use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
@@ -41,6 +37,12 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::task_send_fixture::RETRYING_TASK;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
+};
+use perennial_core_model::core::defaults::{
+    BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM,
+};
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -430,8 +432,12 @@ static TEST_CHECKOUT: crate::db::TypedStatement =
 
 /// The app databases of a client that declares `orders` as a separate
 /// database at `url`.
-fn orders_declared_at(url: &str) -> crate::core::config::app_databases::AppDatabasesManifest {
-    use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
+fn orders_declared_at(
+    url: &str,
+) -> perennial_core_model::core::config::app_databases::AppDatabasesManifest {
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseManifest, AppDatabasesManifest,
+    };
     let entry: AppDatabaseManifest = serde_json::from_value(json!({
         "kind": "SEPARATE",
         "database_url": url,
@@ -668,7 +674,6 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
 /// on the app path and in the caller's transaction.
 #[tokio::test]
 async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
-    use crate::catalog::DeployCode;
     use crate::client_calls::call_form::CallForm;
     use crate::client_calls::give_up::CallGiveUp;
     use crate::operations::caller::task_send::SendTaskInCaller;
@@ -679,8 +684,9 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::refusal::{NameKind, RefusalKind, RegisteredName, SubjectTarget};
-    use crate::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_model::catalog::DeployCode;
+    use perennial_core_model::refusal::{NameKind, RefusalKind, RegisteredName, SubjectTarget};
+    use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let missing_task = SendTaskRequest {
@@ -740,7 +746,7 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
 #[test]
 fn a_name_that_no_worker_registered_says_who_registers_it() {
     use super::resolve::{task_not_registered, workflow_version_not_registered};
-    use crate::refusal::Failure;
+    use perennial_core_model::refusal::Failure;
     let detail_of = |failure: Failure| match failure {
         Failure::Refused { detail, .. } => detail.as_str().to_owned(),
         Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
@@ -865,8 +871,8 @@ async fn a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_
 async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its_chain_root() {
     use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
     use crate::broker::core_rows::StatementLog;
-    use crate::core::task::{AttemptOrigin, RerunEpoch};
-    use crate::refusal::{RunId, TaskRunId};
+    use perennial_core_model::core::task::{AttemptOrigin, RerunEpoch};
+    use perennial_core_model::refusal::{RunId, TaskRunId};
 
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());

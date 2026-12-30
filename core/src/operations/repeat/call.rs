@@ -20,7 +20,6 @@ use crate::broker::repeat::{
 };
 use crate::broker::repeat_signal::signal_or_start_first_call_committed;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::id_texts::{decode_text_form, TextFormError, TextFormKind};
 use crate::history::rerun::TaskRerunAnswer;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
@@ -32,13 +31,14 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
     LostReplyRepair, OperationFuture, StatementAccess,
 };
-use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::signals::{prepare_held_signal_or_start, SignalSendAnswer};
+use perennial_core_model::core::id_texts::{decode_text_form, TextFormError, TextFormKind};
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget};
 
 /// Whether the first call of a repeated call had committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,7 +318,7 @@ fn not_built(failure: Failure) -> LostCallUnreadable {
     }
 }
 
-fn not_built_by(refusal: &crate::refusal::Refusal) -> LostCallUnreadable {
+fn not_built_by(refusal: &perennial_core_model::refusal::Refusal) -> LostCallUnreadable {
     LostCallUnreadable::RequestNotBuilt {
         detail: refusal.detail.as_str().to_owned(),
     }

@@ -19,19 +19,19 @@ use super::parse::{segment_limit, version_number};
 use super::scans::body_kind_mismatch;
 use crate::broker::registries::REGISTRY_NAME_MAX_BYTES;
 use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
-use crate::check_words::declared::{
+use crate::host::{AppCode, WorkflowCodeKey};
+use perennial_core_model::check_words::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
     DeclaredVersionBody, DeclaredWorkflowVersion,
 };
-use crate::core::client_family::ClientFamily;
-use crate::core::declarations::{
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::declarations::{
     RunLimitBinding, RunLimitScope, TaskKind, WaitTarget, WorkflowForm, RESERVED_END_REQUEST_SIGNAL,
 };
-use crate::core::task::execution::ExecutionMode;
-use crate::core::task::fn_trait::RegisteredTask;
-use crate::core::workflow::WorkflowVersionNumber;
-use crate::host::{AppCode, WorkflowCodeKey};
-use crate::refusal::{RegisteredName, TextHasNul};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::fn_trait::RegisteredTask;
+use perennial_core_model::core::workflow::WorkflowVersionNumber;
+use perennial_core_model::refusal::{RegisteredName, TextHasNul};
 
 /// The names that the definitions list.
 struct Listed<'a> {

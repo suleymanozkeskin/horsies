@@ -72,10 +72,6 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::value_codec::ValueCodec;
-use crate::core::wake_up_fence::WakeUpFence;
 use crate::db::{Transaction, WorkDeadline};
 use crate::durable::child_cascade::ChildCascades;
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -91,6 +87,10 @@ use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, OwedWork, StepsRecorded};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
 
 /// The stored states of a graph run that a slice tells apart.
 pub(super) const RUN_ACTIVE: i16 = WorkflowRunState::Active.to_db_code();

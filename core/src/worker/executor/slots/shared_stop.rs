@@ -25,8 +25,8 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::seat_runs::CloseReason;
-use crate::core::reported_work::BlockedWhere;
 use crate::worker::executor::protocol::RunRef;
+use perennial_core_model::core::reported_work::BlockedWhere;
 
 /// What held a blocked event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -212,7 +212,7 @@ static PENDING_CHILD_RUNS_PAGE: TypedStatement = TypedStatement::new(
 );
 
 /// The results of ended task runs, with the facts of
-/// [`crate::core::value_codec::value_tree_root`], the one rule of the codec
+/// [`perennial_core_model::core::value_codec::value_tree_root`], the one rule of the codec
 /// root: the statement reads the facts, and Rust applies the rule.
 /// `open_run_reads_it` says whether a run that has not ended can read the value
 /// again: no run reads the result of a task run that ended.

@@ -23,12 +23,12 @@ use crate::check::{
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
     DefinitionSite,
 };
-use crate::core::declarations::AppCodec;
-use crate::core::declarations::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
-use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::core::{IntervalSchedule, SchedulePattern};
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
+use perennial_core_model::core::{IntervalSchedule, SchedulePattern};
 
 const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";

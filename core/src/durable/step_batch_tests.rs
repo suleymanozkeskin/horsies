@@ -26,14 +26,14 @@ use super::{
     DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::QuarantineReason;
-use crate::caught_future::caught;
-use crate::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
-use crate::core::task::DeadlineScope;
 use crate::history::enqueue::TaskSendDeadline;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::caught_future::caught;
+use perennial_core_model::core::crash_points::{with_crash_plan, CrashPlan, CrashPoint};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
+use perennial_core_model::core::task::DeadlineScope;
 
 const TASK: &str = "work.echo";
 /// One byte above the stored value limit of the fixture.

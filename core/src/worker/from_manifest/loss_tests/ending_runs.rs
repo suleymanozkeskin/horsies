@@ -18,13 +18,13 @@ use super::{
     CorePool, StatementLog, TestDatabase, UseBeforeTheLoss, WorkflowRunState,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
 use crate::history::identity::uuid7::mint_workflow_id;
-use crate::model_test_support::test_dir::TestDir;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The children of a worker that has no isolated one.
 const ONE_SHARED_CHILD: Children = Children {

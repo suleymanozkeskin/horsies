@@ -27,7 +27,7 @@ use super::walk::{Gives, Machine};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
 use crate::broker::run_limits::run_workflow_arrival_pass;
-use crate::catalog::WorkflowRunState;
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// Test tuning: above the open runs of the walk.
 const PASS_BATCH: i32 = 10;

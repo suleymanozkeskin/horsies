@@ -15,26 +15,32 @@ use crate::broker::worker_state::{
     AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
     TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
 };
-use crate::core::config::app_databases::{APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES};
-use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
-use crate::core::defaults::{
+use chrono::{DateTime, Utc};
+use perennial_core_model::core::config::app_databases::{
+    APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
+};
+use perennial_core_model::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
+use perennial_core_model::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP,
     QUEUE_NAME_MAX_BYTES, WORKER_SNAPSHOT_QUEUES_MAXIMUM,
 };
-use crate::core::id_texts::WorkerIdText;
-use crate::core::lifecycle::attempt::ExitFacts;
-use crate::core::task::execution::ExecutionMode;
-use crate::events::held_call_codes::{
+use perennial_core_model::core::id_texts::WorkerIdText;
+use perennial_core_model::core::lifecycle::attempt::ExitFacts;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::events::held_call_codes::{
     code_text, refusal_of_text, HeldCallRefusalKind, DEPLOY_CODES, INVALID_CALL_CODES, REASON_CODES,
 };
-use crate::wire::forms::feed_ops_kit::{bounded_text, raise_unwritable, SignedNumber};
-use crate::wire::forms::sends_answers::{int4_of, u32_of};
-use crate::wire::read::{read_answer_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::wire::scalars::{Decimal, Int, Items, Span, Text};
-use crate::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
-use crate::wire::write::{WireOut, WriteWire};
-use crate::{closed_choice, wire_answer_rw, wire_union_rw};
-use chrono::{DateTime, Utc};
+use perennial_core_model::wire::forms::feed_ops_kit::{
+    bounded_text, raise_unwritable, SignedNumber,
+};
+use perennial_core_model::wire::forms::sends_answers::{int4_of, u32_of};
+use perennial_core_model::wire::read::{
+    read_answer_member, ReadFailure, ReadWire, Reader, ShapeCause,
+};
+use perennial_core_model::wire::scalars::{Decimal, Int, Items, Span, Text};
+use perennial_core_model::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
+use perennial_core_model::{closed_choice, wire_answer_rw, wire_union_rw};
 use serde_json::{json, Value};
 
 /// The checks of a health report: one of each [`HealthCheckName`].

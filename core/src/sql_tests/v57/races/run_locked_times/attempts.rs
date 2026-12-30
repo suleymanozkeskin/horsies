@@ -21,8 +21,6 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::catalog::{EndingTaskPolicy, SeatEndCode};
-use crate::core::config::bounded::ClaimLimit;
 use crate::durable::inline_step::InlineStepConfig;
 use crate::durable::wake_up::{
     record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
@@ -36,6 +34,8 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
 use crate::workflow_engine::unbegun_wake_up::StepsRecorded;
+use perennial_core_model::catalog::{EndingTaskPolicy, SeatEndCode};
+use perennial_core_model::core::config::bounded::ClaimLimit;
 
 fn starts_a_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {

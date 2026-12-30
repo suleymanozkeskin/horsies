@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use crate::broker::claim_plan::ClaimPlan;
 #[cfg(test)]
 use crate::broker::claim_plan::ClaimRoute;
-use crate::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 #[cfg(test)]
 /// A route referenced a budget class that has no configured capacity.

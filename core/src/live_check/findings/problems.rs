@@ -25,11 +25,13 @@ use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
     ProblemLocation,
 };
-use crate::check_words::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::client::ConfigSites;
 use crate::client_calls::idle_timeout::idle_timeout_problem;
-use crate::events::held_call_codes::code_text;
 use crate::host::StoredValueOwner;
+use perennial_core_model::check_words::declared::{
+    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber,
+};
+use perennial_core_model::events::held_call_codes::code_text;
 
 /// The current build's declared definitions and configuration sites, used to
 /// place a live finding at the site of its subject. An absent part is not

@@ -15,14 +15,14 @@
 )]
 
 use crate::broker::connected::Connected;
-use crate::catalog::{CodeEnum, DeployCode, TransientCode};
-use crate::core::crash_points::CrashPoint;
-use crate::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam, LostReplyArm};
 use crate::operations::operation::Tried;
 use crate::operations::repair::beside_earlier_call;
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
+use perennial_core_model::catalog::{CodeEnum, DeployCode, TransientCode};
+use perennial_core_model::core::crash_points::CrashPoint;
+use perennial_core_model::core::fault_seam::{AnyAnswer, CrashOr, FaultSeam, LostReplyArm};
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     PerennialDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };

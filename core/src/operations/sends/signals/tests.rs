@@ -11,13 +11,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefusedAtApply};
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::{
-    DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
-};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::WorkflowForm;
-use crate::core::fault_seam::FaultSeam;
-use crate::core::value_codec::ValueCodecError;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
 use crate::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
@@ -26,11 +20,6 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
-    CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
-    RefusalCode, RefusalKind, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
-};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -38,6 +27,17 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::signals::{
     SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
     SignalSendRequest, SignalValidationError,
+};
+use perennial_core_model::catalog::{
+    DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
+};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::value_codec::ValueCodecError;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
+    CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
+    RefusalCode, RefusalKind, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
 };
 
 fn durable(name: &str) -> WorkflowSpecConfig {
@@ -601,7 +601,7 @@ fn the_refusals_of_the_call_are_the_expected_signal_union() {
 fn write_site() -> CallSite {
     let record = crate::operations::LostCallRecord::new(
         CallName::Signal,
-        crate::refusal::BoundedRunIds::new(Vec::new()).expect("none"),
+        perennial_core_model::refusal::BoundedRunIds::new(Vec::new()).expect("none"),
         crate::operations::LostCallText::new("text".to_owned()).expect("short"),
         crate::operations::LostCallKeying::Unkeyed,
     );
@@ -683,7 +683,7 @@ fn each_refusal_and_failure_of_a_signal_send_converts_to_its_class() {
 fn a_payload_that_the_codec_refused_is_a_deploy_refusal_by_why() {
     let site = write_site();
     let over = ValueCodecError::StoredSizeExceeded {
-        role: crate::core::value_codec::CodecRole::SignalPayload,
+        role: perennial_core_model::core::value_codec::CodecRole::SignalPayload,
         actual: 2,
         limit: 1,
     };

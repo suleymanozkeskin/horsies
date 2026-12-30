@@ -24,18 +24,20 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
-use crate::catalog::{QuarantineReason, WorkflowRunState};
-use crate::core::declarations::{SegmentStepLimit, WorkflowForm, WorkflowVersionBody};
-use crate::core::id_texts::QuarantineId;
-use crate::core::task::execution::ExecutionMode;
 use crate::db::CorePool;
 use crate::history::reads::detail::DecodedValue;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction,
 };
+use perennial_core_model::catalog::{QuarantineReason, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    SegmentStepLimit, WorkflowForm, WorkflowVersionBody,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The segment limit of the version before the deploy.
 const LOW_LIMIT: u32 = 3;

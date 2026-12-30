@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::core::task::ExecutionMode;
 use crate::telemetry::labels::ReplaceReason;
+use perennial_core_model::core::task::ExecutionMode;
 
 impl WorkerTelemetry {
     /// A child of kind `kind` sent its ready frame `boot_duration` after its

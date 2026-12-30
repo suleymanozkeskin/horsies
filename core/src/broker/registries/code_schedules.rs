@@ -28,12 +28,12 @@ use super::{
 use crate::broker::schedules::{
     prepare_schedule_definition, PreparedScheduleDef, ScheduleDeadline, ScheduleTarget,
 };
-use crate::check_words::problem_code::CheckProblemCode;
-use crate::core::declarations::{
+use perennial_core_model::check_words::problem_code::CheckProblemCode;
+use perennial_core_model::core::declarations::{
     CodeScheduleDeclaration, CodeSchedules, ScheduleTargetSpec, TaskKind,
 };
-use crate::core::schedule_times::initial_next_fire_at;
-use crate::core::value_codec::ValueCodec;
+use perennial_core_model::core::schedule_times::initial_next_fire_at;
+use perennial_core_model::core::value_codec::ValueCodec;
 
 /// Locks the state rows of the code schedules whose definitions a declaration
 /// of `code_schedules` writes or deletes: the ones of its set and the ones that

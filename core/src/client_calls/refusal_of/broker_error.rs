@@ -17,13 +17,15 @@
 use crate::broker::error::InstallLockFailure;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::BrokerError;
-use crate::catalog::{DeployCode, TransientCode};
 use crate::client_calls::refusal_of::database::{database_failure, defect};
 use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::db::row_decode::RowDecodeError;
 use crate::operations::CallSite;
 use crate::process_runtime::ProcessRuntimeRefusal;
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat};
+use perennial_core_model::catalog::{DeployCode, TransientCode};
+use perennial_core_model::refusal::{
+    ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat,
+};
 
 /// The defect of a stored value or a row that broke `what`.
 fn stored_corrupt(what: StoredWhat) -> Failure {
@@ -141,7 +143,7 @@ impl RefusalOf for BrokerError {
                 Some(versions) => Failure::refused_with_target(
                     RefusalKind::Deploy(refusal.deploy_code()),
                     &detail,
-                    crate::refusal::SubjectTarget::SchemaVersions(versions),
+                    perennial_core_model::refusal::SubjectTarget::SchemaVersions(versions),
                 ),
                 None => Failure::refused(RefusalKind::Deploy(refusal.deploy_code()), &detail),
             },

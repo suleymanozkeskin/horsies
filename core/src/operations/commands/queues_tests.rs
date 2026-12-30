@@ -18,13 +18,13 @@ use super::test_kit::{
     sweep_operator_commands, LostReplyHooks,
 };
 use super::types::{CommandEffect, CommandId, OperatorReason};
-use crate::catalog::DeployCode;
 use crate::operations::{CallName, CoreOperation};
-use crate::refusal::{
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::refusal::{
     Failure, NameKind, NamedTarget, RefusalCode, RefusalKind, RegisteredName, RunsToReconcile,
     SubjectTarget,
 };
-use crate::test_support::task_send_fixture::TaskSendFixture;
 
 fn queue(name: &str) -> RegisteredName {
     RegisteredName::new(name.to_owned()).expect("a queue name")

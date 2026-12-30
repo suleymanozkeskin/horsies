@@ -3,8 +3,8 @@ use crate::broker::worker_state::WorkerStateError;
 use crate::broker::{
     is_retryable_statement_failure, BrokerError, ListenError, SessionCheckFailure,
 };
-use crate::core::worker_liveness::LivenessTimingError;
 use crate::worker::liveness::BeatError;
+use perennial_core_model::core::worker_liveness::LivenessTimingError;
 
 /// Message emitted when a child process's `child_process_start` hook fails.
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str =

@@ -5,12 +5,12 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::id_texts::TextFormKind;
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::signals::{
     prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
+use perennial_core_model::core::id_texts::TextFormKind;
 
 fn start() -> PreparedWorkflowStart {
     PreparedWorkflowStart {
@@ -58,7 +58,7 @@ fn a_lost_signal_or_start_text_round_trips() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     assert_eq!(
@@ -75,7 +75,7 @@ fn a_lost_signal_or_start_text_of_a_start_with_no_deadline_round_trips() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
@@ -122,7 +122,7 @@ fn a_lost_signal_or_start_text_keeps_the_key_field_of_an_input_field_limit() {
     let form = OutcomeUnknownSignalOrStart {
         start,
         signal,
-        form: crate::core::declarations::WorkflowForm::Graph,
+        form: perennial_core_model::core::declarations::WorkflowForm::Graph,
     };
     let text = form.to_text().expect("text");
     let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");

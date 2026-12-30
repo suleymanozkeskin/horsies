@@ -32,17 +32,17 @@ use super::scripted::{
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
-use crate::core::reported_work::{LeftoverName, LoopHoldsTasks};
-use crate::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
-use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
-use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
 use crate::host::running_body::end_path::EndWork;
-use crate::model_test_support::test_dir::TestDir;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, IsolatedEndPathFrame, NoLeftWork,
 };
 use crate::worker::executor::supervisor::Spawner;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+use perennial_core_model::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The timeout of the runs that must reach it: the shortest one of a task.
 const TIMEOUT_MICROS: u64 = MIN_TASK_TIMEOUT_MICROS;

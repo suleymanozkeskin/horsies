@@ -365,12 +365,12 @@ mod tests {
     use crate::broker::enqueue_task::SendMode;
     use crate::broker::outbox::send_in_caller_tx;
     use crate::broker::pools::open_pools_with_held_pump_for_test_url;
-    use crate::core::config::app_databases::AppDatabaseName;
     use crate::db::IsolationLevel;
     use crate::history::enqueue::{
         prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
     };
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::config::app_databases::AppDatabaseName;
 
     static TEST_CHECKOUT: TypedStatement =
         TypedStatement::new("waiting_runs_tests_checkout", "SELECT 1", &[]);
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn a_change_pass_asks_for_the_next_only_when_it_changed_a_row_and_left_a_notice_or_met_its_bound(
     ) {
-        use crate::core::defaults::CHANGE_NOTICE_BATCH;
+        use perennial_core_model::core::defaults::CHANGE_NOTICE_BATCH;
         let pass = |notices_read, waiters_woken, notices_deleted| {
             change_work_of(&ChangeWaiterPassReport {
                 notices_read,

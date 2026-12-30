@@ -28,12 +28,12 @@ use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::WorkflowForm;
-use crate::core::task::execution::ExecutionMode;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The wake-ups in a row that fail before the run is quarantined.
 const CRASH_LIMIT: usize = 3;

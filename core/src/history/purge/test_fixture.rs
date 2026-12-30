@@ -32,7 +32,6 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
 };
-use crate::catalog::WorkflowRunState;
 use crate::db::CorePool;
 use crate::history::commands::{CloseOptions, CoverageOptions};
 use crate::history::errors::HistoryError;
@@ -49,6 +48,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::catalog::WorkflowRunState;
 
 /// A parent with a task step, then a child workflow.
 pub(crate) const MAIN: &str = "wf.main";

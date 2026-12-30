@@ -190,8 +190,8 @@ async fn next_event(subscriptions: &[PayloadSubscription]) -> PayloadEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::execution::ExecutionMode;
     use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey, WakeUpSignal};
+    use perennial_core_model::core::task::execution::ExecutionMode;
 
     /// A payload that names a held run wakes its wake-up; one that names
     /// another run, or no run, is counted and changes nothing.
@@ -279,10 +279,10 @@ mod tests {
     /// directly with 0 `Vec` / 0 `Box::pin` allocations per wake.
     #[tokio::test(flavor = "current_thread")]
     async fn next_event_polls_subscriptions_with_zero_heap_allocs() {
-        use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
         use crate::db::{ConnectPurpose, PayloadFilter, WakeEvent};
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use crate::test_support::TestDatabase;
+        use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
         use std::time::Duration;
 
         let database = TestDatabase::create_empty().await;

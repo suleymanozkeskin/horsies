@@ -17,9 +17,7 @@
 use crate::broker::connected::Connected;
 use crate::broker::workflow_history::{read_run_history, RunHistory};
 use crate::broker::workflow_reads::WorkflowReadOutcome;
-use crate::catalog::DeployCode;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::operation_form::sealed;
 use crate::feed::decode::{decode_event, needs_of, read_facts, FactsReadError, NameCache};
 use crate::feed::event::FeedEvent;
 use crate::feed::notices::notice_of;
@@ -37,7 +35,11 @@ use crate::operations::reads::target::{
     check_workflow_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture};
-use crate::refusal::{Failure, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId};
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    Failure, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
+};
 
 /// `history`: one page of the events of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +168,7 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
     Ok(Page { items, next })
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReadHistory {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadHistory {}
 
 impl CoreOperation for ReadHistory {
     const CALL: CallName = CallName::History;

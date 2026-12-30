@@ -23,12 +23,12 @@ use uuid::Uuid;
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions};
 use crate::broker::claims::ClaimWakeUpsRequest;
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::declarations::WorkflowForm;
 use crate::durable::wake_up::reconcile_worker_claimed_wake_ups;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 const WORKFLOW: &str = "dur.refused";
 

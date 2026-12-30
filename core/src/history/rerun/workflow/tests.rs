@@ -14,13 +14,13 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::core::declarations::WorkflowForm;
 use crate::durable::{DurableBodyResult, DurableChildRequest, DurableContext, DurableTurnOutcome};
 use crate::history::identity::uuid7::mint_workflow_id;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
 
 fn durable(name: &str) -> WorkflowSpecConfig {
     WorkflowSpecConfig {
@@ -482,7 +482,7 @@ fn the_key_of_a_workflow_rerun_limit_follows_the_scope_of_its_limit() {
 
 #[test]
 fn a_keyed_workflow_rerun_that_replayed_a_run_answers_the_closed_end_kind_of_that_run() {
-    use crate::catalog::RunEndKind;
+    use perennial_core_model::catalog::RunEndKind;
     let lineage = StartLineage::RerunOf {
         rerun_of_workflow_run_id: Uuid::from_u128(2),
         rerun_root_workflow_run_id: Uuid::from_u128(3),

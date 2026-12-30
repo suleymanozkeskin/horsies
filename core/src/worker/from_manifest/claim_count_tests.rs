@@ -39,24 +39,24 @@ use crate::broker::send_in_one_statement::{
     send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
     RING_DOORBELL_STATEMENT,
 };
-use crate::catalog::RunEndKind;
-use crate::core::declarations::{ClusterCapDeclaration, TaskPlacement};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::CorePool;
 use crate::db_test_support::own_process::OwnProcess;
 use crate::history::enqueue::{
     prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
 };
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_answering_every_run_after,
 };
 use crate::worker::worker::ClaimedModes;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::{ClusterCapDeclaration, TaskPlacement};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 const OWN_PROCESS: OwnProcess =
     OwnProcess::of_module("worker::from_manifest::claim_count_tests", "cc_");

@@ -30,7 +30,7 @@ use crate::db::{
     StatementFailure,
 };
 use crate::durable::database_step::{DatabaseStepTx, StepStopCause};
-use crate::own_frame::EntryFuture;
+use perennial_core_model::own_frame::EntryFuture;
 
 /// The most rows that one statement answers over the wire. Reason: the
 /// answer crosses to a host thread whole. The core holds no more rows of an
@@ -597,8 +597,8 @@ mod tests {
     /// allocating on the heap.
     #[tokio::test]
     async fn value_of_matches_column_type_by_reference_with_zero_allocs() {
-        use crate::model_test_support::allocator::alloc_count_of_this_thread;
         use crate::test_support::TestDatabase;
+        use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
         let database = TestDatabase::create_empty().await;
         let row = database
@@ -634,7 +634,7 @@ mod tests {
     /// 0 payload-sized allocations when spilling past `INLINE_STEP_PARAMS`).
     #[test]
     fn step_params_bind_by_borrow_with_zero_payload_clones_and_zero_boxes() {
-        use crate::model_test_support::allocator::{
+        use perennial_core_model::model_test_support::allocator::{
             alloc_count_of_this_thread, held_bytes_of_this_thread, peak_bytes_of_this_thread,
             start_peak_of_this_thread,
         };

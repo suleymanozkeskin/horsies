@@ -29,11 +29,13 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::handle_for_test_url;
-use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::host::running_body::run_work::{run_cancel_signal, CancelCause, RunStopRequest};
 use crate::host::running_body::wake_up_host::WakeUpWorkBell;
 use crate::host::{
     answer_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
+};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, EndingTaskPolicy, RunEndKind, SeatEndCode, WorkflowRunState,
 };
 
 /// What asks the run to stop while the body of its inline step runs.

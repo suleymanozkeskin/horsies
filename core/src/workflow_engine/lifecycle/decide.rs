@@ -30,11 +30,11 @@
 use chrono::{DateTime, Utc};
 
 use super::{CommandIssuer, CommandRefusal, WorkflowRunCommandAction};
-use crate::catalog::{
+use perennial_core_model::catalog::{
     EndingTaskPolicy, QuarantineReason, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::declarations::WorkflowForm;
-use crate::core::id_texts::QuarantineId;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::id_texts::QuarantineId;
 
 /// The facts of a run's current quarantine that a command that lifts it needs:
 /// its id, and the key of its current quarantine row.

@@ -9,10 +9,10 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::lifecycle::attempt::{AttemptEndOutcome, AttemptQueueState};
 use crate::history::identity::uuid7::mint_task_id;
 use crate::test_support::partitions::{covered_task_range, CoveredTaskRange};
 use crate::test_support::TestDatabase;
+use perennial_core_model::core::lifecycle::attempt::{AttemptEndOutcome, AttemptQueueState};
 
 /// Seed minimal registry rows + one task-family retention class (class 1) with
 /// partition-manager-provisioned open leaves covering now.

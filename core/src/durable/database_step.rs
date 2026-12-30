@@ -87,11 +87,11 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::fault_seam::IdClock;
-use crate::core::length::millis_rounded_up;
 use crate::durable::inline_step::step_attempt_claimed_at;
 use crate::durable::invalid_call::InvalidDurableCall;
-use crate::own_frame::EntryFuture;
+use perennial_core_model::core::fault_seam::IdClock;
+use perennial_core_model::core::length::millis_rounded_up;
+use perennial_core_model::own_frame::EntryFuture;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -118,15 +118,6 @@ use crate::broker::terminalization::{
     EndTaskRunRetry, ErrorDataOverLimit,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::crash_points::{crash_site, CrashPoint};
-use crate::core::defaults::{LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN};
-use crate::core::sql_state::SqlStateOf;
-use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
@@ -164,6 +155,15 @@ use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::run_events::lookup_error_code_id_in;
 use crate::workflow_engine::stored_run::DurableStepMetadata;
+use perennial_core_model::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::crash_points::{crash_site, CrashPoint};
+use perennial_core_model::core::defaults::{LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN};
+use perennial_core_model::core::sql_state::SqlStateOf;
+use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
@@ -545,11 +545,11 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// and it leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]); a call that the client refused
     /// itself does the same and answers nothing.
-    /// A defect panics with a [`crate::refusal::PerennialDefect`] payload.
+    /// A defect panics with a [`perennial_core_model::refusal::PerennialDefect`] payload.
     pub fn run_caller_wire(
         &mut self,
         call: crate::operations::wire::WireCall,
-        family: crate::core::client_family::ClientFamily,
+        family: perennial_core_model::core::client_family::ClientFamily,
     ) -> EntryFuture<'_, crate::operations::wire::WireReply> {
         Box::pin(self.reply_of_caller_call(call, family))
     }
@@ -558,7 +558,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     pub(crate) async fn reply_of_caller_call(
         &mut self,
         call: crate::operations::wire::WireCall,
-        family: crate::core::client_family::ClientFamily,
+        family: perennial_core_model::core::client_family::ClientFamily,
     ) -> crate::operations::wire::WireReply {
         use crate::operations::call_list::caller_operation_of;
         use crate::operations::wire::families::caller;
@@ -566,7 +566,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
             parse_meta, raise_shape, reply_of, reply_of_refused_by_client, CallerCallMeta,
         };
         use crate::operations::wire::WIRE_META_MAXIMUM;
-        use crate::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+        use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
         let (op, args) = match meta.caller_call() {
@@ -609,7 +609,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
 
     /// The end of a call with the result `result`: a refusal leaves the
     /// transaction able only to roll back, an answer changes nothing.
-    fn end_refused_call<A>(&mut self, result: &Result<A, crate::refusal::Refusal>) {
+    fn end_refused_call<A>(&mut self, result: &Result<A, perennial_core_model::refusal::Refusal>) {
         match result {
             Ok(_answer) => {}
             Err(_refusal) => self.refuse_commit(),
@@ -623,11 +623,11 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Errors: the refusal of the call (or of its wire bounds / build), which
     /// leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]). A defect panics with a
-    /// [`crate::refusal::PerennialDefect`] payload.
+    /// [`perennial_core_model::refusal::PerennialDefect`] payload.
     pub async fn run_caller<O: crate::operations::wire::operation::WireCallerOperation>(
         &mut self,
         request: O::Request,
-    ) -> Result<O::Answer, crate::refusal::Refusal> {
+    ) -> Result<O::Answer, perennial_core_model::refusal::Refusal> {
         let target = O::target_of(&request);
         let result =
             match crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request) {
@@ -3267,7 +3267,9 @@ mod pure_tests {
     }
 
     fn sqlstate(text: &str) -> SqlStateOf {
-        SqlStateOf::Database(crate::core::sql_state::SqlStateCode::parse(text).expect("a SQLSTATE"))
+        SqlStateOf::Database(
+            perennial_core_model::core::sql_state::SqlStateCode::parse(text).expect("a SQLSTATE"),
+        )
     }
 
     fn caller_end(error: CallerTxError, bound: StepBound) -> BodyEnd {

@@ -28,7 +28,7 @@ use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::{CallCopy, CallName, CoreOperation};
-use crate::refusal::{Refusal, SubjectTarget};
+use perennial_core_model::refusal::{Refusal, SubjectTarget};
 
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
@@ -448,10 +448,11 @@ mod allocation_tests {
     #[test]
     fn borrowed_spa_asset_body_makes_zero_payload_copies() {
         static LARGE_JS: [u8; 256 * 1024] = [b'a'; 256 * 1024];
-        crate::model_test_support::allocator::start_peak_of_this_thread();
-        let base = crate::model_test_support::allocator::held_bytes_of_this_thread();
+        perennial_core_model::model_test_support::allocator::start_peak_of_this_thread();
+        let base = perennial_core_model::model_test_support::allocator::held_bytes_of_this_thread();
         let body = body_of_asset(Cow::Borrowed(&LARGE_JS));
-        let peak_delta = crate::model_test_support::allocator::peak_bytes_of_this_thread() - base;
+        let peak_delta =
+            perennial_core_model::model_test_support::allocator::peak_bytes_of_this_thread() - base;
         drop(body);
         assert!(
             peak_delta < 4096,

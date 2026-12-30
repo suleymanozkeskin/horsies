@@ -30,20 +30,20 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::QuarantineReason;
-use crate::core::value_codec::{
-    CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
-};
 use crate::durable::frontier::dry_replay::{dry_replay_hosted, DryReplayEnd, DryReplayInputs};
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
-use crate::refusal::{BoundedText, DefectCause, PerennialDefect};
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::stored_run::DurableStepKind;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::value_codec::{
+    CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
+};
+use perennial_core_model::refusal::{BoundedText, DefectCause, PerennialDefect};
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
 /// future of the call stays pending, and the engine drops the body.
@@ -86,9 +86,9 @@ const WAKE_UP_WAIT: Duration = Duration::from_secs(20);
 
 /// The code of an app with no task and no step body.
 pub(super) fn hosted_without_steps() -> HostedCode {
-    HostedCode::of_test(Arc::new(
-        AppCode::of_tasks(crate::core::TaskRegistry::new()),
-    ))
+    HostedCode::of_test(Arc::new(AppCode::of_tasks(
+        perennial_core_model::core::TaskRegistry::new(),
+    )))
 }
 
 async fn run_hosted(
@@ -802,8 +802,9 @@ async fn new_segment_calls_no_codec_and_the_commit_encodes_the_carry_once() {
 
 /// The input of a new segment that is one byte over the default limit.
 fn carry_over_the_limit() -> Vec<u8> {
-    let limit = usize::try_from(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
-        .expect("the limit fits memory");
+    let limit =
+        usize::try_from(perennial_core_model::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
+            .expect("the limit fits memory");
     vec![b'x'; limit + 1]
 }
 
@@ -931,7 +932,10 @@ async fn an_oversized_carry_with_a_call_after_new_segment_holds_the_run() {
 /// any step is written, and the refusal quarantines the run.
 #[tokio::test]
 async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
-    assert_eq!(crate::core::defaults::STOP_STEPS_MAXIMUM, 1_000);
+    assert_eq!(
+        perennial_core_model::core::defaults::STOP_STEPS_MAXIMUM,
+        1_000
+    );
     let fx = DurableFixture::new().await;
     for given in [0, 1_001] {
         let run = fx.start_parent(b"{}").await;

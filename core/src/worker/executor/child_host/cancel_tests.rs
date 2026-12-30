@@ -39,15 +39,7 @@ use super::seats::{
     run_isolated, seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread,
     BodyStart, PollWatch, RunAfter, RunGate, TaskServeEnd,
 };
-use crate::core::registry::task::TaskRegistry;
-use crate::core::reported_work::DispatchNumber;
-use crate::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
-};
-use crate::core::task::ResultBlocks;
-use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
 use crate::host::running_body::wake_up_report::ChildAfterFrame;
-use crate::process_exit::ProcessExit;
 use crate::worker::executor::child_host::frame_writer::FrameWriter;
 use crate::worker::executor::protocol::{
     decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
@@ -55,6 +47,14 @@ use crate::worker::executor::protocol::{
     RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, TaskInputText,
     TaskTimeoutMicros,
 };
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::task::fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
+};
+use perennial_core_model::core::task::ResultBlocks;
+use perennial_core_model::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
+use perennial_core_model::process_exit::ProcessExit;
 
 /// Test worker id for Protocol v11 begun-attempt fixtures.
 pub(super) const WORKER_ID: i32 = 1;
@@ -373,7 +373,7 @@ impl AsyncTaskFn for ReturnsWhenReleased {
 }
 
 /// The names of the work that a report names.
-fn names_of(names: &[crate::core::reported_work::LeftoverName]) -> Vec<&str> {
+fn names_of(names: &[perennial_core_model::core::reported_work::LeftoverName]) -> Vec<&str> {
     names.iter().map(|name| name.as_str()).collect()
 }
 
@@ -465,7 +465,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core,
-            served_app: crate::core::served_app::ServedApp::NoClient,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         }),
         body_scope: super::BodyScope::NoScope,
         relay: super::relay::ChildRelay::new(writer.clone()),
@@ -482,7 +482,7 @@ pub(super) fn run_frame(task_id: Uuid, begun_at: DateTime<Utc>) -> RunFrame {
     run_frame_with_grace(
         task_id,
         begun_at,
-        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+        perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
     )
 }
 
@@ -496,14 +496,14 @@ pub(super) fn run_frame_with_grace(
         task_name: TASK_NAME.to_owned(),
         queue_name: QueueName::cut("default"),
         attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
+        max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
         worker_id: WORKER_ID,
         claim_generation: 1,
         begun_at,
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
         operation_chain_root: uuid::Uuid::from_u128(0x7007),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
         work: IsolatedWork::Run {
@@ -529,14 +529,14 @@ pub(super) fn shared_run_frame(
         task_name: TASK_NAME.to_owned(),
         queue_name: QueueName::cut("default"),
         attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
+        max_retries: perennial_core_model::events::MaxRetries::SMALLEST,
         worker_id: WORKER_ID,
         claim_generation: 1,
         begun_at,
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
         operation_chain_root: uuid::Uuid::from_u128(0x7007),
-        lineage: crate::core::task::AttemptLineage::of_plain_send(),
+        lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
         work,
@@ -1669,7 +1669,8 @@ async fn an_isolated_run_that_leaves_no_work_reports_its_result_before_half_the_
             .await
             .expect("the serve loop reads");
         let ended = tokio::time::timeout(
-            Duration::from_micros(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS) / 2,
+            Duration::from_micros(perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS)
+                / 2,
             child.next(),
         )
         .await;
@@ -1878,12 +1879,12 @@ async fn an_isolated_lost_claim_before_the_body_keeps_the_body_from_starting() {
 /// ends its serve as a bad parent frame.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_events_frame_ends_the_serve_of_an_isolated_task_child_as_a_bad_parent_frame() {
-    let notice = crate::events::FeedNotice {
-        event: crate::events::FeedEventNotice::TaskRun {
-            event: crate::events::TaskRunNotice::Ended {
+    let notice = perennial_core_model::events::FeedNotice {
+        event: perennial_core_model::events::FeedEventNotice::TaskRun {
+            event: perennial_core_model::events::TaskRunNotice::Ended {
                 run: Uuid::from_u128(7),
-                end: crate::catalog::RunEndKind::Completed,
-                cause: crate::events::TaskEndCauseNotice::NoCause,
+                end: perennial_core_model::catalog::RunEndKind::Completed,
+                cause: perennial_core_model::events::TaskEndCauseNotice::NoCause,
             },
         },
     };

@@ -10,7 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::spawner::{SpawnError, SpawnedChild, SpawnerHandle};
-use crate::core::child_command::ChildCommand;
+use perennial_core_model::core::child_command::ChildCommand;
 
 /// The future of one spawn.
 pub type SpawnFuture<'a> =

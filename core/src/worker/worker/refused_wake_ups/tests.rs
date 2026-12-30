@@ -7,9 +7,6 @@ use tokio_postgres::Client;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::catalog::QuarantineReason;
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::task::execution::ExecutionMode;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
@@ -19,6 +16,9 @@ use crate::worker::worker::wake_up_ends::route_tests::{
 };
 use crate::worker::worker::WorkerCoordinator;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The free seats of a turn: room for the refused run and a healthy one.
 const SEATS: NonZeroUsize = match NonZeroUsize::new(4) {

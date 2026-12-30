@@ -28,12 +28,6 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::CancelScope;
-use crate::catalog::QuarantineReason;
-use crate::core::child_start::ChildStartHook;
-use crate::core::declarations::AppCodec;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::db::{CommandCount, ParameterType, SizedValue, StatementFailure};
 use crate::durable::database_step::DatabaseStepTx;
 use crate::durable::waits::{SignalArrival, WaitMember, WaitUntil};
@@ -50,11 +44,17 @@ use crate::operations::commands::run_commands::{CancelTaskRun, NoWait};
 use crate::operations::commands::types::{CommandId, OperatorReason};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallOrigin;
-use crate::refusal::{CallerStatementCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::{CapturedEvent, LogCapture};
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::signals::SignalMatchKey;
 use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::child_start::ChildStartHook;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
+use perennial_core_model::refusal::{CallerStatementCause, RefusalKind, RegisteredName, TaskRunId};
 
 pub(super) const INLINE_TASK: &str = "work.inline";
 pub(super) const DATABASE_TASK: &str = "work.db";
@@ -357,7 +357,7 @@ async fn a_blocking_inline_step_past_its_timeout_ends_after_its_body_returned() 
         matches!(
             &outcome,
             DurableStepOutcome::Failed { error_code, .. }
-                if error_code == crate::catalog::BuiltInCode::TaskTimeout.as_str()
+                if error_code == perennial_core_model::catalog::BuiltInCode::TaskTimeout.as_str()
         ),
         "{outcome:?}"
     );
@@ -975,7 +975,7 @@ fn wait_all_list_body(early_signals: usize) -> impl DurableBody {
 /// raises the refusal, which quarantines the run.
 #[tokio::test]
 async fn a_wait_all_list_at_its_bound_suspends_and_one_member_over_it_is_refused() {
-    use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+    use perennial_core_model::core::defaults::WAIT_MEMBER_MAXIMUM;
 
     let fx = DurableFixture::new().await;
     let code = app_with(TaskRegistry::new(), BTreeMap::new());
@@ -1029,7 +1029,7 @@ pub(super) fn caller_send_request(
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire};
-    use crate::wire::scalars::{Int, SmallInt, UserJson};
+    use perennial_core_model::wire::scalars::{Int, SmallInt, UserJson};
 
     InCaller {
         database,
@@ -1070,16 +1070,16 @@ fn caller_start_request(
     use crate::operations::wire::families::sends::values::{
         DueWire, RetentionWire, WorkflowDeadlineWire,
     };
-    use crate::wire::scalars::{SmallInt, UserJson};
     use crate::workflow_engine::start::WorkflowStartDeadline;
+    use perennial_core_model::wire::scalars::{SmallInt, UserJson};
 
     InCaller {
         database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Engine,
         call: StartWorkflowRequest {
             workflow: WorkflowTarget {
                 name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
-                version: crate::wire::scalars::Int::new(1).expect("valid version"),
-                form: crate::core::declarations::WorkflowForm::DurableFunction,
+                version: perennial_core_model::wire::scalars::Int::new(1).expect("valid version"),
+                form: perennial_core_model::core::declarations::WorkflowForm::DurableFunction,
             },
             trace: None,
             item: WorkflowItem {
@@ -1109,8 +1109,8 @@ fn caller_signal_request(
 > {
     use crate::operations::wire::families::caller::InCaller;
     use crate::operations::wire::families::sends::requests::{SignalWire, SignalWorkflowRequest};
-    use crate::refusal::WorkflowRunId;
-    use crate::wire::scalars::{Text, UserJson};
+    use perennial_core_model::refusal::WorkflowRunId;
+    use perennial_core_model::wire::scalars::{Text, UserJson};
 
     InCaller {
         database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Engine,
@@ -1137,7 +1137,7 @@ fn caller_signal_request(
 fn caller_wire_call<O: crate::operations::wire::operation::WireCallerOperation>(
     request: &O::Request,
 ) -> crate::operations::wire::WireCall {
-    use crate::wire::write::{WireOut, WriteWire};
+    use perennial_core_model::wire::write::{WireOut, WriteWire};
 
     let mut out = WireOut::new();
     let args = request.write(&mut out);
@@ -1344,11 +1344,11 @@ const INSERT_LEDGER_ROW: &str = "INSERT INTO app_ledger (label) VALUES ('step')"
 
 /// Makes the transaction of `tx` able only to roll back, by `aborted`.
 async fn abort_step(tx: &mut DatabaseStepTx<'_, '_>, aborted: StepAborted) {
-    use crate::core::client_family::ClientFamily;
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
     use crate::operations::wire::{WireCall, WireReply};
-    use crate::refusal::RefusalCode;
+    use perennial_core_model::core::client_family::ClientFamily;
+    use perennial_core_model::refusal::RefusalCode;
 
     // A database step has one database: a call on an app database is refused.
     let refused = caller_send_request(
@@ -1635,13 +1635,13 @@ struct WireCallerDbStep {
 
 impl DatabaseStepBody for WireCallerDbStep {
     fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, _input: Vec<u8>) -> DatabaseStepFuture<'a> {
-        use crate::core::client_family::ClientFamily;
         use crate::host::hosted_steps::StepCallerOutcome;
         use crate::operations::caller::signals::SignalWorkflowInCaller;
         use crate::operations::caller::task_send::SendTaskInCaller;
         use crate::operations::caller::workflow_start::StartWorkflowInCaller;
         use crate::operations::wire::families::caller::database::CallerDatabaseWire;
         use crate::operations::wire::WireReply;
+        use perennial_core_model::core::client_family::ClientFamily;
 
         let target_wf_run = self.target_wf_run;
         let stale_capture = Arc::clone(&self.stale_capture);
@@ -1696,10 +1696,10 @@ impl DatabaseStepBody for WireCallerDbStep {
 }
 
 fn wire_caller_durable_body(stale_check: Arc<Mutex<Option<StepTxToken>>>) -> impl DurableBody {
-    use crate::core::client_family::ClientFamily;
     use crate::host::hosted_steps::StepCallerOutcome;
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use perennial_core_model::core::client_family::ClientFamily;
 
     move |ctx: DurableContextHandle| -> DurableBodyFuture {
         let stale_check = Arc::clone(&stale_check);

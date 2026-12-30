@@ -25,8 +25,6 @@ use super::{
     DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::WorkflowForm;
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{yield_wake_up, BeginWakeUpOutcome, YieldWakeUpRequest};
 use crate::history::reads::DecodedValue;
@@ -40,6 +38,8 @@ use crate::workflow_engine::port_tests::support::{
     WorkflowSpecConfig,
 };
 use crate::workflow_engine::unbegun_wake_up::{BegunWakeUp, WakeUpReleaseOutcome};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 /// A durable function with the published value [`STATUS`].
 const DURABLE: &str = "dur.once";

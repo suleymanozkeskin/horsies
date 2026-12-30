@@ -17,7 +17,6 @@
 
 use crate::broker::connected::Connected;
 use crate::broker::public_state::{PublicTaskRunState, PublicWorkflowRunState};
-use crate::core::operation_form::sealed;
 use crate::operations::reads::context::{read_contract_broken, until_closed, ReadContext};
 use crate::operations::reads::refusals::READ_REFUSAL_CODES;
 use crate::operations::reads::target::{
@@ -26,7 +25,10 @@ use crate::operations::reads::target::{
 use crate::operations::{
     CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
-use crate::refusal::{Failure, RefusalCode, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
+    Failure, RefusalCode, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+};
 
 /// `state` of a task run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +64,7 @@ async fn read_workflow_state(
     PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReadTaskState {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadTaskState {}
 
 impl CoreOperation for ReadTaskState {
     const CALL: CallName = CallName::State;
@@ -88,7 +90,7 @@ impl CoreOperation for ReadTaskState {
 
 impl NoWaitOperation for ReadTaskState {}
 
-impl crate::core::operation_form::sealed::Sealed for ReadWorkflowState {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadWorkflowState {}
 
 impl CoreOperation for ReadWorkflowState {
     const CALL: CallName = CallName::State;

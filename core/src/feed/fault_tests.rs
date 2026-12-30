@@ -20,9 +20,9 @@ use super::support::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::events::feed_codes::FeedEventKind;
 use crate::test_support::partitions::covered_feed_leaf;
 use crate::test_support::{TestDatabase, TERMINATE_WAIT_MS};
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The longest wait for a backend to show in `pg_stat_activity`.
 const BACKEND_WAIT: Duration = Duration::from_secs(20);

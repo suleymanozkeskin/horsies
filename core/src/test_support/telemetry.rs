@@ -5,13 +5,13 @@ use crate::telemetry::series_in_tests::series_of;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::events::AnyEvent;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
 use crate::worker::telemetry::{EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry};
+use perennial_core_model::events::AnyEvent;
 
 /// The most events that a test reads at once.
 const MOST_TEST_EVENTS: NonZeroUsize = match NonZeroUsize::new(4_096) {

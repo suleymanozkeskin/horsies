@@ -16,9 +16,6 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::*;
-use crate::catalog::QuarantineReason;
-use crate::core::config::socket::DEFAULT_SOCKET_SETTINGS;
-use crate::core::declarations::WorkflowForm;
 use crate::db::ConnectPurpose;
 use crate::db_test_support::silent_server::SilentServer;
 use crate::durable::{DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome};
@@ -27,6 +24,9 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
+use perennial_core_model::catalog::QuarantineReason;
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::declarations::WorkflowForm;
 
 async fn fixture() -> GraphTestHarness {
     let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig {

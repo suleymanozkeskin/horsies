@@ -19,8 +19,8 @@ use crate::broker::ops::worker_facts::{
 use crate::broker::worker_state::{
     ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState,
 };
-use crate::core::task::ExecutionMode;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::core::task::ExecutionMode;
 
 /// When the drain clock of the draining child of [`insert_snapshot`]
 /// started, in seconds of the Unix epoch.

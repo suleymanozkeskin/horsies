@@ -17,8 +17,8 @@
 use chrono::DateTime;
 use serde_json::{Map, Value};
 
-use crate::core::python_text::pydantic_json_utc;
-use crate::events::{
+use perennial_core_model::core::python_text::pydantic_json_utc;
+use perennial_core_model::events::{
     EncodeRefusal, EventNamedValue, NamedShape, NamedType, ValueForm, VariantType,
     EVENT_VALUE_TYPES,
 };

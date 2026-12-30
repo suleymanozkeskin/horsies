@@ -45,13 +45,13 @@ use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::own_frame::EntryFuture;
-use crate::refusal::{
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, WirePath,
 };
-use crate::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
-use crate::wire::shape::WireShape;
-use crate::wire::write::{WireOut, WriteWire};
+use perennial_core_model::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
+use perennial_core_model::wire::shape::WireShape;
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 /// The path of the whole metadata in a shape failure.
 const META_PATH: &str = "meta";
@@ -426,9 +426,9 @@ mod meta_bound_tests {
 #[cfg(test)]
 mod refused_value_tests {
     use super::*;
-    use crate::catalog::InvalidCallCode;
-    use crate::refusal::CallField;
-    use crate::wire::read::ValueRefused;
+    use perennial_core_model::catalog::InvalidCallCode;
+    use perennial_core_model::refusal::CallField;
+    use perennial_core_model::wire::read::ValueRefused;
 
     fn refused(field: Option<CallField>) -> CallUnread {
         CallUnread::Value {

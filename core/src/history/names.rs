@@ -2,8 +2,8 @@
 //! profiles for all partitioned fact tables, catalog tables, and event feed
 //! tables.
 
-use crate::core::declarations::RetentionFamily;
 use crate::db::LeafStorageProfile;
+use perennial_core_model::core::declarations::RetentionFamily;
 
 /// The workflow run table name.
 pub const WORKFLOW_RUNS_TABLE: &str = "perennial_workflow_runs";

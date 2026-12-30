@@ -9,13 +9,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
-use crate::catalog::{DeployCode, EndingTaskPolicy, TransientCode, WorkflowRunState};
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::declarations::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
-};
-use crate::core::fault_seam::FaultSeam;
-use crate::core::task::send_types::SendOnce;
 use crate::db::{CancelRequestOutcome, CheckoutClass, StatementFailure, UnknownOutcomeCause};
 use crate::history::enqueue::DeclaredRunLimitBinding;
 use crate::operations::{dispatch, CallMode, CallOrigin};
@@ -23,11 +17,6 @@ use crate::operations::{
     CallCopy, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::WhyUnknown;
-use crate::refusal::{
-    BoundedRunIds, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
-};
-use crate::refusal::{ContractDefect, DefectCause, Failure};
 use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -41,6 +30,19 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::signals::{SignalOrStartAnswer, SignalOrStartRequest};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::catalog::{
+    DeployCode, EndingTaskPolicy, TransientCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
+};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
+    BoundedRunIds, Refusal, RefusalCode, RefusalKind, RunId, SubjectTarget, WorkflowRunId,
+};
+use perennial_core_model::refusal::{ContractDefect, DefectCause, Failure};
 
 fn durable(name: &str) -> WorkflowSpecConfig {
     WorkflowSpecConfig {
@@ -677,7 +679,7 @@ fn a_failure_that_the_key_row_makes_is_a_defect() {
     let facts = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
         refusal: SignalRefusal::RunEnded {
-            end: crate::catalog::RunEndKind::Completed,
+            end: perennial_core_model::catalog::RunEndKind::Completed,
             ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
         },
     });
@@ -687,7 +689,7 @@ fn a_failure_that_the_key_row_makes_is_a_defect() {
     let Failure::Defect(defect) = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
         refusal: SignalRefusal::RunEnded {
-            end: crate::catalog::RunEndKind::Completed,
+            end: perennial_core_model::catalog::RunEndKind::Completed,
             ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
         },
     })

@@ -52,10 +52,6 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{
-    EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
-};
-use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN};
 use crate::db::row_decode::RowDecodeError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, Transaction, TypedStatement,
@@ -70,6 +66,10 @@ use crate::workflow_engine::waiting_cancel::enter_ending_by_waiting_cancel_in;
 use crate::workflow_engine::waiting_cancel::{
     leaf_column, policy_covers, wake_runs_in, WaitingCancel,
 };
+use perennial_core_model::catalog::{
+    EndingTaskPolicy, PauseReason, WorkflowEventKind, WorkflowRunState, WorkflowStateChangeCause,
+};
+use perennial_core_model::core::defaults::{FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN};
 
 /// The children of one delivery transaction. A child can need two locks: its
 /// run lock and the lock of its limit key. One frontier transaction locks at

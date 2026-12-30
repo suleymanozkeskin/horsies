@@ -23,13 +23,13 @@ use super::tests::{until, END_WAIT};
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records, workflow_class};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::catalog::WorkflowRunState;
-use crate::core::declarations::{WaitTarget, WorkflowForm};
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::core::task::execution::ExecutionMode;
-use crate::model_test_support::test_dir::TestDir;
-use crate::model_test_support::worker_manifests::parsed;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::{WaitTarget, WorkflowForm};
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The self-stop time of the worker of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(3);

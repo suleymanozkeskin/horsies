@@ -17,13 +17,13 @@
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::repeat::{read_workflow_form, write_len_prefixed, write_workflow_form};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::id_texts::{
-    decode_text_form, encode_text_form, BinaryReader, TextFormError, TextFormKind,
-};
-use crate::core::task::SendOnce;
 use crate::history::rerun::{RerunKey, WorkflowRerunRequest};
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::start::WorkflowStartTrace;
+use perennial_core_model::core::id_texts::{
+    decode_text_form, encode_text_form, BinaryReader, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::task::SendOnce;
 
 /// A lost workflow rerun, as `app.repeat` repairs it.
 #[derive(Debug, Clone, PartialEq, Eq)]

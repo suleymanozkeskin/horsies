@@ -43,17 +43,6 @@ use crate::broker::value_tree_root::{
     owner_of_task_run, root_of_task_run, task_run_tree_facts_sql, workflow_run_root_sql,
     TaskRunTreeFacts, TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT,
 };
-use crate::catalog::{
-    AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
-};
-use crate::core::declarations::RetentionFamily;
-use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
-use crate::core::lifecycle::AttemptQueueState;
-use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
-use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError,
-};
 use crate::db::retention_class_cache::CachedClass;
 use crate::db::retention_class_cache::RetentionClassMeta;
 use crate::db::row_decode::RowDecodeError;
@@ -77,6 +66,21 @@ use crate::history::reads::{
 use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode, TaskRunStateCode,
+};
+use perennial_core_model::core::declarations::RetentionFamily;
+use perennial_core_model::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM,
+};
+use perennial_core_model::core::lifecycle::AttemptQueueState;
+use perennial_core_model::core::task::{
+    AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin,
+};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError,
+};
 
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
@@ -589,7 +593,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
 }
 
 /// The codec root of a task run in `tx` (the rule of
-/// [`crate::core::value_codec::value_tree_root`]): for a run that a workflow
+/// [`perennial_core_model::core::value_codec::value_tree_root`]): for a run that a workflow
 /// run owns, the root of that workflow run is read from its leaf, in the
 /// retention class of the task run.
 ///
@@ -945,7 +949,7 @@ fn decode_exit_kind(
 ///
 /// The code `TASK_CANCELLED` of a cancelled end is the stored code of every
 /// stopper; the cause is the one that `ended_by` names, so the answer is a
-/// [`CancelCause`](crate::catalog::CancelCause) and never the feed's
+/// [`CancelCause`](perennial_core_model::catalog::CancelCause) and never the feed's
 /// stopped-at-stop-request cause.
 fn decode_end_cause(
     stmt: &'static str,
@@ -1546,7 +1550,7 @@ async fn read_stored_non_queued_task_state_in_tx(
     use crate::broker::public_state::{
         PublicLiveAttempt, PublicTaskRunEnd, PublicTaskRunLifecycle,
     };
-    use crate::catalog::LimitPlace;
+    use perennial_core_model::catalog::LimitPlace;
     let task_run_id = run.task_run_id;
     let facts = TaskRunTreeFacts {
         workflow_run_id: run.workflow_run_id,
@@ -2595,8 +2599,6 @@ mod tests {
     use crate::broker::published_values::{
         publish_task_value, PublishTaskValueRequest, PublishedValueData,
     };
-    use crate::core::lifecycle::AttemptFence;
-    use crate::core::value_codec::encode_stored_bytes;
     use crate::history::commands::{CloseOptions, CoverageOptions, DropOptions};
     use crate::history::ddl::runtime_names::period_leaf_name;
     use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -2604,6 +2606,8 @@ mod tests {
     use crate::history::periods::aligned_range_for_date;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_model::core::lifecycle::AttemptFence;
+    use perennial_core_model::core::value_codec::encode_stored_bytes;
 
     struct ToggleEraseCodec {
         key: u8,
@@ -2758,7 +2762,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"chunk-1".to_vec(),
                 codec_root: CodecRoot::task_run(fence1.task_run_id),
-                limit: crate::core::task::OutputLimit::Unlimited,
+                limit: perennial_core_model::core::task::OutputLimit::Unlimited,
             },
             Some(&codec),
         )
@@ -3636,7 +3640,7 @@ mod tests {
     /// cancel cause and a path that writes no cancelled end is refused.
     #[test]
     fn a_cancelled_end_reads_the_cancel_cause_of_the_path_that_stopped_it() {
-        use crate::catalog::CancelCause;
+        use perennial_core_model::catalog::CancelCause;
         let stoppers = [
             (
                 AttemptEndedBy::TaskRunCancel,
@@ -3897,10 +3901,10 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         let task_run_id = Uuid::new_v4();
         let mut stored_result = Vec::with_capacity(64 * 1024 + 1);
-        stored_result.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored_result.push(perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN);
         stored_result.extend_from_slice(&vec![b'r'; 64 * 1024]);
         let mut stored_error_data = Vec::with_capacity(16 * 1024 + 1);
-        stored_error_data.push(crate::core::value_codec::CODEC_HEADER_PLAIN);
+        stored_error_data.push(perennial_core_model::core::value_codec::CODEC_HEADER_PLAIN);
         stored_error_data.extend_from_slice(&vec![b'e'; 16 * 1024]);
 
         let stmt = crate::db::TypedStatement::new(

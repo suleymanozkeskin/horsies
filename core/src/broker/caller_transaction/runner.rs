@@ -17,11 +17,11 @@
 
 use crate::broker::connected::{CallerInstallation, Connected};
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
-use crate::core::sql_state::SqlStateOf;
 use crate::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused,
 };
+use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// Why a statement on the caller's transaction gave no result, or why a call
 /// goes no further on that transaction.

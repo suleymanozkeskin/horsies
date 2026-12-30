@@ -17,10 +17,8 @@ use crate::broker::queue_pauses::{
     pause_queue, read_queue_entry_counts, read_queue_pause_state, resume_queue, QueuePauseError,
     QueuePauseOutcome, QueuePauseRequest, QueuePauseState, QueueResumeOutcome, QueueResumeRequest,
 };
-use crate::catalog::DeployCode;
 use crate::client_calls::refusal_of::database::defect;
 use crate::client_calls::refusal_of::RefusalOf;
-use crate::core::operation_form::sealed;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
     command_site, no_op_time, open_pools, read_site, record_lost_to_retention,
@@ -31,7 +29,9 @@ use crate::operations::commands::types::{
 use crate::operations::{
     CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
 };
-use crate::refusal::{
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::refusal::{
     ContractDefect, CoreComponent, DefectCause, Failure, NameKind, NamedTarget, RefusalCode,
     RefusalKind, RegisteredName, SubjectTarget,
 };
@@ -95,7 +95,7 @@ pub struct ReadQueueState {
     pub queue: RegisteredName,
 }
 
-impl crate::core::operation_form::sealed::Sealed for ReadQueueState {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ReadQueueState {}
 
 impl CoreOperation for ReadQueueState {
     const CALL: CallName = CallName::QueueState;
@@ -150,7 +150,7 @@ pub struct PauseQueue {
     pub reason: OperatorReason,
 }
 
-impl crate::core::operation_form::sealed::Sealed for PauseQueue {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for PauseQueue {}
 
 impl CoreOperation for PauseQueue {
     const CALL: CallName = CallName::PauseQueue;
@@ -201,7 +201,7 @@ pub struct ResumeQueue {
     pub reason: OperatorReason,
 }
 
-impl crate::core::operation_form::sealed::Sealed for ResumeQueue {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for ResumeQueue {}
 
 impl CoreOperation for ResumeQueue {
     const CALL: CallName = CallName::ResumeQueue;

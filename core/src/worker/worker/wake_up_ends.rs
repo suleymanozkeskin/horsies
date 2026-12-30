@@ -37,8 +37,6 @@ use uuid::Uuid;
 use super::{ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorError};
 use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::error::BrokerError;
-use crate::catalog::SeatEndCode;
-use crate::core::length::whole_micros;
 use crate::durable::wake_up::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
     record_wake_up_crash_or_quarantine, release_unreached_confirmation, yield_wake_up,
@@ -46,7 +44,6 @@ use crate::durable::wake_up::{
     FreshConfirmationRequest, RecordedSteps, WakeUpCrashRecordRequest, WakeUpFailureKind,
     WakeUpRecordKey, YieldWakeUpRequest,
 };
-use crate::events::RunTrace;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
@@ -56,6 +53,9 @@ use crate::worker::telemetry::WorkerTelemetry;
 use crate::workflow_engine::unbegun_wake_up::{
     release_wake_up_unhosted, StepsRecorded, WakeUpExitFacts, WakeUpReleaseOutcome,
 };
+use perennial_core_model::catalog::SeatEndCode;
+use perennial_core_model::core::length::whole_micros;
+use perennial_core_model::events::RunTrace;
 
 /// What the begin of a kept wake-up gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,7 +485,7 @@ impl WorkerCoordinator {
             );
         };
         let max_steps_per_segment = match wake_up.form {
-            crate::core::declarations::WorkflowForm::DurableFunction => Some(
+            perennial_core_model::core::declarations::WorkflowForm::DurableFunction => Some(
                 *self
                     .segment_limits
                     .get(&(wake_up.workflow_name.clone(), wake_up.workflow_version))
@@ -497,7 +497,7 @@ impl WorkerCoordinator {
                     )
                     }),
             ),
-            crate::core::declarations::WorkflowForm::Graph => None,
+            perennial_core_model::core::declarations::WorkflowForm::Graph => None,
         };
         WakeUpFrame {
             workflow_run_id: wake_up.workflow_run_id,
@@ -711,8 +711,8 @@ pub(super) mod route_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::ChildProcessExitKind;
-    use crate::core::lifecycle::ExitFacts;
+    use perennial_core_model::catalog::ChildProcessExitKind;
+    use perennial_core_model::core::lifecycle::ExitFacts;
 
     /// The record of a wake-up whose database call did not end is not blamed and
     /// holds no exit facts; the one of a wake-up whose code did not stop holds both.

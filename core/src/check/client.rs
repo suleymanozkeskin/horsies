@@ -19,14 +19,14 @@ use crate::check::{
     DurableBodyScan, InvalidConfig, ProblemList, RecordUnionDeclaration, WakeUpTimeLimit,
     CHECK_PROBLEM_LIST_MAXIMUM,
 };
-use crate::check_words::client_problem::ClientCheckProblem;
-use crate::check_words::declared::DeclaredDefinitions;
-use crate::check_words::defaults::used_defaults;
-use crate::check_words::merge::merge_problems;
 use crate::client::ClientConfig;
 use crate::client_calls::config::CheckedWorker;
-use crate::core::client_family::ClientFamily;
 use crate::host::AppCode;
+use perennial_core_model::check_words::client_problem::ClientCheckProblem;
+use perennial_core_model::check_words::declared::DeclaredDefinitions;
+use perennial_core_model::check_words::defaults::used_defaults;
+use perennial_core_model::check_words::merge::merge_problems;
+use perennial_core_model::core::client_family::ClientFamily;
 
 /// What `check_definitions` reads.
 pub struct DefinitionInputs<'a> {

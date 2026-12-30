@@ -31,7 +31,7 @@ pub mod exposition;
 pub use crate::cluster_gauges::fleet;
 pub(crate) mod hierarchy;
 pub mod labels;
-pub use crate::core::listen_address as listen;
+pub use perennial_core_model::core::listen_address as listen;
 
 #[cfg(test)]
 mod logged_step_tests;
@@ -44,8 +44,8 @@ pub mod registry;
 mod registry_tests;
 #[cfg(test)]
 mod span_tests;
-pub use crate::core::trace_carrier;
 pub use crate::worker::telemetry as worker;
+pub use perennial_core_model::core::trace_carrier;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod log_buffer_in_tests;
 #[cfg(any(test, feature = "test-support"))]

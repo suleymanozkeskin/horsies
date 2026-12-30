@@ -11,8 +11,6 @@ use super::{
     HOUR, PEER, QUARANTINED, STATE_CHANGE, STEP_CHANGE, VERSION_MOVED, VERSION_MOVE_REFUSED,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
-use crate::core::declarations::{EndHookDeadline, HookTargetSpec};
 use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::durable::wake_up::{
     keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
@@ -29,6 +27,10 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::request_end;
 use crate::workflow_engine::unbegun_wake_up::{StepsRecorded, WakeUpExitFacts};
+use perennial_core_model::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, SeatEndCode, WorkflowRunState,
+};
+use perennial_core_model::core::declarations::{EndHookDeadline, HookTargetSpec};
 
 fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })

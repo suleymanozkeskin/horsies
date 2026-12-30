@@ -12,11 +12,6 @@
 
 use std::time::Duration;
 
-use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
-use crate::core::task::execution::ExecutionMode;
-use crate::core::types::status::TaskAttemptOutcome;
-use crate::events::feed_codes::{FeedEventKind, HookNotStartedCause, ScheduleRefusalCause};
-use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
     FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
@@ -24,6 +19,13 @@ use crate::telemetry::labels::{
     RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
     SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
+use perennial_core_model::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::types::status::TaskAttemptOutcome;
+use perennial_core_model::events::feed_codes::{
+    FeedEventKind, HookNotStartedCause, ScheduleRefusalCause,
+};
+use perennial_core_model::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 
 /// The upper bounds of the buckets of the histograms of the durations that
 /// run for a task or a wake-up (`perennial.task.run.duration`,

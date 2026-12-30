@@ -20,10 +20,10 @@ use super::{
     FiredRunState, LeafSpan, PageWindow, RunLeaf, ScheduleFireEntry, ScheduleFireEntryKind,
     ScheduleFiresCursor, ScheduleFiresPageRequest, TopIdCutoff,
 };
-use crate::catalog::{TaskRunStateCode, WorkflowRunStateCode};
-use crate::core::id_texts::PageCursorText;
-use crate::events::feed_codes::ScheduleRefusalCause;
 use crate::history::reads::PageRequestError;
+use perennial_core_model::catalog::{TaskRunStateCode, WorkflowRunStateCode};
+use perennial_core_model::core::id_texts::PageCursorText;
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 fn at(second: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 10, 8, 0, second)
@@ -299,8 +299,8 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
 
 #[test]
 fn fired_run_state_happy_path_makes_zero_heap_allocs() {
-    use crate::catalog::{RunEndKind, WorkflowRunState};
-    use crate::model_test_support::allocator::alloc_count_of_this_thread;
+    use perennial_core_model::catalog::{RunEndKind, WorkflowRunState};
+    use perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread;
 
     let run = fire_id(5, 1);
     let ended_at = at(6);

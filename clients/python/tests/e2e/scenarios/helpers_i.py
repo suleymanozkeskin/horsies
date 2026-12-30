@@ -27,7 +27,7 @@ from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, LIVENESS_MARGIN, 
 
 CHILD_KILL_WAIT: Final = timedelta(seconds=5)
 """The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
-core/src/core/defaults.rs. It is a term of the death span."""
+core/model/src/core/defaults.rs. It is a term of the death span."""
 
 DEATH_SPAN_OF_PROFILE: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
 """The silent span after which a peer declares a worker of the scenario profile dead (core/src/worker/liveness.rs

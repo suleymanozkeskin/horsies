@@ -24,27 +24,30 @@ use crate::client::ClientCore;
 use crate::client_calls::call_form::CallForm;
 use crate::client_calls::config::CheckedWorker;
 use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
-use crate::client_settings::app_settings::{
-    LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
-};
-use crate::client_settings::worker_settings::SchedulerSettings;
-use crate::core::client_family::ClientFamily;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::declarations::AppCodec;
-use crate::core::fault_seam::{FaultSeam, IdClock};
-use crate::core::value_codec::ValueCodec;
 use crate::history::enqueue::TaskSendItem;
 use crate::history::rerun::CallerTransaction;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::failed_run::failed_run_of;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker_manifest::MetricsEndpoint;
+use perennial_core_model::client_settings::app_settings::{
+    LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
+};
+use perennial_core_model::client_settings::worker_settings::SchedulerSettings;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabasesManifest;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::worker_manifest::MetricsEndpoint;
 
 /// The retention classes of the outbox tests: 14 days and forever for tasks
 /// and workflows.
-fn outbox_retention_classes() -> Vec<crate::core::declarations::RetentionClassDeclaration> {
-    use crate::core::declarations::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
+fn outbox_retention_classes(
+) -> Vec<perennial_core_model::core::declarations::RetentionClassDeclaration> {
+    use perennial_core_model::core::declarations::{
+        RetentionClassDeclaration, RetentionFamily, RetentionKind,
+    };
     let mut classes = Vec::with_capacity(4);
     for family in [RetentionFamily::Task, RetentionFamily::Workflow] {
         for kind in [RetentionKind::Period { days: 14 }, RetentionKind::Forever] {
@@ -57,21 +60,21 @@ fn outbox_retention_classes() -> Vec<crate::core::declarations::RetentionClassDe
 /// The workflow `wf.app` of the outbox tests: graph version 1 with the signal
 /// `go` on the queue `default`.
 fn outbox_workflow() -> (
-    crate::core::declarations::WorkflowDeclaration,
-    crate::core::declarations::WorkflowVersionDeclaration,
+    perennial_core_model::core::declarations::WorkflowDeclaration,
+    perennial_core_model::core::declarations::WorkflowVersionDeclaration,
 ) {
-    use crate::core::declarations::{
+    use perennial_core_model::core::declarations::{
         RetentionKind, SignalDeclaration, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
         WorkflowVersionBody, WorkflowVersionDeclaration,
     };
-    use crate::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::task::execution::ExecutionMode;
     let workflow = WorkflowDeclaration {
         name: "wf.app".to_owned(),
         form: WorkflowForm::Graph,
         signals: vec![SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 8,
-            match_key_rule: crate::core::keys::MatchKeyRule::NotTaken,
+            match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
         }],
         published_value_names: Vec::new(),
     };
@@ -95,14 +98,14 @@ fn outbox_workflow() -> (
 /// The app definitions of the outbox tests: the queued task `plain_task` with
 /// its queue and retention classes, and the graph workflow `wf.app` version 1
 /// with the signal `go`.
-pub(crate) fn outbox_definitions() -> crate::core::declarations::AppDefinitions {
-    use crate::core::declarations::{
+pub(crate) fn outbox_definitions() -> perennial_core_model::core::declarations::AppDefinitions {
+    use perennial_core_model::core::declarations::{
         ClusterSettingsDeclaration, QueueDeclaration, RetentionKind, TaskDeclaration,
         TaskOptionsSpec, TaskPlacement,
     };
-    use crate::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::task::execution::ExecutionMode;
     let (workflow, version) = outbox_workflow();
-    crate::core::declarations::AppDefinitions {
+    perennial_core_model::core::declarations::AppDefinitions {
         queues: vec![QueueDeclaration {
             name: "default".to_owned(),
             priority: 50,
@@ -125,7 +128,7 @@ pub(crate) fn outbox_definitions() -> crate::core::declarations::AppDefinitions 
         }],
         workflows: vec![workflow],
         workflow_versions: vec![version],
-        code_schedules: crate::core::declarations::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -133,7 +136,8 @@ pub(crate) fn outbox_definitions() -> crate::core::declarations::AppDefinitions 
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     }
 }
@@ -162,7 +166,7 @@ pub(crate) fn client_with_faults(
 pub(crate) fn client_with_definitions(
     url: &str,
     app_databases: AppDatabasesManifest,
-    definitions: crate::core::declarations::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
 ) -> ClientCore {
     client_parts(
         url,
@@ -178,7 +182,7 @@ pub(crate) fn client_with_definitions(
 pub(crate) fn client_with_definitions_and_codec(
     url: &str,
     app_databases: AppDatabasesManifest,
-    definitions: crate::core::declarations::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: Arc<dyn ValueCodec>,
 ) -> ClientCore {
     client_parts(
@@ -212,14 +216,15 @@ fn client_parts(
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
     give_up_after: crate::client_calls::give_up::GiveUpAfter,
-    definitions: crate::core::declarations::AppDefinitions,
+    definitions: perennial_core_model::core::declarations::AppDefinitions,
     codec: AppCodec,
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: crate::client_settings::app_settings::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
-        ),
+        database:
+            perennial_core_model::client_settings::app_settings::DatabaseSettings::with_defaults(
+                perennial_core_model::manifest::core_database_url(&config.database_url),
+            ),
         app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
@@ -230,9 +235,9 @@ fn client_parts(
         },
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
-        process_exit: crate::process_exit::ProcessExit::default(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
         give_up_after,
-        sites: crate::client_settings::app_settings::ConfigSites::not_captured(),
+        sites: perennial_core_model::client_settings::app_settings::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

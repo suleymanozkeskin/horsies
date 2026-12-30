@@ -1,6 +1,6 @@
 //! The error codes that the engine writes.
 
-use crate::core::task::error::ErrorCodeText;
+use perennial_core_model::core::task::error::ErrorCodeText;
 
 /// Every code that the engine writes passes the check of the stored
 /// catalog of error codes, so no engine write is refused.
@@ -9,10 +9,10 @@ fn every_code_that_the_engine_writes_is_an_error_code_text() {
     let workflow_codes = [
         crate::durable::ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
         crate::durable::ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-        crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-        crate::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+        perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+        perennial_core_model::catalog::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ];
-    let engine = crate::catalog::engine_written_error_codes();
+    let engine = perennial_core_model::catalog::engine_written_error_codes();
     assert!(!engine.is_empty());
     for code in engine.into_iter().chain(workflow_codes) {
         assert_eq!(

@@ -1,6 +1,6 @@
 //! How types of this layer stand on the wire.
 
-use crate::wire::shape::{WireField, WireShape};
+use perennial_core_model::wire::shape::{WireField, WireShape};
 
 /// A member `name` of the wire type `T`.
 pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {

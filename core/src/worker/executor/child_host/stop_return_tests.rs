@@ -28,12 +28,12 @@ use super::seats::{
     seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread, PollWatch,
     TaskServeEnd,
 };
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
     SeatEnd,
 };
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use perennial_core_model::events::AttemptStart;
 
 /// The polls of a body that waits for a stop, and the time between two.
 const STOP_POLLS: u32 = 400;
