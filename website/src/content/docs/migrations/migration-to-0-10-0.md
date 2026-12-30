@@ -78,7 +78,7 @@ Run `perennial check` with 0.10.0 before the upgrade (step 1 of [Upgrade Order](
 
 ## Step Reads After Retention
 
-Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when another thing removed the end, and the detail names the task run. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.
+Retention removes a large workflow run in parts, so the end of a task step can go before the run. 0.9.0 then answered `CANCELLED_BY_WORKFLOW_ENDING` for such a step in `app.step` and `app.steps`, a cause that the step never had. 0.10.0 gives `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when another thing removed the end, and the detail names the task run. A program that matched `CANCELLED_BY_WORKFLOW_ENDING` on such a step gets this answer now. A page of steps is refused only for a step that it holds. The text of the reason is now "Retention removed the run, or a part of its record that this read needs." A cancelled child workflow step gives the cause that it stored when the child ended.
 
 ## The Limit of a Stored Value
 

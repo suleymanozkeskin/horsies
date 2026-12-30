@@ -216,10 +216,12 @@ and there is no migration contract between pre-1.0 versions.
   `t.time()`) passed, and a step target could be refused as one that the check cannot
   name. A graph builder under such a decorator had the same fault. `create` runs the
   same check: a body that passed before can now be refused.
-- **A step read does not make up the cause of a cancel.** Retention removes a large
-  workflow run in parts, and the end of a task step, which holds the cause of its
-  cancel, can go before the run. `app.step` and `app.steps` then answered
-  `CANCELLED_BY_WORKFLOW_ENDING` for each such step. They now give
+- **Breaking: a step read does not make up the cause of a cancel.** Retention
+  removes a large workflow run in parts, and the end of a task step, which holds
+  the cause of its cancel, can go before the run. `app.step` and `app.steps` then
+  answered `CANCELLED_BY_WORKFLOW_ENDING` for each such step, a cause that the
+  step never had. A program that matched `CANCELLED_BY_WORKFLOW_ENDING` on such a
+  step gets another answer now. They now give
   `NotRead(RunDroppedByRetention)`, or `NotRead(RunDroppedOutsideRetention)` when
   another thing removed the end, and the detail names the task run. A page
   of steps is refused only for a step that it holds. The text of the reason is now
