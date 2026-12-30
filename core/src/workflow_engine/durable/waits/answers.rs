@@ -145,17 +145,21 @@ impl RecordRoom {
 }
 
 /// The answered members of one open wait, by position, each with the size of
-/// its stored answer.
+/// its stored answer, and the running totals of stored bytes and record bytes.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::workflow_engine::durable) struct AnswerSizes(BTreeMap<usize, usize>);
+pub(in crate::workflow_engine::durable) struct AnswerSizes {
+    by_member: BTreeMap<usize, usize>,
+    total_bytes: usize,
+    payload_bytes: usize,
+}
 
 impl AnswerSizes {
     pub(in crate::workflow_engine::durable) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.by_member.is_empty()
     }
 
     pub(in crate::workflow_engine::durable) fn contains(&self, member: usize) -> bool {
-        self.0.contains_key(&member)
+        self.by_member.contains_key(&member)
     }
 
     pub(in crate::workflow_engine::durable) fn insert(
@@ -163,35 +167,55 @@ impl AnswerSizes {
         member: usize,
         stored_bytes: usize,
     ) {
-        let _first = self.0.insert(member, stored_bytes);
+        if let Some(previous) = self.by_member.insert(member, stored_bytes) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous);
+            self.payload_bytes = self
+                .payload_bytes
+                .saturating_sub(previous.saturating_sub(FRAME_HEADER_BYTES));
+        }
+        self.total_bytes = self.total_bytes.saturating_add(stored_bytes);
+        self.payload_bytes = self
+            .payload_bytes
+            .saturating_add(stored_bytes.saturating_sub(FRAME_HEADER_BYTES));
     }
 
     /// `answer` of the member at `member` as the record of the wait holds it
-    /// beside the answers that are here, and its size among them. The end of a
-    /// run whose value has no room gives
+    /// beside the answers that are here, together with its already-encoded
+    /// stored bytes. The end of a run whose value has no room gives
     /// [`StoredChangeAnswer::EndedValueTooLarge`]. So the values are taken in
     /// the order in which the ends are read, and the stored copies of one wait
     /// never pass its record. Another answer has no form without its value: it
     /// stays, and [`Self::fit_in_one_record`] finds a sum over the bound.
     ///
-    /// Errors: an answer whose size cannot be read.
+    /// Errors: an answer that cannot encode.
+    pub(in crate::workflow_engine::durable) fn take_encoded(
+        &mut self,
+        member: usize,
+        answer: StoredChangeAnswer,
+        room: RecordRoom,
+    ) -> Result<(StoredChangeAnswer, Vec<u8>), ContractBreach> {
+        let encoded = encode_answer(&answer)?;
+        let (answer, encoded) = match answer.end_without_value() {
+            Some(end) if self.total_bytes.saturating_add(encoded.len()) > room.0 => {
+                let smaller = encode_answer(&end)?;
+                (end, smaller)
+            }
+            Some(_) | None => (answer, encoded),
+        };
+        self.insert(member, encoded.len());
+        Ok((answer, encoded))
+    }
+
+    /// As [`Self::take_encoded`], returning only the accepted answer.
+    #[cfg(test)]
     pub(in crate::workflow_engine::durable) fn take(
         &mut self,
         member: usize,
         answer: StoredChangeAnswer,
         room: RecordRoom,
     ) -> Result<StoredChangeAnswer, ContractBreach> {
-        let size_of = |answer: &StoredChangeAnswer| {
-            answer.member_answer_bytes().map_err(answer_did_not_encode)
-        };
-        let bytes = size_of(&answer)?;
-        let taken = self.0.values().copied().fold(0, usize::saturating_add);
-        let answer = match answer.end_without_value() {
-            Some(end) if taken.saturating_add(bytes) > room.0 => end,
-            Some(_) | None => answer,
-        };
-        self.insert(member, size_of(&answer)?);
-        Ok(answer)
+        self.take_encoded(member, answer, room)
+            .map(|(answer, _encoded)| answer)
     }
 
     /// Whether the answers can fit in the one record of the wait: the record
@@ -201,14 +225,12 @@ impl AnswerSizes {
     ///
     /// Errors: the text that names the size and the bound.
     pub(in crate::workflow_engine::durable) fn fit_in_one_record(&self) -> Result<(), String> {
-        let bytes = self.0.values().fold(0_usize, |sum, stored| {
-            sum.saturating_add(stored.saturating_sub(FRAME_HEADER_BYTES))
-        });
+        let bytes = self.payload_bytes;
         if bytes > STORED_WRAPPER_MAXIMUM {
             return Err(format!(
                 "the answers of its {} members have {bytes} bytes, above STORED_WRAPPER_MAXIMUM \
                  ({STORED_WRAPPER_MAXIMUM})",
-                self.0.len()
+                self.by_member.len()
             ));
         }
         Ok(())
@@ -223,7 +245,14 @@ pub(in crate::workflow_engine::durable) struct AnsweredWait {
     pub answered_at: DateTime<Utc>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static ENCODE_ANSWER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, ContractBreach> {
+    #[cfg(test)]
+    ENCODE_ANSWER_CALLS.with(|calls| calls.set(calls.get() + 1));
     answer.encode_member_answer().map_err(answer_did_not_encode)
 }
 
@@ -274,6 +303,7 @@ impl AnswerInserts {
     /// writes the answers that leave no room for this one.
     ///
     /// Errors: the answer does not encode, or a statement failed.
+    #[cfg(test)]
     pub(in crate::workflow_engine::durable) async fn add_in(
         &mut self,
         tx: &mut Transaction<'_>,
@@ -282,14 +312,29 @@ impl AnswerInserts {
         answer: &StoredChangeAnswer,
         deadline: WorkDeadline,
     ) -> Result<usize, BrokerError> {
-        let answer = encode_answer(answer)?;
-        let stored_bytes = answer.len();
+        let encoded = encode_answer(answer)?;
+        self.add_encoded_in(tx, log, member, encoded, deadline)
+            .await
+    }
+
+    /// Adds the already-encoded stored answer of `member` without encoding it
+    /// again, flushing earlier answers first when adding it would exceed
+    /// [`INSERT_BYTES_MAXIMUM`].
+    pub(in crate::workflow_engine::durable) async fn add_encoded_in(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        member: MemberPosition,
+        encoded: Vec<u8>,
+        deadline: WorkDeadline,
+    ) -> Result<usize, BrokerError> {
+        let stored_bytes = encoded.len();
         if self.bytes.saturating_add(stored_bytes) > INSERT_BYTES_MAXIMUM {
             self.write_in(tx, log, deadline).await?;
         }
         self.bytes = self.bytes.saturating_add(stored_bytes);
         self.members.push(member.0);
-        self.answers.push(answer);
+        self.answers.push(encoded);
         Ok(stored_bytes)
     }
 
@@ -681,5 +726,55 @@ mod pure_tests {
         assert_eq!(decode_answer(4, 1, &bytes).expect("decode"), answer);
         assert!(decode_answer(4, 1, b"HWR1{}").is_err());
         assert!(decode_answer(4, 1, b"HWA1{}").is_err());
+    }
+
+    #[test]
+    fn take_encoded_encodes_each_fitting_member_once_and_updates_totals_incrementally() {
+        ENCODE_ANSWER_CALLS.with(|calls| calls.set(0));
+        let members = 1_000;
+        let room = RecordRoom::of(members, STORED_WRAPPER_MAXIMUM);
+        let mut sizes = AnswerSizes::default();
+        let mut expected_total = 0_usize;
+        for member in 0..members {
+            let (answer, encoded) = sizes
+                .take_encoded(member, completed_with(16), room)
+                .expect("fitting member encodes");
+            assert_eq!(
+                decode_answer(1, i16::try_from(member).expect("i16"), &encoded).expect("decode"),
+                answer
+            );
+            expected_total += encoded.len();
+        }
+        assert_eq!(ENCODE_ANSWER_CALLS.with(std::cell::Cell::get), members);
+        assert_eq!(sizes.total_bytes, expected_total);
+        assert_eq!(sizes.fit_in_one_record(), Ok(()));
+
+        // Replacing an existing member updates the running totals accurately.
+        let prev = sizes.by_member[&0];
+        sizes.insert(0, prev + 32);
+        assert_eq!(sizes.total_bytes, expected_total + 32);
+    }
+
+    #[test]
+    fn take_encoded_re_encodes_only_overflowing_members() {
+        const RECORD_MAXIMUM: usize = 8192;
+        ENCODE_ANSWER_CALLS.with(|calls| calls.set(0));
+        let values = [3000, 3000, 3000, 10];
+        let room = RecordRoom::of(values.len(), RECORD_MAXIMUM);
+        let mut sizes = AnswerSizes::default();
+        let mut encoded_lens = Vec::with_capacity(values.len());
+        for (member, bytes) in values.into_iter().enumerate() {
+            let (answer, encoded) = sizes
+                .take_encoded(member, completed_with(bytes), room)
+                .expect("member encodes");
+            assert_eq!(
+                decode_answer(1, i16::try_from(member).expect("i16"), &encoded).expect("decode"),
+                answer
+            );
+            encoded_lens.push(encoded.len());
+        }
+        // 3 fitting members (1 encode each) + 1 overflowing member (2 encodes) = 5 total.
+        assert_eq!(ENCODE_ANSWER_CALLS.with(std::cell::Cell::get), 5);
+        assert_eq!(sizes.total_bytes, encoded_lens.into_iter().sum::<usize>());
     }
 }

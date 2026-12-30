@@ -754,7 +754,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     let mut c_input = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
     let err = c_input
         .advance(&DurableReplayOp::TaskStep {
-            task_name: "task.a".to_owned(),
+            task_name: "task.a",
             input_digest: compute_durable_input_digest(
                 DurableStepKind::QueuedTask,
                 "task.a",
@@ -768,7 +768,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     let mut c_target = ReplayCursor::new(1, 0, Some(10), vec![step1.clone()], vec![]);
     let err = c_target
         .advance(&DurableReplayOp::TaskStep {
-            task_name: "task.b".to_owned(),
+            task_name: "task.b",
             input_digest: d1,
         })
         .unwrap_err();
@@ -799,7 +799,7 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     let mut c_cap = ReplayCursor::new(1, 0, Some(1), vec![step1], vec![]);
     let _ = c_cap
         .advance(&DurableReplayOp::TaskStep {
-            task_name: "task.a".to_owned(),
+            task_name: "task.a",
             input_digest: d1,
         })
         .unwrap();
@@ -811,6 +811,90 @@ fn replay_cursor_classifies_all_divergences_and_bounds() {
     assert_eq!(
         compute_sleep_input_digest(&s400),
         compute_sleep_input_digest(&s400)
+    );
+}
+
+/// Replaying 1,000 recorded steps shares each `Arc<RecordedStepRow>` without
+/// cloning or boxing step rows, and borrows `DurableReplayOp` names and slices.
+#[test]
+fn replay_cursor_advance_shares_recorded_step_rows_across_1000_steps() {
+    let task_name = "task.replay_zero_copy";
+    let digest = compute_durable_input_digest(DurableStepKind::QueuedTask, task_name, b"{}");
+    let stop_members = [1_i32, 2];
+
+    let mut steps = Vec::with_capacity(1_000);
+    for seq in 1..=999_i32 {
+        steps.push(RecordedStepRow {
+            step_seq: seq,
+            kind: DurableStepKind::QueuedTask,
+            state: DurableStepState::Succeeded,
+            segment: 1,
+            task_run_id: Some(Uuid::from_u128(seq as u128)),
+            child_workflow_run_id: None,
+            input_digest: Some(digest),
+            due_at: None,
+            started_at: None,
+            ended_at: None,
+            ended_rank: Some(seq),
+            wait_member_step_seqs: None,
+            remaining_members: None,
+            inline_attempt_claimed_at: None,
+            inline_attempt_began_at: None,
+            inline_attempt_claim_generation: None,
+            metadata: Some(DurableStepMetadata::for_target(task_name)),
+        });
+    }
+    steps.push(RecordedStepRow {
+        step_seq: 1_000,
+        kind: DurableStepKind::StopSteps,
+        state: DurableStepState::Succeeded,
+        segment: 1,
+        task_run_id: None,
+        child_workflow_run_id: None,
+        input_digest: None,
+        due_at: None,
+        started_at: None,
+        ended_at: None,
+        ended_rank: Some(1_000),
+        wait_member_step_seqs: Some(stop_members.to_vec()),
+        remaining_members: None,
+        inline_attempt_claimed_at: None,
+        inline_attempt_began_at: None,
+        inline_attempt_claim_generation: None,
+        metadata: None,
+    });
+
+    let mut cursor = ReplayCursor::new(1, 0, Some(1_000), steps, Vec::new());
+    for seq in 1..=999_i32 {
+        let expected_ptr: *const RecordedStepRow = cursor.step(seq).expect("recorded step");
+        let decision = cursor
+            .advance(&DurableReplayOp::TaskStep {
+                task_name,
+                input_digest: digest,
+            })
+            .expect("task step replays");
+        let ReplayDecision::Replayed(replayed) = decision else {
+            panic!("expected replayed decision at step {seq}");
+        };
+        assert_eq!(
+            Arc::as_ptr(&replayed),
+            expected_ptr,
+            "step {seq} must share the cursor's RecordedStepRow without cloning"
+        );
+    }
+    let expected_stop_ptr: *const RecordedStepRow = cursor.step(1_000).expect("stop step");
+    let stop_decision = cursor
+        .advance(&DurableReplayOp::StopSteps {
+            member_step_seqs: &stop_members,
+        })
+        .expect("stop step replays");
+    let ReplayDecision::Replayed(replayed_stop) = stop_decision else {
+        panic!("expected replayed decision at step 1000");
+    };
+    assert_eq!(
+        Arc::as_ptr(&replayed_stop),
+        expected_stop_ptr,
+        "stop step must share the cursor's RecordedStepRow without cloning"
     );
 }
 

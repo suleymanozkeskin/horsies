@@ -44,7 +44,7 @@ use crate::db::{
 use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::signals::apply::{
-    apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome,
+    apply_signal_with_target_in_tx, wait_for_replication, LockedSignalTarget, SignalApplyOutcome,
 };
 use crate::workflow_engine::signals::target_run::{
     lock_run_exclusive_in, read_target_run_facts_in, workflow_run_leaves_in, EndWindow, RunRowLock,
@@ -429,20 +429,9 @@ pub(crate) async fn request_end_locked_in_tx(
     match probe_command_id(tx, log, command, deadline).await? {
         CommandProbe::NotRecorded => {}
         CommandProbe::AlreadyApplied => {
-            let answer = match facts.end_window {
-                EndWindow::EndsAt(window_ends_at) => {
-                    Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
-                }
-                EndWindow::NotRequested => Err(ContractBreach::fact_missing(
-                    format!(
-                        "workflow run {}, whose end request {} is applied,",
-                        command.target.workflow_run_id, command.command_id
-                    ),
-                    "end window",
-                )
-                .into()),
-            };
-            return Ok(EndRequestOutcome::NothingWritten(answer));
+            return Ok(EndRequestOutcome::NothingWritten(already_applied_answer(
+                command, &facts,
+            )));
         }
         CommandProbe::LostToRetention { deleted_below } => {
             return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
@@ -461,8 +450,15 @@ pub(crate) async fn request_end_locked_in_tx(
             EndRequestAnswer::AlreadyRequested { window_ends_at },
         )));
     }
+    let mut facts = facts;
     let requested = write_end_window(tx, log, &leaves, command, deadline).await?;
-    send_end_request_signal(tx, log, codec, command, &facts, &requested, deadline).await?;
+    facts.end_window = EndWindow::EndsAt(requested.window_ends_at);
+    let target = LockedSignalTarget {
+        location: command.target,
+        leaves: &leaves,
+        facts: &facts,
+    };
+    send_end_request_signal(tx, log, codec, command, target, &requested, deadline).await?;
     insert_command_row(tx, log, command, requested.requested_at, deadline).await?;
     let limit_waiter = SET_LIMIT_WAITER_DEADLINE
         .bind()
@@ -473,6 +469,25 @@ pub(crate) async fn request_end_locked_in_tx(
     Ok(EndRequestOutcome::Recorded {
         window_ends_at: requested.window_ends_at,
     })
+}
+
+fn already_applied_answer(
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+) -> Result<EndRequestAnswer, EndRequestError> {
+    match facts.end_window {
+        EndWindow::EndsAt(window_ends_at) => {
+            Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
+        }
+        EndWindow::NotRequested => Err(ContractBreach::fact_missing(
+            format!(
+                "workflow run {}, whose end request {} is applied,",
+                command.target.workflow_run_id, command.command_id
+            ),
+            "end window",
+        )
+        .into()),
+    }
 }
 
 /// A target whose run row is locked FOR UPDATE and whose lock X(R) is
@@ -744,13 +759,14 @@ async fn write_end_window(
     })
 }
 
-/// Sends the end request signal through the send path (lock X is held).
+/// Sends the end request signal through the send path (lock X is held), reusing
+/// the already-read leaves and run facts without re-reading them.
 async fn send_end_request_signal(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &EndRequestCommand,
-    facts: &TargetRunFacts,
+    target: LockedSignalTarget<'_>,
     requested: &EndRequested,
     deadline: WorkDeadline,
 ) -> Result<(), EndRequestError> {
@@ -779,12 +795,13 @@ async fn send_end_request_signal(
         request_id: command.command_id,
         sender,
     };
-    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline).await?;
+    let outcome =
+        apply_signal_with_target_in_tx(tx, log, codec, &prepared, target, deadline).await?;
     match outcome {
         SignalApplyOutcome::Written(_) => Ok(()),
         SignalApplyOutcome::Refused(SignalRefusal::NotDeclared) => {
             Err(EndRequestError::ReservedSignalNotRegistered {
-                workflow_name: facts.workflow_name.clone(),
+                workflow_name: target.facts.workflow_name.clone(),
             })
         }
         SignalApplyOutcome::Refused(refusal) => Err(EndRequestError::SignalRefused(refusal)),

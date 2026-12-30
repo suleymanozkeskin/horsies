@@ -160,6 +160,15 @@ fn stored_buffered_count(
     }
 }
 
+/// Already-locked target run leaves and facts passed by callers that read them
+/// under X(R) earlier in the same transaction.
+#[derive(Clone, Copy)]
+pub(crate) struct LockedSignalTarget<'a> {
+    pub(crate) location: WorkflowRunLocation,
+    pub(crate) leaves: &'a WorkflowRunLeaves,
+    pub(crate) facts: &'a TargetRunFacts,
+}
+
 /// Applies one prepared signal. The caller holds the target's lock X and owns
 /// the transaction: it commits a [`SignalApplyOutcome::Written`] and rolls back
 /// every other outcome (this function wrote nothing for them).
@@ -174,6 +183,26 @@ pub(crate) async fn apply_signal_locked_in_tx(
         Ok(target) => target,
         Err(reason) => return Ok(SignalApplyOutcome::Absent(reason)),
     };
+    let locked = LockedSignalTarget {
+        location: prepared.target,
+        leaves: &target.leaves,
+        facts: &target.facts,
+    };
+    apply_signal_with_target_in_tx(tx, log, codec, prepared, locked, deadline).await
+}
+
+/// Applies one prepared signal against a target whose leaves and run facts the
+/// caller already read under X(R) in the same transaction. Uses
+/// `target.location` instead of `prepared.target` so callers need not clone
+/// `prepared` to retarget a signal.
+pub(crate) async fn apply_signal_with_target_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignal,
+    target: LockedSignalTarget<'_>,
+    deadline: WorkDeadline,
+) -> Result<SignalApplyOutcome, SignalSendError> {
     match prepared
         .expected
         .fit(&target.facts.workflow_name, target.facts.form)?
@@ -185,45 +214,48 @@ pub(crate) async fn apply_signal_locked_in_tx(
             ))
         }
     }
-    let name = lookup_signal_name(tx, log, &target.facts, &prepared.name, deadline).await?;
-    if let Some(stored) = probe_dedup_row(tx, log, &target.leaves, prepared, deadline).await? {
+    let name = lookup_signal_name(tx, log, target.facts, &prepared.name, deadline).await?;
+    if let Some(stored) =
+        probe_dedup_row(tx, log, target.leaves, target.location, prepared, deadline).await?
+    {
         return Ok(SignalApplyOutcome::DedupRowFound {
             stored,
             signal_name_id: name.map(|declared| declared.signal_name_id),
         });
     }
-    let run = prepared.target.workflow_run_id;
+    let run = target.location.workflow_run_id;
     if let Some(refusal) = refusal_by_state(run, target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
     let Some(name) = name.filter(|declared| declared.is_accepted) else {
         return Ok(SignalApplyOutcome::Refused(SignalRefusal::NotDeclared));
     };
-    let encoded = match encode_signal(tx, log, codec, prepared, &target.facts, deadline).await? {
+    let encoded = match encode_signal(tx, log, codec, prepared, target.facts, deadline).await? {
         Ok(encoded) => encoded,
         Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
     };
     let (delivery, buffered) =
-        match decide_delivery(tx, log, &target.leaves, prepared, name, &encoded, deadline).await? {
+        match decide_delivery(tx, log, target, prepared, name, &encoded, deadline).await? {
             Ok(decided) => decided,
             Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
         };
     let row = NewSignalRow {
         prepared,
+        location: target.location,
         signal_name_id: name.signal_name_id,
         delivery,
         buffered_count: stored_buffered_count(delivery, buffered)?,
         encoded: &encoded,
         end_window: target.facts.end_window,
     };
-    let signal_seq = insert_signal_row(tx, log, &target.leaves, &row, deadline).await?;
+    let signal_seq = insert_signal_row(tx, log, target.leaves, &row, deadline).await?;
     let inbox = INSERT_SIGNAL_INBOX_ITEM
         .bind()
-        .value(&prepared.target.workflow_run_id)
+        .value(&target.location.workflow_run_id)
         .value(&signal_seq)
         .finish();
     let _inserted_items = query_in(tx, log, &inbox, deadline).await?;
-    let wake = arm_run_wake_in_tx(tx, log, prepared.target, &target.facts, deadline).await?;
+    let wake = arm_run_wake_in_tx(tx, log, target.location, target.facts, deadline).await?;
     Ok(SignalApplyOutcome::Written(WrittenSignal {
         signal_seq,
         delivery,
@@ -332,6 +364,7 @@ pub(super) async fn probe_dedup_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
     prepared: &PreparedSignal,
     deadline: WorkDeadline,
 ) -> Result<Option<StoredSignalRequest>, SignalSendError> {
@@ -352,9 +385,9 @@ pub(super) async fn probe_dedup_row(
             ParameterType::Int2,
         ],
         &[
-            &prepared.target.workflow_run_id,
+            &location.workflow_run_id,
             &prepared.dedup_digest,
-            &prepared.target.retention_class_id,
+            &location.retention_class_id,
         ],
         deadline,
     )
@@ -487,13 +520,14 @@ fn encode_value(
 async fn decide_delivery(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    leaves: &WorkflowRunLeaves,
+    target: LockedSignalTarget<'_>,
     prepared: &PreparedSignal,
     name: DeclaredSignalName,
     encoded: &EncodedSignal,
     deadline: WorkDeadline,
 ) -> Result<Result<(SignalDelivery, u32), SignalRefusal>, SignalSendError> {
-    let mut inputs = read_matching_inputs_in_tx(tx, log, leaves, prepared.target, deadline).await?;
+    let mut inputs =
+        read_matching_inputs_in_tx(tx, log, target.leaves, target.location, deadline).await?;
     inputs.signals.push(UnconsumedSignal {
         signal_seq: NEW_SIGNAL_SEQ,
         name_id: name.signal_name_id,
@@ -523,6 +557,7 @@ async fn decide_delivery(
 /// The columns of one new signal row.
 struct NewSignalRow<'a> {
     prepared: &'a PreparedSignal,
+    location: WorkflowRunLocation,
     signal_name_id: i32,
     delivery: SignalDelivery,
     buffered_count: Option<i16>,
@@ -581,7 +616,7 @@ async fn insert_signal_row(
             ParameterType::Timestamptz,
         ],
         &[
-            &prepared.target.workflow_run_id,
+            &row.location.workflow_run_id,
             &prepared.dedup_digest,
             &prepared.request_id,
             &prepared.payload_digest,
@@ -590,7 +625,7 @@ async fn insert_signal_row(
             &row.encoded.arrived_at,
             &row.signal_name_id,
             &sent_by_step,
-            &prepared.target.retention_class_id,
+            &row.location.retention_class_id,
             &row.delivery.to_db_code(),
             &row.buffered_count,
             &row.encoded.payload,

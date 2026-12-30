@@ -626,29 +626,31 @@ pub async fn begin_wake_up(
         .finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_BEGIN_WAKE_UP)?;
-    let status: String = column(&row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
+    let status: &str = column(&row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
     if status != NEEDS_TRANSACTION {
-        return begin_outcome_of(request, &row);
+        return begin_outcome_of(request, status, &row);
     }
     let mut tx = conn
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await?;
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
-    let outcome = begin_outcome_of(request, &one_row(rows, &CALL_BEGIN_WAKE_UP)?)?;
+    let row = one_row(rows, &CALL_BEGIN_WAKE_UP)?;
+    let status: &str = column(&row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
+    let outcome = begin_outcome_of(request, status, &row)?;
     tx.commit(deadline).await?;
     Ok(outcome)
 }
 
 /// The outcome that the row `row` of `perennial_begin_wake_up` names for
-/// `request`. Pure.
+/// `request`, given its already-decoded `begin_status`. Pure.
 ///
 /// Errors: a status or a column that breaks the contract of the function, also
 /// [`NEEDS_TRANSACTION`] from a `READ COMMITTED` transaction.
 fn begin_outcome_of(
     request: &BeginWakeUpRequest,
+    status: &str,
     row: &Row,
 ) -> Result<BeginWakeUpOutcome, BrokerError> {
-    let status: String = column(row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
     let began_at: Option<DateTime<Utc>> = column(row, &CALL_BEGIN_WAKE_UP, "began_at")?;
     let run_state_code: Option<i16> = column(row, &CALL_BEGIN_WAKE_UP, "run_state")?;
     let workflow_version_id: Option<i32> = column(row, &CALL_BEGIN_WAKE_UP, "workflow_version_id")?;
@@ -732,7 +734,7 @@ fn begin_outcome_of(
         })
     };
 
-    match status.as_str() {
+    match status {
         "BEGUN" => Ok(BeginWakeUpOutcome::Begun(build_begun()?)),
         "ALREADY_BEGUN" => Ok(BeginWakeUpOutcome::AlreadyBegun(build_begun()?)),
         "ENDED_OWED_E2" => {
@@ -1003,20 +1005,22 @@ async fn release_with_no_record(
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, statement)?;
-    let status: String = column(&row, statement, "status")?;
-    tx.commit(deadline).await?;
-    match status.as_str() {
-        "RELEASED" => Ok(WakeUpReleaseOutcome::Released),
-        "ALREADY_ENDED" => Ok(WakeUpReleaseOutcome::AlreadyEnded),
-        "LOST_CLAIM" => Ok(WakeUpReleaseOutcome::LostClaim),
-        "WAKE_UP_ABSENT" => Ok(WakeUpReleaseOutcome::WakeUpAbsent),
-        "RUN_ABSENT" => Ok(WakeUpReleaseOutcome::RunAbsent),
-        other => Err(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason: format!("unknown status {other:?} of a release with no record"),
+    let outcome = match column::<&str>(&row, statement, "status")? {
+        "RELEASED" => WakeUpReleaseOutcome::Released,
+        "ALREADY_ENDED" => WakeUpReleaseOutcome::AlreadyEnded,
+        "LOST_CLAIM" => WakeUpReleaseOutcome::LostClaim,
+        "WAKE_UP_ABSENT" => WakeUpReleaseOutcome::WakeUpAbsent,
+        "RUN_ABSENT" => WakeUpReleaseOutcome::RunAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("unknown status {other:?} of a release with no record"),
+            }
+            .into());
         }
-        .into()),
-    }
+    };
+    tx.commit(deadline).await?;
+    Ok(outcome)
 }
 
 /// Records `SeatEndCode::LostInReusedChildProcess` (`16`) and keeps the entry
@@ -1050,35 +1054,37 @@ pub async fn keep_wake_up_for_fresh_confirmation(
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_KEEP_FOR_FRESH_CONFIRMATION)?;
-    let status: String = column(&row, &CALL_KEEP_FOR_FRESH_CONFIRMATION, "keep_status")?;
+    let status: &str = column(&row, &CALL_KEEP_FOR_FRESH_CONFIRMATION, "keep_status")?;
     let new_gen: Option<i64> = column(
         &row,
         &CALL_KEEP_FOR_FRESH_CONFIRMATION,
         "new_claim_generation",
     )?;
-    tx.commit(deadline).await?;
-
-    match status.as_str() {
+    let outcome = match status {
         "KEPT_FOR_FRESH_CONFIRMATION" => {
             let new_claim_generation = new_gen.ok_or_else(|| RowDecodeError::Shape {
                 statement: CALL_KEEP_FOR_FRESH_CONFIRMATION.name(),
                 reason: "KEPT_FOR_FRESH_CONFIRMATION missing new_claim_generation".to_owned(),
             })?;
-            Ok(FreshConfirmationOutcome::Kept {
+            FreshConfirmationOutcome::Kept {
                 new_claim_generation,
-            })
+            }
         }
-        "ALREADY_ENDED" => Ok(FreshConfirmationOutcome::AlreadyEnded),
-        "LOST_CLAIM" => Ok(FreshConfirmationOutcome::LostClaim),
-        "RUN_ABSENT" => Ok(FreshConfirmationOutcome::RunAbsent),
-        other => Err(RowDecodeError::Shape {
-            statement: CALL_KEEP_FOR_FRESH_CONFIRMATION.name(),
-            reason: format!(
-                "unknown perennial_keep_wake_up_for_fresh_confirmation status {other:?}"
-            ),
+        "ALREADY_ENDED" => FreshConfirmationOutcome::AlreadyEnded,
+        "LOST_CLAIM" => FreshConfirmationOutcome::LostClaim,
+        "RUN_ABSENT" => FreshConfirmationOutcome::RunAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_KEEP_FOR_FRESH_CONFIRMATION.name(),
+                reason: format!(
+                    "unknown perennial_keep_wake_up_for_fresh_confirmation status {other:?}"
+                ),
+            }
+            .into());
         }
-        .into()),
-    }
+    };
+    tx.commit(deadline).await?;
+    Ok(outcome)
 }
 
 /// Settles an abnormal wake-up end, strictly distinguishing blamed culprit
@@ -3238,6 +3244,85 @@ mod tests {
     /// the pass reports the failure.
     #[tokio::test]
     async fn a_waiter_whose_end_is_refused_does_not_hold_back_the_waiters_after_it() {
+        a_refused_waiter_and_a_healthy_one_behind_it(16).await;
+    }
+
+    /// The refused waiter fills the batch: the pass reads on behind it.
+    #[tokio::test]
+    async fn a_full_batch_of_refused_waiters_does_not_hold_back_the_waiters_behind_it() {
+        a_refused_waiter_and_a_healthy_one_behind_it(1).await;
+    }
+
+    /// Two waiters whose partition is missing, in batches of one: the pass reads both and
+    /// ends none, and it ends both after the partition is there.
+    #[tokio::test]
+    async fn waiters_with_a_missing_partition_wait_for_it_and_then_expire() {
+        let fx = setup_wake_up_fixture().await;
+        let limit = DeclaredRunLimitBinding {
+            limit_name: "wu.wait_one".to_owned(),
+            keying: RunLimitKeying::WholeLimit,
+            limit_key_digest: Uuid::nil(),
+        };
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let form = WorkflowForm::DurableFunction;
+            let limited = Some(limit.clone());
+            runs.push(start_run(&fx, "wu.limited", form, None, None, limited).await);
+        }
+        let client = fx.db.client();
+        let expired = client
+            .execute(
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET deadline = perennial.perennial_now() - interval '1 s' WHERE state = 6",
+                &[],
+            )
+            .await
+            .expect("move both deadlines to the past");
+        assert_eq!(expired, 2);
+        let partition: String = client
+            .query_one(
+                "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
+                 JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+                &[&runs[1]],
+            )
+            .await
+            .expect("the partition of the waiters")
+            .get(0);
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE perennial.{partition} RENAME TO partition_set_aside"
+            ))
+            .await
+            .expect("take the partition away");
+
+        let without = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 1)
+            .await
+            .expect("a missing partition is no failure of the pass");
+        assert_eq!(
+            (without.total_ended(), without.not_ended_partition_missing),
+            (0, 2)
+        );
+
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE perennial.partition_set_aside RENAME TO {partition}"
+            ))
+            .await
+            .expect("give the partition back");
+        let with = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 16)
+            .await
+            .expect("the pass after the partition is there");
+        assert_eq!(
+            (with.total_ended(), with.not_ended_partition_missing),
+            (2, 0)
+        );
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// Runs the pass with batches of `batch_size` over a waiter whose end is refused and a
+    /// healthy one with a later deadline: the healthy one expires.
+    async fn a_refused_waiter_and_a_healthy_one_behind_it(batch_size: i32) {
         let fx = setup_wake_up_fixture().await;
         let limit = DeclaredRunLimitBinding {
             limit_name: "wu.wait_one".to_owned(),
@@ -3275,7 +3360,7 @@ mod tests {
             .expect("move both deadlines to the past");
         assert_eq!((ending, expired), (1, 2));
 
-        let pass = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 16).await;
+        let pass = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, batch_size).await;
         assert!(pass.is_err(), "the pass reports the refused end: {pass:?}");
         let states = client
             .query_one(

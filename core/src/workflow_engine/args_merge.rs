@@ -29,8 +29,9 @@ use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_bytes, check_json_text, object_members};
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM,
+    decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
+    CodecRole, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+    STORED_WRAPPER_MAXIMUM,
 };
 
 /// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
@@ -458,6 +459,119 @@ pub enum UpstreamStepOutcome {
     NotEnded { node_id: String, step_seq: i32 },
 }
 
+/// Plain JSON `null` (`0x00 || "null"`) as a static stored-value slice.
+pub(crate) const fn plain_null_stored() -> &'static [u8] {
+    b"\x00null"
+}
+
+/// Borrowed view of an upstream step outcome for zero-copy input assembly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpstreamOutcomeRef<'a> {
+    Succeeded {
+        stored_value: &'a [u8],
+        role: CodecRole,
+    },
+    Failed {
+        error_envelope: &'a [u8],
+        ended_at: Option<DateTime<Utc>>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
+    },
+    Skipped {
+        node_id: &'a str,
+        step_seq: i32,
+    },
+    Cancelled {
+        node_id: &'a str,
+        step_seq: i32,
+        ended_at: Option<DateTime<Utc>>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
+    },
+    KeptRunning {
+        node_id: &'a str,
+        step_seq: i32,
+        child_run: Uuid,
+        parent_ended_at: DateTime<Utc>,
+    },
+    NotEnded {
+        node_id: &'a str,
+        step_seq: i32,
+    },
+}
+
+impl UpstreamStepOutcome {
+    /// Borrows this outcome without copying its stored bytes or node id.
+    pub(crate) fn as_ref(&self) -> UpstreamOutcomeRef<'_> {
+        match self {
+            Self::Succeeded { stored_value, role } => UpstreamOutcomeRef::Succeeded {
+                stored_value: stored_value.as_slice(),
+                role: *role,
+            },
+            Self::Failed {
+                error_envelope,
+                ended_at,
+                cancel_cause,
+                deadline_cause,
+            } => UpstreamOutcomeRef::Failed {
+                error_envelope: error_envelope.as_slice(),
+                ended_at: *ended_at,
+                cancel_cause: *cancel_cause,
+                deadline_cause: *deadline_cause,
+            },
+            Self::Skipped { node_id, step_seq } => UpstreamOutcomeRef::Skipped {
+                node_id: node_id.as_str(),
+                step_seq: *step_seq,
+            },
+            Self::Cancelled {
+                node_id,
+                step_seq,
+                ended_at,
+                cancel_cause,
+                deadline_cause,
+            } => UpstreamOutcomeRef::Cancelled {
+                node_id: node_id.as_str(),
+                step_seq: *step_seq,
+                ended_at: *ended_at,
+                cancel_cause: *cancel_cause,
+                deadline_cause: *deadline_cause,
+            },
+            Self::KeptRunning {
+                node_id,
+                step_seq,
+                child_run,
+                parent_ended_at,
+            } => UpstreamOutcomeRef::KeptRunning {
+                node_id: node_id.as_str(),
+                step_seq: *step_seq,
+                child_run: *child_run,
+                parent_ended_at: *parent_ended_at,
+            },
+            Self::NotEnded { node_id, step_seq } => UpstreamOutcomeRef::NotEnded {
+                node_id: node_id.as_str(),
+                step_seq: *step_seq,
+            },
+        }
+    }
+}
+
+/// Lookup table of upstream step outcomes used during step input assembly.
+pub(crate) trait UpstreamOutcomeLookup {
+    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>>;
+}
+
+impl UpstreamOutcomeLookup for HashMap<i32, UpstreamStepOutcome> {
+    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>> {
+        self.get(&step_seq).map(UpstreamStepOutcome::as_ref)
+    }
+}
+
+impl UpstreamOutcomeLookup for HashMap<i32, UpstreamOutcomeRef<'_>> {
+    fn get_outcome(&self, step_seq: i32) -> Option<UpstreamOutcomeRef<'_>> {
+        self.get(&step_seq).copied()
+    }
+}
+
 /// Frames a plain UTF-8 JSON text with [`CODEC_HEADER_PLAIN`] (`0x00`).
 pub fn encode_plain_json_bytes(json_text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + json_text.len());
@@ -516,10 +630,10 @@ pub fn assemble_step_input(
 /// Like [`assemble_step_input`], and on the whole-value path also returns the
 /// already-decoded plain JSON bytes so callers (for example, whole-value run
 /// limit key extraction) do not decode the stored input a second time.
-pub(crate) fn assemble_step_input_with_plain(
+pub(crate) fn assemble_step_input_with_plain<O: UpstreamOutcomeLookup>(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     max_stored_bytes: usize,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), ArgsMergeError> {
@@ -601,10 +715,10 @@ fn encode_input(
 /// beside the binding, and for a value that is not one strict JSON text;
 /// [`ArgsMergeError::Codec`] for a value that does not decode; the errors of
 /// [`succeeded_source`].
-fn whole_value_text(
+fn whole_value_text<O: UpstreamOutcomeLookup>(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     encoding: StepInputEncoding<'_>,
 ) -> Result<Vec<u8>, ArgsMergeError> {
     let (None, [binding]) = (static_input, bindings) else {
@@ -635,17 +749,17 @@ fn whole_value_text(
 /// Errors: [`ArgsMergeError::DuplicateField`] for a field that two parts give;
 /// the errors of [`write_static_members`] and [`write_binding`];
 /// [`ArgsMergeError::Codec`] for a static input that does not decode.
-fn named_fields_text(
+fn named_fields_text<O: UpstreamOutcomeLookup>(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     encoding: StepInputEncoding<'_>,
 ) -> Result<Vec<u8>, ArgsMergeError> {
     let mut object = ObjectText::new();
     if let Some(stored) = static_input {
         let context = encoding.context(CodecRole::Input);
-        let plain =
-            decode_stored_bytes(encoding.codec, stored, &context).map_err(ArgsMergeError::Codec)?;
+        let plain = decode_stored_bytes_borrowed(encoding.codec, stored, &context)
+            .map_err(ArgsMergeError::Codec)?;
         write_static_members(&mut object, &plain)?;
     }
     for binding in bindings {
@@ -732,13 +846,13 @@ fn require_strict_json(plain: &[u8]) -> Result<(), ArgsMergeError> {
 /// `field` names.
 ///
 /// Errors: [`ArgsMergeError::MissingOutcome`] for a step with no outcome. Pure.
-fn source_outcome<'outcomes>(
-    outcomes: &'outcomes HashMap<i32, UpstreamStepOutcome>,
+fn source_outcome<'outcomes, O: UpstreamOutcomeLookup>(
+    outcomes: &'outcomes O,
     field: &str,
     source_step_seq: i32,
-) -> Result<&'outcomes UpstreamStepOutcome, ArgsMergeError> {
+) -> Result<UpstreamOutcomeRef<'outcomes>, ArgsMergeError> {
     outcomes
-        .get(&source_step_seq)
+        .get_outcome(source_step_seq)
         .ok_or_else(|| ArgsMergeError::MissingOutcome {
             field: field.to_owned(),
             source_step_seq,
@@ -750,18 +864,18 @@ fn source_outcome<'outcomes>(
 ///
 /// Errors: [`ArgsMergeError::ValueBindingNotSucceeded`] for a step that did not
 /// succeed; the errors of [`source_outcome`]. Pure.
-fn succeeded_source<'outcomes>(
-    outcomes: &'outcomes HashMap<i32, UpstreamStepOutcome>,
+fn succeeded_source<'outcomes, O: UpstreamOutcomeLookup>(
+    outcomes: &'outcomes O,
     field: &str,
     source_step_seq: i32,
 ) -> Result<(&'outcomes [u8], CodecRole), ArgsMergeError> {
     match source_outcome(outcomes, field, source_step_seq)? {
-        UpstreamStepOutcome::Succeeded { stored_value, role } => Ok((stored_value, *role)),
-        UpstreamStepOutcome::Failed { .. }
-        | UpstreamStepOutcome::Skipped { .. }
-        | UpstreamStepOutcome::Cancelled { .. }
-        | UpstreamStepOutcome::KeptRunning { .. }
-        | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::ValueBindingNotSucceeded {
+        UpstreamOutcomeRef::Succeeded { stored_value, role } => Ok((stored_value, role)),
+        UpstreamOutcomeRef::Failed { .. }
+        | UpstreamOutcomeRef::Skipped { .. }
+        | UpstreamOutcomeRef::Cancelled { .. }
+        | UpstreamOutcomeRef::KeptRunning { .. }
+        | UpstreamOutcomeRef::NotEnded { .. } => Err(ArgsMergeError::ValueBindingNotSucceeded {
             field: field.to_owned(),
             source_step_seq,
         }),
@@ -823,10 +937,10 @@ fn write_static_members(object: &mut ObjectText, plain: &[u8]) -> Result<(), Arg
 /// of its one source, or a list of them in the order of the binding.
 ///
 /// Errors: the errors of [`write_source_value`] and [`write_source_outcome`].
-fn write_binding(
+fn write_binding<O: UpstreamOutcomeLookup>(
     out: &mut Vec<u8>,
     binding: &NodeInputBinding,
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
     let field = binding.field();
@@ -873,11 +987,11 @@ fn write_binding(
 /// `source_step_seq`.
 ///
 /// Errors: the errors of [`succeeded_source`] and [`plain_part`].
-fn write_source_value(
+fn write_source_value<O: UpstreamOutcomeLookup>(
     out: &mut Vec<u8>,
     field: &str,
     source_step_seq: i32,
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
     let (stored, role) = succeeded_source(outcomes, field, source_step_seq)?;
@@ -888,11 +1002,11 @@ fn write_source_value(
 /// Writes the typed outcome of the step `source_step_seq` as plain JSON.
 ///
 /// Errors: the errors of [`source_outcome`] and [`write_plain_outcome_json`].
-fn write_source_outcome(
+fn write_source_outcome<O: UpstreamOutcomeLookup>(
     out: &mut Vec<u8>,
     field: &str,
     source_step_seq: i32,
-    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    outcomes: &O,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
     let outcome = source_outcome(outcomes, field, source_step_seq)?;
@@ -907,16 +1021,16 @@ fn write_source_outcome(
 /// for an error envelope that does not decode.
 fn write_plain_outcome_json(
     out: &mut Vec<u8>,
-    outcome: &UpstreamStepOutcome,
+    outcome: UpstreamOutcomeRef<'_>,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
     match outcome {
-        UpstreamStepOutcome::Succeeded { stored_value, role } => {
+        UpstreamOutcomeRef::Succeeded { stored_value, role } => {
             out.extend_from_slice(br#"{"kind":"ok","value":"#);
-            out.extend_from_slice(&plain_part(stored_value, *role, encoding)?);
+            out.extend_from_slice(&plain_part(stored_value, role, encoding)?);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Failed {
+        UpstreamOutcomeRef::Failed {
             error_envelope,
             ended_at,
             cancel_cause,
@@ -937,10 +1051,10 @@ fn write_plain_outcome_json(
                 }
                 None => out.extend_from_slice(b"null"),
             }
-            write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
+            write_ended_facts_json(out, ended_at, cancel_cause, deadline_cause);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Skipped { node_id, step_seq } => {
+        UpstreamOutcomeRef::Skipped { node_id, step_seq } => {
             out.extend_from_slice(br#"{"kind":"skipped","code":"#);
             write_json_string(out, NODE_SKIPPED_CODE);
             out.extend_from_slice(br#","node_id":"#);
@@ -949,7 +1063,7 @@ fn write_plain_outcome_json(
             out.extend_from_slice(step_seq.to_string().as_bytes());
             out.push(b'}');
         }
-        UpstreamStepOutcome::Cancelled {
+        UpstreamOutcomeRef::Cancelled {
             node_id,
             step_seq,
             ended_at,
@@ -962,10 +1076,10 @@ fn write_plain_outcome_json(
             write_json_string(out, node_id);
             out.extend_from_slice(br#","step_seq":"#);
             out.extend_from_slice(step_seq.to_string().as_bytes());
-            write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
+            write_ended_facts_json(out, ended_at, cancel_cause, deadline_cause);
             out.push(b'}');
         }
-        UpstreamStepOutcome::KeptRunning {
+        UpstreamOutcomeRef::KeptRunning {
             node_id,
             step_seq,
             child_run,
@@ -986,7 +1100,7 @@ fn write_plain_outcome_json(
             );
             out.push(b'}');
         }
-        UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
+        UpstreamOutcomeRef::NotEnded { node_id, step_seq } => {
             out.extend_from_slice(br#"{"kind":"not_ended","node_id":"#);
             write_json_string(out, node_id);
             out.extend_from_slice(br#","step_seq":"#);

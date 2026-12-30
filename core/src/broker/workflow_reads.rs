@@ -56,7 +56,6 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     ValueErased,
 };
-use crate::db::read_ahead::AheadRead;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
     TypedStatement, WorkDeadline,
@@ -3960,11 +3959,6 @@ static HOLD_LEAF: TypedStatement = TypedStatement::new(
     "SELECT perennial.perennial_hold_leaf($1) AS held",
     &[ParameterType::Text],
 );
-
-/// The statement of [`hold_leaf_in`] for `leaf`, for a transaction that sends it ahead.
-pub(crate) fn hold_leaf_read<'v>(leaf: &'v &'v str) -> AheadRead<'v> {
-    AheadRead::of(&HOLD_LEAF.bind().value(leaf).finish())
-}
 
 /// Whether the leaf of a run's id exists in its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
