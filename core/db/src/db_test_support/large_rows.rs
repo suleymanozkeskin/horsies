@@ -1,7 +1,6 @@
 //! Rows and parameters above the payload limit of a kept connection.
 
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement};
-use std::future::Future;
 
 /// The 4-byte length that a row holds before the bytes of each column.
 pub(crate) const COLUMN_LENGTH_BYTES: u64 = 4;

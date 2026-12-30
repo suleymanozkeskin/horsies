@@ -1,7 +1,6 @@
 //! A statement whose caller goes away.
 
 use perennial_core_db::db::{CheckoutClass, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
-use std::future::Future;
 use std::time::Duration;
 use tokio::time::Instant;
 

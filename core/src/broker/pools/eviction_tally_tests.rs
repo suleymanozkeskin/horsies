@@ -4,7 +4,6 @@ use crate::test_support::TestDatabase;
 use perennial_core_db::db::payload::PAYLOAD_LIMIT;
 use perennial_core_db::db::{CheckoutClass, CheckoutFailure, CorePool, PooledConnection};
 use perennial_core_db::db_test_support::large_rows::{read_row, send_text};
-use std::future::Future;
 use std::num::NonZeroU32;
 
 fn limit_bytes() -> u64 {
