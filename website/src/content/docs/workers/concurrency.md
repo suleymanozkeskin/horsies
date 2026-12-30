@@ -44,6 +44,9 @@ Start from what you want to bound:
 | Pause a queue | `app.queues.pause(name, reason=)` | `app.queues.pause(name, { reason })` | `app.queues().pause(name, reason)` |
 | Resume a queue | `app.queues.resume(name, reason=)` | `app.queues.resume(name, { reason })` | `app.queues().resume(name, reason)` |
 | Read a queue | `app.queues.state(name)` | `app.queues.state(name)` | `app.queues().state(name)` |
+| Read where the attempts of a task run | `app.tasks.state(name)` | `app.tasks.state(name)` | `app.tasks().state(name)` |
+| Run each new attempt of a task alone | `app.tasks.run_alone(name, reason=)` | `app.tasks.runAlone(name, { reason })` | `app.tasks().run_alone(name, reason)` |
+| Let the task share a process again | `app.tasks.share_again(name, reason=)` | `app.tasks.shareAgain(name, { reason })` | `app.tasks().share_again(name, reason)` |
 | Set the live bound | `app.limits.set_max_open(name, max_open=, reason=)` | `app.limits.setMaxOpen(name, { maxOpen, reason })` | `app.limits().set_max_open(name, max_open, reason)` |
 | Read a run limit | `app.limits.state(name)` | `app.limits.state(name)` | `app.limits().state(name)` |
 

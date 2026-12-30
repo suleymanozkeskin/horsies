@@ -17,6 +17,18 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **A task that crashes shared child processes is found by its name and runs
+  alone.** After a crash with no known cause, the next attempt of each task in the
+  process runs alone in a new child process. A task that crashes there is the cause,
+  and each of its attempts runs alone, until 100 in a row end without a crash. Before,
+  only the retry of the same run ran alone, so each new run of the task ended its
+  neighbours again. A run that was lost still ends as its retry policy says.
+  - `app.tasks.state`, `app.tasks.share_again` and `app.tasks.run_alone`, in the
+    Python, TypeScript and Rust clients.
+  - `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off.
+  - The finding `TASK_RUNS_ALONE` of `perennial check --live`, the metric
+    `perennial.tasks.not_shared`, the alert `PerennialTaskRunsAlone`, and the feed
+    event `TaskPlacementChangedEvent`.
 - **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
   TypeScript and Rust clients: an older release installed the database, and this
   release cannot upgrade it.
@@ -44,6 +56,9 @@ and there is no migration contract between pre-1.0 versions.
   stays above 0 for 2 minutes.
 
 ### Changed
+- **A retry after a crash starts sooner on a worker without an isolated group.** The
+  worker looks for such work when its isolated child ends and when it moved an attempt
+  there itself. Before, it looked at most once in 5 seconds.
 - **A PostgreSQL session of a worker uses less memory.** The rules of the rows of
   each table are now in two functions, and a session loads the second,
   `<table>_refuse_row`, only when a row breaks a rule. On PostgreSQL 18, with 8

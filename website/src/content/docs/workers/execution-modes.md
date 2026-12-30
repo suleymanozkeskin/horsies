@@ -245,6 +245,33 @@ The wake-ups of a workflow run follow the same rule. They need no retry policy: 
 
 A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `perennial check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
 
+### A Task That Crashes Shared Child Processes
+
+The rules above follow one run. Perennial also follows the task, because a new run of a crashing task would end its neighbours again.
+
+A crash of a shared child process does not name its cause: every task with a run in the process is a suspect. Perennial finds the cause with a test:
+
+1. After the crash, the next attempt of each suspected task runs alone in a new child process. The move happens before the body starts, so no body runs twice. A task has one test at a time, and its other attempts share a process meanwhile.
+2. A task that crashes there is the cause. Each of its attempts runs alone from then on.
+3. A task that ends its tests without a crash shares a process as before. A task that was in several crashes in a row must pass more tests: 1, 2, 4, up to 32.
+
+A task whose run blocks the event loop of its child process, or whose body does not stop, is known as the cause at once.
+
+A task that runs alone shares a process again after 100 attempts in a row that end without a crash. After a repair, you do not have to wait for them:
+
+| | Python | TypeScript | Rust |
+|---|---|---|---|
+| Read where the attempts of a task run | `app.tasks.state(name)` | `app.tasks.state(name)` | `app.tasks().state(name)` |
+| Let the task share a process again | `app.tasks.share_again(name, reason=)` | `app.tasks.shareAgain(name, { reason })` | `app.tasks().share_again(name, reason)` |
+| Let each new attempt run alone, until you share the task again | `app.tasks.run_alone(name, reason=)` | `app.tasks.runAlone(name, { reason })` | `app.tasks().run_alone(name, reason)` |
+
+- A run in the crashed process still ends as its retry policy says. A run without a retry for `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` ends failed, because a second run could repeat its effects.
+- A task that runs alone can fall behind. A worker without an isolated group runs one such attempt at a time. Add `isolated=IsolatedProcesses(count=...)` to the worker.
+- `perennial check --live` reports the task as `TASK_RUNS_ALONE`. The metric is `perennial.tasks.not_shared`, and the feed has the event `TaskPlacementChangedEvent`.
+- A crash that needs two tasks together is not found: each task passes its tests alone. The crashes stay in the feed as `ChildProcessIncidentEvent`.
+- The wake-ups of a workflow keep the rule for one run. A workflow is not tested by its name.
+- `Cluster(suspected_tasks=SuspectedTasks.KEEP_SHARED)` turns the tests off for the whole database. Then only the rules for one run apply. `app.tasks.run_alone` still works.
+
 ## When a Seat Is Free Again
 
 A seat is free again when the body and the work that it started have ended, or when the child process is gone. Before that, no other run starts on the seat. No retry of the attempt starts on any seat, and no later wake-up runs the code of the workflow run.
