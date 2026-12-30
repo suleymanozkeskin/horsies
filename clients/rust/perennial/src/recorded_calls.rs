@@ -1561,7 +1561,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            crate::registry::StoredValueLimit::Bytes(1 << 20),
+            crate::registry::CallValueLimit::Bytes(1 << 20),
         );
         let request = send_call_of(&specs, &Ships::call(1), None).expect("a request");
         assert_eq!(
@@ -1589,7 +1589,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            crate::registry::StoredValueLimit::Bytes(1 << 20),
+            crate::registry::CallValueLimit::Bytes(1 << 20),
         );
         let request = |call: TaskCall<i64, i64, crate::NoError>| {
             send_call_of(&specs, &call, None).expect("a request")

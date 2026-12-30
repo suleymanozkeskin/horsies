@@ -1916,7 +1916,7 @@ fn task_bodies(
 pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> CallValueLimit {
     let declared_bytes = match cluster.stored_value_limit {
         StoredValueLimit::AtMostBytes(bytes) => bytes,
-        StoredValueLimit::LargestStorable => return CallValueLimit::Bytes(STORED_VALUE_MAXIMUM),
+        StoredValueLimit::LargestStorable => return CallValueLimit::Bytes(perennial_core::values::STORED_VALUE_MAXIMUM),
     };
     match usize::try_from(declared_bytes) {
         Ok(bytes) => CallValueLimit::Bytes(bytes),

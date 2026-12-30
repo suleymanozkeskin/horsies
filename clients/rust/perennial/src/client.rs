@@ -17,7 +17,7 @@ use crate::registry::{CallSpecs, Registry};
 use crate::code_sets::*;
 use crate::definitions::{
     Cap, DefinitionRef, Definitions, Once, PerennialError, PublishedValue, Schedule, SignalCall,
-    StartCall, TaskCall, Value,
+    StartCall, StoredValueLimit, TaskCall, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer,

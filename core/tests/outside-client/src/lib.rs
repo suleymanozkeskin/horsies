@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use perennial_core::check::{
-    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
+    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions, DeclaredStoredValueLimit,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
@@ -403,7 +403,7 @@ fn db_send_step_task() -> DeclaredTask {
 /// The cluster settings of the app.
 fn app_cluster_settings() -> DeclaredClusterSettings {
     DeclaredClusterSettings {
-        stored_value_limit: STORED_VALUE_LIMIT.into(),
+        stored_value_limit: DeclaredStoredValueLimit::AtMostBytes(STORED_VALUE_LIMIT.into()),
         cluster_cap: DeclaredClusterCap::Unlimited,
         worker_snapshot_days: 7.into(),
         incident_record_days: 30.into(),
