@@ -5610,10 +5610,6 @@ def test_l22_l23_constants_pinned_to_core() -> None:
 
     beats_rs = (repo_root / 'core/worker/src/worker/runner_beats.rs').read_text(encoding='utf-8')
     assert (
-        f'const BEAT_RETRY_FIRST_DELAY: Duration = Duration::from_millis({cfg.BEAT_RETRY_FIRST_DELAY_MS});'
-        in beats_rs
-    )
-    assert (
         f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
         in beats_rs
     )
@@ -5859,7 +5855,6 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         FAST_TIMING,
     )
     from faults.tier1.harness.docker_ctl import (
-        CGROUP_V2_ABSENT_EXIT_CODE,
         CgroupMemorySnapshot,
         CgroupV2Absent,
         ContainerMemoryLimits,

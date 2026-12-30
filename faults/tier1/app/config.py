@@ -81,7 +81,6 @@ WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
 RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
-BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
 # Child run-lease watch bounds mirroring core/worker/src/worker/executor/child_host/run_lease.rs.

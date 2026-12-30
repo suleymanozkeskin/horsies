@@ -1283,29 +1283,6 @@ class ConnectionExhaustionHog:
         return closed
 
 
-def list_advisory_lock_backend_pids(
-    db_url: str,
-    *,
-    application_name: str,
-) -> set[int]:
-    """Return active backend PIDs holding a granted advisory lock for ``application_name``."""
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT a.pid
-                FROM pg_locks l
-                JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.locktype = 'advisory'
-                  AND l.granted IS TRUE
-                  AND a.application_name = %s
-                  AND a.pid <> pg_backend_pid()
-                """,
-                (application_name,),
-            )
-            return {int(r[0]) for r in cur.fetchall()}
-
-
 _PG_DURATION_RE: Final = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$')
 _PG_DURATION_UNIT_TO_MS: Final[dict[str, float]] = {
     'us': 0.001,
