@@ -39,8 +39,7 @@ def waits_for(job: str) -> set[str]:
 def test_the_publish_jobs_are_the_known_ones() -> None:
     assert {
         'publish',
-        'publish-perennial-core-derive',
-        'publish-perennial',
+        'publish-crates',
         'publish-npm',
     } <= set(PUBLISH_JOBS)
 
