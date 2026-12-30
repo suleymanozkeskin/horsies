@@ -854,7 +854,9 @@ async fn read_shared_server(
     client: &ClientWrapper,
 ) -> Result<(ServerIdleLimit, ServerSeen, CoreSettings), tokio_postgres::Error> {
     let rows = client.query_typed(&READ_SHARED_SERVER_SQL, &[]).await?;
-    let row = rows.first().expect("an aggregate with no GROUP BY gives one row");
+    let row = rows
+        .first()
+        .expect("an aggregate with no GROUP BY gives one row");
     Ok((
         ServerIdleLimit::of_millis(row.try_get("millis")?),
         ServerSeen::of_read(row.try_get("server_start")?),
