@@ -70,6 +70,13 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
         'clients/typescript/perennial/package.json', 'clients/typescript/perennial/src/_catalog/',
         'clients/typescript/perennial/src/engine/reason_codes.ts',
     ),
+    # The crates that are workspaces of their own (check-outside-crates.sh lists them), and what they are built from. No command
+    # on the root workspace compiles them. Of the core: its model and its root, whose names they use. The full run has every change.
+    'outside_crates': (
+        '.cargo/', 'Cargo.toml', 'rust-toolchain.toml', 'core/model/', 'core/src/lib.rs', 'core/Cargo.toml', 'clients/rust/',
+        'spec/rust/', 'spec/programs/rust/', 'spec/tests/rust/', 'crossclient/cross_language/rust/', 'faults/tier1/clients/rust/', 'tools/end-path-bench/rust/',
+        'website/src/content/docs/rust/',  # clients/rust/tests/docs-check compiles the examples of these pages
+    ),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
     'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
 }
