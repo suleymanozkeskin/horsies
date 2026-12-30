@@ -82,8 +82,7 @@ pub use perennial_core_model::client_settings::defaults::{
     SchedulerDefaults, WorkerDefaults, WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
 pub use perennial_core_model::core::fault_seam::{
-    AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
-    TestFaultHooks,
+    CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
 };
 pub use perennial_core_operations::client_calls::connect_stage::ConnectWait;
 pub use perennial_core_operations::client_calls::creating::{run_creation_of, RunCreation};

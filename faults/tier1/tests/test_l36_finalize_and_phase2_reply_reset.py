@@ -79,8 +79,7 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
     precondition_label = (
         'Idempotent finalize/phase-2 retries survive downstream reply TCP RST within core '
         'retry bounds (phase-1 sends repeat within the held span, 0.5s doubled to 5s, in '
-        'core/worker/src/worker/end_write_span.rs; PHASE2_MAX_RETRIES=5, 0.5s..15s backoff in '
-        'core/worker/src/worker/execution.rs)'
+        'core/worker/src/worker/end_write_span.rs)'
     )
 
     burst_metrics: list[dict[str, Any]] = []

@@ -181,7 +181,7 @@ id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
 file = ".github/scripts/group_verify.py"
 find = '''
     if drops_after(original, bodies, holder, end):
-        match live_before(repository, file, number, holder):
+        match live_before(repository, chain[:place], holder):
             case Err(error=verdict):
                 return verdict
             case Ok(value=was_live):
@@ -238,12 +238,24 @@ timeout_minutes = 10
 id = "gate-helper-live-walk-reads-the-baseline"
 file = ".github/scripts/group_verify.py"
 find = '''
-        for folder in (BASELINE_DIRECTORY, MIGRATION_DIRECTORY)
+        match live_before(repository, chain[:place], holder):
 '''
 replace = '''
-        for folder in (MIGRATION_DIRECTORY,)
+        match live_before(repository, [one for one in chain[:place] if one.parent != BASELINE_DIRECTORY], holder):
 '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-chain-has-the-later-migrations"
+file = ".github/scripts/group_verify.py"
+find = '''
+    chain = (*(BASELINE_DIRECTORY / name for _, name in baseline), *(Path(file) for file in later))
+'''
+replace = '''
+    chain = tuple(BASELINE_DIRECTORY / name for _, name in baseline)
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py -k "created_again or judged_against_the_chain"'
 expect = "fail"
 timeout_minutes = 10
 [[check]]

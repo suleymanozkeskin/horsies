@@ -170,8 +170,8 @@ class BaselineReporter:
         self._report_title = report_title
         self._liveness_bounds_note = liveness_bounds_note or (
             'Worker liveness regain_bound and owner_gone_span are derived from the profile '
-            'database_outage_tolerance and connect_timeout (core/worker/src/worker/liveness/ride_through.rs); '
-            'peers judge each owner by its recorded regain_bound + OWNER_GONE_MARGIN '
+            'database_outage_tolerance and connect_timeout by the model of the harness; '
+            'the core itself judges a worker by the death span that it recorded '
             '(core/worker/src/worker/recovery/owner_gone.rs).'
         )
         self._rows: dict[str, RowRecord] = {}
