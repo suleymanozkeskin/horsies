@@ -90,8 +90,8 @@ async fn the_create_of_a_runtime_goes_to_the_server_an_exact_number_of_times() {
     let create = sent(&recorder.take());
     runtime.close().await.expect("close");
     let expected = Sent {
-        exchanges: 1_427,
-        transactions: 116,
+        exchanges: 1_397,
+        transactions: 111,
     };
     assert_eq!(create, expected);
 }
@@ -108,8 +108,8 @@ async fn the_boot_of_a_worker_goes_to_the_server_an_exact_number_of_times() {
             transactions: 1,
         },
         Sent {
-            exchanges: 678,
-            transactions: 113,
+            exchanges: 648,
+            transactions: 108,
         },
     );
     let of_a_registry_that_stands = (
