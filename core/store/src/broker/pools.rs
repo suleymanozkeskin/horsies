@@ -1940,6 +1940,48 @@ mod kept_session_tests {
         assert_eq!(session_settings, KeptSessionSettings::set_on_the_session());
     }
 
+    /// The four planner settings of a database or a role reach the sessions of a pooler that
+    /// has no `connect_query`. The pooled connection then lacks the search path only, which
+    /// chooses no plan.
+    #[tokio::test]
+    async fn a_pooled_session_takes_the_planner_settings_of_its_database() {
+        let database = TestDatabase::create_empty().await;
+        database
+            .client()
+            .batch_execute(
+                "DO $do$ DECLARE one text; BEGIN \
+                   FOREACH one IN ARRAY ARRAY['jit = off', 'enable_seqscan = off', \
+                       'enable_bitmapscan = off', 'plan_cache_mode = force_generic_plan'] LOOP \
+                     EXECUTE format('ALTER DATABASE %I SET %s', current_database(), one); \
+                   END LOOP; END $do$",
+            )
+            .await
+            .expect("the planner settings of the database");
+        let url = database.url().to_owned();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let mut config = one_connection_config(&url);
+        config.session_database = perennial_core_model::core::config::SessionDatabase::Separate {
+            url: format!("{url}{separator}application_name=perennial_session"),
+        };
+        let pools = open_test_pools(&config);
+        let connection = pools
+            .main()
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("check out the main pool");
+        let found = connection.session_setup().core_settings();
+        drop(connection);
+        pools.close();
+        database.drop().await;
+
+        let perennial_core_db::db::CoreSettings::Lacking(lacking) = &found else {
+            panic!("no session has the search path of the core by itself: {found:?}");
+        };
+        let names: Vec<&str> = lacking.iter().map(|setting| setting.name).collect();
+        assert_eq!(names, ["search_path"]);
+        assert!(found.lacking_for_the_planner().is_empty());
+    }
+
     /// The most checks of the open count while a child pool opens its kept
     /// connections.
     const KEPT_OPEN_CHECKS: u32 = 100;
