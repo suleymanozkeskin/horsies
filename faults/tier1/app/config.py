@@ -294,12 +294,14 @@ class ProfileTiming:
         boot: the same steps in the same order.
         """
         child_kill_wait_ms = core_duration_ms(CoreDuration.CHILD_KILL_WAIT)
+        # POOL_STOP_AFTER_DRAIN_DEADLINE of core/worker/src/worker/executor/slots/pool.rs: two waits for killed children.
+        pool_stop_after_drain_ms = child_kill_wait_ms * 2
         one_database_step_ms = self.runner_heartbeat_interval_ms + WORST_END_AFTER_DEADLINE_MS
         handler_stop_ms = HANDLER_STOP_FLUSH_MS + CHILD_STOP_TIMEOUT_MS + child_kill_wait_ms * HANDLER_STOP_KILL_WAITS
         return (
             one_database_step_ms
             + self.drain_timeout_s * 1_000
-            + child_kill_wait_ms
+            + pool_stop_after_drain_ms
             + self.self_stop_after_ms
             + FINALIZE_BATCH_CLOSE_TIMEOUT_MS
             + handler_stop_ms

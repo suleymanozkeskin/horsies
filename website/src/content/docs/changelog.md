@@ -150,6 +150,9 @@ and there is no migration contract between pre-1.0 versions.
   there. The deadline passes also read on behind a full batch of runs that
   they cannot end, for task runs, for workflow runs that wait at a run limit,
   and for workflow runs on a paused queue.
+- **The stop grace that a worker logs at its start is long enough.** It counted
+  one of the two waits for killed children that end a drain. With the default
+  times it is 562 s, not 557 s: give the process supervisor at least that.
 
 ### Removed
 - **`perennial-core-derive`: the derives `ErrorCatalog` and

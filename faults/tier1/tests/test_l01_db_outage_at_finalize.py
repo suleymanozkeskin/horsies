@@ -49,9 +49,8 @@ from __future__ import annotations
 import asyncio
 import http.client
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Final, assert_never
 
 import psycopg
@@ -89,7 +88,6 @@ from faults.tier1.app.instance import (
 )
 from faults.tier1.harness.db import (
     PostgresProbeResult,
-    TableLockWaiter,
     fetch_pg_clock_epoch,
     has_granted_table_lock,
     list_app_backend_pids,
@@ -119,13 +117,11 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
     L1FaultMode,
-    L1LockObservation,
     L1Observation,
     L1SubcaseObservation,
     TaskExecutionKind,
     _evaluate_l01_subcase,
     attempt_recorded_by_kind,
-    decide_l01_lock_verdict,
     decide_l01_verdict,
     execution_mode_matches_marker,
 )
@@ -187,22 +183,8 @@ ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
 L1_LOCK_HOLDER_APP_NAME: Final = 'fault_l1_lock_holder'
 L1_LOCK_ACQUIRE_TIMEOUT_MS: Final = 10_000
 L1_LOCK_HOLD_S: Final = 5.0
-L1_LOCK_FOLLOWUP_TIMEOUT_S: Final = 30.0
-L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S: Final = 1.0
 L1_LOCK_METRICS_READY_TIMEOUT_S: Final = 5.0
 L1_LOCK_METRICS_READY_POLL_S: Final = 0.2
-# SQL function names of worker end-write and finalizing-marker statements on perennial_tasks
-# (pinned against core/src/ in faults/tier1/tests_unit/test_rubric_and_invariants.py).
-L1_LOCK_END_WRITE_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
-    'perennial_complete_tasks_fused',
-    'perennial_complete_task_fused',
-)
-L1_LOCK_MARKER_WRITE_SQL_FRAGMENT: Final = 'perennial_mark_finalizing'
-L1_LOCK_WAIT_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
-    *L1_LOCK_END_WRITE_SQL_FRAGMENTS,
-    L1_LOCK_MARKER_WRITE_SQL_FRAGMENT,
-)
-HTTP_OK_STATUS: Final = 200
 _L1_LOCK_PROBE_ERRORS: Final = (
     http.client.HTTPException,
     OSError,
@@ -217,17 +199,6 @@ class _PreFaultSetupError(RuntimeError):
 
 class _PreFaultSendError(_PreFaultSetupError):
     """Raised when sending a sub-case task fails before fault injection."""
-
-
-_L1_LOCK_OPERATIONAL_ERRORS: Final = (
-    _PreFaultSetupError,
-    MonitoringReadError,
-    psycopg.Error,
-    http.client.HTTPException,
-    OSError,
-    TimeoutError,
-    RuntimeError,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,7 +298,6 @@ L1_MODES_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
         BATCH_SIZE,
     ),
 )
-
 
 
 def _db_flush_upper_bound_s(env: FaultEnv, *, fault_mode: L1FaultMode) -> float:
@@ -1537,85 +1507,6 @@ def _extract_error_code_str(task_err: TaskError[Any]) -> str | None:
     return str(code)
 
 
-async def _wait_single_task_read_bounded(
-    handle: TaskHandle[Any, Any],
-    *,
-    timeout_s: float,
-) -> tuple[ReadResult[Any, TaskError[Any]] | None, TaskDetail | None, bool]:
-    deadline = time.monotonic() + timeout_s
-    last_read: ReadResult[Any, TaskError[Any]] | None = None
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0.0:
-            detail = await read_task_detail(instance.app, handle.task_id)
-            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                return last_read, detail, False
-            return last_read, detail, True
-        wait_ms = min(RESULT_WAIT_SLICE_MAX_MS, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
-        read = await handle.get_async(wait_ms=wait_ms)
-        last_read = read
-        match read:
-            case Ok():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                return read, detail, False
-            case Err(err_value=ReadWaitTimeout()):
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-            case Err(err_value=ReadDatabaseError()):
-                await asyncio.sleep(
-                    min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())),
-                )
-            case Err():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-                return read, detail, True
-
-
-def _classify_l1_lock_waiters(
-    waiters: Sequence[TableLockWaiter],
-) -> tuple[str | None, float | None, bool]:
-    """Identify end-write and finalizing-marker lock waiters from ``pg_stat_activity.query``. Pure."""
-    matched_end_stmt: str | None = None
-    end_wait_pg_epoch: float | None = None
-    marker_blocked = False
-    for waiter in waiters:
-        q_lower = waiter.query.lower()
-        if L1_LOCK_MARKER_WRITE_SQL_FRAGMENT in q_lower:
-            marker_blocked = True
-        if matched_end_stmt is None:
-            for frag in L1_LOCK_END_WRITE_SQL_FRAGMENTS:
-                if frag in q_lower:
-                    matched_end_stmt = frag
-                    end_wait_pg_epoch = (
-                        waiter.query_start_epoch
-                        if waiter.query_start_epoch is not None
-                        else waiter.pg_clock_epoch
-                    )
-                    break
-    return matched_end_stmt, end_wait_pg_epoch, marker_blocked
-
-
-def _parse_iso_epoch(raw: object) -> float | None:
-    """Parse an ISO-8601 timestamp string into a UTC epoch float, or ``None``. Pure."""
-    if not isinstance(raw, str) or not raw:
-        return None
-    normalized = raw[:-1] + '+00:00' if raw.endswith('Z') else raw
-    try:
-        return datetime.fromisoformat(normalized).timestamp()
-    except ValueError:
-        return None
-
-
-def _sample_livez_ok(metrics_client: WorkerMetricsClient) -> bool:
-    """Query public ``/livez`` once and return whether HTTP 200 was answered."""
-    try:
-        return metrics_client.get_livez().status == HTTP_OK_STATUS
-    except _L1_LOCK_PROBE_ERRORS:
-        return False
-
-
 async def _wait_metrics_text_ready(
     metrics_client: WorkerMetricsClient,
     *,
@@ -1635,134 +1526,6 @@ async def _wait_metrics_text_ready(
                     f'{label} /metrics not ready within {timeout_s}s: {last_err}',
                 ) from exc
             await asyncio.sleep(L1_LOCK_METRICS_READY_POLL_S)
-
-
-@dataclass(frozen=True, slots=True)
-class _TailRecoveryRead:
-    read: ReadResult[Any, TaskError[Any]] | None
-    detail: TaskDetail | None
-    timed_out: bool
-    elapsed_s: float
-    worker_running_throughout: bool
-    worker_exit_code: int | None
-    livez_attempts: int
-    livez_ok: int
-
-
-async def _wait_single_task_read_with_livez(
-    fault_env: FaultEnv,
-    handle: TaskHandle[Any, Any],
-    *,
-    metrics_client: WorkerMetricsClient,
-    timeout_s: float,
-) -> _TailRecoveryRead:
-    """Wait for terminal recovery while sampling worker container state and ``/livez``."""
-    t_start = time.monotonic()
-    deadline = t_start + timeout_s
-    slice_ms = max(MIN_WAIT_SLICE_MS, int(L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S * 1_000))
-    last_read: ReadResult[Any, TaskError[Any]] | None = None
-    worker_running_throughout = True
-    worker_exit_code: int | None = None
-    livez_attempts = 0
-    livez_ok = 0
-    last_sample_mono = -1.0
-
-    async def _sample_tail() -> None:
-        nonlocal worker_running_throughout, worker_exit_code
-        nonlocal livez_attempts, livez_ok, last_sample_mono
-        st = fault_env.docker.inspect('worker')
-        if not st.running and worker_running_throughout:
-            worker_running_throughout = False
-            worker_exit_code = st.exit_code
-        ok = await asyncio.to_thread(_sample_livez_ok, metrics_client)
-        livez_attempts += 1
-        if ok:
-            livez_ok += 1
-        last_sample_mono = time.monotonic()
-
-    # Immediate sample right at unlock (tail start).
-    await _sample_tail()
-
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0.0:
-            detail = await read_task_detail(instance.app, handle.task_id)
-            await _sample_tail()
-            elapsed_s = round(time.monotonic() - t_start, 3)
-            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                return _TailRecoveryRead(
-                    read=last_read,
-                    detail=detail,
-                    timed_out=False,
-                    elapsed_s=elapsed_s,
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
-            return _TailRecoveryRead(
-                read=last_read,
-                detail=detail,
-                timed_out=True,
-                elapsed_s=elapsed_s,
-                worker_running_throughout=worker_running_throughout,
-                worker_exit_code=worker_exit_code,
-                livez_attempts=livez_attempts,
-                livez_ok=livez_ok,
-            )
-
-        wait_ms = min(slice_ms, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
-        read = await handle.get_async(wait_ms=wait_ms)
-        last_read = read
-
-        match read:
-            case Ok():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                await _sample_tail()
-                return _TailRecoveryRead(
-                    read=read,
-                    detail=detail,
-                    timed_out=False,
-                    elapsed_s=round(time.monotonic() - t_start, 3),
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
-            case Err(err_value=ReadWaitTimeout()):
-                await _sample_tail()
-                detail = await read_task_detail(instance.app, handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return _TailRecoveryRead(
-                        read=read,
-                        detail=detail,
-                        timed_out=False,
-                        elapsed_s=round(time.monotonic() - t_start, 3),
-                        worker_running_throughout=worker_running_throughout,
-                        worker_exit_code=worker_exit_code,
-                        livez_attempts=livez_attempts,
-                        livez_ok=livez_ok,
-                    )
-            case Err(err_value=ReadDatabaseError()):
-                if (time.monotonic() - last_sample_mono) >= L1_LOCK_LIVEZ_SAMPLE_INTERVAL_S:
-                    await _sample_tail()
-                await asyncio.sleep(
-                    min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())),
-                )
-            case Err():
-                detail = await read_task_detail(instance.app, handle.task_id)
-                await _sample_tail()
-                is_terminal = detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES
-                return _TailRecoveryRead(
-                    read=read,
-                    detail=detail,
-                    timed_out=not is_terminal,
-                    elapsed_s=round(time.monotonic() - t_start, 3),
-                    worker_running_throughout=worker_running_throughout,
-                    worker_exit_code=worker_exit_code,
-                    livez_attempts=livez_attempts,
-                    livez_ok=livez_ok,
-                )
 
 
 @pytest.mark.fault_row('L1-lock')
