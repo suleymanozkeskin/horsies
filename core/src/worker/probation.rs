@@ -28,31 +28,27 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+pub use crate::broker::incident_suspects::{
+    IncidentSuspectGroup, IncidentSuspectsPayload, WakeUpIncidentSuspectGroup,
+};
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
 use crate::core::lifecycle::{
     decide_solo_probation, ExitFacts, SoloProbationDecision, MAX_SUSPECT_COUNT,
 };
+pub use crate::core::worker_bounds::{MAX_IDS_PER_INCIDENT_GROUP, MAX_INCIDENT_SUSPECTS};
 use crate::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::worker::executor::protocol::WakeUpPhase;
 
 /// Minimum number of suspects required to record a shared child process incident.
 pub const MIN_INCIDENT_SUSPECTS: usize = 2;
-
-/// Maximum number of suspects allowed in a shared child process incident row.
-pub const MAX_INCIDENT_SUSPECTS: usize = 1_000;
-
-/// Maximum task run IDs serialized per task group inside an incident payload so
-/// the encoded JSON stays comfortably under `INCIDENT_SUSPECTS_MAXIMUM` (64 KiB).
-pub const MAX_IDS_PER_INCIDENT_GROUP: usize = 64;
 
 static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
     "probation_record_child_process_incident",
@@ -201,36 +197,6 @@ pub struct ProbationVerdict {
     pub routing: SoloProbationDecision,
     /// False for stop-requested (`state = 5`) attempts, which end cancelled.
     pub retry_eligible_by_state: bool,
-}
-
-/// Grouped suspects serialized into `perennial_child_process_incidents.suspects`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncidentSuspectGroup {
-    pub task_name_id: i32,
-    pub task_name: String,
-    pub count: u32,
-    pub already_suspects: u32,
-    pub task_run_ids: Vec<Uuid>,
-    pub omitted_ids: u32,
-}
-
-/// Grouped wake-up suspects serialized into `perennial_child_process_incidents.suspects`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeUpIncidentSuspectGroup {
-    pub workflow_version_id: i32,
-    pub workflow_name: String,
-    pub count: u32,
-    pub already_suspects: u32,
-    pub workflow_run_ids: Vec<Uuid>,
-    pub omitted_ids: u32,
-}
-
-/// Complete suspect payload stored in `perennial_child_process_incidents.suspects`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncidentSuspectsPayload {
-    pub groups: Vec<IncidentSuspectGroup>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workflow_groups: Vec<WakeUpIncidentSuspectGroup>,
 }
 
 /// Draft row ready to persist into `perennial_child_process_incidents` when an

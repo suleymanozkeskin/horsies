@@ -27,7 +27,7 @@
      zero ``RUN_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows
      (INV-4), and all 8 workflows completing with exact outputs.
 
-- ``L39B`` (``liveness-after-failover/no-claim-before-regain``): No claim before
+- ``L39B`` (``L18/no-claim-before-regain``): No claim before
   liveness lock regain after an outage longer than ``liveness_regain_bound_s``:
   1. Holds ``db.refuse`` on both worker proxies strictly past
      ``liveness_regain_bound_s`` on an idle worker.

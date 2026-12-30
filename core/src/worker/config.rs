@@ -22,11 +22,11 @@
 
 use std::collections::HashSet;
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::time::Duration;
 
 use crate::broker::registries::{QueueDeclaration, QUEUE_NAME_MAX_BYTES};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::queue::{Cap, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
+pub use crate::core::worker_bounds::CLAIM_POLL_INTERVAL;
 use crate::worker_manifest::{CustomQueueManifest, QueueConcurrency, QueuePriority, Queues};
 
 #[cfg(test)]
@@ -40,11 +40,6 @@ pub const DOORBELLS_TAKEN_PER_WAKE: NonZeroUsize = match NonZeroUsize::new(100) 
     Some(count) => count,
     None => panic!("the doorbells taken per wake are above 0"),
 };
-
-/// The longest the claim loop waits for a doorbell before it runs a claim
-/// pass with none: the bound of the claim delay of a due entry whose
-/// doorbell was lost.
-pub const CLAIM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The priority of the one queue of a manifest of [`Queues::Default`].
 const DEFAULT_QUEUE_CLAIM_PRIORITY: QueuePriority =
