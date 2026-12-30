@@ -49,10 +49,6 @@ use crate::{wire_answer_rw, wire_request, wire_union};
 /// truncation mark.
 pub const QUARANTINE_TEXT_WIRE_MAXIMUM: usize = QUARANTINE_DETAIL_MAXIMUM;
 
-/// The largest retention class id: the stored column is a signed 16-bit
-/// number.
-const RETENTION_CLASS_MAXIMUM: i64 = i16::MAX as i64;
-
 /// The largest page of a run list on the wire.
 const PAGE_SIZE_MAXIMUM: i64 = PAGE_MAXIMUM as i64;
 

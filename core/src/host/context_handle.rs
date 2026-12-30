@@ -28,7 +28,7 @@ use crate::host::body_end::{
     RecordUnreadablePlace,
 };
 use crate::host::call_name::ContextCallName;
-use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
+use crate::host::hosted_steps::{CodeAccess, HostServices};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::durable::{
@@ -418,12 +418,6 @@ pub struct DurableContextHandle {
 }
 
 impl DurableContextHandle {
-    /// The handle of `context` over the registered code `hosted`: the calls
-    /// that run step bodies find them there.
-    pub(crate) fn hosted(context: DurableContext, hosted: HostedCode) -> DurableContextHandle {
-        Self::with_code(context, CodeAccess::Hosted(Arc::new(hosted)))
-    }
-
     /// The handle of `context`, with no call in flight and no suspend armed.
     /// `code` says where a step call finds its step body. A step with a
     /// recorded outcome needs none.

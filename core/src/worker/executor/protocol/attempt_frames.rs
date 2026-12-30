@@ -256,16 +256,6 @@ pub(super) enum ReplyKind {
     ParentDefect,
 }
 
-impl ReplyKind {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Answered => "answered",
-            Self::Refused => "refused",
-            Self::ParentDefect => "parent_defect",
-        }
-    }
-}
-
 /// The reply of the parent to one call. The body of its frame holds the
 /// metadata of the reply and then its values.
 #[derive(Debug, Clone, PartialEq, Eq)]
