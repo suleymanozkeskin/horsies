@@ -32,7 +32,6 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -381,20 +380,9 @@ fn deadline_of(item: &PreparedWorkflowStart, due: DueAs) -> Result<DeadlineAs, N
 /// Errors: [`NotAsked::ClassNotRead`] for a class that the pool has not read, that is no
 /// class of workflow runs, or that is a forever class which the pool has not found open.
 fn class_has_ranges(pool: &CorePool, class_id: i16) -> Result<bool, NotAsked> {
-    let cache = pool.retention_class_cache();
-    let (known, missing) = cache.find(&[class_id]);
-    let forever: BTreeSet<i16> = known
-        .iter()
-        .filter(|(_, class)| class.meta.kind_code() == 2)
-        .map(|(id, _)| *id)
-        .collect();
-    let of_workflows = known
-        .values()
-        .all(|class| class.family == RetentionFamily::Workflow);
-    if !missing.is_empty() || !of_workflows || !cache.not_found_open(&forever).is_empty() {
-        return Err(NotAsked::ClassNotRead);
-    }
-    Ok(!forever.contains(&class_id))
+    pool.retention_class_cache()
+        .class_has_ranges(RetentionFamily::Workflow, class_id)
+        .ok_or(NotAsked::ClassNotRead)
 }
 
 /// The version that the statement starts for `item`, a start of `lineage`, by the facts of

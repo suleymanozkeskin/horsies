@@ -31,6 +31,7 @@ import { withTempDatabase } from "../../support/pg.ts";
 import { captureHistory } from "./history_capture.ts";
 import * as ledger from "./ledger.ts";
 import { DEATH_SPAN_MS } from "./programs/common.ts";
+import { checkThePoolWasUsed, scenarioDatabase } from "./topology.ts";
 
 export const WORKER_BOOT_BOUND = Duration.seconds(60);
 /** How long a fresh worker may take to appear in `ops.health()`: the boot of its child processes on a loaded machine
@@ -607,6 +608,7 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
           throw new Error(problems.join("; "));
         }
 
+        await checkThePoolWasUsed(url);
         await captureHistory(url, label);
 
         return ended.value;
@@ -662,7 +664,7 @@ export function producer(
   databaseUrl: string,
   settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
 ): Perennial {
-  const created = Perennial.create(definitions, { database: { url: databaseUrl }, ...settings });
+  const created = Perennial.create(definitions, { database: scenarioDatabase(databaseUrl), ...settings });
 
   assert.equal(created.kind, "OK", `Perennial.create refused: ${JSON.stringify(created)}`);
 

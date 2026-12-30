@@ -215,20 +215,32 @@ impl CoreOperation for SignalOrStartWorkflow {
         LostReplyRepair::Repeat(self.lost_call.clone())
     }
 
+    fn is_write(&self) -> bool {
+        true
+    }
+
     fn apply<'a>(
         self,
         on: &'a Connected,
         mode: CallMode,
     ) -> OperationFuture<'a, SignalOrStartAnswer> {
+        Box::pin(async move { self.apply_ref(on, mode).await })
+    }
+
+    fn apply_ref<'a>(
+        &'a self,
+        on: &'a Connected,
+        mode: CallMode,
+    ) -> OperationFuture<'a, SignalOrStartAnswer> {
         Box::pin(async move {
-            let site = CallSite {
-                call: CallName::SignalOrStart,
-                access: StatementAccess::Writes,
-                lost_reply: self.lost_reply(),
-            };
-            send(&self.prepared, on, mode)
-                .await
-                .map_err(|error| error.failure(&site))
+            send(&self.prepared, on, mode).await.map_err(|error| {
+                let site = CallSite {
+                    call: CallName::SignalOrStart,
+                    access: StatementAccess::Writes,
+                    lost_reply: self.lost_reply(),
+                };
+                error.failure(&site)
+            })
         })
     }
 }
@@ -252,12 +264,23 @@ async fn send(
             task_run_id: fence.step_task_run.uuid(),
         },
     };
-    let mut prepared = prepared.clone();
-    prepared.signal.sender = sender;
+    let owned;
+    let prepared_ref = if prepared.signal.sender == sender {
+        prepared
+    } else {
+        owned = {
+            let mut copy = prepared.clone();
+            copy.signal.sender = sender;
+            copy
+        };
+        &owned
+    };
     match mode.copy {
-        CallCopy::First => signal_or_start(pools.main(), log, Some(&pools), codec, &prepared).await,
+        CallCopy::First => {
+            signal_or_start(pools.main(), log, Some(&pools), codec, prepared_ref).await
+        }
         CallCopy::Repeat => {
-            repeat_signal_or_start(pools.main(), log, Some(&pools), codec, &prepared)
+            repeat_signal_or_start(pools.main(), log, Some(&pools), codec, prepared_ref)
                 .await
                 .map(|repaired| repaired.answer)
         }

@@ -36,6 +36,7 @@ from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
 from tests.e2e.scenarios.helpers_h import wait_suspended_in
 from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
+from tests.e2e.scenarios.topology import application_url
 from tests.integration.test_pt_web_shell import asgi_get
 from tests.json_support import json_list, json_object
 
@@ -59,7 +60,7 @@ async def place_order(
 ) -> Placed:
     """One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
     graph that the transaction writes, a keyed send; then the commit or the rollback of the application."""
-    async with await psycopg.AsyncConnection.connect(url) as connection:
+    async with await psycopg.AsyncConnection.connect(application_url(url)) as connection:
         async with app.transaction(connection) as tx:
             await connection.execute('INSERT INTO e2e_orders (order_id) VALUES (%s)', (order_id,))
             ref = OrderRef(order_id=order_id)
@@ -234,7 +235,7 @@ async def test_txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_w
         assert not first.alive() and first.leaked_children() == []
 
         order = OrderRef(order_id='o1')
-        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+        async with await psycopg.AsyncConnection.connect(application_url(scenario.url)) as connection:
             await _keep_the_transaction_open(connection)
             async with app.transaction(connection) as tx:
                 sent = await tx.now.send(prog.confirm_email, order)
@@ -329,7 +330,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
 
         order = OrderRef(order_id='o1')
         key = perennial.Once('receipt-o1', keep=timedelta(hours=1))
-        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+        async with await psycopg.AsyncConnection.connect(application_url(scenario.url)) as connection:
             await _keep_the_transaction_open(connection)
             signals: dict[str, perennial.HeldCall] = {}
             async with app.transaction(connection) as tx:
