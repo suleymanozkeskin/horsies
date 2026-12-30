@@ -87,7 +87,6 @@ impl DrainingGeneration {
 /// The task of one draining child of a slot. Dropping it aborts the task:
 /// the abort of the slot task at the end of the pool stop reaches it.
 pub(super) struct DrainTask {
-    pid: ProcessId,
     /// Cancelled by the task as its last step.
     ended: CancellationToken,
     task: AbortOnDropHandle<()>,
@@ -154,7 +153,6 @@ impl SlotDrain {
             ended.clone(),
         ));
         self.tasks.push(DrainTask {
-            pid,
             ended,
             task: AbortOnDropHandle::new(task),
         });
