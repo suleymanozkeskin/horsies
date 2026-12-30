@@ -42,7 +42,9 @@ use crate::refusal::{
     WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union, wire_union_rw};
+use crate::{
+    wire_answer, wire_answer_rw, wire_catalog_choice, wire_choice, wire_union, wire_union_rw,
+};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).
@@ -55,44 +57,6 @@ pub const INT4_MAXIMUM: i64 = i32::MAX as i64;
 /// The largest value of a stored `bigint` column (a place, an arrival
 /// number, an event seq) and of a count that a row count gives.
 pub const INT8_MAXIMUM: i64 = i64::MAX;
-
-/// States a catalog enum with `ALL` and a `const fn as_str` as a closed
-/// choice of its texts: the texts and their count come from the catalog, so
-/// they cannot drift from it.
-macro_rules! wire_catalog_choice {
-    ($ty:ty, $texts:ident) => {
-        const $texts: [&str; <$ty>::ALL.len()] = {
-            let mut texts = [""; <$ty>::ALL.len()];
-            let mut index = 0;
-            while index < texts.len() {
-                texts[index] = <$ty>::ALL[index].as_str();
-                index += 1;
-            }
-            texts
-        };
-
-        impl WireShape for $ty {
-            const SHAPE: WireType = WireType::Choice(&$texts);
-        }
-
-        impl ReadWire for $ty {
-            fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-                let text = from.text()?;
-                <$ty>::ALL
-                    .iter()
-                    .copied()
-                    .find(|code| code.as_str() == text)
-                    .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
-            }
-        }
-
-        impl WriteWire for $ty {
-            fn write(&self, _out: &mut WireOut) -> Value {
-                Value::String(self.as_str().to_owned())
-            }
-        }
-    };
-}
 
 wire_catalog_choice!(RunEndKind, RUN_END_TEXTS);
 wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS);

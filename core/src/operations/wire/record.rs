@@ -291,3 +291,95 @@ macro_rules! wire_through {
         }
     };
 }
+
+/// A closed enum whose variants carry no data: a tagged union whose variants
+/// have no members. States the shape and the writer once.
+#[macro_export]
+macro_rules! unit_union {
+    ($ty:ty, { $( $variant:path => $tag:literal ),+ $(,)? }) => {
+        impl $crate::operations::wire::shape::WireShape for $ty {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                $crate::operations::wire::shape::WireType::Tagged {
+                    tag: "kind",
+                    variants: &[
+                        $( $crate::operations::wire::shape::WireVariant {
+                            tag: $tag,
+                            fields: &[],
+                        } ),+
+                    ],
+                };
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $ty {
+            fn write(
+                &self,
+                _out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                let tag = match self {
+                    $( $variant => $tag ),+
+                };
+                serde_json::json!({ "kind": tag })
+            }
+        }
+
+        impl $crate::operations::wire::read::ReadWire for $ty {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                from.only_members(&["kind"])?;
+                let kind = from.member("kind")?;
+                match kind.text()? {
+                    $( $tag => Ok($variant), )+
+                    _ => Err(kind.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
+                }
+            }
+        }
+    };
+}
+
+/// States a catalog enum with `ALL` and a `const fn as_str` as a closed
+/// choice of its texts: the texts and their count come from the catalog, so
+/// they cannot drift from it.
+#[macro_export]
+macro_rules! wire_catalog_choice {
+    ($ty:ty, $texts:ident) => {
+        const $texts: [&str; <$ty>::ALL.len()] = {
+            let mut texts = [""; <$ty>::ALL.len()];
+            let mut index = 0;
+            while index < texts.len() {
+                texts[index] = <$ty>::ALL[index].as_str();
+                index += 1;
+            }
+            texts
+        };
+
+        impl $crate::operations::wire::shape::WireShape for $ty {
+            const SHAPE: $crate::operations::wire::shape::WireType =
+                $crate::operations::wire::shape::WireType::Choice(&$texts);
+        }
+
+        impl $crate::operations::wire::read::ReadWire for $ty {
+            fn read(
+                from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                let text = from.text()?;
+                <$ty>::ALL
+                    .iter()
+                    .copied()
+                    .find(|code| code.as_str() == text)
+                    .ok_or_else(|| {
+                        from.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)
+                    })
+            }
+        }
+
+        impl $crate::operations::wire::write::WriteWire for $ty {
+            fn write(
+                &self,
+                _out: &mut $crate::operations::wire::write::WireOut,
+            ) -> serde_json::Value {
+                serde_json::Value::String(self.as_str().to_owned())
+            }
+        }
+    };
+}

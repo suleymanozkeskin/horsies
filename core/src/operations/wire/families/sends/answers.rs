@@ -38,7 +38,7 @@ use crate::workflow_engine::signals::{
 use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
-use crate::{wire_answer, wire_answer_rw, wire_union, wire_union_rw};
+use crate::{unit_union, wire_answer, wire_answer_rw, wire_union, wire_union_rw};
 
 /// The lowest `integer` (`int4`) of PostgreSQL, a JSON integer.
 pub(crate) const INT4_LOWEST: i64 = i32::MIN as i64;
@@ -57,52 +57,6 @@ pub(crate) type Int8 = Decimal<{ i64::MIN }, { i64::MAX }>;
 pub(crate) type ClassId = Int<1, INT2_HIGHEST>;
 /// A count of a batch.
 pub(crate) type BatchCount = Int<0, { BATCH_ITEM_MAXIMUM as i64 }>;
-
-/// A closed enum whose variants carry no data: a tagged union whose variants
-/// have no members. States the shape and the writer once.
-macro_rules! unit_union {
-    ($ty:ty, { $( $variant:path => $tag:literal ),+ $(,)? }) => {
-        impl $crate::operations::wire::shape::WireShape for $ty {
-            const SHAPE: $crate::operations::wire::shape::WireType =
-                $crate::operations::wire::shape::WireType::Tagged {
-                    tag: "kind",
-                    variants: &[
-                        $( $crate::operations::wire::shape::WireVariant {
-                            tag: $tag,
-                            fields: &[],
-                        } ),+
-                    ],
-                };
-        }
-
-        impl $crate::operations::wire::write::WriteWire for $ty {
-            fn write(
-                &self,
-                _out: &mut $crate::operations::wire::write::WireOut,
-            ) -> serde_json::Value {
-                let tag = match self {
-                    $( $variant => $tag ),+
-                };
-                serde_json::json!({ "kind": tag })
-            }
-        }
-
-        impl $crate::operations::wire::read::ReadWire for $ty {
-            fn read(
-                from: &$crate::operations::wire::read::Reader<'_>,
-            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
-                from.only_members(&["kind"])?;
-                let kind = from.member("kind")?;
-                match kind.text()? {
-                    $( $tag => Ok($variant), )+
-                    _ => Err(kind.shape($crate::operations::wire::read::ShapeCause::VariantUnknown)),
-                }
-            }
-        }
-    };
-}
-
-pub(crate) use unit_union;
 
 /// Raises the defect of an answer that holds a value that its type cannot
 /// write: a refusal inside an answer, which `apply` turns into an error.

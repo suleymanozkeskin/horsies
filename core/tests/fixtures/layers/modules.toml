@@ -71,6 +71,7 @@
 "operations::ops::replay_test" = "core"
 "operations::reads::public_state" = "store"
 "operations::site" = "model"
+"operations::wire::code" = "model"
 "operations::wire::context" = "durable"
 "operations::wire::read" = "model"
 "operations::wire::record" = "model"

@@ -280,14 +280,18 @@ pub(crate) fn beside_earlier_call(refusal: Refusal, earlier: &EarlierCall) -> Re
         (
             EarlierCall::LostItsReply(lost_call),
             FailureClass::Transient | FailureClass::DatabaseRefused,
-        ) => Refusal {
-            kind: RefusalKind::OutcomeUnknown {
-                why: WhyUnknown::ReplyLost,
-                lost_call: lost_call.clone(),
-            },
-            detail: detail_with_fault(EARLIER_CALL_LOST_DETAIL, &refusal.kind, &refusal.detail),
-            subject: refusal.subject,
-        },
+        ) => {
+            let detail =
+                detail_with_fault(EARLIER_CALL_LOST_DETAIL, &refusal.kind, &refusal.detail);
+            Refusal::new(
+                RefusalKind::OutcomeUnknown {
+                    why: WhyUnknown::ReplyLost,
+                    lost_call: lost_call.clone(),
+                },
+                refusal.subject,
+                detail,
+            )
+        }
         (
             EarlierCall::LostItsReply(_),
             FailureClass::LostReply
