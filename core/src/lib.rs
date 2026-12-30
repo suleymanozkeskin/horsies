@@ -390,8 +390,8 @@ pub(crate) use perennial_core_durable::durable::{
     DurableSleepRequest, DurableStepOutcome, DurableSuspendReason, DurableSuspendSignal,
     DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, HeldRunNotActive,
     InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
-    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow,
-    RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
+    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepRow,
+    RecordedStepValue, RecordedValue, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
     SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
 };

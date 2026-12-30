@@ -19,7 +19,9 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::step_ends::{end_step_rows_sql, write_step_ends_in, StepEnd, END_STEP_ROWS};
+use super::step_ends::{
+    end_step_rows_sql, write_step_ends_in, StepEnd, StepEndLeaves, StepEndValue, END_STEP_ROWS,
+};
 use super::*;
 use crate::durable::waits::{WaitAllAnswer, WaitMember, WaitUntil};
 use crate::durable_test_support::graph_harness::{
@@ -372,10 +374,8 @@ async fn assert_outputs_of_the_children(h: &GraphTestHarness, run: Uuid, count: 
         h.db.client()
             .query_one(
                 "SELECT count(*) FROM perennial.perennial_workflow_run_steps s \
-                 JOIN perennial.perennial_workflow_run_step_outcomes o \
-                   ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-                 WHERE s.workflow_run_id = $1 AND s.kind = 4 AND o.outcome_kind = 1 \
-                   AND o.envelope = '\\x00'::bytea \
+                 WHERE s.workflow_run_id = $1 AND s.kind = 4 AND s.state = 4 \
+                   AND s.envelope = '\\x00'::bytea \
                        || convert_to('\"' || s.child_workflow_run_id::text || '\"', 'UTF8')",
                 &[&run],
             )
@@ -459,12 +459,13 @@ async fn the_release_of_children_runs_the_same_statements_for_three_and_for_fort
     assert_eq!(counts[1], counts[2]);
 }
 
-/// Only the wake-up that holds the claim of a run writes its step rows, so an end of
-/// a step with no started row is a defect, never an end that nobody sees.
-#[tokio::test]
-async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
-    let h = harness().await;
-    let run = h.start_graph(PARENT, 1, b"{}").await;
+/// The answer of [`write_step_ends_in`] for the one end `end` of `run`, in a transaction
+/// that is rolled back.
+async fn written_and_rolled_back(
+    h: &GraphTestHarness,
+    run: Uuid,
+    end: StepEnd,
+) -> Result<(), BrokerError> {
     let deadline = test_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
         .await
@@ -479,26 +480,71 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
         retention_class_id: h.workflow_class_id,
         wake_up_generation: 1,
     };
-    let end = StepEnd {
-        step_seq: 7,
-        kind: DurableStepKind::QueuedTask,
-        task_run_id: None,
-        state: DurableStepState::Failed,
-        ended_rank: 1,
+    let leaves = StepEndLeaves {
+        steps: "perennial_workflow_run_steps",
+        runs: "perennial_workflow_runs",
     };
-    let written = write_step_ends_in(
-        &mut tx,
-        StatementLog::Off,
-        "perennial_workflow_run_steps",
-        scope,
-        &[end],
-        chrono::Utc::now(),
-        deadline,
-    )
-    .await;
+    let (log, at) = (StatementLog::Off, chrono::Utc::now());
+    let written = write_step_ends_in(&mut tx, log, leaves, scope, &[end], at, deadline).await;
     let _ended = tx.rollback(deadline).await;
+    written
+}
+
+/// Only the wake-up that holds the claim of a run writes its step rows, so an end of
+/// a step with no started row is a defect, never an end that nobody sees.
+#[tokio::test]
+async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
+    let h = harness().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    for (kind, state, value) in [
+        (
+            DurableStepKind::QueuedTask,
+            DurableStepState::Failed,
+            StepEndValue::NotOnTheStepRow,
+        ),
+        // The run stands for a completed child here: its row is there, and the step is not.
+        (
+            DurableStepKind::ChildWorkflow,
+            DurableStepState::Succeeded,
+            StepEndValue::OutputOfChild(run),
+        ),
+    ] {
+        let end = StepEnd {
+            step_seq: 7,
+            kind,
+            task_run_id: None,
+            state,
+            ended_rank: 1,
+            value,
+        };
+        let written = written_and_rolled_back(&h, run, end).await;
+        assert!(
+            matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains("[7]")),
+            "{kind:?}: {written:?}"
+        );
+    }
+}
+
+/// The output of a completed child is copied from its row. A child with no row is a
+/// defect that names the child: its step never succeeds with a value that is made up.
+#[tokio::test]
+async fn a_completed_child_with_no_row_is_a_defect_that_names_the_child() {
+    let h = harness().await;
+    let run = h.start_graph(PARENT, 1, b"{}").await;
+    let child = perennial_core_store::history::identity::uuid7::mint_task_id().expect("an id");
+    let end = StepEnd {
+        step_seq: 1,
+        kind: DurableStepKind::ChildWorkflow,
+        task_run_id: None,
+        state: DurableStepState::Succeeded,
+        ended_rank: 1,
+        value: StepEndValue::OutputOfChild(child),
+    };
+
+    let written = written_and_rolled_back(&h, run, end).await;
+
     assert!(
-        matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains("[7]")),
+        matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains(&child.to_string())),
         "{written:?}"
     );
 }

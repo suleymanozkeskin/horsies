@@ -94,6 +94,9 @@ async fn a_task_run_lists_its_latest_values_by_name_with_their_stored_form() {
             StoredPublishedForm::AboveAskedSize { stored_bytes } => {
                 panic!("{} has {stored_bytes} bytes", value.name)
             }
+            StoredPublishedForm::WorkEndGone { task_run_id } => {
+                panic!("{} lost the end of the task run {task_run_id}", value.name)
+            }
         })
         .collect();
     assert_eq!(

@@ -748,8 +748,6 @@ core/store/src/broker/enqueue_task/caller_tx.rs	ORIGIN_RERUN	i16	3	no
 core/store/src/broker/enqueue_task/caller_tx.rs	ORIGIN_SEND	i16	1	no
 core/store/src/broker/enqueue_task/caller_tx.rs	ORIGIN_SENT_BY_RUN	i16	7	no
 core/store/src/broker/history_reads.rs	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
-core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_FAILED	i16	2	no
-core/store/src/broker/history_reads/step_values.rs	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/store/src/broker/migrations.rs	BASELINE_MIGRATION_VERSION	i64	2	no
 core/store/src/broker/migrations.rs	BASELINE_MIN_COMPATIBLE_VERSION	i64	2	no
 core/store/src/broker/migrations.rs	CHECKSUM_BYTES	usize	48	yes

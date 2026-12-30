@@ -58,6 +58,8 @@ pub(crate) enum ShownValueView {
     Erased,
     /// The codec of this app does not read the stored form.
     Unreadable,
+    /// The value was the result of a task run whose record is gone.
+    Removed,
 }
 
 impl ShownValueView {
@@ -66,6 +68,7 @@ impl ShownValueView {
             StoredPublishedForm::AboveAskedSize { stored_bytes } => {
                 return Self::too_large(*stored_bytes)
             }
+            StoredPublishedForm::WorkEndGone { .. } => return Self::Removed,
             StoredPublishedForm::Loaded { stored, context } => (stored, context),
         };
         match decode_stored_bytes(Some(codec), stored, context) {

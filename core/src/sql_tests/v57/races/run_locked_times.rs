@@ -97,8 +97,6 @@ const STORED_TIMES: &str = "SELECT fact, at FROM ( \
                LATERAL (VALUES ('recorded_at', s.recorded_at), ('started_at', s.started_at), ('ended_at', s.ended_at), \
                                ('inline_attempt_began_at', s.inline_attempt_began_at)) t(name, at) \
         WHERE s.workflow_run_id = $1 \
-        UNION ALL SELECT 'outcome of step ' || step_seq, recorded_at \
-        FROM perennial.perennial_workflow_run_step_outcomes WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'published value ' || publish_count, set_at \
         FROM perennial.perennial_workflow_run_published_values WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'quarantine row ' || quarantine_event_seq, quarantined_at \

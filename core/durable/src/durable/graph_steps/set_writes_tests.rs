@@ -513,6 +513,67 @@ async fn assert_probe_per_step(observer: &Client, leaf: &str, condition: &str) {
     );
 }
 
+/// The graph whose first node, a sleep to a past time, ends in the build.
+const SLEPT_GRAPH: &str = "wf.set_writes_slept";
+
+/// A slice that writes the row of a step again gives no value to a step that ended before.
+/// The row keeps the value that the slice of the end wrote.
+#[tokio::test]
+async fn a_later_write_of_an_ended_step_keeps_its_value() {
+    let config = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph(SLEPT_GRAPH));
+    let mut h = GraphTestHarness::new(config).await;
+    h.register_builder(SLEPT_GRAPH, 1, |_| {
+        let past = GraphTimerTarget::until(chrono::Utc::now() - chrono::TimeDelta::minutes(5));
+        let hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(1, "past", past, vec![]),
+                GraphNodeSpec::sleep(2, "long", hour, vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+    let run = h.start_graph(SLEPT_GRAPH, 1, b"{}").await;
+    let built = h.pump_one_wake_up(None).await.expect("the build");
+    let observer = h.db.connect().await;
+    let value = "SELECT envelope FROM perennial.perennial_workflow_run_steps \
+                 WHERE workflow_run_id = $1 AND step_seq = 1";
+    let written: Option<Vec<u8>> = observer
+        .query_opt(value, &[&run])
+        .await
+        .expect("read the value")
+        .unwrap_or_else(|| panic!("the build wrote no step: {built:?}"))
+        .get(0);
+    assert_eq!(written, Some(plain_stored(b"null")));
+
+    let update = changed_steps_update_sql("perennial_workflow_run_steps");
+    let again = format!(
+        "PREPARE write_again AS {update}; \
+         DO $do$ DECLARE s record; BEGIN \
+         SELECT * INTO s FROM perennial.perennial_workflow_run_steps \
+          WHERE workflow_run_id = '{run}' AND step_seq = 1; \
+         EXECUTE format('EXECUTE write_again(%L, %L, ARRAY[1], ARRAY[%L]::int2[], \
+             ARRAY[NULL]::uuid[], ARRAY[NULL]::uuid[], ARRAY[%L]::timestamptz[], \
+             ARRAY[%L]::timestamptz[], ARRAY[%L]::timestamptz[], ARRAY[%L]::int4[], \
+             ARRAY[%L]::int4[], ARRAY[0]::int2[], ARRAY[0]::int2[], ARRAY[0]::int2[], \
+             ARRAY[NULL]::int4[], ARRAY[NULL]::int8[], ARRAY[NULL]::bytea[])', \
+             s.workflow_run_id, s.retention_class_id, s.state, s.due_at, s.started_at, \
+             s.ended_at, s.ended_rank, s.input_rank_bound); \
+         END $do$"
+    );
+    observer
+        .batch_execute(&again)
+        .await
+        .expect("write the row of the ended step again");
+
+    let kept: Option<Vec<u8>> = observer
+        .query_one(value, &[&run])
+        .await
+        .expect("read the value again")
+        .get(0);
+    assert_eq!(kept, written);
+}
+
 #[tokio::test]
 async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_in_a_generic_plan()
 {

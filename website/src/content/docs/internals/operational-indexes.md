@@ -8,7 +8,7 @@ tags: [internals, indexes, postgres, performance, partitions]
 
 # Operational Indexes
 
-The 14 fact tables hold the history of runs. Perennial defines their indexes on the table. A new leaf partition gets the same indexes when it is attached. An index for a query of your application is yours to create.
+The 13 fact tables hold the history of runs. Perennial defines their indexes on the table. A new leaf partition gets the same indexes when it is attached. An index for a query of your application is yours to create.
 
 ## Partition Layout
 

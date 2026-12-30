@@ -26,6 +26,7 @@ use perennial_core_model::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use perennial_core_model::core::keys::key_text::canonical_key_text;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::workflow_reads::WorkflowRunLocation;
+use perennial_core_store::test_support::step_values::step_values;
 use perennial_core_store::test_support::{pass_time, LogCapture};
 use perennial_core_store::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use perennial_core_store::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -59,7 +60,7 @@ const REPEATS: usize = 2 * PIECES_WITH_STATEMENTS_MAXIMUM + 1;
 /// The statements that read the inbox and the outcomes of the steps.
 const LOAD_INBOX: &str = "durable_frontier_load_inbox";
 
-const LOAD_OUTCOMES: &str = "durable_load_active_segment_outcomes";
+const LOAD_OUTCOMES: &str = "durable_load_segment_values_on_step_rows";
 
 /// The commit of phase 1, and the one of the drain after it.
 const PHASE_1: usize = 1;
@@ -129,11 +130,13 @@ struct JournalStep {
 async fn journal_of(h: &GraphTestHarness, run: Uuid) -> Vec<JournalStep> {
     h.db.client()
         .query(
-            "SELECT s.step_seq, s.kind, s.state, s.ended_rank, o.outcome_kind, o.envelope \
-             FROM perennial.perennial_workflow_run_steps s \
-             LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
-               ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-             WHERE s.workflow_run_id = $1 ORDER BY s.step_seq",
+            concat!(
+                "SELECT s.step_seq, s.kind, s.state, s.ended_rank, o.outcome_kind, o.envelope \
+                 FROM perennial.perennial_workflow_run_steps s LEFT JOIN ",
+                step_values!(),
+                " o ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+                 WHERE s.workflow_run_id = $1 ORDER BY s.step_seq"
+            ),
             &[&run],
         )
         .await

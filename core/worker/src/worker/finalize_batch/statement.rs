@@ -30,10 +30,9 @@ const SQLSTATE_OUT_OF_MEMORY: &str = "53200";
 /// The tables that hold what an attempt end says. A refused constraint of one
 /// of them, or of a leaf of it (its name starts with the name of its table),
 /// is about the content of a row of the batch.
-const TABLES_OF_END_CONTENT: [&str; 3] = [
+const TABLES_OF_END_CONTENT: [&str; 2] = [
     "perennial_task_run_ends",
     "perennial_task_run_superseded_attempts",
-    "perennial_workflow_run_step_outcomes",
 ];
 
 /// Concrete [`EndBatchWriter`] backed by a [`CorePool`] and `perennial_end_task_run`.

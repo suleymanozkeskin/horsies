@@ -20,15 +20,15 @@ use super::run_steps::{StepEnd, SIGNAL_WAIT_STEP, SLEEP_STEP, STEP_STARTED};
 use super::slice::{SliceContext, SliceState};
 use super::starts::NodeStart;
 use super::{
-    error_code_id_in, try_consume_buffered_signal_in, StepOutcomeRow, DELETE_OPEN_WAITS,
+    error_code_id_in, try_consume_buffered_signal_in, StepRowValue, DELETE_OPEN_WAITS,
     INSERT_OPEN_WAIT,
 };
-use perennial_core_db::db::{ParameterType, Transaction};
+use perennial_core_db::db::Transaction;
 use perennial_core_model::catalog::BuiltInCode;
-use perennial_core_store::broker::claims::is_undefined_table;
 use perennial_core_store::broker::contract_breach::ContractBreach;
-use perennial_core_store::broker::core_rows::{execute_in, execute_unnamed_in};
+use perennial_core_store::broker::core_rows::execute_in;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::step_value_home::{HeldStepError, HeldStepValue, SharedBytes};
 use perennial_core_store::workflow_engine::args_merge::{
     encode_plain_null_bytes, encode_step_error_envelope,
 };
@@ -36,9 +36,6 @@ use perennial_core_store::workflow_engine::graph_runtime::{
     GraphSignalWaitNodeSpec, GraphSleepNodeSpec,
 };
 use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
-
-/// The statement that records one outcome for a group of ended waits.
-const INSERT_ENDED_WAIT_OUTCOMES: &str = "graph_steps_insert_ended_wait_outcomes";
 
 /// The end of a wait with no signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +47,7 @@ enum WaitEnd {
 }
 
 /// Starts the sleep node `step_seq`: a sleep whose due time has passed ends at
-/// once. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and the node does
-/// not end.
+/// once.
 ///
 /// Errors: a statement failed.
 pub(super) async fn start_sleep_in(
@@ -60,29 +56,25 @@ pub(super) async fn start_sleep_in(
     state: &mut SliceState,
     step_seq: i32,
     spec: &GraphSleepNodeSpec,
-) -> Result<LeafAnswer<NodeStart>, BrokerError> {
+) -> Result<NodeStart, BrokerError> {
     let db_now = ctx.start.db_now;
     let due_at = spec.target.resolve_due_at(db_now);
     if due_at > db_now {
         open_wait_in(tx, ctx, state, (step_seq, SLEEP_STEP), due_at).await?;
-        return Ok(LeafAnswer::Answered(NodeStart::Waits));
+        return Ok(NodeStart::Waits);
     }
     let ended = [step_seq];
-    let record = record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::SleepIsOver);
-    let LeafAnswer::Answered(()) = record.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+    record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::SleepIsOver).await?;
     state
         .steps
         .end_at_its_start(step_seq, StepEnd::Succeeded, (db_now, due_at));
-    Ok(LeafAnswer::Answered(NodeStart::EndedAtOnce))
+    Ok(NodeStart::EndedAtOnce)
 }
 
 /// Starts the signal wait node `step_seq`: it takes the oldest buffered signal of
 /// its name and key, and ends at once with it. With no such signal it ends at
 /// once when its due time has passed, and else it waits. [`LeafAnswer::LeafGone`]: a
-/// leaf that the start needs is gone (of the signals, of the outcomes or of the
-/// published values), and the node does not start.
+/// leaf that the start needs is gone (of the signals or of the published values), and the node does not start.
 ///
 /// Errors: a statement failed.
 pub(super) async fn start_signal_wait_in(
@@ -98,7 +90,6 @@ pub(super) async fn start_signal_wait_in(
         tx,
         ctx.start.log,
         ctx.leaves.signals,
-        ctx.leaves.outcomes,
         ctx.leaves.published_values,
         begun.workflow_run_id,
         begun.retention_class_id,
@@ -112,17 +103,17 @@ pub(super) async fn start_signal_wait_in(
         ctx.start.deadline,
     ))
     .await?;
-    let LeafAnswer::Answered(took_a_signal) = looked else {
+    let LeafAnswer::Answered(taken) = looked else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let end = if took_a_signal {
+    let end = if let Some(signal_seq) = taken {
+        state
+            .steps
+            .hold_value(step_seq, StepRowValue::TookSignal { signal_seq });
         StepEnd::Succeeded
     } else if due_at <= db_now {
         let ended = [step_seq];
-        let record = record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::NoSignalCame);
-        let LeafAnswer::Answered(()) = record.await? else {
-            return Ok(LeafAnswer::LeafGone);
-        };
+        record_ended_waits_in(tx, ctx, state, &ended, WaitEnd::NoSignalCame).await?;
         StepEnd::Failed
     } else {
         open_wait_in(tx, ctx, state, (step_seq, SIGNAL_WAIT_STEP), due_at).await?;
@@ -161,8 +152,7 @@ async fn open_wait_in(
 
 /// Ends the step of every open wait whose due time has passed: a sleep succeeds,
 /// and a signal wait fails with `SIGNAL_WAIT_TIMED_OUT`. The statements do not
-/// grow with the waits. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and
-/// `state` is used no more.
+/// grow with the waits.
 ///
 /// Errors: a statement failed, or an open wait names a step with no row or has a
 /// kind that no graph step has.
@@ -170,7 +160,7 @@ pub(super) async fn end_due_waits_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<LeafAnswer<()>, BrokerError> {
+) -> Result<(), BrokerError> {
     let db_now = ctx.start.db_now;
     let run_id = ctx.start.begun.workflow_run_id;
     let due: Vec<(i32, i16)> = state
@@ -216,10 +206,7 @@ pub(super) async fn end_due_waits_in(
         };
         state.steps.end(step_seq, end, db_now);
     }
-    let record = record_ended_waits_in(tx, ctx, state, &sleeps, WaitEnd::SleepIsOver);
-    let LeafAnswer::Answered(()) = record.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+    record_ended_waits_in(tx, ctx, state, &sleeps, WaitEnd::SleepIsOver).await?;
     record_ended_waits_in(tx, ctx, state, &signal_waits, WaitEnd::NoSignalCame).await
 }
 
@@ -247,8 +234,8 @@ pub(super) async fn delete_open_waits_in(
     Ok(())
 }
 
-/// Records the outcome `end` of each step of `step_seqs`, in one statement; none
-/// when it is empty. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
+/// Gives the value `end` to each step of `step_seqs`, in memory: the flush of the slice
+/// writes it with the row. Registers the error code of a timeout when it is new.
 ///
 /// Errors: a statement failed.
 async fn record_ended_waits_in(
@@ -257,89 +244,34 @@ async fn record_ended_waits_in(
     state: &mut SliceState,
     step_seqs: &[i32],
     end: WaitEnd,
-) -> Result<LeafAnswer<()>, BrokerError> {
+) -> Result<(), BrokerError> {
     if step_seqs.is_empty() {
-        return Ok(LeafAnswer::Answered(()));
+        return Ok(());
     }
-    let (outcome_kind, error_code_id, envelope): (i16, Option<i32>, Vec<u8>) = match end {
-        WaitEnd::SleepIsOver => (1, None, encode_plain_null_bytes()),
+    let (on_the_row, held) = match end {
+        WaitEnd::SleepIsOver => {
+            let null = SharedBytes::new(encode_plain_null_bytes());
+            let held = HeldStepValue::Succeeded(null.clone());
+            (StepRowValue::Output(null), held)
+        }
         WaitEnd::NoSignalCame => {
             let code = BuiltInCode::SignalWaitTimedOut.as_str();
             let (log, reg, deadline) = (ctx.start.log, ctx.start.reg, ctx.start.deadline);
             let find = error_code_id_in(tx, log, reg, code, deadline);
             let error_code_id = Box::pin(find).await?;
-            let error = encode_step_error_envelope(code, Some("graph signal wait timed out"), None);
-            (2, Some(error_code_id), error)
+            let message = Some("graph signal wait timed out");
+            let packed = SharedBytes::new(encode_step_error_envelope(code, message, None));
+            let held = HeldStepValue::Failed(HeldStepError::as_stored(code, message, None));
+            let error = StepRowValue::Error {
+                error_code_id,
+                packed,
+            };
+            (error, held)
         }
     };
-    let outcome = (outcome_kind, error_code_id, envelope.as_slice());
-    let insert = insert_ended_wait_outcomes_in(tx, ctx, step_seqs, outcome);
-    let LeafAnswer::Answered(()) = insert.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
     for step_seq in step_seqs {
-        let outcome = StepOutcomeRow {
-            signal_seq: None,
-            envelope: Some(envelope.clone()),
-        };
-        state.outcomes.insert(*step_seq, outcome);
+        state.steps.hold_value(*step_seq, on_the_row.clone());
+        state.outcomes.insert(*step_seq, held.clone());
     }
-    Ok(LeafAnswer::Answered(()))
-}
-
-/// Inserts the outcome (its kind, its error code and its envelope) for each step
-/// of `step_seqs`. No outcome of these steps can exist: each of them has not
-/// ended, and the slice holds the run row lock and the workflow run lock.
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
-///
-/// Errors: the statement failed.
-async fn insert_ended_wait_outcomes_in(
-    tx: &mut Transaction<'_>,
-    ctx: &SliceContext<'_>,
-    step_seqs: &[i32],
-    (outcome_kind, error_code_id, envelope): (i16, Option<i32>, &[u8]),
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let begun = ctx.start.begun;
-    let sql = format!(
-        "INSERT INTO perennial.{} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) \
-         SELECT $1, $2, NULL::bigint, ended.step_seq, $4, $5, $6, $7 \
-         FROM unnest($3::int4[]) AS ended(step_seq) \
-         ORDER BY ended.step_seq",
-        ctx.leaves.outcomes
-    );
-    let inserted = execute_unnamed_in(
-        tx,
-        ctx.start.log,
-        INSERT_ENDED_WAIT_OUTCOMES,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4Array,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &begun.workflow_run_id,
-            &ctx.start.db_now,
-            &step_seqs,
-            &error_code_id,
-            &outcome_kind,
-            &begun.retention_class_id,
-            &envelope,
-        ],
-        ctx.start.deadline,
-    )
-    .await;
-    match inserted {
-        Ok(()) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: no end of a wait is written.
-        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
-        Err(err) => Err(BrokerError::Statement(err)),
-    }
+    Ok(())
 }

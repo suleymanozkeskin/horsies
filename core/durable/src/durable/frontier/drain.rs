@@ -537,6 +537,7 @@ async fn end_steps_in(
             task_run_id: None,
             state: DurableStepState::Cancelled,
             ended_rank: run.count_step_end(),
+            value: StepEndValue::NotOnTheStepRow,
         });
     }
     for step in cancelled_tasks {
@@ -549,9 +550,19 @@ async fn end_steps_in(
             task_run_id: None,
             state: DurableStepState::KeptRunning,
             ended_rank: run.count_step_end(),
+            value: StepEndValue::NotOnTheStepRow,
         });
     }
-    write_step_ends_in(tx, log, &leaves.steps_leaf, scope, &ends, at, deadline).await?;
+    write_step_ends_in(
+        tx,
+        log,
+        leaves.step_end_leaves(),
+        scope,
+        &ends,
+        at,
+        deadline,
+    )
+    .await?;
     record_released_children_in(tx, log, scope, &open.released_children, at, deadline).await?;
     let mut ended: Vec<i32> = ends.iter().map(|end| end.step_seq).collect();
     for step in &open.between_attempts {

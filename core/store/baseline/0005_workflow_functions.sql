@@ -58,7 +58,6 @@ BEGIN
     IF p_table NOT IN (
         'perennial_workflow_runs',
         'perennial_workflow_run_steps',
-        'perennial_workflow_run_step_outcomes',
         'perennial_workflow_run_signals',
         'perennial_workflow_run_signal_replies',
         'perennial_workflow_run_published_values',

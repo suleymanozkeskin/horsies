@@ -39,9 +39,6 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
-use super::step_values::{
-    apply_step_values, read_step_outcome_on, step_run_values, values_source_of, StepValuesSource,
-};
 use super::{
     classify_absent_task_run_on, decode_col, decode_live_attempt_row, decode_task_run_end_row,
     ended_run, read_task_run_detail, retention_family_of_task_run_id, TaskReadError,
@@ -463,8 +460,7 @@ async fn probe_class(
     }
     let facts = tree_facts_of_end_row(&row)?;
     let codec_root = codec_root_of_end_row(conn, request, class_id, meta, facts).await?;
-    let mut end = decode_task_run_end_row(&row, request.codec, codec_root)?;
-    complete_step_end(conn, request, class_id, meta, facts, codec_root, &mut end).await?;
+    let end = decode_task_run_end_row(&row, request.codec, codec_root)?;
     let ended = CheckedEndRead::Read(TaskEndRead::Ended(Box::new(end)));
     Ok(ClassProbe::Found(ProbedRun::Answered(ended)))
 }
@@ -478,42 +474,6 @@ fn tree_facts_of_end_row(
         rerun_root_task_run_id: decode_col(row, END_PROBE_STATEMENT, "rerun_root_task_run_id")?,
         step_seq: decode_col(row, END_PROBE_STATEMENT, "step_seq")?,
     })
-}
-
-/// Puts the values of a step task run, which its step stores, into its end.
-async fn complete_step_end(
-    conn: &mut PooledConnection,
-    request: &EndReadRequest<'_>,
-    class_id: i16,
-    meta: RetentionClassMeta,
-    facts: TaskRunTreeFacts,
-    codec_root: CodecRoot,
-    end: &mut TaskRunEndRecord,
-) -> Result<(), TaskReadError> {
-    match values_source_of(end, facts)? {
-        StepValuesSource::EndRow => Ok(()),
-        StepValuesSource::OutcomeRow(owner) => {
-            let row = read_step_outcome_on(
-                conn,
-                request.log,
-                request.task_run_id,
-                owner,
-                class_id,
-                meta,
-                request.deadline,
-            )
-            .await?;
-            let values = step_run_values(
-                request.task_run_id,
-                end.outcome,
-                &row,
-                request.codec,
-                codec_root,
-            )?;
-            apply_step_values(end, values);
-            Ok(())
-        }
-    }
 }
 
 /// The codec root of the run whose tree facts are `facts`: the root that the

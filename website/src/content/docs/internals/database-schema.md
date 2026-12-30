@@ -1,12 +1,12 @@
 ---
 title: Database Schema
 section: shared
-summary: The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
+summary: The PostgreSQL schema of Perennial - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema.
 related: [performance, operational-indexes, serialization, ../concepts/architecture]
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`. The baseline installs 70 tables and 130 functions.
+The schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `perennial`.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/store/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -1182,9 +1182,9 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 20.
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival, 9 its stored record could not be read: its last claim ended it before a begin. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
 | `retention_class_id` | `smallint` | no |  |
 | `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
-| `error_message` | `text` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome row) |
-| `result` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its result on its outcome row) |
-| `error_data` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH); written by the end batch only; NULL on every other end path. Not a feed column |
+| `error_message` | `text` | yes | an end with an error: its message, when it has one |
+| `result` | `bytea` | yes | a completed end: its result. A step (origin 4) always has one here: a result of no value is the stored null |
+| `error_data` | `bytea` | yes | a failed end: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH); written by the end batch only; NULL on every other end path. Not a feed column |
 
 Indexes:
 
@@ -1367,7 +1367,7 @@ Indexes:
 
 One step of a workflow run: a graph node, or one recorded call of a durable function.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 29.
+Partitioned by LIST (retention_class_id). CHECK constraints: 32.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1384,10 +1384,12 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 | `inline_attempt_claimed_at` | `timestamp with time zone` | yes | the claim time of the wake-up entry of the wake-up that began it |
 | `inline_attempt_began_at` | `timestamp with time zone` | yes | greatest(the run-locked time, the claim time) of the begin |
 | `inline_attempt_claim_generation` | `bigint` | yes | the wake-up generation that began it |
+| `outcome_signal_seq` | `bigint` | yes | the value of the step is a signal: kind 6 resolved by it, or kind 13 or 14 answered by a signal arrival member; the signal row holds the payload |
 | `step_seq` | `integer` | no | 1-based step number (graph: node index + 1; durable: call order) |
 | `span_id` | `bigint` | no | the span id of this step or wait span, nonzero |
 | `wake_up_span_id` | `bigint` | no | the span id of the wake-up that opened this step or wait, nonzero |
 | `ended_rank` | `integer` | yes | the order in which the wake-up recorded the end (every ended step) |
+| `outcome_error_code_id` | `integer` | yes | set exactly when the envelope holds an error |
 | `input_rank_bound` | `integer` | yes | a started graph task step: its input uses only dependencies with a lower ended rank (the next_ended_rank at the start) |
 | `segment` | `integer` | yes | durable: the segment of the call |
 | `remaining_members` | `integer` | yes | kinds 14, 15: the work members not ended yet; kind 14 also counts its other-run members that have not answered |
@@ -1405,23 +1407,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 | `change_fact_kinds` | `smallint[]` | yes | the fact of each other-run member, by position: 1 end, 2 state, 3 one published value |
 | `change_value_name_ids` | `integer[]` | yes | the published value name of each other-run member, by position; 0 for facts 1 and 2 |
 | `signal_match_key_digests` | `uuid[]` | yes | kinds 6, 13 and 14: the match key digest of each signal member, by position of signal_name_ids; a NULL element: the member has no match key |
-
-#### `perennial_workflow_run_step_outcomes`
-
-The outcome of a step. It is the only store of it. Written once.
-
-Partitioned by LIST (retention_class_id). CHECK constraints: 4.
-
-| Column | Type | Null | Meaning |
-|---|---|---|---|
-| `workflow_run_id` | `uuid` | no |  |
-| `recorded_at` | `timestamp with time zone` | no |  |
-| `signal_seq` | `bigint` | yes | kind 6 resolved by a signal, or kind 13 or 14 answered by a signal arrival member: the signal row holds the payload |
-| `step_seq` | `integer` | no |  |
-| `error_code_id` | `integer` | yes | set exactly for a failed outcome |
-| `outcome_kind` | `smallint` | no | 1 succeeded, 2 failed |
-| `retention_class_id` | `smallint` | no |  |
-| `envelope` | `bytea` | yes | the stored envelope, byte for byte; NULL when signal_seq names it |
+| `envelope` | `bytea` | yes | the value of the ended step, byte for byte: a result, an answer or an error. A step of kind 1, 2 or 3 with a task run of its own has it on the end row of that task run, and the three value columns are NULL here |
 
 #### `perennial_workflow_run_signals`
 

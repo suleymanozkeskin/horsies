@@ -558,8 +558,10 @@ async fn assert_one_outcome_of_the_wait(h: &GraphTestHarness, run: Uuid) -> i16 
     let observer = h.db.connect().await;
     let kinds: Vec<i16> = observer
         .query(
-            "SELECT outcome_kind FROM perennial.perennial_workflow_run_step_outcomes \
-             WHERE workflow_run_id = $1 AND step_seq = 1",
+            "SELECT CASE WHEN outcome_signal_seq IS NULL THEN 2 ELSE 1 END::smallint \
+             FROM perennial.perennial_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 1 \
+               AND num_nonnulls(envelope, outcome_signal_seq) = 1",
             &[&run],
         )
         .await

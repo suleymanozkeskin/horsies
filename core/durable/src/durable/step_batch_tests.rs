@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::test_support::step_values::step_values;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -191,7 +192,8 @@ async fn rows_of(fx: &DurableFixture, run: Uuid) -> String {
     fx.db
         .client()
         .query_one(
-            "SELECT jsonb_pretty(jsonb_build_object( \
+            concat!(
+                "SELECT jsonb_pretty(jsonb_build_object( \
                 'steps', (SELECT jsonb_agg( \
                         to_jsonb(s) - '{workflow_run_id,task_run_id,started_at,ended_at,recorded_at,span_id,wake_up_span_id}'::text[] \
                         || jsonb_build_object( \
@@ -226,10 +228,12 @@ async fn rows_of(fx: &DurableFixture, run: Uuid) -> String {
                     JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
                     WHERE t.workflow_run_id = w.id), \
                 'outcomes', (SELECT jsonb_agg( \
-                        to_jsonb(o) - '{workflow_run_id,recorded_at}'::text[] ORDER BY o.step_seq) \
-                    FROM perennial.perennial_workflow_run_step_outcomes o WHERE o.workflow_run_id = w.id), \
+                        to_jsonb(o) - '{workflow_run_id}'::text[] ORDER BY o.step_seq) FROM ",
+                step_values!(),
+                " o WHERE o.workflow_run_id = w.id), \
                 'counters', jsonb_build_array(w.open_steps, w.failed_steps, w.next_ended_rank))) \
-             FROM perennial.perennial_workflow_runs w WHERE w.id = $1",
+             FROM perennial.perennial_workflow_runs w WHERE w.id = $1"
+            ),
             &[&run],
         )
         .await

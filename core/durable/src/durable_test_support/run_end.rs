@@ -87,7 +87,7 @@ pub(crate) fn failed_code(step: &WorkflowStepRecord) -> Option<&str> {
             | WorkflowStepOutcomeRead::SignalConsumed { .. }
             | WorkflowStepOutcomeRead::Cancelled { .. }
             | WorkflowStepOutcomeRead::DeadlinePassed { .. }
-            | WorkflowStepOutcomeRead::CauseRemoved(_)
+            | WorkflowStepOutcomeRead::WorkEndRemoved(_)
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
             | WorkflowStepOutcomeRead::NodeSkipped { .. }
