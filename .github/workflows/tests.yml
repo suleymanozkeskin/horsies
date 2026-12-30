@@ -629,6 +629,7 @@ jobs:
       run_webui: ${{ steps.landing.outputs.run_webui || steps.decide.outputs.run_python }}
       run_fault_harness: ${{ steps.landing.outputs.run_fault_harness }}
       run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
+      run_typescript_codegen: ${{ steps.landing.outputs.run_typescript_codegen }}
       landing_python: ${{ steps.landing.outputs.landing_python }}
       landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
       core_tests: ${{ steps.landing.outputs.core_tests }}
@@ -1421,6 +1422,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # A landing run compares these two in .github/scripts/check-generated-files.sh (job landing-generated).
+      - name: Check the public names of the Python client
+        if: inputs.scope != 'landing'
+        run: python3 -I clients/python/tools/gen_init.py --check spec/python/perennial clients/python/perennial
+
+      - name: Check the build texts of the clients
+        if: inputs.scope != 'landing'
+        run: python3 -I scripts/gen_build_text.py --check
+
       - name: Install the Rust toolchain
         run: |
           rustup toolchain install
@@ -1433,6 +1443,12 @@ jobs:
 
       - name: Check the generated Python files
         run: cargo run -p perennial-codegen -- check clients/python/perennial
+
+      # The full scope runs this check in the job typescript-codegen. A landing run runs it here, only when the branch
+      # changes an input of the generator (the check typescript_codegen of .github/scripts/landing_plan.py).
+      - name: Check the generated TypeScript files
+        if: inputs.scope == 'landing' && needs.scope.outputs.run_typescript_codegen == 'true'
+        run: cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial
 
       # In a full run the job rust has it, with the other tests from outside the core.
       # Without the tests that need a server: the full run has those.

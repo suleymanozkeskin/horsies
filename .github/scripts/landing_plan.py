@@ -63,6 +63,13 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     ),
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
+    # The inputs of perennial-typescript-codegen: the core crates that it depends on, its own crate with its model, the
+    # version in package.json, and the files that it writes (a hand edit of one).
+    'typescript_codegen': (
+        '.cargo/', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'core/', 'clients/typescript/codegen/',
+        'clients/typescript/perennial/package.json', 'clients/typescript/perennial/src/_catalog/',
+        'clients/typescript/perennial/src/engine/reason_codes.ts',
+    ),
     # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
     'fault_harness': ('core/', 'faults/', '.github/workflows/fault-suite.yml'),
 }
@@ -236,6 +243,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'run_webui': str('webui' in checks).lower(),
+        'run_typescript_codegen': str('typescript_codegen' in checks).lower(),
         'run_fault_harness': str('fault_harness' in checks).lower(),
         'core_tests': ' '.join(core.filters),
         'core_test_crates': unit_test_arguments(core.crates) if core.crates else '',
