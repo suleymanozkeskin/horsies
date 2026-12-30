@@ -60,4 +60,7 @@ def test_only_a_person_starts_the_check() -> None:
     # YAML 1.1 reads the key `on` as true.
     assert packages[True]['workflow_dispatch']['inputs']['worker_on_musl']['default'] is False
     assert 'inputs' not in packages[True]['workflow_call']
-    assert packages['jobs']['worker-on-musl']['if'] == 'inputs.worker_on_musl'
+    condition = packages['jobs']['worker-on-musl']['if']
+    assert '&& inputs.worker_on_musl &&' in condition
+    # Without it, a cancelled macOS build of another addon would skip the check.
+    assert '!cancelled()' in condition

@@ -257,8 +257,10 @@ jobs:
           if-no-files-found: error
 
   # Real workers on Alpine, with the musl addons of this run. The release does not start it: no musl package is published.
+  # It goes on when the addon of another platform failed: GitHub cancels a macOS job that gets no runner. A missing musl addon
+  # makes its own job red at the download.
   worker-on-musl:
-    if: inputs.worker_on_musl
+    if: ${{ !cancelled() && inputs.worker_on_musl && needs.platforms.result == 'success' }}
     needs: [platforms, build-addons]
     permissions:
       contents: read
