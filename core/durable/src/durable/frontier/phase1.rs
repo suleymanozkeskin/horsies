@@ -480,6 +480,7 @@ async fn load_phase1(
         step_hooks,
     } = segment;
     let ended_through = ended_through(run.segment_first_seq, &steps);
+    let run = run.with_the_counters_of_now(&steps);
     Ok(Phase1Load::Loaded(Box::new(Phase1Loaded {
         state: Phase1State {
             run,

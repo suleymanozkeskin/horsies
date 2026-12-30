@@ -102,6 +102,7 @@ use perennial_core_store::broker::enqueue_task::{
 use perennial_core_store::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
+use perennial_core_store::broker::run_counters::counters_now_join;
 use perennial_core_store::broker::terminalization::{
     end_direct_step_task_in_tx, end_task_run_batch_in_tx, DirectStepTaskEnd, EndBatchOptions,
     EndBatchTime, EndTaskRunItem, EndTaskRunItemOutcome, RunKey,
@@ -190,7 +191,7 @@ impl InlineRunLeaves {
 }
 
 /// The parameters of the prototype folded autocommit inline end statement.
-const FOLDED_END_TYPES: [ParameterType; 12] = [
+const FOLDED_END_TYPES: [ParameterType; 13] = [
     ParameterType::Uuid,        // $1 workflow_run_id
     ParameterType::Int2,        // $2 retention_class_id
     ParameterType::Int4,        // $3 worker_id
@@ -203,6 +204,7 @@ const FOLDED_END_TYPES: [ParameterType; 12] = [
     ParameterType::Int2,        // $10 attempt
     ParameterType::Int4,        // $11 step_seq
     ParameterType::Bytea,       // $12 stored result envelope
+    ParameterType::Int4,        // $13 the rank of the next ended step
 ];
 
 /// SQL template for the prototype folded autocommit inline end statement.
@@ -212,7 +214,7 @@ const FOLDED_END_TEMPLATE: &str = "\
     WITH iso AS MATERIALIZED ( \
         SELECT current_setting('transaction_isolation') = 'read committed' AS ok \
     ), run AS MATERIALIZED ( \
-        SELECT r.state, r.next_ended_rank \
+        SELECT r.state, greatest(r.next_ended_rank, $13) AS next_ended_rank \
         FROM iso \
         JOIN perennial.perennial_workflow_runs r \
           ON iso.ok \
@@ -284,12 +286,6 @@ const FOLDED_END_TEMPLATE: &str = "\
         CROSS JOIN clocked \
         WHERE s.workflow_run_id = $1 AND s.step_seq = $11 AND s.retention_class_id = $2 \
           AND s.state = 3 \
-    ), counted_run AS ( \
-        UPDATE perennial.perennial_workflow_runs r \
-        SET open_steps = greatest(r.open_steps - 1, 0), \
-            next_ended_rank = r.next_ended_rank + 1 \
-        FROM ended \
-        WHERE r.id = $1 AND r.retention_class_id = $2 \
     ) \
     SELECT \
         iso.ok AS read_committed, \
@@ -352,6 +348,7 @@ pub struct FoldedEndCall {
     pub attempt: i16,
     pub step_seq: i32,
     pub envelope: Vec<u8>,
+    next_ended_rank: i32,
 }
 
 /// Runs [`prototype_folded_end_sql`] in autocommit via `query_leaf_on`.
@@ -388,6 +385,7 @@ pub async fn run_folded_end_on(
             &call.attempt,
             &call.step_seq,
             &call.envelope,
+            &call.next_ended_rank,
         ],
         deadline,
     )
@@ -478,11 +476,29 @@ pub async fn begin_one_inline_step_in_db(
         attempt: 1,
         step_seq,
         envelope: b"\x00\"done\"".to_vec(),
+        next_ended_rank: next_rank_of(fx.db.client(), begun.workflow_run_id).await,
     };
     (leaves, call)
 }
 
-/// Counts of every table row written by one inline step end.
+/// The rank of the next ended step of `run`, which its wake-up keeps in memory.
+async fn next_rank_of(client: &Client, run: Uuid) -> i32 {
+    let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
+    client
+        .query_one(
+            &format!(
+                "SELECT counters_now.next_ended_rank \
+                 FROM perennial.perennial_workflow_runs r {counters_now} WHERE r.id = $1"
+            ),
+            &[&run],
+        )
+        .await
+        .expect("read the next rank")
+        .get(0)
+}
+
+/// Counts of every table row written by one inline step end, and the counters
+/// of the run as a reader computes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndRowCounts {
     pub task_run_ends: i64,
@@ -501,9 +517,11 @@ pub async fn read_end_row_counts(
     task_run_id: Uuid,
     step_seq: i32,
 ) -> EndRowCounts {
+    let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
     let row = client
         .query_one(
-            "SELECT \
+            &format!(
+                "SELECT \
                  (SELECT count(*) FROM perennial.perennial_task_run_ends \
                   WHERE task_run_id = $2), \
                  (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
@@ -513,11 +531,12 @@ pub async fn read_end_row_counts(
                     AND substring(events FROM 3 FOR 16) = uuid_send($2)), \
                  (SELECT count(*) FROM perennial.perennial_notice_outbox \
                   WHERE channel = 'task_done' AND payload = $2::text), \
-                 s.state, s.ended_rank, r.open_steps, r.next_ended_rank \
-             FROM perennial.perennial_workflow_runs r \
+                 s.state, s.ended_rank, counters_now.open_steps, counters_now.next_ended_rank \
+             FROM perennial.perennial_workflow_runs r {counters_now} \
              JOIN perennial.perennial_workflow_run_steps s \
                ON s.workflow_run_id = r.id AND s.step_seq = $3 \
-             WHERE r.id = $1",
+             WHERE r.id = $1"
+            ),
             &[&workflow_run_id, &task_run_id, &step_seq],
         )
         .await
@@ -1627,10 +1646,13 @@ mod proof_2_lock_order {
             .map(|r| (r.get(0), r.get(1)))
             .collect();
         assert_eq!(ranks, expected_ranks);
+        let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
         let run_row = client
             .query_one(
-                "SELECT open_steps, next_ended_rank FROM perennial.perennial_workflow_runs \
-                 WHERE id = $1",
+                &format!(
+                    "SELECT counters_now.open_steps, counters_now.next_ended_rank \
+                     FROM perennial.perennial_workflow_runs r {counters_now} WHERE r.id = $1"
+                ),
                 &[&run],
             )
             .await
@@ -1809,10 +1831,9 @@ mod proof_2_lock_order {
     }
 
     /// Proof 2(b): pause and cancel transactions holding the run row lock +
-    /// X(R) commit their state updates before the folded inline end runs; the
-    /// folded end's UPDATE on the run row preserves the committed state and
-    /// `state_change_seq` while decrementing `open_steps` and bumping
-    /// `next_ended_rank`.
+    /// X(R) commit their state updates before the folded inline end runs. The
+    /// folded end does not update the run row, so the committed state and
+    /// `state_change_seq` stay, and the counters of now are exact.
     #[tokio::test]
     async fn pause_and_cancel_holding_run_lock_are_preserved_by_folded_inline_end() {
         assert_state_preserved_across_folded_end(
@@ -1960,6 +1981,7 @@ mod proof_2_lock_order {
                     &call.attempt,
                     &call.step_seq,
                     &call.envelope,
+                    &call.next_ended_rank,
                 ],
             )
             .await
@@ -2058,6 +2080,7 @@ pub mod commit_bell_and_gating_tests {
             wake_up_claimed_at: call.claimed_at,
             segment: 1,
             step_seq: call.step_seq,
+            next_ended_rank: call.next_ended_rank,
             task_name: "work.inline".to_owned(),
             task: ListedTask {
                 task_name_id: call.task_name_id,
