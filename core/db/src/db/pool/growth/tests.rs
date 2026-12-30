@@ -208,18 +208,18 @@ async fn a_pool_does_not_grow_while_a_connection_opens() {
 async fn a_pool_that_is_seldom_full_gets_smaller_by_one_after_the_intervals_in_a_row() {
     let (places, mut held) = grown(4, 4).await;
     held.truncate(1);
-    // The rest of the interval in which every place was held up to now is no part of the test.
     let mut sizes = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..5 {
         let _next = end_interval(&places).await;
         drop(take(&places).await);
         sizes.push(numbers(&places).0);
     }
-    assert_eq!(
-        sizes,
-        [4, 3, 3, 2, 2, 2],
-        "with one place held, two are full"
-    );
+    assert_eq!(sizes, [4, 3, 3, 2, 2]);
+    // The one held place is all that the pool needs now, and all that it keeps.
+    for _ in 0..3 {
+        let _next = end_interval(&places).await;
+        assert_eq!(numbers(&places), (1, 0));
+    }
 }
 
 /// An interval in which every place was held for the shrink share begins the count again.
