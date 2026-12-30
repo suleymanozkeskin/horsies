@@ -107,7 +107,7 @@ async fn end_attempt_in(
     };
     tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     cancel_step_in(tx, log, begun, (ended_at, next_rank), deadline).await?;
-    close_step_of_run_in(tx, log, begun, deadline).await?;
+    store_rank_after_in(tx, log, begun, next_rank, deadline).await?;
     let ended = (req.step_seq, ended_at);
     start_inline_step_hooks_in(tx, log, hooks.as_ref(), ended, deadline).await?;
     Ok(begun.stopped_by_its_run(next_rank))
@@ -162,7 +162,7 @@ async fn lock_claimed_run_in(
     let run = (run_of(req), begun.run_leaf);
     let lock_rows = lock_claimed_run_rows_in(tx, log, run, fence_of(req), deadline).await?;
     match claimed_run_lock_of(&lock_rows)? {
-        ClaimedRunLock::Held(run) => Ok(Some(run.next_ended_rank)),
+        ClaimedRunLock::Held(run) => Ok(Some(run.next_ended_rank.max(req.next_ended_rank))),
         ClaimedRunLock::ClaimNotHeld => Ok(None),
     }
 }
@@ -216,18 +216,20 @@ async fn cancel_step_in(
     Ok(())
 }
 
-/// Counts the ended step on the row of the run: one open step less, and one
-/// rank more. A cancelled step is no failed step.
-async fn close_step_of_run_in(
+/// Stores the rank after `ended_rank` on the row of the run. The stored count of
+/// open steps does not change: the live attempt of the step kept it out of the
+/// count. A cancelled step is no failed step.
+async fn store_rank_after_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
+    ended_rank: i32,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let req = begun.req;
     let sql = format!(
         "UPDATE perennial.{run_leaf} \
-         SET open_steps = greatest(open_steps - 1, 0), next_ended_rank = next_ended_rank + 1 \
+         SET next_ended_rank = $3 \
          WHERE id = $1 AND retention_class_id = $2",
         run_leaf = begun.run_leaf,
     );
@@ -236,8 +238,16 @@ async fn close_step_of_run_in(
         log,
         "durable_inline_run_stop_close_step",
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+        ],
+        &[
+            &req.workflow_run_id,
+            &req.retention_class_id,
+            &(ended_rank + 1),
+        ],
         deadline,
     )
     .await?;

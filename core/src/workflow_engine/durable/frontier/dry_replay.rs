@@ -385,7 +385,7 @@ async fn read_journal(
     let (log, run) = (inputs.log, inputs.run);
     let deadline = inputs.pool.worker_parent_work_deadline();
     let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run, None, false, deadline);
-    let loaded = match load.await? {
+    let mut loaded = match load.await? {
         LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(None),
     };
@@ -408,6 +408,7 @@ async fn read_journal(
     let LeafAnswer::Answered(steps) = load.await? else {
         return Ok(None);
     };
+    loaded.run = loaded.run.with_the_counters_of_now(&steps);
     let load = load_active_segment_outcomes_in(
         tx,
         log,

@@ -719,16 +719,31 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-repeated-inline-success-end-counts-the-step-once"
+id = "a-repeated-inline-end-with-a-retry-counts-the-step-once"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' \
-               AND r.id = $27 AND r.retention_class_id = $28 \'''
-replace = '''                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE r.id = $27 AND r.retention_class_id = $28 \'''
-command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
+find = ''' AND s.inline_attempt_claim_generation IS NOT NULL \
+             RETURNING s.step_seq'''
+replace = ''' \
+             RETURNING s.step_seq'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-end-takes-the-rank-that-its-wake-up-knows"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''SELECT greatest(r.next_ended_rank, $13::integer) AS next_ended_rank'''
+replace = '''SELECT greatest(r.next_ended_rank, least($13::integer, 1)) AS next_ended_rank'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_counters_tests::inline_steps_that_succeed_write_nothing_to_the_row_of_their_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-next-inline-attempt-leaves-the-stored-count-of-open-steps"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''             SET open_steps = r.open_steps - 1, \'''
+replace = '''             SET open_steps = r.open_steps, \'''
+command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::run_counters_tests::a_step_that_waits_for_its_retry_is_in_the_stored_count_until_the_next_attempt --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2958,15 +2973,6 @@ find = '''                 2::smallint, 3::smallint, $2, $16, $17 \
              FROM look WHERE NOT look.stop_accepted \'''
 replace = '''                 2::smallint, 3::smallint, $2, $16, $17 \
              FROM look \'''
-command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-begin-of-a-new-inline-step-counts-no-open-step-after-a-stop"
-file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \\"
-replace = "             WHERE id = $1 AND retention_class_id = $2 \\"
 command = 'cargo test -p perennial-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop --exact'
 expect = "fail"
 timeout_minutes = 45

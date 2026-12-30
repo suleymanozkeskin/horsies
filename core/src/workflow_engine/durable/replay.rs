@@ -29,6 +29,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::run_counters::StepForCounters;
 use crate::catalog::{CancelCause, DeadlineCause, QuarantineReason};
 use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
 use crate::core::value_codec::{
@@ -229,6 +230,17 @@ pub struct RecordedStepRow {
     pub inline_attempt_began_at: Option<DateTime<Utc>>,
     pub inline_attempt_claim_generation: Option<i64>,
     pub metadata: Option<DurableStepMetadata>,
+}
+
+impl RecordedStepRow {
+    /// What the counters of the run read of this step. Pure.
+    pub(crate) fn for_counters(&self) -> StepForCounters {
+        match (self.ended_rank, self.inline_attempt_claim_generation) {
+            (Some(rank), _) => StepForCounters::Ended { rank },
+            (None, Some(_)) => StepForCounters::OpenWithLiveAttempt,
+            (None, None) => StepForCounters::Open,
+        }
+    }
 }
 
 /// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.

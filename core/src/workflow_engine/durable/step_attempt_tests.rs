@@ -30,6 +30,7 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
+use crate::broker::run_counters::counters_now_join;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::test_support::pass_time;
 use crate::worker::executor::child_host::run_cancel_signal;
@@ -611,15 +612,19 @@ impl InlineBodyEnd {
 /// steps, the ranks between the one of the step and the next one, and the
 /// hook runs that the step started.
 async fn counters_after_the_step(fx: &DurableFixture, run: Uuid) -> (i32, i32, i32, i64) {
+    let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
     let row = fx
         .db
         .client()
         .query_one(
-            "SELECT r.open_steps, r.failed_steps, r.next_ended_rank - s.ended_rank, \
-                 (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
-             FROM perennial.perennial_workflow_runs r \
-             JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
-             WHERE r.id = $1",
+            &format!(
+                "SELECT counters_now.open_steps, r.failed_steps, \
+                     counters_now.next_ended_rank - s.ended_rank, \
+                     (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
+                 FROM perennial.perennial_workflow_runs r {counters_now} \
+                 JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
+                 WHERE r.id = $1"
+            ),
             &[&run],
         )
         .await

@@ -349,7 +349,9 @@ impl DurableContext {
             deadline,
         );
         let run = match load.await? {
-            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(Some(run)) => {
+                run.with_the_rank_of_the_wake_up(self.next_ended_rank)
+            }
             LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
                 return Err(DurableBodyError::RunAbsent)
             }

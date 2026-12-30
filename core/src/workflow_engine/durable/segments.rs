@@ -146,6 +146,8 @@ pub struct NewSegmentRequest {
     pub claim_generation: i64,
     pub current_segment: i32,
     pub last_step_seq: i32,
+    /// The rank of the next ended step, which the row stores exactly at each new segment.
+    pub next_ended_rank: i32,
     pub steps_recorded: i32,
     /// The input of the next segment in its stored form.
     pub stored_input: Vec<u8>,
@@ -479,6 +481,7 @@ async fn commit_new_segment_in_tx(
          SET segment = $3, \
              segment_first_seq = $4, \
              segment_step_limit = NULL, \
+             next_ended_rank = greatest(next_ended_rank, $7), \
              input = $5, \
              workflow_version_id = $6, \
              pending_version_id = NULLIF(pending_version_id, $6) \
@@ -496,6 +499,7 @@ async fn commit_new_segment_in_tx(
             ParameterType::Int4,
             ParameterType::Bytea,
             ParameterType::Int4,
+            ParameterType::Int4,
         ],
         &[
             &req.workflow_run_id,
@@ -504,6 +508,7 @@ async fn commit_new_segment_in_tx(
             &new_segment_first_seq,
             &stored_input,
             &target_version_id,
+            &req.next_ended_rank,
         ],
         deadline,
     )

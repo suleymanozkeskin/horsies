@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use super::{begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT, BEGIN_NEW_STEP_TYPES};
 use crate::broker::error::BrokerError;
+use crate::broker::run_counters::counters_now_join;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::db::{ParameterType, RefusalCause, StatementFailure};
 use crate::test_support::partitions::{covered_workflow_range, CoveredWorkflowRange};
@@ -97,16 +98,19 @@ async fn write_task_run_row(client: &Client, step: FirstStep) {
 
 /// The step rows of `run`, its task runs, its outcomes and its open steps.
 async fn record_of(client: &Client, run: Uuid) -> (i64, i64, i64, i32) {
+    let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
     let row = client
         .query_one(
-            "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_steps \
+            &format!(
+                "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                      WHERE workflow_run_id = r.id), \
                     (SELECT count(*) FROM perennial.perennial_task_runs \
                      WHERE workflow_run_id = r.id), \
                     (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
                      WHERE workflow_run_id = r.id), \
-                    r.open_steps \
-             FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
+                    counters_now.open_steps \
+             FROM perennial.perennial_workflow_runs r {counters_now} WHERE r.id = $1"
+            ),
             &[&run],
         )
         .await
