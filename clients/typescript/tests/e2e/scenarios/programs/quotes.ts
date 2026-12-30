@@ -15,6 +15,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type TaskDefinition,
+  StoredValueLimit,
 } from "../../../../perennial/src/index.ts";
 
 import {
@@ -220,7 +221,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [price.body, hold.body],
     workflows: [sellerBody, buyerBody, buyerOrStartBody],
-    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
+    cluster: { storedValueLimit: StoredValueLimit.atMostBytes(STORED_VALUE_LIMIT_BYTES) },
   });
 
   const result: Program = {

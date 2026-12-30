@@ -734,7 +734,10 @@ pub(crate) fn registration_request(
         workflow_versions: ver_decls,
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8_388_608,
+                ),
             cluster_cap: cfg
                 .cluster_cap
                 .map(|(limit, stripes)| ClusterCapDeclaration {

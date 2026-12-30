@@ -253,7 +253,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
             workflow_versions: Vec::new(),
             code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8 * 1024 * 1024,
+                stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8 * 1024 * 1024),
                 cluster_cap: cluster_cap.map(|limit| ClusterCapDeclaration {
                     limit,
                     stripes: None,
@@ -536,7 +536,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             workflow_versions: Vec::new(),
             code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8 * 1024 * 1024,
+                stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8 * 1024 * 1024),
                 cluster_cap: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
@@ -1335,7 +1335,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             }],
             code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
-                stored_value_limit: 8 * 1024 * 1024,
+                stored_value_limit: perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(8 * 1024 * 1024),
                 cluster_cap: None,
                 worker_snapshot_days: 7,
                 incident_record_days: 30,
@@ -1979,7 +1979,10 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         workflow_versions: Vec::new(),
         code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8 * 1024 * 1024,
+            stored_value_limit:
+                perennial_core_model::core::declarations::StoredValueLimitDeclaration::AtMostBytes(
+                    8 * 1024 * 1024,
+                ),
             cluster_cap: None,
             worker_snapshot_days: 7,
             incident_record_days: 30,

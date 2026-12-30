@@ -28,8 +28,9 @@ use crate::client_calls::refusal_of::{Failure, RefusalOf};
 use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
 use perennial_core_db::db::claim_of_call::is_claim_of_call_lost;
 use perennial_core_db::db::{
-    classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
-    PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
+    classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure,
+    ListenerStartFailure, NotSentCause, PoolingCheckFailure, SessionCheckUnfinished,
+    SqlStateClassification, StatementFailure, SubscribeError, UnknownOutcomeCause,
     IN_FAILED_SQL_TRANSACTION,
 };
 use perennial_core_db::process_runtime::ProcessRuntimeRefusal;
@@ -91,7 +92,7 @@ fn not_sent_failure(cause: &NotSentCause, site: &CallSite, detail: &str) -> Fail
         NotSentCause::ConnectionClosed => {
             transient(TransientCode::DatabaseConnectionClosed, site, detail)
         }
-        NotSentCause::ConnectionDiscarded => {
+        NotSentCause::ConnectionDiscarded | NotSentCause::StatementNameLost(_) => {
             transient(TransientCode::DatabaseConnectionDiscarded, site, detail)
         }
         NotSentCause::PrepareFailed(error) => classified(
@@ -143,6 +144,43 @@ fn checkout_failure(checkout: &CheckoutFailure, site: &CallSite, detail: &str) -
                 transient(TransientCode::DatabasePoolWaitTimedOut, site, detail)
             }
         },
+        CheckoutFailure::UrlKeepsNoSession { .. } => {
+            deploy(DeployCode::SessionUrlKeepsNoSessionState, site, detail)
+        }
+        CheckoutFailure::SessionCheckUnfinished { cause, .. } => {
+            unfinished_check_failure(cause, site, detail)
+        }
+    }
+}
+
+/// The failure of a checkout whose session check could not finish. Pure.
+fn unfinished_check_failure(
+    cause: &SessionCheckUnfinished,
+    site: &CallSite,
+    detail: &str,
+) -> Failure {
+    match cause {
+        SessionCheckUnfinished::Connect(error) => connect_failure(&error.cause, site, detail),
+        SessionCheckUnfinished::Notify(error) => driver_error_failure(error, site, detail),
+        SessionCheckUnfinished::Listen(SubscribeError::StartFailed { cause }) => {
+            match cause.as_ref() {
+                ListenerStartFailure::Connect(error) => connect_failure(&error.cause, site, detail),
+                ListenerStartFailure::Listen(error) => driver_error_failure(error, site, detail),
+                ListenerStartFailure::ListenTimedOut { .. } => {
+                    transient(TransientCode::DatabaseStatementTimedOut, site, detail)
+                }
+            }
+        }
+        SessionCheckUnfinished::Listen(
+            SubscribeError::ListenerStopped | SubscribeError::SubscriptionLimit { .. },
+        )
+        | SessionCheckUnfinished::ListenerInterrupted => {
+            transient(TransientCode::DatabaseConnectionLost, site, detail)
+        }
+        SessionCheckUnfinished::Listen(SubscribeError::TimedOut { .. })
+        | SessionCheckUnfinished::NotifyTimedOut { .. } => {
+            transient(TransientCode::DatabaseStatementTimedOut, site, detail)
+        }
     }
 }
 

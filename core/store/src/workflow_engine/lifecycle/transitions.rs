@@ -44,6 +44,7 @@ use perennial_core_model::catalog::{
     EndingTaskPolicy, PauseReason, QuarantineReason, WakeUpQueueState, WorkflowEventKind,
     WorkflowFailureCause, WorkflowRunState,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::LOCK_NS_LIMIT_KEY;
 use perennial_core_model::core::id_texts::QuarantineId;
 
@@ -512,6 +513,7 @@ fn entry_at_limit(
 /// Applies a transition: the compare-and-swap, the quarantine row, the event,
 /// the state change notice, the command row, the inbox item and the wake.
 /// Returns the command's time.
+#[compiled_once]
 pub(crate) async fn apply_transition_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

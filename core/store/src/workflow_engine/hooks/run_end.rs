@@ -28,6 +28,7 @@ use perennial_core_db::db::{
     ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::compiled_once::compiled_once;
 
 static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_hooks",
@@ -128,6 +129,7 @@ fn run_facts_sql(run_leaf: &str) -> String {
     )
 }
 
+#[compiled_once]
 async fn read_run_facts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

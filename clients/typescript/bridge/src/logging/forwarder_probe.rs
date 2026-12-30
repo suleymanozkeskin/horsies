@@ -19,7 +19,7 @@
 //!   forwarder runs to panic, and nothing is armed.
 //!
 //! `probeReadTaskChildCore`: the read of the core that the child host of a
-//! task child makes before each start write and each finalizing marker
+//! task child makes before and after the body of each run
 //! (`task_child_core_state`), so a native test drives the task child rule
 //! with no parent: the first read enters the rule.
 

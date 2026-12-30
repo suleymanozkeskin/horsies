@@ -53,6 +53,7 @@ use perennial_core_db::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, Transaction, WorkDeadline,
 };
 use perennial_core_model::catalog::{EndingTaskPolicy, WorkflowRunState};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
 use perennial_core_model::refusal::RegisteredName;
 
@@ -366,6 +367,7 @@ pub enum NoWriteAnswer {
 /// The command body: the locks, the probe, the decision and the writes. The
 /// caller owns the transaction (an app call, or a recorded command inside its
 /// frontier, which takes the run row and lock X of its target first).
+#[compiled_once]
 pub async fn run_command_locked_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

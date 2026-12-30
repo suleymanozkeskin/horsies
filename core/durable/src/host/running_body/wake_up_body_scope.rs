@@ -45,6 +45,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::run_work::{Alive, InlineAttemptScope, LeftWorkTime, RoundsEnd, RunScope};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::reported_work::STUCK_REPORT_DELAY;
 use perennial_core_model::core::task::TaskAttempt;
 
@@ -193,6 +194,7 @@ impl WakeUpBodyScope {
     /// ended, or until it did not stop after its cancel rounds. Call it after
     /// the end of the body, when no call of the body runs. A later call gives
     /// the same at once.
+    #[compiled_once]
     pub async fn rounds_over(&self) {
         let () = *self.rounds_over.get_or_init(|| self.end_left_work()).await;
     }

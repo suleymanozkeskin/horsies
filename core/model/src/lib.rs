@@ -37,6 +37,7 @@ pub mod catalog;
 pub mod caught_future;
 pub mod check_words;
 pub mod client_settings;
+pub mod compiled_once;
 pub mod core;
 pub mod events;
 pub mod manifest;

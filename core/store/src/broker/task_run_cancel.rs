@@ -63,6 +63,7 @@ use perennial_core_db::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
 use perennial_core_model::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use perennial_core_model::core::task::info::TaskRunOrigin;
@@ -402,6 +403,7 @@ enum EntryPeek {
 /// returned writes.
 ///
 /// Errors: a failed statement or end.
+#[compiled_once]
 pub async fn cancel_task_run_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -532,6 +534,7 @@ async fn peek_entry(
 
 /// The answer of the command id probe that ends the cancel: a repeat, an id
 /// of another command, or a lost record; `None` for a first call.
+#[compiled_once]
 async fn probe_answer(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -789,6 +792,7 @@ async fn finish_cancelled_end_in(
 }
 
 /// Inserts the cancel's operator command row (kind 9).
+#[compiled_once]
 async fn record_cancel_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -811,6 +815,7 @@ async fn record_cancel_in(
 ///
 /// Errors: a failed statement; an outcome code outside the CHECK of the end
 /// ([`BrokerError::ReadContract`]).
+#[compiled_once]
 async fn probe_ended_outcome(
     tx: &mut Transaction<'_>,
     log: StatementLog,

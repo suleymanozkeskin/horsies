@@ -24,6 +24,10 @@ and there is no migration contract between pre-1.0 versions.
   has the steps.
 
 ### Added
+- **`StoredValueLimit.LARGEST_STORABLE`** (Rust: `LargestStorable`), for an app
+  that wants no limit of its own for a stored value. It is the largest value
+  that Perennial can store, 255 MiB in this release, and it follows a later
+  release that can store more.
 - **The deployment code `DATABASE_SCHEMA_HAS_NO_UPGRADE_PATH`**, in the Python,
   TypeScript and Rust clients: an older release installed the database, and this
   release cannot upgrade it.
@@ -67,9 +71,24 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **The event feed keeps up with a long backlog and a high write rate.** The
+  sequencer takes up to 100,000 writing transactions at once, before 1,000, and
+  does not read the groups that it has moved. With 2 million groups waiting and
+  5,000 new ones per second, the backlog is gone in under 20 seconds. Before, it
+  grew.
+- **The health check `FEED_SEQUENCER_LAG` also fails when the sequencer is too
+  slow.** It fails when an event group has waited for 10 seconds or longer. Before,
+  it failed only when the same group stayed the oldest for that time, so a
+  sequencer that moved groups more slowly than they were written passed.
+- **Breaking: `Cluster(stored_value_limit_bytes=n)` is now
+  `Cluster(stored_value_limit=StoredValueLimit.at_most_bytes(n))`.** TypeScript:
+  `storedValueLimit: StoredValueLimit.atMostBytes(n)`. Rust:
+  `stored_value_limit(StoredValueLimit::AtMostBytes(n))`.
+- **Breaking: `OutputLimit.at_most(n)` is now `OutputLimit.at_most_bytes(n)`**
+  (TypeScript: `atMostBytes`, Rust: `AtMostBytes`). A limit in a unit names its
+  unit. A limit of a count, such as `Cap.at_most(n)`, keeps its name.
 - **Breaking: a stored value has at most 255 MiB, before 256 MiB.** This is the
-  highest `stored_value_limit_bytes` of the cluster settings; the default stays
-  8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
+  highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
@@ -130,6 +149,16 @@ and there is no migration contract between pre-1.0 versions.
   `CallerWireRequest.core` is private to the crate.
 
 ### Fixed
+- **An app never uses named statements on a URL that it could not check.** With one
+  URL, the first call checks that the URL keeps a session. When the check could not
+  finish, for example behind a busy transaction pooler, the app went on. Such a
+  pooler can run a statement of another client in place of the own one, with no
+  error. The call now answers a `TransientError`, and the next call checks again.
+- **A pool that loses a prepared statement checks its URL again.** The server
+  answers `26000` or `42P05` when a pooler was changed to transaction mode while the
+  process runs. The pool closes its connections, and each call answers
+  `SESSION_URL_KEEPS_NO_SESSION_STATE` while the check fails. Before, the call raised
+  a `PerennialDefect`.
 - **Python: `perennial check` reads a decorated durable body like a plain one.** Under
   a decorator with `functools.wraps`, the check looked up the names of the body in
   the module of the decorator. So a clock read through an alias (`import time as t`,

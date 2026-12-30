@@ -495,13 +495,21 @@ jobs:
           print(f"OK: {archives[0].name} unpacked to {roots[0]}")
           PY
 
+      # The count of the repeated code needs the map of the linker. The compile
+      # does not change by it. The map stands below the workspace, which the
+      # build container mounts at the same path.
+      - name: Make the folder of the linker map
+        run: mkdir -p linker-map
+
       - name: Build the wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out ${{ github.workspace }}/dist
+          args: >-
+            --release --out ${{ github.workspace }}/dist
+            ${{ matrix.target == 'x86_64-unknown-linux-gnu' && format('-- -C link-arg=-Wl,-Map={0}/linker-map/module.map', github.workspace) || '' }}
           working-directory: ${{ steps.source.outputs.folder }}
           maturin-version: ${{ env.BUILD_MATURIN_VERSION }}
           rust-toolchain: ${{ needs.metadata.outputs.rust_toolchain }}
@@ -533,6 +541,29 @@ jobs:
               sys.exit(1)
           print(f"OK: {name} carries the tags {expected}")
           PY
+
+      # Only the one script, in a folder of its own: no Cargo.toml of the
+      # repository comes near the unpacked source.
+      - name: Get the count of the repeated code
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: checks
+          sparse-checkout: .github/scripts/repeated_code.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The body of an async function is compiled again in each crate that
+      # awaits it, unless it has the mark #[compiled_once]. One platform is
+      # enough: the source decides it.
+      # The limit is 3,847,646 bytes, the count when this limit was set, and
+      # 87,942 bytes of room for normal changes: what the mark of one large
+      # function removes on average (77 functions: from 11,033,209 bytes to
+      # 4,261,643). A change that needs more room sets a new count here, with
+      # its commit.
+      - name: Verify the code of the module does not stand in several crates
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: python3 -I checks/.github/scripts/repeated_code.py dist/*.whl linker-map/module.map --limit 3935588
 
       - name: Verify the wheel serves the web UI from perennial._core
         if: ${{ matrix.web_ui_check }}

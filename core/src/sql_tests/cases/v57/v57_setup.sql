@@ -134,9 +134,9 @@ INSERT INTO perennial_error_codes VALUES (1, 'TASK_CANCELLED'), (2, 'ATTEMPT_LOS
     (29, 'SIGNAL_ALREADY_REPLIED'), (30, 'RUN_NOT_FOUND'), (31, 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED'),
     (32, 'CANCELLED_BY_RUN'), (33, 'WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP'), (34, 'RUN_LIMIT_FULL'),
     (35, 'REFUSED_BY_RUN_LIMIT'), (36, 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE');
-INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit, registered_by, cluster_cap,
+INSERT INTO perennial_cluster_settings (registered_at, stored_value_limit_kind, stored_value_limit, registered_by, cluster_cap,
     worker_snapshot_days, incident_record_days, request_record_days, batches_at_once)
-VALUES (now(), 267386880, 1, NULL, 30, 30, 30, 0);
+VALUES (now(), 1, 267386880, 1, NULL, 30, 30, 30, 0);
 INSERT INTO perennial_sweep_marks (deleted_below, record_kind) VALUES ('-infinity', 1), ('-infinity', 2);
 -- the feed counter and two leaves ahead of it (one leaf per call, as the partition manager makes them)
 INSERT INTO perennial_feed_counter (next_position, dropped_below, pending_from, open_xact_ids) VALUES (1, 1, pg_current_xact_id()::text::bigint, '{}') ON CONFLICT ((true)) DO NOTHING;

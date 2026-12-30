@@ -379,7 +379,7 @@ def program(mode: Mode) -> Program:
         tasks=(noop, raises, wrong_type, unencodable, returns_none, times_out, too_large, drops_refusal,
                returns_refusal, drops_maybe, exhausts, blocked),
         workflows=(failure_catalogue,),
-        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(STORED_VALUE_LIMIT_BYTES)),
     )
     return Program(mode=mode, definitions=definitions, failure_catalogue=failure_catalogue, tasks=tasks)
 

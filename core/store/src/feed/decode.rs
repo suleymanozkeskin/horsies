@@ -56,6 +56,7 @@ use perennial_core_model::catalog::{
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
     TASK_CANCELLED_CODE,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_model::events::feed_codes::HookNotStartedCause;
@@ -447,6 +448,7 @@ async fn read_incident_groups(
     Ok(groups)
 }
 
+#[compiled_once]
 async fn rows_of(
     pool: &CorePool,
     log: StatementLog,
@@ -473,6 +475,7 @@ async fn rows_of(
     .map_err(FactsReadError::Statement)
 }
 
+#[compiled_once]
 async fn read_names(
     pool: &CorePool,
     log: StatementLog,
@@ -493,6 +496,7 @@ async fn read_names(
     Ok(names)
 }
 
+#[compiled_once]
 async fn read_versions(
     pool: &CorePool,
     log: StatementLog,

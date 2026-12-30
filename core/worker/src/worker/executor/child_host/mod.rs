@@ -43,9 +43,8 @@
 //!
 //! A host program with a core of its own next to the child host gives the
 //! read of that core's state ([`HostCoreWatch::Host`]): a run that meets the
-//! stopped host core before its start write or before its finalizing
-//! marker ends the child with exit code 80 after its frame
-//! ([`ChildHostExit::CoreStopped`]).
+//! stopped host core before or after its body ends the child with exit code
+//! 80 after its frame ([`ChildHostExit::CoreStopped`]).
 //!
 //! A test runtime has a task child in its own process (`in_process_child`):
 //! the same serve loops, on a runtime of their own.

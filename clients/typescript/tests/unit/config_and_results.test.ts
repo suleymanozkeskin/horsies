@@ -25,6 +25,7 @@ import {
   TaskRunRef,
   WorkflowRunId,
   DurableRunRef,
+  StoredValueLimit,
 } from "../../perennial/src/index.ts";
 import type { Cluster, SignalAwaitingReply } from "../../perennial/src/index.ts";
 import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
@@ -102,7 +103,7 @@ describe("Perennial.create pure configuration validation", () => {
 
   it("accepts a full worker configuration with sharedAsync, isolated, childProcessStart, workflows, cluster, scheduler, appDatabases, telemetry, and valueCodec", async () => {
     const res = Perennial.create(createBundle(true, {
-      storedValueLimitBytes: 4 * 1024 * 1024,
+      storedValueLimit: StoredValueLimit.atMostBytes(4 * 1024 * 1024),
       repeatRecords: Duration.days(2),
       workerSnapshots: Duration.days(7),
       incidentRecords: Duration.days(30),

@@ -44,12 +44,14 @@ mod large_value_tests;
 use self::batch_statement::{
     answer_of_rows, broken_answer, BatchAnswer, BatchArguments, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
+use crate::broker::cluster_value_limit::{
+    cluster_value_limit, value_limit_columns, ClusterValueLimit,
+};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, query_leaf_in, query_on, read_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 use perennial_core_db::db::row_decode::RowDecodeError;
 use perennial_core_db::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
@@ -58,6 +60,7 @@ use perennial_core_db::db::{
 use perennial_core_model::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode,
 };
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::core::cut_text::truncate_utf8_to_bytes;
 use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
 use perennial_core_model::core::defaults::{
@@ -136,7 +139,11 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
 /// The stored value limit that the last worker start registered.
 static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
     "terminalization_read_registered_limit",
-    "SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1",
+    concat!(
+        "SELECT ",
+        value_limit_columns!("cs"),
+        " FROM perennial.perennial_cluster_settings cs LIMIT 1"
+    ),
     &[],
 );
 
@@ -1193,10 +1200,11 @@ fn prepared_under_registered_limit<'item>(
     let Some(row) = rows.first() else {
         return Ok(prepared);
     };
-    let stored: i64 =
-        column(row, &READ_REGISTERED_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
-    let registered = stored_value_limit_bytes(READ_REGISTERED_LIMIT.name(), stored)
-        .map_err(BrokerError::from)?;
+    let registered =
+        match cluster_value_limit(row, &READ_REGISTERED_LIMIT).map_err(BrokerError::from)? {
+            ClusterValueLimit::Registered { bytes } => bytes,
+            ClusterValueLimit::NoSettingsRow => return Ok(prepared),
+        };
     if registered <= options.effective_stored_value_limit() {
         return Ok(prepared);
     }
@@ -1319,6 +1327,7 @@ pub async fn end_task_run_batch_on(
 /// it. Re-encodes only when the cluster's registered stored-value limit is
 /// higher than `options.effective_stored_value_limit()` and an item was
 /// converted to `RESULT_TOO_LARGE`.
+#[compiled_once]
 async fn end_prepared_on<'item>(
     pool: &CorePool,
     connection: &mut PooledConnection,
@@ -1376,6 +1385,7 @@ async fn end_prepared_on<'item>(
 ///
 /// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
 /// the failed one are in the transaction, so the caller rolls it back.
+#[compiled_once]
 pub async fn end_task_runs_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

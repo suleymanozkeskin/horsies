@@ -78,7 +78,7 @@ use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::runner_beats::{
-    worker_beat_pool, worker_session_beat_pool, SelfStopHook, WorkerBeatRuntime,
+    worker_beat_pool_beside, worker_session_beat_pool, SelfStopHook, WorkerBeatRuntime,
     WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
@@ -202,7 +202,7 @@ pub(super) fn plan_of(
         .map_err(WorkerStartRefused::LivenessTiming)?;
     let wake_up_policy =
         wake_up_policy_of(&recovery, definitions).map_err(WorkerStartRefused::WakeUpPolicy)?;
-    let bytes = definitions.cluster_settings.stored_value_limit;
+    let bytes = definitions.cluster_settings.stored_value_limit.bytes();
     let Ok(Some(stored_value_limit)) = u64::try_from(bytes).map(StoredValueLimitBytes::new) else {
         return Err(WorkerStartRefused::StoredValueLimit { bytes });
     };
@@ -558,12 +558,13 @@ pub(super) struct StartedBeats {
 
 impl StartedBeats {
     /// The beat writer and the watchdog of worker `worker_id`, on a beat
-    /// pool of its own; `self_stop` ends the worker at a self-stop.
+    /// pool of its own beside `main`, the main pool of the worker; `self_stop` ends the worker at a self-stop.
     ///
     /// Errors: [`WorkerStartRefused::BeatPool`],
     /// [`WorkerStartRefused::BeatThreads`].
     fn start(
         plan: &BootPlan,
+        main: &CorePool,
         worker_id: i32,
         self_stop: &Arc<dyn SelfStopHook>,
         log: StatementLog,
@@ -571,7 +572,7 @@ impl StartedBeats {
         let environment = ConnectionEnvironment::capture()
             .map_err(|cause| WorkerStartRefused::BeatPool(PoolSettingsError::Environment(cause)))?;
         let pool = Arc::new(
-            worker_beat_pool(&plan.process_config, &environment)
+            worker_beat_pool_beside(main, &plan.process_config, &environment)
                 .map_err(WorkerStartRefused::BeatPool)?,
         );
         let session_pool = match plan.process_config.effective_session_database_url()
@@ -896,7 +897,7 @@ async fn boot_connected(
     .await
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
-    let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
+    let beats = StartedBeats::start(plan, pools.main(), ids.worker_id, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
         start,

@@ -61,6 +61,8 @@ pub(crate) fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionS
 // Values that definitions use
 // ---------------------------------------------------------------------------------------------------------------------
 
+// A limit in a unit names its unit (`AtMostBytes`); a limit of a count does not (`Cap::AtMost`).
+
 /// A cap on claimed or running work: unlimited, or at most `n` (`n >= 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cap {
@@ -182,9 +184,21 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputLimit {
     /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
-    AtMost(u64),
+    AtMostBytes(u64),
     /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
     Unlimited,
+}
+
+/// The size limit of one stored value: an input, a result, a signal payload or a published value. A call above the limit
+/// is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredValueLimit {
+    /// At most this many bytes, 1,024 to 267,386,880 (1 KiB to 255 MiB). The bytes are those of the encoded value.
+    AtMostBytes(u64),
+    /// The largest value that Perennial can store: 255 MiB in this release. The app sets no limit of its own, and the
+    /// limit follows the release when a later one can store more. A large value costs memory: several copies of it exist
+    /// at once in the worker, in the child process and in PostgreSQL.
+    LargestStorable,
 }
 
 /// What an isolated task body does at a stop request.

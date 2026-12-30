@@ -34,6 +34,7 @@ use crate::host::body_end::{
 use crate::host::call_name::ContextCallName;
 use crate::host::hosted_steps::{CodeAccess, HostServices};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::refusal::{
     BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
 };
@@ -717,6 +718,7 @@ impl DurableContextHandle {
     ///
     /// Raises the defect `SuspendTokenWithoutSuspend` for a suspend end with
     /// no suspend armed and no stop.
+    #[compiled_once]
     pub async fn settle_body_end(
         &self,
         end: HostBodyEnd,

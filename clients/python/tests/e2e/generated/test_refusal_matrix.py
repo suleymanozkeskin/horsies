@@ -178,7 +178,7 @@ def _created_codes(definitions: perennial.Definitions, url: str, *, stored_limit
             tasks=definitions._tasks,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             workflows=definitions._workflows,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             schedules=definitions._schedules,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-            cluster=perennial.Cluster(stored_value_limit_bytes=stored_limit),
+            cluster=perennial.Cluster(stored_value_limit=perennial.StoredValueLimit.at_most_bytes(stored_limit)),
         )
         worker = perennial.Worker(
             'rm-worker',

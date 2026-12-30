@@ -34,6 +34,7 @@ use crate::operations::operation::EarlierCall;
 use crate::operations::repair::{dispatch_call, BeforeFirstTry, CallBound};
 use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{CallCopy, CallMode, CallOrigin, CoreOperation};
+use perennial_core_model::compiled_once::compiled_once;
 use perennial_core_model::refusal::{Refusal, RefusalSubject, SubjectTarget};
 use perennial_core_store::broker::connected::Connected;
 
@@ -173,6 +174,7 @@ impl ClientCalls {
 
     /// The steps of [`ClientCalls::run_call`]. They name no type of an operation, so they are
     /// compiled once. A call that ended well has its answer ([`CallOf::into_answer`]).
+    #[compiled_once]
     async fn run_steps_of_call(
         &self,
         call: &mut dyn AppCall,
