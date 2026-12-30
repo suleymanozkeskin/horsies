@@ -6,8 +6,69 @@
 --
 -- min_compatible_version is 2: a build of version 1 can read neither the seat end nor the error code.
 --
+-- The first part makes each id range whole: every leaf of a range that is not dropped is attached. A change of a
+-- partitioned table does not reach a detached leaf, and it skips a leaf with a pending detach with no error. A row of
+-- such a leaf is not seen through its table either. So this part stands before every change of a table and before every
+-- statement that reads or writes rows.
+--
 -- The rules and the function below keep every other word of version 1. The checksum of version 1 pins their stored
 -- text, so this migration changes the stored text, and it stops when a part does not occur as often as it states.
+
+-- Retention takes the leaves of a range off one by one (state 3), and a pass can end between two of them. Each such
+-- range opens again, as the retention pass opens a range in which it finds live work. The next retention pass closes the
+-- range and drops it. No history is deleted here.
+DO $migration$
+DECLARE
+    v_leaf record;
+    v_not_attached text;
+BEGIN
+    PERFORM FROM perennial.perennial_partition_ranges WHERE state = 3 ORDER BY range_id FOR UPDATE;
+
+    FOR v_leaf IN
+        SELECT fact.relname || '_c' || r.retention_class_id AS class_partition, leaf.relname AS leaf_name,
+               r.lower_id, r.upper_id, i.inhrelid IS NOT NULL AS detach_pending
+        FROM perennial.perennial_partition_ranges r
+        CROSS JOIN pg_partitioned_table fact_table
+        JOIN pg_class fact
+          ON fact.oid = fact_table.partrelid AND fact.relnamespace = 'perennial'::regnamespace
+         AND NOT fact.relispartition
+        JOIN pg_class leaf
+          ON leaf.relnamespace = fact.relnamespace
+         AND leaf.relname = fact.relname || '_c' || r.retention_class_id || '_'
+                            || to_char(perennial.perennial_uuid_time(r.lower_id) AT TIME ZONE 'UTC', 'YYYYMMDD')
+        LEFT JOIN pg_inherits i ON i.inhrelid = leaf.oid
+        WHERE r.state <> 4 AND fact_table.partstrat = 'l' AND (i.inhrelid IS NULL OR i.inhdetachpending)
+        ORDER BY r.range_id, leaf.relname
+    LOOP
+        IF v_leaf.detach_pending THEN
+            EXECUTE format('ALTER TABLE perennial.%I DETACH PARTITION perennial.%I FINALIZE',
+                           v_leaf.class_partition, v_leaf.leaf_name);
+        END IF;
+        EXECUTE format('ALTER TABLE perennial.%I ATTACH PARTITION perennial.%I FOR VALUES FROM (%L) TO (%L)',
+                       v_leaf.class_partition, v_leaf.leaf_name, v_leaf.lower_id, v_leaf.upper_id);
+    END LOOP;
+
+    UPDATE perennial.perennial_partition_ranges
+    SET state = CASE WHEN purged_at IS NULL THEN 1 ELSE 5 END, closed_at = NULL
+    WHERE state = 3;
+
+    -- A partition that no range names, as one of a class that keeps its runs for ever, is not attached above.
+    SELECT string_agg(part.relname, ', ' ORDER BY part.relname) INTO v_not_attached
+    FROM pg_partitioned_table fact_table
+    JOIN pg_class fact
+      ON fact.oid = fact_table.partrelid AND fact.relnamespace = 'perennial'::regnamespace AND NOT fact.relispartition
+    JOIN pg_class part
+      ON part.relnamespace = fact.relnamespace AND part.relkind IN ('r', 'p')
+     AND part.relname ~ ('^' || fact.relname || '_c[0-9]+(_[0-9]{8})?$')
+    LEFT JOIN pg_inherits i ON i.inhrelid = part.oid
+    WHERE fact_table.partstrat = 'l' AND (i.inhrelid IS NULL OR i.inhdetachpending);
+    IF v_not_attached IS NOT NULL THEN
+        RAISE EXCEPTION 'migration 2: these partitions are not attached to their table: %. Attach each one again, or '
+            'drop it, and start the migration again', v_not_attached;
+    END IF;
+END
+$migration$;
+
 DO $migration$
 DECLARE
     v_change record;

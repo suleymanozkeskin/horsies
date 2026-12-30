@@ -10,6 +10,8 @@ tags: [migration, 0.10.0, breaking-changes, database]
 
 0.10.0 has one database migration, and no 0.9.0 process works on the database after it. The runs, the results and the schedules in the database stay. Your definitions keep their form.
 
+Runs that retention was removing at the time of the migration can be found again until the next retention pass removes them.
+
 ## Upgrade Order
 
 1. Change the range of the package: `perennial-engine~=0.10.0` in Python, `"~0.10.0"` in TypeScript and Rust.

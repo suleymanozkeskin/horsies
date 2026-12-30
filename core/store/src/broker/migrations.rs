@@ -1758,4 +1758,6 @@ pub mod schema_rule_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 #[cfg(test)]
+mod whole_ranges_tests;
+#[cfg(test)]
 mod written_codes_tests;

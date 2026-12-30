@@ -3233,6 +3233,33 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "migration-2-ends-a-pending-detach-before-it-attaches-the-leaf"
+file = "core/store/migrations/0002_not_held_by_worker.sql"
+find = "        IF v_leaf.detach_pending THEN"
+replace = "        IF false THEN"
+command = 'cargo test -p perennial-core-store --lib -- broker::migrations::whole_ranges_tests::a_range_whose_drop_stopped_in_the_middle_is_whole_after_the_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "migration-2-opens-a-purged-range-to-the-state-of-the-purge"
+file = "core/store/migrations/0002_not_held_by_worker.sql"
+find = "SET state = CASE WHEN purged_at IS NULL THEN 1 ELSE 5 END, closed_at = NULL"
+replace = "SET state = 1, purged_at = NULL, closed_at = NULL"
+command = 'cargo test -p perennial-core-store --lib -- broker::migrations::whole_ranges_tests::a_purged_range_whose_drop_stopped_opens_to_the_state_of_the_purge --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "migration-2-refuses-a-partition-that-stays-detached"
+file = "core/store/migrations/0002_not_held_by_worker.sql"
+find = "    IF v_not_attached IS NOT NULL THEN"
+replace = "    IF false THEN"
+command = 'cargo test -p perennial-core-store --lib -- broker::migrations::whole_ranges_tests::a_detached_partition_that_no_range_names_refuses_the_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "an-install-into-an-empty-database-applies-the-whole-chain"
 file = "core/store/src/broker/migrations.rs"
 find = "            apply_later_migrations(session, baseline, baseline.version, log).await?;"

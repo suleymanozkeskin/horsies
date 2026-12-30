@@ -11,9 +11,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::history::ddl::runtime_names::feed_leaf_name;
+use crate::history::commands::DropOptions;
+use crate::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
+use crate::history::outcomes::RangeDropOutcome;
 use crate::history::partitions::catalog::{list_retention_classes, RetentionClassKind};
 use crate::history::partitions::manager::{ensure_feed_leaves, ensure_range_covered};
+use crate::history::partitions::retirement::drop_expired_ranges;
 use perennial_core_db::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use perennial_core_model::core::declarations::RetentionFamily;
 
@@ -196,6 +199,67 @@ pub(crate) async fn covered_workflow_range_for_date(
         period_days,
         leaf_days,
     }
+}
+
+static EXPIRE_RANGE: TypedStatement = TypedStatement::new(
+    "test_expire_range",
+    "UPDATE perennial.perennial_partition_ranges \
+     SET state = 2, closed_at = perennial.perennial_now() - interval '100 years' \
+     WHERE range_id = $1 AND state = 1",
+    &[ParameterType::Int4],
+);
+
+/// Leaves `range` as a drop pass leaves it that ends at its lock timeout: the
+/// range is detaching (`state = 3`), the leaf of `table` has a pending detach,
+/// and the leaf of each fact table before `table` is detached with its rows. The
+/// engine does the work itself; an open reader of `table` stops it there.
+///
+/// The range is open and holds no live work, and `session_pool` keeps its
+/// sessions. Gives the name of the pending leaf.
+///
+/// Panics: the pass ended in another way.
+pub async fn range_left_in_detaching(
+    session_pool: &CorePool,
+    database_url: &str,
+    range: &CoveredWorkflowRange,
+    table: &str,
+) -> String {
+    let expired = session_pool
+        .execute(
+            CheckoutClass::Reserved,
+            &EXPIRE_RANGE.bind().value(&range.range_id).finish(),
+            session_pool.caller_work_deadline(),
+        )
+        .await
+        .expect("close the range long ago");
+    assert_eq!(expired, 1, "the range {} is not open", range.range_id);
+    let reader = super::connect(database_url).await;
+    reader
+        .batch_execute(&format!("BEGIN; SELECT count(*) FROM perennial.{table}"))
+        .await
+        .expect("open a reader of the table");
+    let options = DropOptions {
+        detach_lock_timeout_micros: 150_000,
+        ..DropOptions::default()
+    };
+    let pass = drop_expired_ranges(session_pool, StatementLog::Off, &options)
+        .await
+        .expect("a drop pass beside the reader");
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("end the reader");
+    let pending_leaf = period_leaf_name(table, range.retention_class_id, range.lower_date)
+        .expect("the name of the leaf")
+        .as_str()
+        .to_owned();
+    let deferred = RangeDropOutcome::DetachDeferred {
+        range_id: range.range_id,
+        retention_class_id: range.retention_class_id,
+        pending_leaf: pending_leaf.clone(),
+    };
+    assert!(pass.fact_outcomes.contains(&deferred), "{pass:?}");
+    pending_leaf
 }
 
 /// Ensures `perennial_feed_counter` is initialized and an attached
