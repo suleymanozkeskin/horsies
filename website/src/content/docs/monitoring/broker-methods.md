@@ -146,6 +146,7 @@ A reader is a name that the feed keeps a place for.
 - Each event has its own `position` (`EventAtPosition.position`). A reader that saves the position of the last event that it handled, and crashes, resumes with `acknowledge_to=` that position and gets the next event.
 - The feed keeps the unread events of a reader for `max_lag`. After that, retention may drop them. A read then gives `NotRead(FeedGap)`. `gap.lowest_position` is the oldest position that is still there. The health check `FEED_READER_LAG` fails at 80 percent of `max_lag`.
 - The feed takes disk space also with no reader. Its events go in whole parts: a part goes when it is full and all its events are older than 7 days. A part holds 67,108,864 event groups. With groups of one small event (140 bytes each on the disk) that is 9.4 GB.
+- An old open transaction makes the feed slower, and does not stop it. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/#the-event-feed).
 - `app.ops.on_notice(handler)` is a best-effort callback for the events of the worker process. It is not durable. Use the feed for durable delivery.
 
 `feed_reader.py`:
