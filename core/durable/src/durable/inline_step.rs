@@ -6,15 +6,20 @@
 //!   the live attempt facts (`inline_attempt_claimed_at`, `inline_attempt_began_at`,
 //!   `inline_attempt_claim_generation`) onto `perennial_workflow_run_steps_<leaf>`,
 //!   inserts `perennial_task_runs_<leaf>` (`origin = 4`, `invocation = 2`,
-//!   `route_id = NULL`) paired with `perennial_feed_pending` (event kind `1`),
-//!   and increments `open_steps`.
+//!   `route_id = NULL`) paired with `perennial_feed_pending` (event kind `1`).
+//! - The begin of a new step and an end with success write nothing to the run
+//!   row. Its step row says that the attempt is live, and the rank of its end;
+//!   whoever needs the counters of the run computes them
+//!   (`perennial_core_store::broker::run_counters`). The stored `open_steps` leaves out a step
+//!   with a live attempt, so the writes that end an attempt and leave the step
+//!   open add it, and the begin of a next attempt takes it out.
 //! - The body runs under [`WakeUpPhase::InlineStep`], bounded by the timeout
 //!   of its attempt and by the time that the wake-up has left.
 //! - A succeeding inline attempt ends through one static leaf-prepared
 //!   statement (`durable_inline_end_success`) that fences the wake-up claim,
 //!   takes the run locks, inserts into `perennial_task_run_ends_<leaf>` with
 //!   `ON CONFLICT DO NOTHING` paired with `perennial_feed_pending` (event kind
-//!   `2`), writes the step outcome, updates the step and run counters, and
+//!   `2`), writes the step outcome, updates the step, and
 //!   owes the `task_done` notice. For a new step with no end hooks, no span
 //!   sink, no feed tap, and no running call claim, it runs in autocommit and
 //!   rings `commit_bell` on `Ok` and `OutcomeUnknown`. When no end row is
@@ -234,16 +239,15 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 
 /// The one write statement of the begin of a new step: the insert of its task
 /// run into `task_runs_leaf` with the feed event of that insert, the insert of
-/// its step row in `steps_leaf`, and the count of one more open step on the run
-/// row in `run_leaf`. Pure.
+/// its step row in `steps_leaf`. `run_leaf` is read for the look. Pure.
 ///
 /// Its one row says whether the run accepted a stop (`stop_accepted`). The look
 /// is in this statement because it starts after the lock statement: its snapshot
 /// has each stop that committed while the lock statement waited. A run that
 /// accepted a stop gets none of the writes: each of them asks the look.
 ///
-/// The step row and the count do not read what the insert of the task run did:
-/// they are written also when the task run is there already.
+/// The step row does not read what the insert of the task run did: it is written
+/// also when the task run is there already.
 ///
 /// The step span id is computed with the exact formula of
 /// `perennial_step_span_id($1, $6)` (`hashtextextended` masked to 63 bits, zero
@@ -301,11 +305,6 @@ fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) ->
                  $18, \
                  2::smallint, 3::smallint, $2, $16, $17 \
              FROM look WHERE NOT look.stop_accepted \
-         ), counted AS ( \
-             UPDATE perennial.{run_leaf} \
-             SET open_steps = open_steps + 1 \
-             FROM look \
-             WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \
          ) \
          SELECT stop_accepted FROM look"
     )
@@ -350,6 +349,9 @@ pub struct InlineStepRequest {
     pub wake_up_claimed_at: DateTime<Utc>,
     pub segment: i32,
     pub step_seq: i32,
+    /// The rank of the next ended step, as the wake-up knows it. The row of the run can be
+    /// behind (`perennial_core_store::broker::run_counters`).
+    pub next_ended_rank: i32,
     pub task_name: String,
     /// The registry facts of the task, from the definitions of the version.
     pub task: ListedTask,
@@ -2118,9 +2120,8 @@ async fn refusal_of_a_run_not_active_in(
 /// Writes the begin of a new step in one statement ([`begin_new_step_sql`]): its
 /// task run with its feed event, as sent at the begin of the attempt; its step
 /// row as started, with the live facts of its first attempt, the end hooks of
-/// the call and `wake_up_span_id`, the span of the wake-up that opens it; and
-/// one more open step on the row of its run. A run that accepted a stop
-/// ([`StopLook::StopAccepted`]) gets none of them.
+/// the call and `wake_up_span_id`, the span of the wake-up that opens it. A run
+/// that accepted a stop ([`StopLook::StopAccepted`]) gets none of them.
 ///
 /// Errors: a failed statement, which writes nothing. A row of the step that is
 /// there already is refused by the primary key (`23505`): the wake-up read no
@@ -2186,7 +2187,9 @@ fn the_row_of<'a>(
 }
 
 /// Sets the live facts of the attempt that begins on the row of a step that an
-/// earlier wake-up left open.
+/// earlier wake-up left open, and takes the step out of the stored count of open
+/// steps: from here on its live attempt counts it. A step that has live facts
+/// already is out of that count.
 ///
 /// Errors: a failed statement; [`ContractBreach`] when the update changes no
 /// row. The wake-up read the step as started under its claim, and only the
@@ -2201,15 +2204,32 @@ async fn set_live_facts_of_open_step_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let req = to_begin.req;
-    let steps_leaf = to_begin.steps_leaf;
+    let AttemptToBegin {
+        steps_leaf,
+        run_leaf,
+        ..
+    } = *to_begin;
     let upd_live_sql = format!(
-        "UPDATE perennial.{steps_leaf} \
-         SET inline_attempt_claimed_at = $4, \
-             inline_attempt_began_at = $5, \
-             inline_attempt_claim_generation = $6 \
-         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-           AND state = 3 \
-         RETURNING step_seq"
+        "WITH before AS MATERIALIZED ( \
+             SELECT inline_attempt_claim_generation IS NULL AS counted \
+             FROM perennial.{steps_leaf} \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+         ), live AS ( \
+             UPDATE perennial.{steps_leaf} \
+             SET inline_attempt_claimed_at = $4, \
+                 inline_attempt_began_at = $5, \
+                 inline_attempt_claim_generation = $6 \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+               AND state = 3 \
+             RETURNING step_seq \
+         ), counted_run AS ( \
+             UPDATE perennial.{run_leaf} r \
+             SET open_steps = r.open_steps - 1, \
+                 next_ended_rank = greatest(r.next_ended_rank, $7) \
+             FROM before, live \
+             WHERE before.counted AND r.id = $1 AND r.retention_class_id = $3 \
+         ) \
+         SELECT step_seq FROM live"
     );
     let started_rows = query_leaf_in(
         tx,
@@ -2223,6 +2243,7 @@ async fn set_live_facts_of_open_step_in(
             ParameterType::Timestamptz,
             ParameterType::Timestamptz,
             ParameterType::Int8,
+            ParameterType::Int4,
         ],
         &[
             &req.workflow_run_id,
@@ -2231,6 +2252,7 @@ async fn set_live_facts_of_open_step_in(
             &times.claimed_at,
             &times.began_at,
             &req.claim_generation,
+            &req.next_ended_rank,
         ],
         deadline,
     )
@@ -2415,6 +2437,7 @@ pub async fn end_inline_success_autocommit(
             &begun.attempt,
             &req.step_seq,
             &result.stored,
+            &req.next_ended_rank,
         ],
         deadline,
     )
@@ -2475,7 +2498,7 @@ async fn finish_inline_success_tx(
         if !locked.is_claimed_by(req) {
             return Ok(InlineSuccessWrite::LostClaim);
         }
-        let next_rank = locked.next_ended_rank;
+        let next_rank = locked.next_ended_rank.max(req.next_ended_rank);
         let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
         tx.watch_spans(req.workflow_run_id, req.retention_class_id);
@@ -2529,8 +2552,9 @@ async fn finish_inline_success_tx(
 }
 
 /// Gives the attempt `begun` back in one transaction: its step has no attempt in
-/// flight then, and nothing counts the attempt. A release that an earlier
-/// write committed is answered the same.
+/// flight then, and nothing counts the attempt. The stored count of open steps has
+/// the step again. A release that an earlier write committed is answered the same,
+/// and counts nothing more.
 async fn release_attempt_tx(
     pool: &CorePool,
     log: StatementLog,
@@ -2571,13 +2595,21 @@ async fn release_attempt_in(
         ClaimedRunLock::ClaimNotHeld => return Ok(InlineStepOutcome::LostClaim),
     }
     let release_sql = format!(
-        "UPDATE perennial.{steps_leaf} \
-         SET inline_attempt_claimed_at = NULL, \
-             inline_attempt_began_at = NULL, \
-             inline_attempt_claim_generation = NULL \
-         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-           AND state = 3 AND inline_attempt_claim_generation = $4",
+        "WITH released AS ( \
+             UPDATE perennial.{steps_leaf} \
+             SET inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
+               AND state = 3 AND inline_attempt_claim_generation = $4 \
+             RETURNING step_seq \
+         ) \
+         UPDATE perennial.{run_leaf} r \
+         SET open_steps = r.open_steps + 1, \
+             next_ended_rank = greatest(r.next_ended_rank, $5) \
+         FROM released WHERE r.id = $1 AND r.retention_class_id = $3",
         steps_leaf = begun.steps_leaf,
+        run_leaf = begun.run_leaf,
     );
     execute_unnamed_in(
         tx,
@@ -2589,12 +2621,14 @@ async fn release_attempt_in(
             ParameterType::Int4,
             ParameterType::Int2,
             ParameterType::Int8,
+            ParameterType::Int4,
         ],
         &[
             &req.workflow_run_id,
             &req.step_seq,
             &req.retention_class_id,
             &req.claim_generation,
+            &req.next_ended_rank,
         ],
         deadline,
     )
@@ -2790,7 +2824,7 @@ impl InlineFailure {
 const END_SUCCESS_STATEMENT: &str = "durable_inline_end_success";
 
 /// The parameter types of [`folded_end_success_sql`].
-const FOLDED_END_SUCCESS_TYPES: [ParameterType; 12] = [
+const FOLDED_END_SUCCESS_TYPES: [ParameterType; 13] = [
     ParameterType::Uuid,        // $1 workflow_run_id
     ParameterType::Int2,        // $2 retention_class_id
     ParameterType::Int4,        // $3 worker_id
@@ -2803,6 +2837,7 @@ const FOLDED_END_SUCCESS_TYPES: [ParameterType; 12] = [
     ParameterType::Int2,        // $10 attempt
     ParameterType::Int4,        // $11 step_seq
     ParameterType::Bytea,       // $12 stored result envelope
+    ParameterType::Int4,        // $13 the rank of the next ended step, as the wake-up knows it
 ];
 
 /// Decoded answer of [`folded_end_success_sql`].
@@ -2825,8 +2860,8 @@ enum FoldedEndOutcome {
 /// under the wake-up claim fence, acquires `X(R)`, reads the clock after both
 /// locks, inserts into `ends_leaf` with `ON CONFLICT DO NOTHING` (guarded by
 /// `NOT EXISTS` on `sup_leaf`), pairs it with `perennial_feed_pending`, writes
-/// `outcomes_leaf`, updates `steps_leaf` and `run_leaf`, and owes the
-/// `task_done` notice. Pure.
+/// `outcomes_leaf`, updates `steps_leaf`, and owes the `task_done` notice. The
+/// run row is locked and not updated: the step row has the rank. Pure.
 ///
 /// No durable change-waiter notice is written because no API admits a durable
 /// change waiter on an inline step run (`invocation = 2`).
@@ -2843,7 +2878,8 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
     format!(
         "WITH iso AS MATERIALIZED (SELECT ({read_committed}) AS ok), \
          run AS MATERIALIZED ( \
-             SELECT r.next_ended_rank FROM iso JOIN perennial.{run_leaf} r \
+             SELECT greatest(r.next_ended_rank, $13::integer) AS next_ended_rank \
+             FROM iso JOIN perennial.{run_leaf} r \
                ON iso.ok AND r.id = $1::uuid AND r.retention_class_id = $2::smallint \
               AND r.wake_up_state = 2 AND r.wake_up_worker_id = $3::integer \
               AND r.wake_up_generation = $4::bigint \
@@ -2897,11 +2933,6 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
              FROM ended CROSS JOIN clocked \
              WHERE s.workflow_run_id = $1::uuid AND s.step_seq = $11::integer \
                AND s.retention_class_id = $2::smallint AND s.state = 3 \
-         ), counted_run AS ( \
-             UPDATE perennial.{run_leaf} r \
-             SET open_steps = greatest(r.open_steps - 1, 0), \
-                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended WHERE r.id = $1::uuid AND r.retention_class_id = $2::smallint \
          ) \
          SELECT iso.ok AS read_committed, (SELECT count(*) FROM clocked) = 1 AS claim_held, \
                 ended.ended_at AS ended_at, clocked.next_ended_rank AS ended_rank, \
@@ -2944,10 +2975,9 @@ const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
 
 /// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`])
 /// for the fallback call to `perennial_end_task_run_batch`: the outcome of the
-/// step, its row as succeeded, and the counters of the run. Pure.
+/// step and its row as succeeded, with its rank. Pure.
 fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
-        run_leaf,
         steps_leaf,
         outcomes_leaf,
         ..
@@ -2975,13 +3005,6 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status = 'APPLIED' \
                AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
                AND s.state = 3 \
-         ), counted_run AS ( \
-             UPDATE perennial.{run_leaf} r \
-             SET open_steps = greatest(r.open_steps - 1, 0), \
-                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' \
-               AND r.id = $27 AND r.retention_class_id = $28 \
          )"
     )
 }
@@ -3023,6 +3046,7 @@ async fn end_success_in(
                 &begun.attempt,
                 &req.step_seq,
                 &result.stored,
+                &req.next_ended_rank,
             ],
             deadline,
         )
@@ -3089,7 +3113,9 @@ const FAILURE_WRITES_TYPES: [ParameterType; 6] = [
 /// - It applied the end and gave no next attempt: the outcome of the step, its
 ///   row as failed, and the counters of the run.
 /// - It gave a next attempt, now or for an earlier write of this end: the live
-///   facts of the attempt leave the step row, and the step stays started.
+///   facts of the attempt leave the step row, and the step stays started. The
+///   stored count of open steps has the step again, once: only the write that
+///   takes the live facts away counts it.
 /// - Any other answer: nothing.
 fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
@@ -3121,14 +3147,6 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
                AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
                AND s.state = 3 \
-         ), counted_run AS ( \
-             UPDATE perennial.{run_leaf} r \
-             SET open_steps = greatest(r.open_steps - 1, 0), \
-                 failed_steps = r.failed_steps + 1, \
-                 next_ended_rank = r.next_ended_rank + 1 \
-             FROM ended \
-             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
-               AND r.id = $27 AND r.retention_class_id = $28 \
          ), step_with_a_retry AS ( \
              UPDATE perennial.{steps_leaf} s \
              SET inline_attempt_claimed_at = NULL, \
@@ -3138,7 +3156,20 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status IN ('APPLIED', 'ALREADY_APPLIED') \
                AND ended.next_attempt IS NOT NULL \
                AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
-               AND s.state = 3 \
+               AND s.state = 3 AND s.inline_attempt_claim_generation IS NOT NULL \
+             RETURNING s.step_seq \
+         ), change AS ( \
+             SELECT 1 AS failed, 0 AS waits FROM ended \
+             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
+             UNION ALL \
+             SELECT 0, 1 FROM step_with_a_retry \
+         ), counted_run AS ( \
+             UPDATE perennial.{run_leaf} r \
+             SET open_steps = r.open_steps + change.waits, \
+                 failed_steps = r.failed_steps + change.failed, \
+                 next_ended_rank = greatest(r.next_ended_rank, $30 + change.failed) \
+             FROM change \
+             WHERE r.id = $27 AND r.retention_class_id = $28 \
          )"
     )
 }
@@ -3263,7 +3294,7 @@ async fn finish_inline_failure_tx(
         if !locked.is_claimed_by(req) {
             return Ok(InlineFailureWrite::LostClaim);
         }
-        let next_rank = locked.next_ended_rank;
+        let next_rank = locked.next_ended_rank.max(req.next_ended_rank);
         let hooks = match stored_error {
             Some(_) => lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?,
             None => None,
@@ -3397,9 +3428,10 @@ pub(crate) struct LostInlineRun<'a> {
     pub leaves: LostInlineLeaves<'a>,
 }
 
-/// The step counters of the workflow run that the end of a lost attempt's
-/// step moves: the recovery writes them to the run row, and the caller
-/// keeps them for the rest of its wake-up.
+/// The step counters of now of the workflow run (`perennial_core_store::broker::run_counters`), which
+/// the end of a lost attempt's step moves: `open_steps` has the step of the lost
+/// attempt. The recovery writes them to the run row when no attempt is live any more,
+/// and the caller keeps them for the rest of its wake-up.
 pub(crate) struct RunStepCounters<'a> {
     pub next_ended_rank: &'a mut i32,
     pub open_steps: &'a mut i32,
@@ -3571,6 +3603,8 @@ async fn recover_lost_inline_step(
     step.inline_attempt_claim_generation = None;
     let Some(ended_at) = ended_at else {
         clear_inline_live_facts(tx, log, run, step.step_seq, deadline).await?;
+        // The step is open with no live attempt now, so the stored count has it.
+        write_run_step_counters(tx, log, run, counters, deadline).await?;
         return Ok(StepRecovery::RetryWaits);
     };
     let failure = LostStepFailure {
@@ -4958,6 +4992,7 @@ mod zero_copy_end_tests {
             wake_up_claimed_at: Utc.timestamp_opt(1_700_000_000, 0).single().expect("ts"),
             segment: 0,
             step_seq: 4,
+            next_ended_rank: 1,
             task_name: "demo.inline".to_owned(),
             task: ListedTask {
                 task_name_id: 11,

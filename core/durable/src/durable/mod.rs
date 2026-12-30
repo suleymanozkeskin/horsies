@@ -93,6 +93,8 @@ mod return_encode_count_tests;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
+mod run_counters_tests;
+#[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]
 mod run_leaf_plan_tests;
