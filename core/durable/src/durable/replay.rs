@@ -39,6 +39,7 @@ use perennial_core_model::core::defaults::{
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
+use perennial_core_store::broker::run_counters::StepForCounters;
 use perennial_core_store::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::quarantine::live_call::CodeAtStep;
@@ -229,6 +230,17 @@ pub struct RecordedStepRow {
     pub inline_attempt_began_at: Option<DateTime<Utc>>,
     pub inline_attempt_claim_generation: Option<i64>,
     pub metadata: Option<DurableStepMetadata>,
+}
+
+impl RecordedStepRow {
+    /// What the counters of the run read of this step. Pure.
+    pub(crate) fn for_counters(&self) -> StepForCounters {
+        match (self.ended_rank, self.inline_attempt_claim_generation) {
+            (Some(rank), _) => StepForCounters::Ended { rank },
+            (None, Some(_)) => StepForCounters::OpenWithLiveAttempt,
+            (None, None) => StepForCounters::Open,
+        }
+    }
 }
 
 /// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.

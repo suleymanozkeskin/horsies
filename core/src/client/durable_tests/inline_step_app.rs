@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::client::operation_tests::wire_sends_test_support::{
     key, run_of, slot, task, task_item, whole, workflow_item,
 };
-use perennial_core_db::db::{ConnectionEnvironment, CorePool, KeptOpen};
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, Growth, KeptOpen};
 use perennial_core_durable::durable::hosted_step_tests::{
     app_with, caller_send_request, count_rows, INLINE_TASK, SENT_TASK,
 };
@@ -534,6 +534,7 @@ fn pool_of_one(fx: &DurableFixture) -> (CoreHandle, StepHost) {
     };
     let profile = PoolProfile::Child {
         kept_open: KeptOpen::NoConnections,
+        growth: Growth::AtOnce,
         check: false,
     };
     let handle =
