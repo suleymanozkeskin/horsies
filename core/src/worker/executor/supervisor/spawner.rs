@@ -26,13 +26,11 @@
 //!   kernel kills any child before the worker ([`oom_score`]).
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 #[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -43,6 +41,7 @@ use tokio::sync::{oneshot, watch};
 use super::exit::{ExitState, ReapedExit};
 use super::exit_watch::{ChildWatch, ExitWatch, POLLED_EXIT_INTERVAL};
 use super::socket::child_socket_pair;
+pub use crate::core::child_command::ChildCommand;
 use crate::worker::executor::protocol::{ProcessId, ShortageErrno};
 use standard_outputs::ChildOutputs;
 
@@ -91,15 +90,6 @@ impl ChildId {
     pub(super) fn reaped_child_with_pid(pid: ProcessId) -> Self {
         Self { _serial: 0, pid }
     }
-}
-
-/// The program of a child and its leading arguments. The spawner appends
-/// the descriptor number of the child's socket and the worker's pid, as the
-/// Python child program reads them (`child_main <fd> <worker pid>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildCommand {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
 }
 
 /// A child that the spawner started.
@@ -1087,6 +1077,8 @@ pub async fn wait_for_exit(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use tokio::sync::watch;
 

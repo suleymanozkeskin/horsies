@@ -14,7 +14,8 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::check_live::idle_timeout_problem;
+use crate::broker::ops::server_settings::{read_server_settings, IdleTimeoutFinding};
+use crate::check::idle_timeout::idle_timeout_problem;
 use crate::check::{format_warning_line, WakeUpTimeLimit};
 use crate::db::CorePool;
 
@@ -39,10 +40,13 @@ pub(crate) async fn log_idle_timeout_at_start(
     log: StatementLog,
     wake_up_time_limit: WakeUpTimeLimit,
 ) -> IdleTimeoutAtStart {
-    match idle_timeout_problem(main, log, wake_up_time_limit).await {
+    let finding = read_server_settings(main, log)
+        .await
+        .map(|settings| IdleTimeoutFinding::of(settings.idle_timeout, wake_up_time_limit));
+    match finding {
         Ok(None) => IdleTimeoutAtStart::NothingToSay,
-        Ok(Some(problem)) => {
-            let text = format_warning_line(&problem);
+        Ok(Some(finding)) => {
+            let text = format_warning_line(&idle_timeout_problem(finding));
             tracing::warn!("{text}");
             IdleTimeoutAtStart::Warned(text)
         }

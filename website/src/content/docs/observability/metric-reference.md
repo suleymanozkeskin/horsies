@@ -28,7 +28,7 @@ This page lists the 71 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 43 worker metrics whose labels are all closed sets hold at most 775 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 43 worker metrics whose labels are all closed sets hold at most 776 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`perennial.task.attempts`](#perennialtaskattempts): `task`, `error_code`
 - [`perennial.task.attempts.end_not_known`](#perennialtaskattemptsend_not_known): `task`, `queue`
@@ -220,11 +220,11 @@ Claimed tasks that the worker released or dropped before they ran, by reason.
 | Prometheus name | `perennial_task_claims_released_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 16 |
+| Series | At most 17 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `perennial.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `source_state_conflict`, `task_absent`, `no_body`, `no_seat`, `moved_to_isolated_route`, `value_codec_refused`, `record_unreadable`, `claim_pass_ended_early`, `database_refused`, `not_due`, `not_begun_in_time` |
+| `reason` / `perennial.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `source_state_conflict`, `task_absent`, `no_body`, `no_seat`, `moved_to_isolated_route`, `value_codec_refused`, `record_unreadable`, `claim_pass_ended_early`, `database_refused`, `not_due`, `not_begun_in_time`, `partition_missing` |
 
 ### perennial.task.begins.refused
 

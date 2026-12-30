@@ -35,6 +35,14 @@ impl StatementLog {
         }
     }
 
+    /// The value of [`PostgresConfig::echo`](crate::core::config::PostgresConfig::echo) that gives this log.
+    pub(crate) const fn echo(self) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Info => true,
+        }
+    }
+
     /// Logs one statement before it runs.
     pub(crate) fn log(self, statement: &TypedStatement) {
         self.log_text(statement.name(), statement.sql());

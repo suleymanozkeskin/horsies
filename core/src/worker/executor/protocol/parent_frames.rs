@@ -29,6 +29,7 @@ use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::RunWorkflow;
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::SegmentStepLimit;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
@@ -226,6 +227,9 @@ pub struct ChildConnection {
     /// When the pool of the child closes an idle connection.
     pub pool_idle_close: PoolIdleClose,
     pub server_sessions: ServerSessions,
+    /// Whether the child logs each statement that it runs, as the worker does
+    /// ([`PostgresConfig::echo`]).
+    pub(crate) statement_log: StatementLog,
 }
 
 impl ChildConnection {
@@ -251,13 +255,15 @@ impl ChildConnection {
                 .expect("PostgresConfig::validate checked the TCP user timeout"),
             pool_idle_close: config.pool_idle_close,
             server_sessions,
+            statement_log: StatementLog::from_echo(config.echo),
         })
     }
 }
 
 /// The defaults of [`PostgresConfig`]: keepalives on (30 s idle, 10 s
 /// interval, 3 probes), a 30 s TCP user timeout, idle connections closed after
-/// [`POOL_IDLE_CLOSE_DEFAULT_SECONDS`], and kept server sessions.
+/// [`POOL_IDLE_CLOSE_DEFAULT_SECONDS`], kept server sessions, and no statement
+/// log.
 impl Default for ChildConnection {
     fn default() -> Self {
         Self {
@@ -265,6 +271,7 @@ impl Default for ChildConnection {
             tcp_user_timeout: TcpUserTimeoutConfig::default(),
             pool_idle_close: PoolIdleClose::after_seconds(POOL_IDLE_CLOSE_DEFAULT_SECONDS),
             server_sessions: ServerSessions::Kept,
+            statement_log: StatementLog::Off,
         }
     }
 }
@@ -981,6 +988,7 @@ struct ConnectionWire<'a> {
     tcp_user_timeout: UserTimeoutWire,
     pool_idle_close: IdleCloseWire,
     server_sessions: ServerSessionsWire<'a>,
+    statement_log: &'static str,
 }
 
 #[derive(Serialize)]
@@ -1164,6 +1172,15 @@ fn connection_wire(connection: &ChildConnection) -> ConnectionWire<'_> {
                 session_database_url: session_database_url.as_str(),
             },
         },
+        statement_log: statement_log_text(connection.statement_log),
+    }
+}
+
+/// The wire text of the statement log setting. Pure.
+const fn statement_log_text(setting: StatementLog) -> &'static str {
+    match setting {
+        StatementLog::Info => "info",
+        StatementLog::Off => "off",
     }
 }
 
@@ -2067,13 +2084,23 @@ fn decode_connection(connection: &Fields<'_>) -> Result<ChildConnection, Malform
         "tcp_user_timeout",
         "pool_idle_close",
         "server_sessions",
+        "statement_log",
     ])?;
     Ok(ChildConnection {
         tcp_keepalives: decode_keepalives(&connection.object("tcp_keepalives")?)?,
         tcp_user_timeout: decode_user_timeout(&connection.object("tcp_user_timeout")?)?,
         pool_idle_close: decode_idle_close(&connection.object("pool_idle_close")?)?,
         server_sessions: decode_server_sessions(&connection.object("server_sessions")?)?,
+        statement_log: decode_statement_log(connection)?,
     })
+}
+
+fn decode_statement_log(connection: &Fields<'_>) -> Result<StatementLog, MalformedFrame> {
+    match connection.text("statement_log")? {
+        "info" => Ok(StatementLog::Info),
+        "off" => Ok(StatementLog::Off),
+        _ => Err(connection.broken_rule("statement_log", "is not one of info, off")),
+    }
 }
 
 fn decode_keepalives(keepalives: &Fields<'_>) -> Result<TcpKeepalivesConfig, MalformedFrame> {

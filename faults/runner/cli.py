@@ -43,6 +43,7 @@ from faults.runner.report import (
     write_run_report,
 )
 from faults.runner.resolve import resolve_entries
+from faults.runner.source import read_source
 from faults.runner.safety import (
     OPT_IN_FLAG,
     DisposabilityError,
@@ -162,6 +163,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help='Directory to write report.json and report.md (default: <repo>/faults/out/<run_id>).',
+    )
+    parser.add_argument(
+        '--commit',
+        default=None,
+        metavar='SHA',
+        help='The commit of the tree, for a tree without git (default: read from git). The report records the source, and faults/evidence_page compares it.',
     )
     parser.add_argument(
         '--assert-all-green',
@@ -287,6 +294,7 @@ def run_cli(
             print(f'error ({type(err).__name__}): {err.message}', file=sys.stderr)
             return EXIT_USAGE_OR_REFUSED
 
+    source = read_source(root)
     run_id = uuid.uuid4().hex[:12]
     started_at = utc_now_iso()
     results = execute_entries(
@@ -299,15 +307,19 @@ def run_cli(
         ts_runtime=args.ts_runtime,
     )
     finished_at = utc_now_iso()
+    if read_source(root) != source:
+        print('error: the source changed during the run, so its results belong to no commit', file=sys.stderr)
+        return EXIT_FAILED
 
     out_dir = args.out_dir if args.out_dir is not None else (root / 'faults' / 'out' / run_id)
     metadata = RunReportMetadata(
         run_id=run_id,
-        git_sha=_git_sha(root),
+        git_sha=args.commit if args.commit is not None else _git_sha(root),
         selector=selector_label,
         profile=args.profile,
         started_at=started_at,
         finished_at=finished_at,
+        source=source,
     )
     json_path, md_path = write_run_report(out_dir, metadata=metadata, results=results)
     cell_rollups, guarantee_rollups = build_rollups(results)

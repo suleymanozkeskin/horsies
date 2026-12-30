@@ -57,6 +57,9 @@ pub const RUN_CHANGE_CHANNEL: &str = "run_change";
 /// notice; the payload is the id of the run that replied.
 pub const RUN_REPLY_CHANNEL: &str = "run_reply";
 
+/// PostgreSQL `NOTIFY` channel for stop requests on running attempts.
+pub const CANCEL_CHANNEL: &str = "perennial_task_cancel";
+
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
 pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "perennial_check_";

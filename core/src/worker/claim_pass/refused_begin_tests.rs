@@ -178,7 +178,7 @@ async fn a_refusal_that_is_not_of_the_row_ends_no_run() {
 }
 
 /// Puts the claimed attempt of `run` back to waiting, due now, as the worker does.
-async fn release(fx: &TaskSendFixture, run: Uuid) {
+pub(super) async fn release(fx: &TaskSendFixture, run: Uuid) {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let released: String = client
         .query_one(

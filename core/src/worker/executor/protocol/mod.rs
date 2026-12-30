@@ -15,9 +15,13 @@
 //! field outside that set makes the frame malformed.
 //!
 //! Version 26 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 25, and adds the member `pool_idle_close` to `database.connection`
-//! of the init frame: when the pool of the child closes an idle connection,
-//! `never` or `after` a count of microseconds.
+//! version 25, and adds two members to `database.connection` of the init frame,
+//! both with the setting of the worker:
+//!
+//! - `pool_idle_close`: when the pool of the child closes an idle connection,
+//!   `never` or `after` a count of microseconds.
+//! - `statement_log`: `info` when the child logs each statement that it runs,
+//!   or `off`.
 //!
 //! A peer of version 25 is refused at boot.
 //!
