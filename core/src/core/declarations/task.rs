@@ -66,7 +66,7 @@ impl TaskOptionsSpec {
     /// [`crate::core::task::declared_options::check_declared_database_step_options`].
     /// Pure.
     pub fn of_declared_database_step(
-        declared: crate::core::task::declared_options::DeclaredDatabaseStepOptions,
+        declared: &crate::core::task::declared_options::DeclaredDatabaseStepOptions,
     ) -> Result<Self, Vec<crate::core::task::declared_options::DeclaredOptionRefusal>> {
         let options =
             crate::core::task::declared_options::check_declared_database_step_options(declared)?;

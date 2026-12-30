@@ -179,7 +179,7 @@ pub struct DeclaredDatabaseStepOptions {
 /// declaration: the retry policy, the codes that retry the task (in their
 /// order), the timeout. Pure.
 pub fn check_declared_database_step_options(
-    declared: DeclaredDatabaseStepOptions,
+    declared: &DeclaredDatabaseStepOptions,
 ) -> Result<DatabaseStepOptions, Vec<DeclaredOptionRefusal>> {
     let retry = checked_retry(&declared.retry, &declared.retry_codes);
     let timeout = match declared.timeout_micros < MIN_TASK_TIMEOUT_MICROS {
@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_database_step_declares_no_execution_and_no_grace() {
-        let options = check_declared_database_step_options(DeclaredDatabaseStepOptions {
+        let options = check_declared_database_step_options(&DeclaredDatabaseStepOptions {
             timeout_micros: 10_000_000,
             retry: DeclaredRetry::NoRetry,
             retry_codes: RetryCodeScope::AnyCustomCode,
@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_database_step_refuses_a_timeout_below_the_minimum_and_a_policy_with_no_code() {
-        let refused = check_declared_database_step_options(DeclaredDatabaseStepOptions {
+        let refused = check_declared_database_step_options(&DeclaredDatabaseStepOptions {
             timeout_micros: 1,
             retry: DeclaredRetry::Fixed {
                 intervals: vec![Duration::from_secs(60)],
