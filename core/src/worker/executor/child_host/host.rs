@@ -94,7 +94,7 @@ const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {
 pub(crate) const CHILD_POOL_CHECKOUT_WAIT_SECONDS: u32 = 30;
 /// The age at which the child's pool replaces a connection (Python
 /// `CHILD_POOL_MAX_LIFETIME_S`).
-pub(super) const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(300);
+const CHILD_POOL_MAX_AGE: PoolRecycle = PoolRecycle::after_seconds(300);
 /// The longest run of each start hook of a handler child (Python
 /// `CHILD_HOOK_TIMEOUT_SECONDS`). A task child takes the time limit of its
 /// init frame.
@@ -507,13 +507,13 @@ fn write_boot_failed(
 /// The pool of the own writes of a task child: the start, the marker and
 /// the release of each run. A handler child writes nothing itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OwnWritesPool {
+enum OwnWritesPool {
     Pool(ChildPool),
     /// A handler child: it runs no task.
     NoOwnWrites,
 }
 
-pub(super) fn pool_of(kind: ChildKind) -> OwnWritesPool {
+fn pool_of(kind: ChildKind) -> OwnWritesPool {
     match kind {
         ChildKind::Isolated(child) => OwnWritesPool::Pool(child.pool),
         ChildKind::SharedAsync(child) => OwnWritesPool::Pool(child.pool),
@@ -639,7 +639,7 @@ pub(super) fn child_broker_config(
 }
 
 /// The connections that a child pool keeps open: its `min_size`. Pure.
-pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
+fn kept_open_of(pool: ChildPool) -> KeptOpen {
     let min_size = u32::try_from(pool.min_size.get())
         .expect("a child pool min_size is from 0 to MAX_CHILD_POOL_CONNECTIONS");
     match NonZeroU32::new(min_size) {
