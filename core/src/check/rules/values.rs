@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use perennial_core_model::check_words::DeclaredStoredValueLimit;
+use perennial_core_model::check_words::declared::DeclaredStoredValueLimit;
 use super::found::Found;
 use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
 use perennial_core_model::check_words::declared::{

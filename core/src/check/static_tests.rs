@@ -3278,7 +3278,7 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
             });
         }),
         ("stored value limit", |d, n| {
-            d.cluster_settings.stored_value_limit = perennial_core_model::check_words::DeclaredStoredValueLimit::AtMostBytes(n);
+            d.cluster_settings.stored_value_limit = perennial_core_model::check_words::declared::DeclaredStoredValueLimit::AtMostBytes(n);
         }),
         ("worker snapshot days", |d, n| {
             d.cluster_settings.worker_snapshot_days = n;
