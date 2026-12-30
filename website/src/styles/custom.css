@@ -389,6 +389,14 @@ h6,
 	padding: 0.5rem 1rem;
 }
 
+/* A table with 8 or more columns gets half the side padding in each cell, so that the table needs less width. A table
+   with fewer columns keeps the padding above. Both values are layout tuning: a lower count of columns gives the tight
+   cells to more tables, and a smaller padding brings the text of two cells closer together. A browser with no
+   `:has()` keeps the padding above. */
+.sl-markdown-content table:has(th:nth-child(8)) :is(th, td) {
+	padding-inline: 0.5rem;
+}
+
 .sl-markdown-content th {
 	background: rgba(218, 165, 32, 0.1);
 	color: var(--horsie-gold);
