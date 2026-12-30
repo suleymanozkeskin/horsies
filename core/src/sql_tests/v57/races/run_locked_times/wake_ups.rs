@@ -124,7 +124,7 @@ async fn a_wake_up_that_records_a_timer_writes_times_read_under_the_lock() {
         "got {waiting:?}"
     );
     h.advance_clock(3_601).await;
-    let timed_out = ["step ended_at 2", "outcome of step 2", STEP_CHANGE];
+    let timed_out = ["step ended_at 2", STEP_CHANGE];
     let outcome =
         turn_under_the_lock(&h, run, "the time limit", &timed_out, sleeps_then_waits).await;
     assert!(

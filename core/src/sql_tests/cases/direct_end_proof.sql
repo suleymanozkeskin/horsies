@@ -149,7 +149,7 @@ BEGIN
         p_exit_kinds => array_fill(p_case.exit_kind, ARRAY[v_n]),
         p_exit_values => array_fill(p_case.exit_value, ARRAY[v_n]),
         p_error_codes => array_fill(v_error_code, ARRAY[v_n]),
-        p_error_messages => array_fill('a message that a step end does not store'::text, ARRAY[v_n]),
+        p_error_messages => array_fill('a message, which only a failed step stores'::text, ARRAY[v_n]),
         p_results => array_fill(NULL::bytea, ARRAY[v_n]),
         p_error_datas => array_fill('\x0102'::bytea, ARRAY[v_n]),
         p_retries => CASE WHEN p_case.null_arrays THEN NULL ELSE array_fill(false, ARRAY[v_n]) END,

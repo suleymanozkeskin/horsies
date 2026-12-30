@@ -500,20 +500,16 @@ async fn new_work_at_a_step_number_with_no_record_before_recorded_steps_refuses_
     let h = fixture().await;
     let run = h.start_graph(WORKFLOW, 1, b"{}").await;
     let _first = h.durable_turn_of(WORKFLOW, records_three_times).await;
-    for table in ["step_outcomes", "steps"] {
-        let removed =
-            h.db.client()
-                .execute(
-                    &format!(
-                        "DELETE FROM perennial.perennial_workflow_run_{table} \
-                         WHERE workflow_run_id = $1 AND step_seq = 2"
-                    ),
-                    &[&run],
-                )
-                .await
-                .expect("remove the record of the second step");
-        assert_eq!(removed, 1, "{table}");
-    }
+    let removed =
+        h.db.client()
+            .execute(
+                "DELETE FROM perennial.perennial_workflow_run_steps \
+                 WHERE workflow_run_id = $1 AND step_seq = 2",
+                &[&run],
+            )
+            .await
+            .expect("remove the record of the second step");
+    assert_eq!(removed, 1);
     record_move(&h.pool, &move_command(&h, run, 2)).await;
 
     let replay = h

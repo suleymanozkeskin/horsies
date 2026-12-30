@@ -491,23 +491,11 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     let err_null: bool = end_row.get("err_null");
     assert_eq!(outcome, 1);
     assert!(
-        res_null && err_null,
-        "origin=4 must NOT duplicate payload on task_run_ends"
+        !res_null && err_null,
+        "the end row of the task run of a step holds its result"
     );
 
-    // 2. Step outcome written once to `perennial_workflow_run_step_outcomes`!
-    let out_count: i64 = client
-        .query_one(
-            "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
-             WHERE workflow_run_id = $1 AND step_seq = 1 AND outcome_kind = 1",
-            &[&run_id],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(out_count, 1);
-
-    // 3. Atomic inbox item (kind = 1) + armed wake-up row in same commit!
+    // 2. Atomic inbox item (kind = 1) + armed wake-up row in same commit!
     let inbox_count: i64 = client
         .query_one(
             "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \

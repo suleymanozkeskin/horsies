@@ -185,6 +185,9 @@ fn loaded_text(value: &NamedPublishedValue) -> (String, CodecRole) {
         StoredPublishedForm::AboveAskedSize { stored_bytes } => {
             panic!("{} has {stored_bytes} bytes and is not loaded", value.name)
         }
+        StoredPublishedForm::WorkEndGone { task_run_id } => {
+            panic!("{} lost the end of the task run {task_run_id}", value.name)
+        }
     }
 }
 

@@ -497,9 +497,9 @@ impl DurableStepKind {
         }
     }
 
-    /// Whether a step of this kind succeeds with no outcome row: a sleep and
+    /// Whether a step of this kind succeeds with no value: a sleep and
     /// a `stop_steps` end with no value. Pure.
-    pub const fn succeeds_without_outcome_row(self) -> bool {
+    pub const fn succeeds_without_a_value(self) -> bool {
         match self {
             Self::Sleep | Self::StopSteps => true,
             Self::QueuedTask

@@ -91,6 +91,13 @@ and there is no migration contract between pre-1.0 versions.
   highest limit of the cluster settings; the default stays 8 MiB. `pg_dump` writes a row as one line of at most 1 GiB, with each `bytea`
   as hex. A run whose input and result both had 256 MiB made a database that
   `pg_dump` refused.
+- **The value of a workflow step is stored once, in one of two places.** A step
+  with a task run of its own (a task, an inline step or a database step) has its
+  result or its error on the end row of that task run,
+  `perennial_task_run_ends`. Every other step has it on its own row,
+  `perennial_workflow_run_steps`. The table
+  `perennial_workflow_run_step_outcomes` is gone, so the end of a step writes one
+  row less.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in

@@ -327,11 +327,7 @@ fn a_server_refusal_is_about_a_row_by_its_code_and_its_table() {
             Some("perennial_task_run_superseded_attempts"),
             content,
         ),
-        (
-            "23514",
-            Some("perennial_workflow_run_step_outcomes_c2"),
-            content,
-        ),
+        ("23514", Some("perennial_workflow_run_steps_c2"), None),
         ("23514", Some("perennial_queue_permits"), None),
         ("23514", None, None),
         ("42501", Some("perennial_task_run_ends"), None),

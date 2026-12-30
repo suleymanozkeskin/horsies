@@ -60,8 +60,8 @@ async fn probe_the_settings(fx: &DurableFixture) {
              CREATE FUNCTION settings_probe_write() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              BEGIN INSERT INTO public.settings_probe VALUES ({READ_SETTINGS}); RETURN NEW; END $f$; \
              CREATE TRIGGER settings_probe_at_the_outcome \
-             BEFORE INSERT ON perennial.perennial_workflow_run_step_outcomes \
-             FOR EACH ROW EXECUTE FUNCTION settings_probe_write(); \
+             BEFORE INSERT ON perennial.perennial_workflow_run_steps \
+             FOR EACH ROW WHEN (NEW.state IN (4, 5)) EXECUTE FUNCTION settings_probe_write(); \
              DO $d$ BEGIN \
              EXECUTE format('ALTER DATABASE %I SET plan_cache_mode = force_custom_plan', \
                  current_database()); \

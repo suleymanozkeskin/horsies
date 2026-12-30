@@ -59,7 +59,7 @@ use crate::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
     encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeNotDecoded,
-    OutcomeSignal, PatchAnswer, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow,
+    OutcomeSignal, PatchAnswer, PatchAtCursor, RecordedStepRow, RecordedStepValue, RecordedValue,
     ReplayCursor, ReplayDecision, ReplayMismatch, SegmentRefusal, SharedBytes, StoredSignal,
     NEW_ID_NAME, NOW_NAME, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
@@ -73,7 +73,7 @@ use crate::durable::step_deadline::{
 use crate::durable::step_definitions::{
     require_candidate, require_step_listed_in, ListedTask, StepDefinition,
 };
-use crate::durable::step_ends::{write_step_ends_in, StepEnd};
+use crate::durable::step_ends::{write_step_ends_in, StepEnd, StepEndLeaves, StepEndValue};
 use crate::durable::step_hooks::{open_steps_with_work, read_step_hook_plan_in, steps_ended_since};
 use crate::durable::step_hooks::{
     read_declared_step_hook_plan_in, resolve_step_end_hooks, StepCall,
@@ -142,6 +142,7 @@ use perennial_core_store::broker::core_rows::{
 use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
+use perennial_core_store::broker::step_value_home::HeldStepError;
 use perennial_core_store::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, ErrorDataOverLimit,
 };
@@ -235,6 +236,7 @@ use phase1::{
     Phase1Input, Phase1Output, Phase1Result,
 };
 mod phase1_reads;
+mod segment_values;
 pub(super) mod step_batch;
 mod step_batch_rows;
 mod step_task;
@@ -1334,9 +1336,9 @@ struct InboxItemRow {
 
 #[derive(Debug, Clone)]
 pub struct LeafNames {
+    pub(super) task_ends_leaf: String,
     pub run_leaf: String,
     pub(super) steps_leaf: String,
-    pub(super) outcomes_leaf: String,
     pub(super) published_leaf: String,
     pub(super) events_leaf: String,
     pub(super) wake_ups_leaf: String,
@@ -1345,6 +1347,14 @@ pub struct LeafNames {
 }
 
 impl LeafNames {
+    /// The leaves that the end of a step of the run names. Pure.
+    pub(super) fn step_end_leaves(&self) -> StepEndLeaves<'_> {
+        StepEndLeaves {
+            steps: &self.steps_leaf,
+            runs: &self.run_leaf,
+        }
+    }
+
     /// The run of the wake-up `begun` as the parent of its child runs. Pure.
     fn parent_run(&self, begun: &BegunWakeUp) -> ParentRun<'_> {
         ParentRun {
@@ -2014,13 +2024,13 @@ impl DurableContext {
                                 inline_attempt_claim_generation: None,
                                 metadata: Some(meta),
                             },
-                            Some(RecordedStepOutcomeRow {
+                            Some(RecordedStepValue {
                                 step_seq,
-                                outcome_kind: 2,
-                                error_code_id: Some(err_id),
-                                error_code: Some(code.to_owned()),
-                                envelope: Some(env.into()),
-                                signal: None,
+                                value: RecordedValue::Failed(HeldStepError::as_stored(
+                                    code,
+                                    Some(&msg),
+                                    None,
+                                )),
                             }),
                             starts_hooks,
                         ));
@@ -2518,13 +2528,13 @@ impl DurableContext {
                         inline_attempt_claim_generation: None,
                         metadata: Some(meta),
                     },
-                    Some(RecordedStepOutcomeRow {
+                    Some(RecordedStepValue {
                         step_seq,
-                        outcome_kind: 2,
-                        error_code_id: Some(err_id),
-                        error_code: Some(code.to_owned()),
-                        envelope: Some(env.into()),
-                        signal: None,
+                        value: RecordedValue::Failed(HeldStepError::as_stored(
+                            code,
+                            Some(&msg),
+                            None,
+                        )),
                     }),
                     starts_hooks,
                 ));
@@ -2687,13 +2697,13 @@ impl DurableContext {
                                 inline_attempt_claim_generation: None,
                                 metadata: Some(meta),
                             },
-                            Some(RecordedStepOutcomeRow {
+                            Some(RecordedStepValue {
                                 step_seq,
-                                outcome_kind: 2,
-                                error_code_id: Some(err_id),
-                                error_code: Some(code.to_owned()),
-                                envelope: Some(env.into()),
-                                signal: None,
+                                value: RecordedValue::Failed(HeldStepError::as_stored(
+                                    code,
+                                    Some(&msg),
+                                    None,
+                                )),
                             }),
                             starts_hooks,
                         ));
@@ -3501,6 +3511,7 @@ impl DurableContext {
                     task_run_id: None,
                     state: DurableStepState::Cancelled,
                     ended_rank: run.count_step_end(),
+                    value: StepEndValue::NotOnTheStepRow,
                 });
             }
             for step in &stopped.cancelled {
@@ -3511,11 +3522,10 @@ impl DurableContext {
                 self.wake_up
                     .claimed_generation("record a step change event"),
             );
-            let steps_leaf = &self.leaves.steps_leaf;
             write_step_ends_in(
                 &mut tx,
                 self.log,
-                steps_leaf,
+                self.leaves.step_end_leaves(),
                 scope,
                 &member_ends,
                 db_now,
@@ -4155,7 +4165,6 @@ impl DurableContext {
                 input_digest,
                 stored_value_limit: self.stored_value_limit,
                 steps_leaf: &self.leaves.steps_leaf,
-                outcomes_leaf: &self.leaves.outcomes_leaf,
                 published_leaf: &self.leaves.published_leaf,
                 events_leaf: &self.leaves.events_leaf,
                 wake_up_generation: self.wake_up.claimed_generation("publish a value"),
@@ -4225,13 +4234,9 @@ impl DurableContext {
                     inline_attempt_claim_generation: None,
                     metadata: Some(DurableStepMetadata::for_target(name)),
                 };
-                let out_row = RecordedStepOutcomeRow {
+                let out_row = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 1,
-                    error_code_id: None,
-                    error_code: None,
-                    envelope: Some(envelope.into()),
-                    signal: None,
+                    value: RecordedValue::Succeeded(envelope.into()),
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(())
@@ -4437,13 +4442,9 @@ impl DurableContext {
                     inline_attempt_claim_generation: None,
                     metadata: Some(DurableStepMetadata::for_target(task_name)),
                 };
-                let out_row = RecordedStepOutcomeRow {
+                let out_row = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 1,
-                    error_code_id: None,
-                    error_code: None,
-                    envelope: Some(stored_envelope.into()),
-                    signal: None,
+                    value: RecordedValue::Succeeded(stored_envelope.into()),
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4451,8 +4452,7 @@ impl DurableContext {
             InlineStepOutcome::Failed {
                 step_seq,
                 task_run_id,
-                error_code,
-                stored_envelope,
+                stored_error,
                 ended_at,
                 ended_rank,
                 ..
@@ -4479,13 +4479,9 @@ impl DurableContext {
                     inline_attempt_claim_generation: None,
                     metadata: Some(DurableStepMetadata::for_target(task_name)),
                 };
-                let out_row = RecordedStepOutcomeRow {
+                let out_row = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 2,
-                    error_code_id: None,
-                    error_code: Some(error_code),
-                    envelope: Some(stored_envelope.into()),
-                    signal: None,
+                    value: RecordedValue::Failed(stored_error),
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -4495,7 +4491,7 @@ impl DurableContext {
                 task_run_id,
                 ended_at,
                 ended_rank,
-                stored_envelope,
+                stored_error,
                 retry_scheduled,
             } => {
                 if !retry_scheduled {
@@ -4523,17 +4519,9 @@ impl DurableContext {
                         inline_attempt_claim_generation: None,
                         metadata: Some(DurableStepMetadata::for_target(task_name)),
                     };
-                    let out_row = stored_envelope.map(|env| RecordedStepOutcomeRow {
+                    let out_row = stored_error.map(|error| RecordedStepValue {
                         step_seq,
-                        outcome_kind: 2,
-                        error_code_id: None,
-                        error_code: Some(
-                            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
-                                .as_str()
-                                .to_owned(),
-                        ),
-                        envelope: Some(env.into()),
-                        signal: None,
+                        value: RecordedValue::Failed(error),
                     });
                     self.cursor.register_persisted_step(step_row, out_row);
                 }
@@ -4762,13 +4750,9 @@ impl DurableContext {
                     inline_attempt_claim_generation: None,
                     metadata: Some(DurableStepMetadata::for_target(task_name)),
                 };
-                let out_row = RecordedStepOutcomeRow {
+                let out_row = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 1,
-                    error_code_id: None,
-                    error_code: None,
-                    envelope: Some(stored_envelope.into()),
-                    signal: None,
+                    value: RecordedValue::Succeeded(stored_envelope.into()),
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4776,8 +4760,7 @@ impl DurableContext {
             DatabaseStepOutcome::Failed {
                 step_seq,
                 task_run_id,
-                error_code,
-                stored_envelope,
+                stored_error,
                 ended_at,
                 ended_rank,
                 ..
@@ -4804,13 +4787,9 @@ impl DurableContext {
                     inline_attempt_claim_generation: None,
                     metadata: Some(DurableStepMetadata::for_target(task_name)),
                 };
-                let out_row = RecordedStepOutcomeRow {
+                let out_row = RecordedStepValue {
                     step_seq,
-                    outcome_kind: 2,
-                    error_code_id: None,
-                    error_code: Some(error_code),
-                    envelope: Some(stored_envelope.into()),
-                    signal: None,
+                    value: RecordedValue::Failed(stored_error),
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -5514,12 +5493,12 @@ impl DurableContext {
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                  span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
-                 hook_target_ids \
+                 hook_target_ids, outcome_error_code_id, envelope \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
                  perennial.perennial_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
-                 $13, $12 \
+                 $13, $12, $14, $15 \
              )",
             self.leaves.steps_leaf
         );
@@ -5542,6 +5521,8 @@ impl DurableContext {
                 ParameterType::Bytea,
                 ParameterType::Int4Array,
                 ParameterType::Int8,
+                ParameterType::Int4,
+                ParameterType::Bytea,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -5559,37 +5540,7 @@ impl DurableContext {
                 &self
                     .wake_up
                     .claimed_span_id("record a step that failed at its start"),
-            ],
-            deadline,
-        )
-        .await?;
-
-        let ins_out_sql = format!(
-            "INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
-            self.leaves.outcomes_leaf
-        );
-        execute_unnamed_in(
-            tx,
-            self.log,
-            "durable_insert_failed_step_outcome",
-            &ins_out_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &self.wake_up.workflow_run_id(),
-                &now,
-                &step_seq,
                 &error_code_id,
-                &self.wake_up.retention_class_id(),
                 &envelope,
             ],
             deadline,
@@ -5651,7 +5602,7 @@ impl DurableContext {
         metadata: DurableStepMetadata,
         hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
-    ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), BrokerError> {
+    ) -> Result<(RecordedStepRow, RecordedStepValue), BrokerError> {
         let hook_plan = self
             .locked_refusal_hook_plan_in(tx, ended.step_seq, hooks, deadline)
             .await?;
@@ -5700,13 +5651,10 @@ impl DurableContext {
             inline_attempt_claim_generation: None,
             metadata: Some(metadata),
         };
-        let outcome = RecordedStepOutcomeRow {
+        let error = HeldStepError::as_stored(ended.code, Some(&ended.message), None);
+        let outcome = RecordedStepValue {
             step_seq: ended.step_seq,
-            outcome_kind: 2,
-            error_code_id: Some(error_code_id),
-            error_code: Some(ended.code.to_owned()),
-            envelope: Some(envelope.into()),
-            signal: None,
+            value: RecordedValue::Failed(error),
         };
         Ok((step, outcome))
     }
@@ -5893,10 +5841,12 @@ impl DurableContext {
                     let ins_step_sql = format!(
                         "INSERT INTO perennial.{} ( \
                              workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
-                             span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
+                             span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
+                             envelope \
                          ) VALUES ( \
                              $1, $2, $2, $2, $3, $4, $5, \
-                             perennial.perennial_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8 \
+                             perennial.perennial_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8, \
+                             $9 \
                          )",
                         self.leaves.steps_leaf
                     );
@@ -5914,6 +5864,7 @@ impl DurableContext {
                             ParameterType::Int2,
                             ParameterType::Bytea,
                             ParameterType::Int8,
+                            ParameterType::Bytea,
                         ],
                         &[
                             &self.wake_up.workflow_run_id(),
@@ -5924,35 +5875,6 @@ impl DurableContext {
                             &self.wake_up.retention_class_id(),
                             &meta_bytes,
                             &self.wake_up.claimed_span_id("record a value"),
-                        ],
-                        deadline,
-                    )
-                    .await?;
-
-                    let ins_out_sql = format!(
-                        "INSERT INTO perennial.{} ( \
-                             workflow_run_id, recorded_at, signal_seq, step_seq, \
-                             error_code_id, outcome_kind, retention_class_id, envelope \
-                         ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
-                        self.leaves.outcomes_leaf
-                    );
-                    execute_unnamed_in(
-                        &mut tx,
-                        self.log,
-                        "durable_insert_recorded_value_outcome",
-                        &ins_out_sql,
-                        &[
-                            ParameterType::Uuid,
-                            ParameterType::Timestamptz,
-                            ParameterType::Int4,
-                            ParameterType::Int2,
-                            ParameterType::Bytea,
-                        ],
-                        &[
-                            &self.wake_up.workflow_run_id(),
-                            &db_now,
-                            &step_seq,
-                            &self.wake_up.retention_class_id(),
                             &stored_bytes,
                         ],
                         deadline,
@@ -6008,13 +5930,9 @@ impl DurableContext {
                             inline_attempt_claim_generation: None,
                             metadata: Some(meta),
                         },
-                        RecordedStepOutcomeRow {
+                        RecordedStepValue {
                             step_seq,
-                            outcome_kind: 1,
-                            error_code_id: None,
-                            error_code: None,
-                            envelope: Some(stored_bytes.into()),
-                            signal: None,
+                            value: RecordedValue::Succeeded(stored_bytes.into()),
                         },
                         DurableStepOutcome::Succeeded(plain_bytes.to_vec()),
                         false,
@@ -6061,13 +5979,9 @@ impl DurableContext {
                             inline_attempt_claim_generation: None,
                             metadata: Some(meta),
                         },
-                        RecordedStepOutcomeRow {
+                        RecordedStepValue {
                             step_seq,
-                            outcome_kind: 2,
-                            error_code_id: Some(err_id),
-                            error_code: Some(code.to_owned()),
-                            envelope: Some(env.into()),
-                            signal: None,
+                            value: RecordedValue::Failed(HeldStepError::as_stored(code, Some(&msg), None)),
                         },
                         DurableStepOutcome::Failed {
                             error_code: code.to_owned(),
@@ -6535,6 +6449,12 @@ async fn run_and_write_end(
     };
 
     let leaves = LeafNames {
+        task_ends_leaf: retention_leaf_name(
+            "perennial_task_run_ends",
+            begun.workflow_run_id,
+            begun.retention_class_id,
+            class_meta,
+        )?,
         run_leaf: retention_leaf_name(
             "perennial_workflow_runs",
             begun.workflow_run_id,
@@ -6543,12 +6463,6 @@ async fn run_and_write_end(
         )?,
         steps_leaf: retention_leaf_name(
             "perennial_workflow_run_steps",
-            begun.workflow_run_id,
-            begun.retention_class_id,
-            class_meta,
-        )?,
-        outcomes_leaf: retention_leaf_name(
-            "perennial_workflow_run_step_outcomes",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
@@ -6663,13 +6577,13 @@ async fn run_and_write_end(
             deadline,
         };
         match phase1_reconcile_in_tx(&mut tx, &input).await {
-            Ok(p1) => {
+            Ok(mut p1) => {
                 if let Err(err) = start_phase1_step_hooks_in(&mut tx, log, &p1, deadline).await {
                     let _ = roll_back(tx, deadline).await;
                     return Err(err);
                 }
-                let unwritten = match &p1 {
-                    Phase1Result::Ready(out) => out.unwritten_end,
+                let unwritten = match &mut p1 {
+                    Phase1Result::Ready(out) => out.unwritten_end.take(),
                     Phase1Result::LostClaim => None,
                     // A leaf of the run that is gone aborted the transaction,
                     // and phase 1 of a run that is absent leaves nothing: no
@@ -8625,7 +8539,7 @@ async fn load_active_segment_steps_in(
     Ok(LeafAnswer::Answered(out))
 }
 
-/// The signal of one loaded outcome row, with the values of its signal row
+/// The signal that the step of a loaded row took, with the values of its signal row
 /// when the join found it.
 fn outcome_signal_of(
     row: &tokio_postgres::Row,
@@ -8646,76 +8560,6 @@ fn outcome_signal_of(
         arrived_at: get_col(row, statement, "arrived_at")?,
         dedup_digest: get_col(row, statement, "dedup_digest")?,
     }))))
-}
-
-/// Loads the outcomes of the active segment, each with the signal that it
-/// names, in one statement. When the leaf of the outcomes or of the signals is
-/// gone, the answer is [`LeafAnswer::LeafGone`], never an empty list.
-///
-/// Errors: the statement failed, or an outcome row does not decode.
-async fn load_active_segment_outcomes_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    leaves: &LeafNames,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    after_seq: i32,
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<Vec<RecordedStepOutcomeRow>>, BrokerError> {
-    let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
-    let sql = format!(
-        "SELECT \
-             o.step_seq, o.outcome_kind, o.error_code_id, ec.code AS error_code, \
-             o.envelope, o.signal_seq, n.name AS signal_name, s.payload, s.match_key_text, \
-             s.match_key_digest, s.arrived_at, s.dedup_digest \
-         FROM perennial.{outcomes_leaf} o \
-         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
-         LEFT JOIN perennial.{signals_leaf} s \
-           ON s.workflow_run_id = o.workflow_run_id AND s.signal_seq = o.signal_seq \
-          AND s.retention_class_id = o.retention_class_id \
-         LEFT JOIN perennial.perennial_signal_names n ON n.signal_name_id = s.signal_name_id \
-         WHERE o.workflow_run_id = $1 \
-           AND o.retention_class_id = $2 \
-           AND o.step_seq > $3 \
-         ORDER BY o.step_seq ASC"
-    );
-    let rows = match query_leaf_in(
-        tx,
-        log,
-        "durable_load_active_segment_outcomes",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int4,
-        ],
-        &[&workflow_run_id, &retention_class_id, &after_seq],
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        // The leaf of the outcomes or of the signals is gone.
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
-        Err(err) => return Err(BrokerError::from(err)),
-    };
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        out.push(RecordedStepOutcomeRow {
-            step_seq: get_col(row, "durable_load_active_segment_outcomes", "step_seq")?,
-            outcome_kind: get_col(row, "durable_load_active_segment_outcomes", "outcome_kind")?,
-            error_code_id: get_col(row, "durable_load_active_segment_outcomes", "error_code_id")?,
-            error_code: get_col(row, "durable_load_active_segment_outcomes", "error_code")?,
-            envelope: get_col::<Option<Vec<u8>>>(
-                row,
-                "durable_load_active_segment_outcomes",
-                "envelope",
-            )?
-            .map(Into::into),
-            signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
-        });
-    }
-    Ok(LeafAnswer::Answered(out))
 }
 
 /// The key of a run that the durable run `creating_run` starts as a step under
@@ -8751,7 +8595,10 @@ fn step_limit_key_digest(
     }
 }
 
-fn get_col<T>(
+/// The column `col` of a row of `statement`.
+///
+/// Errors: [`BrokerError::RowDecode`] when the column has no value of the type `T`.
+pub(super) fn get_col<T>(
     row: &tokio_postgres::Row,
     statement: &'static str,
     col: &'static str,

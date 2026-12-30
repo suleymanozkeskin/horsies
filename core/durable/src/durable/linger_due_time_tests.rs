@@ -146,7 +146,7 @@ const HELD_STATEMENTS: [&str; 4] = [
     super::linger::READ_LINGER,
     "durable_load_run_row",
     "durable_waits_load_open_wait",
-    "durable_load_active_segment_outcomes",
+    "durable_load_segment_values_on_step_rows",
 ];
 
 /// A turn of a wake-up runs statements that name the leaves of its run, and a

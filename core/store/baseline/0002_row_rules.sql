@@ -3237,7 +3237,7 @@ ALTER TABLE perennial_workflow_runs
 COMMENT ON CONSTRAINT perennial_workflow_runs_row_rules ON perennial_workflow_runs IS
     'the 37 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- perennial_workflow_run_steps: 29 rules
+-- perennial_workflow_run_steps: 32 rules
 CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     "task_run_id" uuid,
     "child_workflow_run_id" uuid,
@@ -3249,10 +3249,12 @@ CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     "inline_attempt_claimed_at" timestamptz,
     "inline_attempt_began_at" timestamptz,
     "inline_attempt_claim_generation" bigint,
+    "outcome_signal_seq" bigint,
     "step_seq" integer,
     "span_id" bigint,
     "wake_up_span_id" bigint,
     "ended_rank" integer,
+    "outcome_error_code_id" integer,
     "input_rank_bound" integer,
     "segment" integer,
     "remaining_members" integer,
@@ -3268,7 +3270,8 @@ CREATE FUNCTION perennial_workflow_run_steps_refuse_row(
     "change_target_ids" uuid[],
     "change_fact_kinds" smallint[],
     "change_value_name_ids" integer[],
-    "signal_match_key_digests" uuid[]
+    "signal_match_key_digests" uuid[],
+    "envelope" bytea
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -3297,6 +3300,16 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_ended_by_state',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_ended_by_state"';
+    END IF;
+    IF NOT (octet_length(envelope) <= 268435456) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_envelope_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_envelope_length"';
+    END IF;
+    IF NOT (state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_failed_has_error',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_failed_has_error"';
     END IF;
     IF NOT ((remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL) AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL) AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0 AND failed_dependencies >= 0))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
@@ -3403,6 +3416,11 @@ BEGIN
             CONSTRAINT = 'perennial_workflow_run_steps_task_by_kind',
             MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_task_by_kind"';
     END IF;
+    IF NOT ((envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL) OR (state IN (4, 5, 7) AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL) AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL) AND (outcome_signal_seq IS NULL OR state = 4) AND (outcome_error_code_id IS NOT NULL) = (state <> 4))) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_value_home',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_value_home"';
+    END IF;
     IF NOT (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
             CONSTRAINT = 'perennial_workflow_run_steps_wait_members_list',
@@ -3433,10 +3451,12 @@ CREATE FUNCTION perennial_workflow_run_steps_row_rules(
     "inline_attempt_claimed_at" timestamptz,
     "inline_attempt_began_at" timestamptz,
     "inline_attempt_claim_generation" bigint,
+    "outcome_signal_seq" bigint,
     "step_seq" integer,
     "span_id" bigint,
     "wake_up_span_id" bigint,
     "ended_rank" integer,
+    "outcome_error_code_id" integer,
     "input_rank_bound" integer,
     "segment" integer,
     "remaining_members" integer,
@@ -3452,7 +3472,8 @@ CREATE FUNCTION perennial_workflow_run_steps_row_rules(
     "change_target_ids" uuid[],
     "change_fact_kinds" smallint[],
     "change_value_name_ids" integer[],
-    "signal_match_key_digests" uuid[]
+    "signal_match_key_digests" uuid[],
+    "envelope" bytea
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -3462,6 +3483,8 @@ BEGIN
        AND (due_at IS NULL OR kind IN (5, 6, 13, 14)) IS NOT FALSE
        AND (kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL) IS NOT FALSE
        AND ((state >= 4) = (ended_at IS NOT NULL) AND (state >= 4) = (ended_rank IS NOT NULL)) IS NOT FALSE
+       AND (octet_length(envelope) <= 268435456) IS NOT FALSE
+       AND (state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)) IS NOT FALSE
        AND ((remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL) AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL) AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0 AND failed_dependencies >= 0))) IS NOT FALSE
        AND (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) IS NOT FALSE
        AND ((inline_attempt_claim_generation IS NULL) = (inline_attempt_claimed_at IS NULL) AND (inline_attempt_claim_generation IS NULL) = (inline_attempt_began_at IS NULL) AND (inline_attempt_claim_generation IS NULL OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at))) IS NOT FALSE
@@ -3483,13 +3506,14 @@ BEGIN
        AND (step_seq >= 1) IS NOT FALSE
        AND (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)) IS NOT FALSE
        AND (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)) IS NOT FALSE
+       AND ((envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL) OR (state IN (4, 5, 7) AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL) AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL) AND (outcome_signal_seq IS NULL OR state = 4) AND (outcome_error_code_id IS NOT NULL) = (state <> 4))) IS NOT FALSE
        AND (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL)) IS NOT FALSE
        AND ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0) + coalesce(cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) IS NOT FALSE
        AND (state <> 3 OR kind NOT IN (1, 2, 3) OR task_run_id IS NOT NULL) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    RETURN perennial.perennial_workflow_run_steps_refuse_row("task_run_id", "child_workflow_run_id", "target_workflow_run_id", "limit_key_digest", "due_at", "started_at", "ended_at", "inline_attempt_claimed_at", "inline_attempt_began_at", "inline_attempt_claim_generation", "step_seq", "span_id", "wake_up_span_id", "ended_rank", "input_rank_bound", "segment", "remaining_members", "remaining_dependencies", "succeeded_dependencies", "failed_dependencies", "kind", "state", "static_input", "signal_name_ids", "wait_member_step_seqs", "hook_target_ids", "change_target_ids", "change_fact_kinds", "change_value_name_ids", "signal_match_key_digests");
+    RETURN perennial.perennial_workflow_run_steps_refuse_row("task_run_id", "child_workflow_run_id", "target_workflow_run_id", "limit_key_digest", "due_at", "started_at", "ended_at", "inline_attempt_claimed_at", "inline_attempt_began_at", "inline_attempt_claim_generation", "outcome_signal_seq", "step_seq", "span_id", "wake_up_span_id", "ended_rank", "outcome_error_code_id", "input_rank_bound", "segment", "remaining_members", "remaining_dependencies", "succeeded_dependencies", "failed_dependencies", "kind", "state", "static_input", "signal_name_ids", "wait_member_step_seqs", "hook_target_ids", "change_target_ids", "change_fact_kinds", "change_value_name_ids", "signal_match_key_digests", "envelope");
 END
 $rules$;
 ALTER TABLE perennial_workflow_run_steps
@@ -3498,6 +3522,8 @@ ALTER TABLE perennial_workflow_run_steps
     DROP CONSTRAINT perennial_workflow_run_steps_due_by_kind,
     DROP CONSTRAINT perennial_workflow_run_steps_durable_wait_kinds,
     DROP CONSTRAINT perennial_workflow_run_steps_ended_by_state,
+    DROP CONSTRAINT perennial_workflow_run_steps_envelope_length,
+    DROP CONSTRAINT perennial_workflow_run_steps_failed_has_error,
     DROP CONSTRAINT perennial_workflow_run_steps_graph_counters,
     DROP CONSTRAINT perennial_workflow_run_steps_hooks_shape,
     DROP CONSTRAINT perennial_workflow_run_steps_inline_attempt_shape,
@@ -3519,74 +3545,13 @@ ALTER TABLE perennial_workflow_run_steps
     DROP CONSTRAINT perennial_workflow_run_steps_step_seq_positive,
     DROP CONSTRAINT perennial_workflow_run_steps_target_by_kind,
     DROP CONSTRAINT perennial_workflow_run_steps_task_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_value_home,
     DROP CONSTRAINT perennial_workflow_run_steps_wait_members_list,
     DROP CONSTRAINT perennial_workflow_run_steps_wait_shape,
     DROP CONSTRAINT perennial_workflow_run_steps_work_by_state,
-    ADD CONSTRAINT perennial_workflow_run_steps_row_rules CHECK (perennial_workflow_run_steps_row_rules(task_run_id, child_workflow_run_id, target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, span_id, wake_up_span_id, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests));
+    ADD CONSTRAINT perennial_workflow_run_steps_row_rules CHECK (perennial_workflow_run_steps_row_rules(task_run_id, child_workflow_run_id, target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, outcome_signal_seq, step_seq, span_id, wake_up_span_id, ended_rank, outcome_error_code_id, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests, envelope));
 COMMENT ON CONSTRAINT perennial_workflow_run_steps_row_rules ON perennial_workflow_run_steps IS
-    'the 29 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
-
--- perennial_workflow_run_step_outcomes: 4 rules
-CREATE FUNCTION perennial_workflow_run_step_outcomes_refuse_row(
-    "signal_seq" bigint,
-    "error_code_id" integer,
-    "outcome_kind" smallint,
-    "envelope" bytea
-) RETURNS boolean
-    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-    AS $rules$
-BEGIN
-    IF NOT ((outcome_kind = 2) = (error_code_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
-            CONSTRAINT = 'perennial_workflow_run_step_outcomes_code_by_kind',
-            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_code_by_kind"';
-    END IF;
-    IF NOT (octet_length(envelope) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
-            CONSTRAINT = 'perennial_workflow_run_step_outcomes_envelope_length',
-            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_envelope_length"';
-    END IF;
-    IF NOT (outcome_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
-            CONSTRAINT = 'perennial_workflow_run_step_outcomes_kind_known',
-            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_kind_known"';
-    END IF;
-    IF NOT ((envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
-            CONSTRAINT = 'perennial_workflow_run_step_outcomes_one_store',
-            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_one_store"';
-    END IF;
-    RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'perennial_workflow_run_step_outcomes_row_rules refused a row that breaks no rule of its list';
-END
-$rules$;
-CREATE FUNCTION perennial_workflow_run_step_outcomes_row_rules(
-    "signal_seq" bigint,
-    "error_code_id" integer,
-    "outcome_kind" smallint,
-    "envelope" bytea
-) RETURNS boolean
-    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
-    AS $rules$
-BEGIN
-    IF ((outcome_kind = 2) = (error_code_id IS NOT NULL)) IS NOT FALSE
-       AND (octet_length(envelope) <= 268435456) IS NOT FALSE
-       AND (outcome_kind IN (1, 2)) IS NOT FALSE
-       AND ((envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)) IS NOT FALSE
-    THEN
-        RETURN true;
-    END IF;
-    RETURN perennial.perennial_workflow_run_step_outcomes_refuse_row("signal_seq", "error_code_id", "outcome_kind", "envelope");
-END
-$rules$;
-ALTER TABLE perennial_workflow_run_step_outcomes
-    DROP CONSTRAINT perennial_workflow_run_step_outcomes_code_by_kind,
-    DROP CONSTRAINT perennial_workflow_run_step_outcomes_envelope_length,
-    DROP CONSTRAINT perennial_workflow_run_step_outcomes_kind_known,
-    DROP CONSTRAINT perennial_workflow_run_step_outcomes_one_store,
-    ADD CONSTRAINT perennial_workflow_run_step_outcomes_row_rules CHECK (perennial_workflow_run_step_outcomes_row_rules(signal_seq, error_code_id, outcome_kind, envelope));
-COMMENT ON CONSTRAINT perennial_workflow_run_step_outcomes_row_rules ON perennial_workflow_run_step_outcomes IS
-    'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 32 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- perennial_workflow_run_signals: 5 rules
 CREATE FUNCTION perennial_workflow_run_signals_refuse_row(

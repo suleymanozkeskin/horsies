@@ -78,11 +78,14 @@ async fn reply_to(h: &GraphTestHarness, receiver: WorkflowRunLocation, signals: 
                           retention_class_id) \
                      SELECT $1, lpad(to_hex(n), 32, '0')::uuid, n, now(), place, $2 FROM reply \
                  ) \
-                 INSERT INTO perennial.perennial_workflow_run_step_outcomes \
-                     (workflow_run_id, recorded_at, step_seq, outcome_kind, retention_class_id, \
-                      envelope) \
-                 SELECT $1, now(), place, 1::smallint, $2, \
-                        '\\x00'::bytea || convert_to(n::text, 'UTF8') \
+                 INSERT INTO perennial.perennial_workflow_run_steps \
+                     (workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, \
+                      input_digest, started_at, ended_at, recorded_at, ended_rank, static_input, \
+                      wake_up_span_id, envelope) \
+                 SELECT $1, place, $2, perennial.perennial_step_span_id($1, place), \
+                        10::smallint, 4::smallint, 1, \
+                        lpad(to_hex(n), 32, '0')::uuid, now(), now(), now(), place, \
+                        '\\x00'::bytea, 1, '\\x00'::bytea || convert_to(n::text, 'UTF8') \
                  FROM reply",
                 &[
                     &receiver.workflow_run_id,

@@ -40,6 +40,7 @@ use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use perennial_core_store::broker::run_counters::StepForCounters;
+pub use perennial_core_store::broker::step_value_home::{HeldStepError, SharedBytes};
 use perennial_core_store::workflow_engine::args_merge::decode_step_error_envelope;
 use perennial_core_store::workflow_engine::graph_runtime::GraphTimerTarget;
 use perennial_core_store::workflow_engine::quarantine::live_call::CodeAtStep;
@@ -206,7 +207,7 @@ pub fn decode_recorded_id(plain_bytes: &[u8]) -> Option<Uuid> {
 }
 
 // ---------------------------------------------------------------------------
-// Loaded active-segment step & outcome rows
+// Loaded active-segment step rows and their values
 // ---------------------------------------------------------------------------
 
 /// Persisted row loaded from `perennial_workflow_run_steps_<leaf>` for the active
@@ -243,57 +244,28 @@ impl RecordedStepRow {
     }
 }
 
-/// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.
-/// Immutable shared byte buffer for recorded step outcomes so linger turns
-/// clone a reference count rather than copying multi-kilobyte payloads.
+/// The value of an ended step of the active segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedBytes(std::sync::Arc<Vec<u8>>);
-
-impl SharedBytes {
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self(std::sync::Arc::new(bytes))
-    }
-
-    pub fn as_slice(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn as_ptr(&self) -> *const u8 {
-        self.0.as_ptr()
-    }
-}
-
-impl std::ops::Deref for SharedBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-impl From<Vec<u8>> for SharedBytes {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::new(bytes)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordedStepOutcomeRow {
+pub struct RecordedStepValue {
     pub step_seq: i32,
-    pub outcome_kind: i16,
-    pub error_code_id: Option<i32>,
-    pub error_code: Option<String>,
-    pub envelope: Option<SharedBytes>,
-    /// The signal that answered the wait; `None` for an outcome in `envelope`.
-    pub signal: Option<OutcomeSignal>,
+    pub value: RecordedValue,
 }
 
-/// The signal that an outcome row names.
+/// What an ended step recorded, as stored: the codec has not read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedValue {
+    /// The result of the step, or the framed answer of a recorded call or a wait.
+    Succeeded(SharedBytes),
+    /// The signal that answered the wait.
+    TookSignal(OutcomeSignal),
+    Failed(HeldStepError),
+}
+
+/// The signal that an ended wait took.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutcomeSignal {
-    /// Read together with the outcome row, in the statement that loads the
-    /// record of the segment, or by the write that took it from the buffer.
+    /// Read together with the step, in the statement that loads the values of the
+    /// segment, or by the write that took it from the buffer.
     Read(std::sync::Arc<StoredSignal>),
     /// Only its sequence is known: the load found no signal row of this sequence, so
     /// the record is unreadable.
@@ -310,6 +282,14 @@ pub struct StoredSignal {
     pub match_key_digest: Option<Uuid>,
     pub arrived_at: DateTime<Utc>,
     pub dedup_digest: Uuid,
+}
+
+/// The quarantine of a run whose step `step_seq` has no readable value.
+fn unreadable_value(step_seq: i32, what: &str) -> ReplayMismatch {
+    ReplayMismatch::of(
+        step_seq,
+        QuarantineDetail::record_unreadable(UnreadableRecord::StepOutcome, what),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -560,7 +540,7 @@ pub struct ReplayCursor {
     /// same number in each replay of the segment.
     told_step_limit: i32,
     recorded_steps: BTreeMap<i32, Arc<RecordedStepRow>>,
-    recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
+    recorded_values: HashMap<i32, RecordedStepValue>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
     /// The answer of each patch that the body asked for in this wake-up. The
     /// first call reads it from the record, so each replay gives the same one.
@@ -578,7 +558,7 @@ impl ReplayCursor {
         segment_first_seq: i32,
         max_steps_per_segment: Option<i32>,
         steps: Vec<RecordedStepRow>,
-        outcomes: Vec<RecordedStepOutcomeRow>,
+        outcomes: Vec<RecordedStepValue>,
     ) -> Self {
         let cap = max_steps_per_segment
             .unwrap_or(DEFAULT_MAX_STEPS_PER_SEGMENT as i32)
@@ -589,10 +569,10 @@ impl ReplayCursor {
                 recorded_steps.insert(step.step_seq, Arc::new(step));
             }
         }
-        let mut recorded_outcomes = HashMap::with_capacity(outcomes.len());
+        let mut recorded_values = HashMap::with_capacity(outcomes.len());
         for outcome in outcomes {
             if outcome.step_seq > segment_first_seq {
-                recorded_outcomes.insert(outcome.step_seq, outcome);
+                recorded_values.insert(outcome.step_seq, outcome);
             }
         }
         Self {
@@ -602,7 +582,7 @@ impl ReplayCursor {
             max_steps_per_segment: cap,
             told_step_limit: cap,
             recorded_steps,
-            recorded_outcomes,
+            recorded_values,
             cancelled_step_causes: HashMap::new(),
             patch_answers: HashMap::new(),
             armed_suspend: None,
@@ -681,9 +661,11 @@ impl ReplayCursor {
         self.recorded_steps.values().map(Arc::as_ref)
     }
 
-    /// Looks up a raw step outcome row in the active segment.
-    pub fn raw_outcome(&self, step_seq: i32) -> Option<&RecordedStepOutcomeRow> {
-        self.recorded_outcomes.get(&step_seq)
+    /// The recorded value of a step of the active segment; none for a step with none.
+    pub fn recorded_value(&self, step_seq: i32) -> Option<&RecordedValue> {
+        self.recorded_values
+            .get(&step_seq)
+            .map(|recorded| &recorded.value)
     }
 
     /// Returns the currently armed suspend signal, if any.
@@ -814,7 +796,7 @@ impl ReplayCursor {
     pub fn register_persisted_step(
         &mut self,
         step: RecordedStepRow,
-        outcome: Option<RecordedStepOutcomeRow>,
+        outcome: Option<RecordedStepValue>,
     ) {
         self.register_persisted_step_shared(Arc::new(step), outcome);
     }
@@ -824,12 +806,12 @@ impl ReplayCursor {
     pub(super) fn register_persisted_step_shared(
         &mut self,
         step: Arc<RecordedStepRow>,
-        outcome: Option<RecordedStepOutcomeRow>,
+        outcome: Option<RecordedStepValue>,
     ) {
         let seq = step.step_seq;
         self.recorded_steps.insert(seq, step);
         if let Some(out) = outcome {
-            self.recorded_outcomes.insert(seq, out);
+            self.recorded_values.insert(seq, out);
         }
         self.new_steps_recorded = self.new_steps_recorded.saturating_add(1);
     }
@@ -842,7 +824,7 @@ impl ReplayCursor {
         new_state: DurableStepState,
         ended_at: Option<DateTime<Utc>>,
         ended_rank: Option<i32>,
-        outcome: Option<RecordedStepOutcomeRow>,
+        outcome: Option<RecordedStepValue>,
     ) {
         if let Some(step) = self.recorded_steps.get_mut(&step_seq) {
             let step = Arc::make_mut(step);
@@ -854,7 +836,7 @@ impl ReplayCursor {
             step.inline_attempt_claim_generation = None;
         }
         if let Some(out) = outcome {
-            self.recorded_outcomes.insert(step_seq, out);
+            self.recorded_values.insert(step_seq, out);
         }
     }
 
@@ -1007,95 +989,47 @@ impl ReplayCursor {
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
 
-        let Some(raw) = self.recorded_outcomes.get(&step_seq) else {
-            // Sleeps and stop_steps succeed with no outcome payload row required.
-            if step.state == DurableStepState::Succeeded && step.kind.succeeds_without_outcome_row()
-            {
+        let Some(value) = self.recorded_value(step_seq) else {
+            // Sleeps and stop_steps succeed with no value.
+            if step.state == DurableStepState::Succeeded && step.kind.succeeds_without_a_value() {
                 return Ok(DurableStepOutcome::Succeeded(Vec::new()));
             }
-            return Err(ReplayMismatch::of(
+            return Err(unreadable_value(
                 step_seq,
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepOutcome,
-                    &format!(
-                        "ended step {} ({}) is missing its step outcome row",
-                        step_seq,
-                        step.kind.label()
-                    ),
-                ),
+                &format!("ended step {step_seq} ({}) has no value", step.kind.label()),
             )
             .into());
         };
-
-        let Some(envelope) = raw.envelope.as_deref() else {
-            return Err(ReplayMismatch::of(
-                step_seq,
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepOutcome,
-                    &format!(
-                        "step {} outcome has NULL envelope without signal payload",
-                        step_seq
-                    ),
-                ),
-            )
-            .into());
+        let decode = |role: CodecRole, stored: &[u8], what: &'static str| {
+            let context = CodecContext {
+                root: CodecRoot::workflow_run(root_workflow_run_id),
+                role,
+            };
+            decode_stored_bytes(Some(codec), stored, &context)
+                .map_err(|cause| OutcomeNotDecoded::of(step_seq, what, cause))
         };
-
-        match raw.outcome_kind {
-            1 => {
-                let plain = decode_stored_bytes(
-                    Some(codec),
-                    envelope,
-                    &CodecContext {
-                        root: CodecRoot::workflow_run(root_workflow_run_id),
-                        role: success_role,
-                    },
-                )
-                .map_err(|cause| OutcomeNotDecoded::of(step_seq, "the stored outcome", cause))?;
-                Ok(DurableStepOutcome::Succeeded(plain))
-            }
-            2 => {
-                let decoded_err = decode_step_error_envelope(envelope).map_err(|err| {
-                    ReplayMismatch::of(
-                        step_seq,
-                        QuarantineDetail::record_unreadable(
-                            UnreadableRecord::StepOutcome,
-                            &format!("failed to decode error envelope of step {step_seq}: {err}"),
-                        ),
-                    )
-                })?;
-                let error_data = match decoded_err.data_stored {
-                    Some(stored_data) => Some(
-                        decode_stored_bytes(
-                            Some(codec),
-                            &stored_data,
-                            &CodecContext {
-                                root: CodecRoot::workflow_run(root_workflow_run_id),
-                                role: CodecRole::ErrorData,
-                            },
-                        )
-                        .map_err(|cause| {
-                            OutcomeNotDecoded::of(step_seq, "the error data", cause)
-                        })?,
-                    ),
+        match value {
+            RecordedValue::Succeeded(stored) => Ok(DurableStepOutcome::Succeeded(decode(
+                success_role,
+                stored,
+                "the stored outcome",
+            )?)),
+            RecordedValue::Failed(error) => {
+                let error_data = match error.data.as_deref() {
+                    Some(stored) => Some(decode(CodecRole::ErrorData, stored, "the error data")?),
                     None => None,
                 };
-                let error_code = raw.error_code.clone().unwrap_or(decoded_err.code);
-                let deadline_cause = DeadlineCause::from_str_code(&error_code);
                 Ok(DurableStepOutcome::Failed {
-                    error_code,
-                    error_message: decoded_err.message,
+                    error_code: error.code.clone(),
+                    error_message: error.message.clone(),
                     error_data,
                     ended_at: step.ended_at,
-                    deadline_cause,
+                    deadline_cause: DeadlineCause::from_str_code(&error.code),
                 })
             }
-            other => Err(ReplayMismatch::of(
+            RecordedValue::TookSignal(_) => Err(unreadable_value(
                 step_seq,
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepOutcome,
-                    &format!("unknown step outcome_kind {other} on step {step_seq}"),
-                ),
+                &format!("step {step_seq} took a signal where a value is read"),
             )
             .into()),
         }

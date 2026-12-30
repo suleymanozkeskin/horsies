@@ -281,7 +281,7 @@ async fn a_durable_function_runs_end_to_end_through_a_worker_and_its_children() 
     let Some((_, _, Some(task_run_id))) = steps.first() else {
         panic!("the first step has its task run: {steps:?}");
     };
-    // The step's outcome row holds the task's output; the body returns only
+    // The end row of the task run holds the output; the body returns only
     // when that output is its input.
     let task_end = ended_run(&pool, *task_run_id).await;
     assert_eq!(task_end.outcome, RunEndKind::Completed);
