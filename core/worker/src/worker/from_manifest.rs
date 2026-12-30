@@ -224,6 +224,7 @@ use perennial_core_model::core::config::worker_profile::ProfileSelectionRefused;
 use perennial_core_model::core::served_app::ServedApp;
 use perennial_core_model::core::worker_liveness::LivenessTimingError;
 use perennial_core_model::core::PostgresConfigError;
+use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_model::worker_manifest::WorkerManifest;
 use perennial_core_operations::client_calls::attempt::AttemptApp;
 use perennial_core_store::broker::connect::ProcessConnectError;
@@ -537,12 +538,18 @@ pub enum WorkerRunEnd {
 /// a liveness self-stop. It installs no signal handler. It runs on the
 /// caller's tokio runtime and starts its own threads for the beat writer,
 /// the liveness watchdog and the child spawner.
-pub async fn run_worker(
+///
+/// The future is an [`EntryFuture`], which hides its type. A crate that awaits
+/// the worker by its type compiles the whole worker again, with all that it
+/// awaits. It costs one allocation for each worker process.
+pub fn run_worker(
     start: WorkerStart,
     stop: CancellationToken,
-) -> Result<WorkerRunEnd, WorkerStartRefused> {
+) -> EntryFuture<'static, Result<WorkerRunEnd, WorkerStartRefused>> {
     let no_fault = supervision::LoopFault::default();
-    run_worker_with(start, &StartRetrySchedule::WORKER_START, no_fault, stop).await
+    Box::pin(async move {
+        run_worker_with(start, &StartRetrySchedule::WORKER_START, no_fault, stop).await
+    })
 }
 
 /// [`run_worker`] with the retry rule `schedule` of the database start, and

@@ -57,6 +57,7 @@ use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use perennial_core_model::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_PLAIN,
 };
+use perennial_core_model::own_frame::EntryFuture;
 use perennial_core_store::broker::claims::{
     is_undefined_table, load_retention_classes_on, retention_leaf_name,
 };
@@ -960,18 +961,7 @@ pub async fn execute_graph_wake_up(
     options: GraphWakeUpOptions,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpOutcome, BrokerError> {
-    // Boxed: the future of a wake-up is large, and a debug build keeps a stack
-    // slot for it in this frame.
-    let report = Box::pin(run_graph_wake_up(
-        pool,
-        log,
-        codec,
-        begun,
-        builders,
-        options,
-        notice_pump,
-    ))
-    .await?;
+    let report = run_graph_wake_up(pool, log, codec, begun, builders, options, notice_pump).await?;
     Ok(report.outcome)
 }
 
@@ -992,7 +982,32 @@ pub async fn execute_graph_wake_up(
 /// or closed then.
 ///
 /// Errors: the first failure, when every leaf of the run is there or the read failed.
-pub async fn run_graph_wake_up(
+///
+/// The future is an [`EntryFuture`], which hides its type. A crate that awaits a wake-up by
+/// its type compiles the engine of the graphs again, with all that it awaits. It is one
+/// allocation for each wake-up, so a caller does not box the future again.
+pub fn run_graph_wake_up<'a>(
+    pool: &'a CorePool,
+    log: StatementLog,
+    codec: Option<&'a dyn ValueCodec>,
+    begun: &'a BegunWakeUp,
+    builders: &'a GraphBuilderRegistry,
+    options: GraphWakeUpOptions,
+    notice_pump: Option<&'a Arc<OpenPools>>,
+) -> EntryFuture<'a, Result<GraphWakeUpReport, BrokerError>> {
+    Box::pin(run_slice_of_present_run(
+        pool,
+        log,
+        codec,
+        begun,
+        builders,
+        options,
+        notice_pump,
+    ))
+}
+
+/// The body of [`run_graph_wake_up`].
+async fn run_slice_of_present_run(
     pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,

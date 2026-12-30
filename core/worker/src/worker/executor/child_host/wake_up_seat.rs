@@ -1018,9 +1018,7 @@ async fn graph_turn(
     };
     let report = {
         let _database = context.phase.enter(WakeUpPhase::PerennialDbCall);
-        // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
-        // for it in this frame.
-        Box::pin(run_graph_wake_up(
+        run_graph_wake_up(
             &turn.core.pool,
             turn.core.log,
             Some(turn.codec.as_ref()),
@@ -1028,7 +1026,7 @@ async fn graph_turn(
             &builders,
             options,
             Some(&turn.core.pools),
-        ))
+        )
         .await
     };
     // A time limit that passes in these waits passed in the code of the run.
