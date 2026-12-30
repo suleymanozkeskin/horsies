@@ -22,7 +22,7 @@ use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, Statem
 use crate::broker::error::BrokerError;
 use crate::broker::ops::value_compression::{read_value_compression, ValueCompression};
 use crate::check::CheckProblem;
-use crate::db::{CorePool, TypedStatement};
+use crate::db::{CorePool, SessionSetup, TypedStatement};
 
 /// The isolation level and the bound of an idle transaction are `reset_val`, the value of a
 /// new session: the pool sets another current value on the sessions that it keeps.
@@ -32,6 +32,8 @@ static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
                 AS standby_names, \
             (SELECT reset_val::bigint FROM pg_settings \
               WHERE name = 'idle_in_transaction_session_timeout') AS idle_timeout_ms, \
+            (SELECT reset_val::bigint FROM pg_settings WHERE name = 'statement_timeout') \
+                AS statement_timeout_ms, \
             (SELECT setting FROM pg_settings WHERE name = 'synchronous_commit') \
                 AS synchronous_commit, \
             (SELECT reset_val FROM pg_settings WHERE name = 'default_transaction_isolation') \
@@ -51,6 +53,40 @@ pub(super) struct ServerSettings {
     pub default_isolation: DefaultIsolation,
     /// `idle_in_transaction_session_timeout`; zero: off.
     pub idle_timeout: Duration,
+    pub statement_limit: StatementLimit,
+}
+
+/// What ends a statement that runs alone, when its caller waits no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatementLimit {
+    /// The core sets a limit when it opens a connection.
+    SetForEachSession,
+    /// The sessions belong to a transaction pooler, and `statement_timeout` of the
+    /// server ends the statement.
+    OfTheServer(Duration),
+    /// The sessions belong to a transaction pooler, and `statement_timeout` of the
+    /// server is off.
+    Off,
+}
+
+impl StatementLimit {
+    /// The limit on a connection with `setup`, where the server has `of_the_server`
+    /// (zero: off). Pure.
+    fn of(setup: &SessionSetup, of_the_server: Duration) -> Self {
+        match setup {
+            SessionSetup::Ran(_) => Self::SetForEachSession,
+            SessionSetup::SharedSession if of_the_server.is_zero() => Self::Off,
+            SessionSetup::SharedSession => Self::OfTheServer(of_the_server),
+        }
+    }
+
+    /// The finding of this limit. Pure.
+    fn finding(self) -> Option<LiveFinding> {
+        match self {
+            Self::Off => Some(LiveFinding::StatementTimeoutOff),
+            Self::SetForEachSession | Self::OfTheServer(_) => None,
+        }
+    }
 }
 
 /// Why a commit does not wait for a synchronous standby, or none when it
@@ -164,7 +200,8 @@ pub(crate) async fn idle_timeout_problem(
 }
 
 /// The findings that `settings` give, in the order: synchronous replication,
-/// default isolation level, idle timeout off, idle timeout not below the wake-up time limit. Pure.
+/// default isolation level, idle timeout off, idle timeout not below the wake-up time limit,
+/// statement timeout off. Pure.
 pub(super) fn findings_of_settings(
     settings: &ServerSettings,
     wake_up_time_limit: WakeUpTimeLimit,
@@ -178,6 +215,7 @@ pub(super) fn findings_of_settings(
         settings.idle_timeout,
         wake_up_time_limit,
     ));
+    findings.extend(settings.statement_limit.finding());
     findings
 }
 
@@ -193,6 +231,7 @@ pub(super) async fn read_server_settings(
     let rows = query_on(&mut conn, log, &SERVER_SETTINGS.bind().finish(), deadline).await?;
     let row = one_row(rows, &SERVER_SETTINGS)?;
     let idle_ms: i64 = column(&row, &SERVER_SETTINGS, "idle_timeout_ms")?;
+    let statement_ms: i64 = column(&row, &SERVER_SETTINGS, "statement_timeout_ms")?;
     Ok(ServerSettings {
         standby_names: column(&row, &SERVER_SETTINGS, "standby_names")?,
         synchronous_commit: parse_synchronous_commit(&column::<String>(
@@ -206,6 +245,10 @@ pub(super) async fn read_server_settings(
             "default_isolation",
         )?)?,
         idle_timeout: Duration::from_millis(idle_ms.unsigned_abs()),
+        statement_limit: StatementLimit::of(
+            conn.session_setup(),
+            Duration::from_millis(statement_ms.unsigned_abs()),
+        ),
     })
 }
 

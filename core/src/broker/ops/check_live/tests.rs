@@ -41,7 +41,7 @@ use crate::core::config::worker_profile::{
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
-use crate::db::CorePool;
+use crate::db::{CorePool, SessionSetup};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -249,6 +249,7 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
             | LiveFinding::ServerDefaultIsolationNotReadCommitted { .. }
             | LiveFinding::ValueCompressionWithoutLz4 { .. }
             | LiveFinding::IdleTransactionTimeoutOff
+            | LiveFinding::StatementTimeoutOff
     )
 }
 
@@ -1266,7 +1267,9 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 // The producers of the live codes that had no finding.
 // ---------------------------------------------------------------------------
 
-use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
+use super::settings::{
+    findings_of_settings, read_server_settings, ServerSettings, StatementLimit,
+};
 use super::{
     DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit, SynchronousReplicationGap,
 };
@@ -1282,6 +1285,34 @@ fn standard_settings() -> ServerSettings {
         synchronous_commit: SynchronousCommit::On,
         default_isolation: DefaultIsolation::ReadCommitted,
         idle_timeout: Duration::from_secs(10),
+        statement_limit: StatementLimit::SetForEachSession,
+    }
+}
+
+/// Only a client behind a transaction pooler, with no limit of the server, has the
+/// finding: the core sets the limit on each other connection.
+#[test]
+fn a_server_that_ends_no_statement_has_a_finding_only_behind_a_transaction_pooler() {
+    let ran = SessionSetup::Ran("SET a = 1".into());
+    let shared = SessionSetup::SharedSession;
+    let off = Duration::ZERO;
+    let limit = Duration::from_secs(40);
+    for (setup, of_the_server, found) in [
+        (&ran, off, false),
+        (&ran, limit, false),
+        (&shared, off, true),
+        (&shared, limit, false),
+    ] {
+        let settings = ServerSettings {
+            statement_limit: StatementLimit::of(setup, of_the_server),
+            ..standard_settings()
+        };
+        let findings = findings_of_settings(&settings, WakeUpTimeLimit::NoWorker);
+        assert_eq!(
+            matches!(findings.as_slice(), [LiveFinding::StatementTimeoutOff]),
+            found,
+            "{setup:?} {of_the_server:?}: {findings:?}"
+        );
     }
 }
 

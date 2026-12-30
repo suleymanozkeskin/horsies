@@ -488,6 +488,13 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             ),
             server_setting(),
         ),
+        LiveFinding::StatementTimeoutOff => advice(
+            CheckProblemCode::StatementTimeoutOff,
+            "server",
+            "statement_timeout is 0 and the connections go through a transaction pooler: nothing \
+             ends a statement whose caller waits no more, for example one that waits for a lock",
+            server_setting(),
+        ),
         LiveFinding::ValueCompressionWithoutLz4 { cause } => advice(
             CheckProblemCode::ValueCompressionWithoutLz4,
             "server",
