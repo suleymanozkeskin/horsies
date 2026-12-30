@@ -20,6 +20,7 @@ use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
 use perennial_core_model::core::declarations::HookTargetSpec;
 use perennial_core_store::broker::core_rows::StatementLog;
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::broker::run_counters::counters_now_join;
 use perennial_core_store::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use perennial_core_store::workflow_engine::stored_run::DurableStepState;
 use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
@@ -36,15 +37,19 @@ const DATABASE_FAILURE: SeatEndCode = SeatEndCode::DatabaseCallFailed;
 /// steps, the ranks between the one of the step and the next one, and the
 /// hook runs that the step started.
 async fn counters_after_the_step(fx: &DurableFixture, run: Uuid) -> (i32, i32, i32, i64) {
+    let counters_now = counters_now_join("r", "perennial_workflow_run_steps");
     let row = fx
         .db
         .client()
         .query_one(
-            "SELECT r.open_steps, r.failed_steps, r.next_ended_rank - s.ended_rank, \
-                 (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
-             FROM perennial.perennial_workflow_runs r \
-             JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
-             WHERE r.id = $1",
+            &format!(
+                "SELECT counters_now.open_steps, r.failed_steps, \
+                     counters_now.next_ended_rank - s.ended_rank, \
+                     (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
+                 FROM perennial.perennial_workflow_runs r {counters_now} \
+                 JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
+                 WHERE r.id = $1"
+            ),
             &[&run],
         )
         .await

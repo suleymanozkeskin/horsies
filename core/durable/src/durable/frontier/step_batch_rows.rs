@@ -590,7 +590,7 @@ impl DurableContext {
         let sql = format!(
             "UPDATE perennial.{} \
              SET open_steps = open_steps + $3, failed_steps = failed_steps + $4, \
-                 next_ended_rank = next_ended_rank + $4 \
+                 next_ended_rank = greatest(next_ended_rank, $5) + $4 \
              WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
@@ -605,12 +605,14 @@ impl DurableContext {
                 ParameterType::Int2,
                 ParameterType::Int4,
                 ParameterType::Int4,
+                ParameterType::Int4,
             ],
             &[
                 &run.workflow_run_id,
                 &run.retention_class_id,
                 &started,
                 &refused,
+                &self.next_ended_rank,
             ],
             deadline,
         )
