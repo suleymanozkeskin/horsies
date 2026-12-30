@@ -854,6 +854,38 @@ async fn a_summary_gives_up_while_a_vacuum_holds_its_lock_and_is_made_after_it()
     assert_eq!(after.expect("an answer"), PageSummary::Made);
 }
 
+/// The summary has the rights of its caller, and only the owner of the index has the right for it.
+/// The workers connect as that owner. A change of the function that gives it to others fails here.
+#[tokio::test]
+async fn a_role_that_does_not_own_the_schema_cannot_summarise_its_pages() {
+    let fx = feed_fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    // A role belongs to the whole server: each one has a name of its own, and goes with the
+    // rollback.
+    let role = format!("feed_outsider_{}", Uuid::new_v4().simple());
+    let may_enter = format!("GRANT USAGE ON SCHEMA perennial TO {role}");
+    let may_read = format!("{may_enter}; GRANT SELECT ON ALL TABLES IN SCHEMA perennial TO {role}");
+    let may_write = format!("{may_enter}; GRANT ALL ON ALL TABLES IN SCHEMA perennial TO {role}");
+    for grants in [String::new(), may_read, may_write] {
+        client
+            .batch_execute(&format!(
+                "BEGIN; CREATE ROLE {role}; {grants}; SET LOCAL ROLE {role}"
+            ))
+            .await
+            .expect("take the role");
+        let refused = client
+            .query_one("SELECT perennial.perennial_feed_summarise_pages()", &[])
+            .await
+            .expect_err("only the owner may summarise");
+        assert_eq!(
+            refused.code().map(tokio_postgres::error::SqlState::code),
+            Some("42501"),
+            "{grants}: {refused:?}"
+        );
+        client.batch_execute("ROLLBACK").await.expect("end it");
+    }
+}
+
 /// The bytes end a pass between two transactions, and one transaction moves with any bound.
 #[tokio::test]
 async fn a_pass_ends_after_the_transaction_that_reaches_its_bytes() {
