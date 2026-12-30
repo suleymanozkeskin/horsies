@@ -87,13 +87,10 @@ use std::time::Duration;
 use tokio_postgres::AsyncMessage;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::migrations::{
-    install_schema_on, install_schema_with_later_on, InstallLockPlan, InstallRan,
-};
+use crate::broker::migrations::{install_schema_on, InstallLockPlan, InstallRan};
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use perennial_core_db::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
-    CorePool,
 };
 use perennial_core_model::core::client_family::ClientFamily;
 use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
@@ -297,21 +294,6 @@ async fn install_template(url: &str) {
     .expect("install the schema into the test template");
     drop(open);
     let _closed = handle.close().await;
-}
-
-/// Installs the schema of version 1 on the empty database of `pool`: the baseline
-/// and no later migration, as 0.9.0 did. For a test of an upgrade.
-pub async fn install_version_1(pool: &CorePool) {
-    let ran = install_schema_with_later_on(
-        pool,
-        ClientFamily::Rust,
-        &[],
-        InstallLockPlan::fleet(),
-        StatementLog::Off,
-    )
-    .await
-    .expect("install the schema of version 1");
-    assert_eq!(ran, InstallRan::Migrations);
 }
 
 #[cfg(test)]

@@ -95,8 +95,6 @@ mod return_settle_tests;
 #[cfg(test)]
 mod run_counters_tests;
 #[cfg(test)]
-mod run_counters_upgrade_tests;
-#[cfg(test)]
 mod run_end_tests;
 #[cfg(test)]
 mod run_leaf_plan_tests;

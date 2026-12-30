@@ -45,8 +45,7 @@ and there is no migration contract between pre-1.0 versions.
 - **An inline step that succeeds at its first attempt makes two row updates
   less.** Its begin and its end no longer update the row of its run. A reader computes the
   open steps of the run and the rank of the next end from the last two steps.
-  The answers do not change. The migration corrects the stored count of a run
-  whose 0.9.0 worker was killed in an inline step.
+  The answers do not change.
 - **Rust: a log filter that names a module of the core names its crate.** The
   core is divided into several crates, and the target of a log event begins with
   the name of its crate. `perennial_core=debug` still covers every event of the
