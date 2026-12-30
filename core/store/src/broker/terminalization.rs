@@ -1487,7 +1487,7 @@ pub async fn end_task_run(
 /// Direct (inline or database) step attempt end descriptor persisted through
 /// `perennial_end_task_run_batch` inside the owning wake-up transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectStepTaskEnd {
+pub struct DirectStepTaskEnd<'value> {
     pub task_run_id: Uuid,
     pub workflow_run_id: Uuid,
     pub retention_class_id: i16,
@@ -1503,6 +1503,9 @@ pub struct DirectStepTaskEnd {
     pub outcome: RunEndKind,
     pub ended_how: SeatEndCode,
     pub exit_facts: Option<ExitFacts>,
+    /// The stored result of a completed attempt: the end row is the one place of the
+    /// value of the step. `None` for every other end.
+    pub result: Option<&'value [u8]>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub error_data: Option<Vec<u8>>,
@@ -1546,7 +1549,7 @@ impl<'a> DirectEndColumns<'a> {
     ///
     /// Errors: a contract breach for an invocation that is not the one of a
     /// direct step.
-    fn of(item: &'a DirectStepTaskEnd) -> Result<Self, TerminalizationError> {
+    fn of(item: &'a DirectStepTaskEnd<'_>) -> Result<Self, TerminalizationError> {
         if !matches!(item.invocation, 2 | 3) {
             return Err(ContractBreach::impossible(
                 format!("the end of the direct step task run {}", item.task_run_id),
@@ -1577,7 +1580,7 @@ impl<'a> DirectEndColumns<'a> {
             exit_values: [exit_value],
             error_codes: [item.error_code.as_deref()],
             error_messages: [item.error_message.as_deref().map(stored_error_message)],
-            results: [None],
+            results: [item.result],
             error_datas: [item.error_data.as_deref()],
             retries: [item.retry.is_some()],
             retry_delay_us: [retry_delay_us],
@@ -1699,7 +1702,7 @@ impl DirectEndSlices<'_, '_> {
 pub async fn end_direct_step_task_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    item: &DirectStepTaskEnd,
+    item: &DirectStepTaskEnd<'_>,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     let columns = DirectEndColumns::of(item)?;
@@ -1738,7 +1741,7 @@ pub struct WritesWithTheEnd<'a> {
 pub async fn end_direct_step_task_with_writes_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    item: &DirectStepTaskEnd,
+    item: &DirectStepTaskEnd<'_>,
     writes: &WritesWithTheEnd<'_>,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
@@ -1772,7 +1775,7 @@ pub async fn end_direct_step_task_with_writes_in_tx(
 pub async fn end_direct_step_task_with_writes_unnamed_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    item: &DirectStepTaskEnd,
+    item: &DirectStepTaskEnd<'_>,
     statement: &'static str,
     (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&dyn SizedValue]),
     deadline: WorkDeadline,
@@ -3456,6 +3459,7 @@ pub mod tests {
             attempt: 1,
             ended_how: SeatEndCode::BodyEnded,
             exit_facts: None,
+            result: None,
             error_code: Some("STEP_ERR".to_owned()),
             error_message: None,
             error_data: Some(vec![0, b'{', b'}']),

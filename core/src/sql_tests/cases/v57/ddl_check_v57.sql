@@ -799,7 +799,6 @@ SELECT ddl_case('E', 'queue permit stripe: a second return of one permit (free a
 -- Part F: the CHECKs of the amendments for the API, and the CHECKs
 -- that the attack on adds. Inserted by
 -- before the summary. Each case names its amendment or finding (F1 to F3).
-CREATE TABLE perennial_workflow_run_step_outcomes_c3 PARTITION OF perennial_workflow_run_step_outcomes FOR VALUES IN (3);
 
 -- an attempt entry with every column named, the two columns included. p_state 3 or 5 (begun facts set);
 -- p_cause and p_stop_at are SQL texts; p_origin 1 (plain), 4 (a step), 5 or 6; origins 4 to 6
@@ -911,10 +910,10 @@ SELECT ddl_case('F', 'run: quarantined while paused, reason 9', 'ACCEPT',
     ddl_run_sql(6, '1', '9', 'NULL', 'NULL', 'NULL', 'NULL', 'NULL'));
 
 -- a step that fails before its task run or child run exists (state 5, no task run, no child id), with its
--- outcome row
+-- error on its row
 CREATE FUNCTION ddl_failed_step_sql(p_kind int) RETURNS text LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids)
-    VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), NULL, NULL, uuidv7(), NULL, NULL, NULL, now(), NULL, NULL, NULL, 7, 3, NULL, 1, NULL, NULL, NULL, NULL, %s, 5, 3, NULL, NULL, NULL, NULL)$f$, p_kind)
+SELECT format($f$INSERT INTO perennial_workflow_run_steps (workflow_run_id, span_id, wake_up_span_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, outcome_error_code_id, envelope)
+    VALUES (uuidv7(), perennial_mint_span_id(), perennial_mint_span_id(), NULL, NULL, uuidv7(), NULL, NULL, NULL, now(), NULL, NULL, NULL, 7, 3, NULL, 1, NULL, NULL, NULL, NULL, %s, 5, 3, NULL, NULL, NULL, NULL, 19, '\x03'::bytea)$f$, p_kind)
 $$;
 SELECT ddl_case('F', 'step: a queued task call refused at the call (STEP_INPUT_REFUSED): state 5, no task run', 'ACCEPT',
     ddl_failed_step_sql(1));
@@ -922,9 +921,12 @@ SELECT ddl_case('F', 'step: a child that cannot start (CHILD_DEPTH_LIMIT_REACHED
     ddl_failed_step_sql(4));
 SELECT ddl_case('F', 'step: a publish over the stored-value limit (VALUE_TOO_LARGE_TO_PUBLISH): state 5', 'ACCEPT',
     ddl_failed_step_sql(8));
-SELECT ddl_case('F', 'outcome: the failed outcome row of such a step, with its envelope', 'ACCEPT',
-    $q$INSERT INTO perennial_workflow_run_step_outcomes (workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id,
-       outcome_kind, retention_class_id, envelope) VALUES (uuidv7(), now(), NULL, 7, 19, 2, 3, '\x03'::bytea)$q$);
+SELECT ddl_case('F', 'step: a failed step with no error on its row and no task run', 'REFUSE perennial_workflow_run_steps_failed_has_error',
+    replace(ddl_failed_step_sql(1), $x$, 19, '\x03'::bytea)$x$, ', NULL, NULL)'));
+SELECT ddl_case('F', 'step: an envelope with no error code on a failed step', 'REFUSE perennial_workflow_run_steps_value_home',
+    replace(ddl_failed_step_sql(1), $x$, 19, '\x03'::bytea)$x$, $x$, NULL, '\x03'::bytea)$x$));
+SELECT ddl_case('F', 'step: an error on the row of a step whose task run holds it', 'REFUSE perennial_workflow_run_steps_value_home',
+    replace(ddl_failed_step_sql(1), 'perennial_mint_span_id(), NULL, NULL, uuidv7()', 'perennial_mint_span_id(), uuidv7(), NULL, uuidv7()'));
 
 -- operator commands
 SELECT ddl_case('F', 'operator command: pause, applied', 'ACCEPT',
@@ -1267,7 +1269,7 @@ SELECT ddl_case('G', 'every stored-value column has its length CHECK with its bo
                 OR (c.conname IN ('perennial_task_run_ends_error_data_length',
                                   'perennial_task_run_superseded_attempts_error_data_length',
                                   'perennial_workflow_runs_result_or_error_length',
-                                  'perennial_workflow_run_step_outcomes_envelope_length',
+                                  'perennial_workflow_run_steps_envelope_length',
                                   'perennial_caller_commands_payload_length')
                     AND c.definition LIKE '%<= 268435456)%'))) <> 11
            OR (SELECT count(DISTINCT c.conname) FROM ddl_check_rules() c

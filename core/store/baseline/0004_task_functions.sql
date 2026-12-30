@@ -1146,8 +1146,6 @@ DECLARE
     v_del_outcomes smallint[];
     v_del_key_digests uuid[];
     v_del_lookup_keys boolean[];
-    v_del_final_err_ids integer[];
-    v_del_final_err_msgs text[];
 
     v_del_count integer := 0;
     v_has_permits boolean := false;
@@ -1158,7 +1156,6 @@ DECLARE
     v_has_step_retries boolean := false;
     v_retry_parked boolean[];
     v_step_seq integer;
-    v_outcome_leaf text;
     v_wf_leaf text;
     v_wf_state smallint;
     v_wf_version_id integer;
@@ -1167,12 +1164,6 @@ DECLARE
     v_wf_start_priority smallint;
     v_wf_limit_id integer;
     v_wf_limit_key uuid;
-    v_step_outcome_kind smallint;
-    v_step_err_id integer;
-    v_err_code_text text;
-    v_code_bytes bytea;
-    v_msg_bytes bytea;
-    v_envelope bytea;
     -- The workflow runs of the ended steps, each once, and the state of each (NULL: its row is gone).
     v_fact_run_ids uuid[] := '{}';
     v_fact_states smallint[] := '{}';
@@ -1294,8 +1285,7 @@ BEGIN
             v_direct_ended_at := greatest(v_now, v_direct_begun_at);
 
             -- The end row and its feed event in one statement. A step whose task run ends between two attempts
-            -- names no attempt: then the row holds no fact of an attempt. A step end stores no message, no result
-            -- and no data on its task run (origin 4).
+            -- names no attempt: then the row holds no fact of an attempt. The value of the step is on this row.
             WITH ended AS (
                 INSERT INTO perennial.perennial_task_run_ends (
                     task_run_id, xact_id, ended_at, claimed_at, began_at,
@@ -1323,9 +1313,10 @@ BEGIN
                     p_ended_bys[1],
                     v_cls,
                     4::smallint,
-                    NULL,
-                    NULL,
-                    NULL
+                    CASE WHEN p_outcomes[1] IN (2, 4) AND p_error_messages IS NOT NULL THEN p_error_messages[1] END,
+                    CASE WHEN p_outcomes[1] = 1 THEN
+                        coalesce(CASE WHEN p_results IS NOT NULL THEN p_results[1] END, '\x006e756c6c'::bytea) END,
+                    CASE WHEN p_outcomes[1] = 2 AND p_error_datas IS NOT NULL THEN p_error_datas[1] END
                 )
             )
             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events)
@@ -2000,9 +1991,12 @@ BEGIN
             c.final_ended_by,
             c.retention_class_id,
             c.origin,
-            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_error_message END,
-            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE p_results[c.ord] END,
-            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE p_error_datas[c.ord] END
+            -- A cancelled step has no value. A completed step always has one: a result of no value is the stored null.
+            CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome = 3) THEN NULL ELSE c.req_error_message END,
+            CASE WHEN c.state = 5 THEN NULL
+                 WHEN c.origin = 4 AND c.final_outcome = 1 THEN coalesce(p_results[c.ord], '\x006e756c6c'::bytea)
+                 ELSE p_results[c.ord] END,
+            CASE WHEN c.state = 5 OR (c.origin = 4 AND c.final_outcome <> 2) THEN NULL ELSE p_error_datas[c.ord] END
         FROM (SELECT * FROM classified WHERE NOT will_retry ORDER BY task_run_id) c
     ),
     -- The events come from the rows that `ended` inserts. A join of the two parts would compare every end with every
@@ -2060,8 +2054,6 @@ BEGIN
         array_agg(c.final_outcome ORDER BY c.task_run_id),
         array_agg(c.req_key_digest ORDER BY c.task_run_id),
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
-        array_agg(c.final_error_code_id ORDER BY c.task_run_id),
-        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END ORDER BY c.task_run_id),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
         coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
@@ -2104,8 +2096,6 @@ BEGIN
         v_del_outcomes,
         v_del_key_digests,
         v_del_lookup_keys,
-        v_del_final_err_ids,
-        v_del_final_err_msgs,
         v_has_permits,
         v_has_retries,
         v_has_limits,
@@ -2211,7 +2201,7 @@ BEGIN
             END LOOP;
         END IF;
 
-        -- Atomic workflow step-end outcome + inbox delivery + wake-up arming for origin = 4.
+        -- The inbox item and the armed wake-up of each ended step task (origin 4). The end row holds its value.
         IF v_has_step_ends THEN
             FOR v_i IN 1..v_del_count LOOP
                 IF v_del_will_retry[v_i]
@@ -2222,66 +2212,6 @@ BEGIN
                 END IF;
 
                 v_step_seq := v_del_step_seqs[v_i];
-
-                -- Cancelled step task ends (outcome = 3) write no step outcome row.
-                IF v_del_outcomes[v_i] IN (1, 2, 4) THEN
-                    v_outcome_leaf := perennial_workflow_fact_leaf_name(
-                        'perennial_workflow_run_step_outcomes',
-                        v_del_classes[v_i],
-                        v_del_wf_ids[v_i]
-                    );
-                    IF v_del_outcomes[v_i] = 1 THEN
-                        v_step_outcome_kind := 1::smallint;
-                        v_step_err_id := NULL;
-                        v_envelope := coalesce(p_results[v_del_ords[v_i]], '\x006e756c6c'::bytea);
-                    ELSE
-                        v_step_outcome_kind := 2::smallint;
-                        v_step_err_id := v_del_final_err_ids[v_i];
-                        SELECT ec.code INTO v_err_code_text
-                        FROM perennial_error_codes ec
-                        WHERE ec.error_code_id = v_step_err_id;
-                        v_code_bytes := convert_to(coalesce(v_err_code_text, 'UNKNOWN_ERROR'), 'UTF8');
-                        IF v_del_final_err_msgs[v_i] IS NOT NULL THEN
-                            v_msg_bytes := convert_to(v_del_final_err_msgs[v_i], 'UTF8');
-                        ELSE
-                            v_msg_bytes := NULL;
-                        END IF;
-                        v_envelope := '\x4853544501'::bytea
-                            || int4send(octet_length(v_code_bytes))
-                            || v_code_bytes
-                            || CASE
-                                   WHEN v_msg_bytes IS NOT NULL THEN
-                                       '\x01'::bytea || int4send(octet_length(v_msg_bytes)) || v_msg_bytes
-                                   ELSE '\x00'::bytea
-                               END
-                            || CASE
-                                   WHEN p_error_datas[v_del_ords[v_i]] IS NOT NULL THEN
-                                       '\x01'::bytea
-                                       || int4send(octet_length(p_error_datas[v_del_ords[v_i]]))
-                                       || p_error_datas[v_del_ords[v_i]]
-                                   ELSE '\x00'::bytea
-                               END;
-                    END IF;
-
-                    IF v_outcome_leaf IS NOT NULL AND to_regclass(format('%I', v_outcome_leaf)) IS NOT NULL THEN
-                        EXECUTE format(
-                            'INSERT INTO %I (
-                                 workflow_run_id, recorded_at, signal_seq, step_seq,
-                                 error_code_id, outcome_kind, retention_class_id, envelope
-                             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)
-                             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING',
-                            v_outcome_leaf
-                        )
-                        USING
-                            v_del_wf_ids[v_i],
-                            v_del_ended_ats[v_i],
-                            v_step_seq,
-                            v_step_err_id,
-                            v_step_outcome_kind,
-                            v_del_classes[v_i],
-                            v_envelope;
-                    END IF;
-                END IF;
 
                 -- The facts of a workflow run are read once, at its first step of the batch. They stay until the
                 -- commit: this transaction holds the shared lock of the run, and a change of its state takes the

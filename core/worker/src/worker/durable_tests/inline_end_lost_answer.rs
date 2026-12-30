@@ -180,7 +180,7 @@ async fn lost_reply_after_commit_through_reply_relay_resends_as_already_applied_
         read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
         EndRowCounts {
             task_run_ends: 1,
-            step_outcomes: 1,
+            step_values: 1,
             end_feed_events: 1,
             task_done_outbox: 1,
             step_state: 4,
@@ -235,7 +235,7 @@ async fn assert_proxy_cut_and_resend(label: &str, rule: WireFaultRule, expect_fa
         read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
         EndRowCounts {
             task_run_ends: 1,
-            step_outcomes: 1,
+            step_values: 1,
             end_feed_events: 1,
             task_done_outbox: 1,
             step_state: 4,

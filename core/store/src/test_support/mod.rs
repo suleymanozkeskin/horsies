@@ -36,6 +36,7 @@ pub mod route_doorbells;
 pub mod schema_rules;
 
 pub mod sql;
+pub mod step_values;
 
 pub mod task_send_fixture;
 

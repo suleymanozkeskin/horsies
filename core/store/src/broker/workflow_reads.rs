@@ -517,7 +517,7 @@ impl WorkflowStepKind {
         }
     }
 
-    /// What the envelope of the outcome row of a succeeded step of this kind
+    /// What the stored value of a succeeded step of this kind
     /// holds, with the codec role under which the writer of this kind encodes
     /// a stored value.
     pub const fn succeeded_envelope(self) -> SucceededEnvelope {
@@ -545,7 +545,7 @@ impl WorkflowStepKind {
     }
 }
 
-/// The form of the envelope in the outcome row of a succeeded step.
+/// The form of the stored value of a succeeded step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SucceededEnvelope {
     /// A stored value: a codec header byte, then the value. The step reads it
@@ -709,8 +709,8 @@ impl StepDefinitionRead {
     }
 }
 
-/// Complete step record read from `perennial_workflow_run_steps_<leaf>` and its
-/// optional outcome row in `perennial_workflow_run_step_outcomes_<leaf>`.
+/// Complete step record read from `perennial_workflow_run_steps_<leaf>`, with its value
+/// from that row or from the end row of its task run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowStepRecord {
     pub workflow_run_id: Uuid,

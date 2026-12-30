@@ -127,7 +127,7 @@ impl BegunInlineAttempt<'_> {
 }
 
 /// The end of the attempt `begun` with `code`. Pure.
-fn end_of(begun: &BegunInlineAttempt<'_>, code: &str) -> DirectStepTaskEnd {
+fn end_of(begun: &BegunInlineAttempt<'_>, code: &str) -> DirectStepTaskEnd<'static> {
     let req = begun.req;
     DirectStepTaskEnd {
         task_run_id: begun.task_run_id,
@@ -144,6 +144,7 @@ fn end_of(begun: &BegunInlineAttempt<'_>, code: &str) -> DirectStepTaskEnd {
         outcome: RunEndKind::Cancelled,
         ended_how: SeatEndCode::StoppedAtStopRequest,
         exit_facts: None,
+        result: None,
         error_code: Some(code.to_owned()),
         error_message: None,
         error_data: None,

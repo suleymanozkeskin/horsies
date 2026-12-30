@@ -35,11 +35,10 @@ pub(super) const TASK_TABLES_CHILDREN_FIRST: [(&str, &str); 6] = [
 
 /// The workflow fact tables with their id columns, children first, the
 /// workflow runs last.
-pub(super) const WORKFLOW_TABLES_CHILDREN_FIRST: [(&str, &str); 8] = [
+pub(super) const WORKFLOW_TABLES_CHILDREN_FIRST: [(&str, &str); 7] = [
     ("perennial_workflow_run_signal_replies", "workflow_run_id"),
     ("perennial_workflow_run_signals", "workflow_run_id"),
     ("perennial_workflow_run_published_values", "workflow_run_id"),
-    ("perennial_workflow_run_step_outcomes", "workflow_run_id"),
     ("perennial_workflow_run_steps", "workflow_run_id"),
     ("perennial_workflow_run_wake_ups", "workflow_run_id"),
     ("perennial_workflow_run_events", "workflow_run_id"),

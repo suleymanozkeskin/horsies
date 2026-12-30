@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use chrono::{DateTime, Utc};
 
-use super::{skip_all_unstarted_steps, StepRow, WorkflowRunLeafRow};
+use super::{skip_all_unstarted_steps, StepRow, StepRowValue, WorkflowRunLeafRow};
 use perennial_core_store::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use perennial_core_store::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use perennial_core_store::workflow_engine::join_tree::{JoinEval, JoinProgress};
@@ -101,6 +101,14 @@ impl RunSteps {
     /// The row of step `step_seq`.
     pub fn row(&self, step_seq: i32) -> Option<&StepRow> {
         self.rows.get(&step_seq)
+    }
+
+    /// Gives the row of the step `step_seq`, which this slice ends, its value: the flush
+    /// writes it with the row.
+    pub(super) fn hold_value(&mut self, step_seq: i32, value: StepRowValue) {
+        if let Some(step) = self.rows.get_mut(&step_seq) {
+            step.value = value;
+        }
     }
 
     /// Makes every step that waits for no other step ready.

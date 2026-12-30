@@ -69,7 +69,7 @@ use perennial_core_store::broker::error::BrokerError;
 use perennial_core_store::broker::owed_notices::NoticePump;
 use perennial_core_store::broker::pools::OpenPools;
 use perennial_core_store::broker::step_value_home::{
-    step_value_joins, HeldStepError, HeldStepValue, StepValueRead, STEP_VALUE_COLUMNS,
+    step_value_joins, HeldStepError, HeldStepValue, SharedBytes, StepValueRead, STEP_VALUE_COLUMNS,
 };
 use perennial_core_store::broker::workflow_reads::{WorkflowRunLocation, WorkflowStepState};
 use perennial_core_store::workflow_engine::args_merge::{
@@ -689,7 +689,25 @@ pub struct StepRow {
     /// The build writes it with the row; no slice changes it.
     limit_key_digest: Option<Uuid>,
     signal_wait: Option<StepSignalWait>,
+    /// The value that this slice gives the row; the flush writes it.
+    value: StepRowValue,
     dirty: bool,
+}
+
+/// The value of a step that the slice ends and whose value is on the step row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StepRowValue {
+    /// The slice gives the row no value: the step has none yet, or none at all, or its
+    /// row has it already, or the end row of its task run has it.
+    Unchanged,
+    Output(SharedBytes),
+    Error {
+        error_code_id: i32,
+        packed: SharedBytes,
+    },
+    TookSignal {
+        signal_seq: i64,
+    },
 }
 
 /// The static input of a node: what the graph gives it beside its bindings. It
@@ -1076,12 +1094,6 @@ async fn build_or_run_slice(
         begun.retention_class_id,
         meta,
     )?;
-    let outcomes_leaf = retention_leaf_name(
-        "perennial_workflow_run_step_outcomes",
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        meta,
-    )?;
     let signals_leaf = retention_leaf_name(
         "perennial_workflow_run_signals",
         begun.workflow_run_id,
@@ -1437,7 +1449,6 @@ async fn build_or_run_slice(
                 &run_leaf,
                 &steps_leaf,
                 &task_ends_leaf,
-                &outcomes_leaf,
                 &signals_leaf,
                 &pub_leaf,
                 begun,
@@ -1513,7 +1524,6 @@ async fn build_or_run_slice(
             &run_leaf,
             &steps_leaf,
             &task_ends_leaf,
-            &outcomes_leaf,
             &signals_leaf,
             &pub_leaf,
             begun,
@@ -1722,7 +1732,6 @@ async fn commit_stage2_build_and_dispatch_in(
     run_leaf: &str,
     steps_leaf: &str,
     task_ends_leaf: &str,
-    outcomes_leaf: &str,
     signals_leaf: &str,
     pub_leaf: &str,
     begun: &BegunWakeUp,
@@ -1743,7 +1752,6 @@ async fn commit_stage2_build_and_dispatch_in(
             task_ends: task_ends_leaf,
             runs: run_leaf,
             steps: steps_leaf,
-            outcomes: outcomes_leaf,
             signals: signals_leaf,
             published_values: pub_leaf,
         },
@@ -1766,7 +1774,6 @@ async fn execute_stage1_slice_in(
     run_leaf: &str,
     steps_leaf: &str,
     task_ends_leaf: &str,
-    outcomes_leaf: &str,
     signals_leaf: &str,
     pub_leaf: &str,
     begun: &BegunWakeUp,
@@ -1784,7 +1791,6 @@ async fn execute_stage1_slice_in(
             task_ends: task_ends_leaf,
             runs: run_leaf,
             steps: steps_leaf,
-            outcomes: outcomes_leaf,
             signals: signals_leaf,
             published_values: pub_leaf,
         },
@@ -2095,15 +2101,6 @@ enum DispatchStepResult {
 }
 
 impl DispatchStepResult {
-    /// The answer of a start that [`record_immediate_step_failure_in`] failed, or found
-    /// with no leaf of the outcomes. Pure.
-    fn of_immediate_failure(failed: LeafAnswer<()>) -> Self {
-        match failed {
-            LeafAnswer::Answered(()) => Self::FailedImmediately,
-            LeafAnswer::LeafGone => Self::LeafGone,
-        }
-    }
-
     /// The start of a step that quarantines its run with `detail`. Pure.
     const fn quarantine(detail: QuarantineDetail) -> Self {
         Self::Refused(ValueRefusal::Quarantine(detail))
@@ -3420,6 +3417,7 @@ async fn load_all_steps_in(
                     signal_name_ids.as_deref(),
                     match_key_digests.as_deref(),
                 )?,
+                value: StepRowValue::Unchanged,
                 dirty: false,
             },
         );
@@ -3624,77 +3622,12 @@ fn initial_steps(
                 static_input: StaticInput::Held(static_inputs_by_seq.get(&node.step_seq).cloned()),
                 limit_key_digest: input_field_keys.get(&node.step_seq).copied(),
                 signal_wait,
+                value: StepRowValue::Unchanged,
                 dirty: false,
             };
             Ok((node.step_seq, step))
         })
         .collect()
-}
-
-/// Inserts the outcome of the step `step_seq`, which ends. Writes in `tx`; it does not
-/// commit. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone.
-///
-/// Errors: the statement failed.
-#[allow(clippy::too_many_arguments)]
-async fn insert_step_outcome_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    outcomes_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
-    step_seq: i32,
-    recorded_at: DateTime<Utc>,
-    outcome_kind: i16,
-    error_code_id: Option<i32>,
-    signal_seq: Option<i64>,
-    envelope: Option<&[u8]>,
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    // No outcome of the step can exist: a step's outcome is written once, by
-    // the transaction that ends the step (the end of its task run for a step
-    // that has one, this function for any other), and every caller ends a
-    // step that has not ended, under the run row lock and the workflow run
-    // lock.
-    let sql = format!(
-        "INSERT INTO perennial.{outcomes_leaf} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-    );
-    let inserted = execute_unnamed_in(
-        tx,
-        log,
-        "graph_steps_insert_step_outcome",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int8,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &workflow_run_id,
-            &recorded_at,
-            &signal_seq,
-            &step_seq,
-            &error_code_id,
-            &outcome_kind,
-            &retention_class_id,
-            &envelope,
-        ],
-        deadline,
-    )
-    .await;
-    match inserted {
-        Ok(()) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: the end of the step is not written.
-        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
-        Err(err) => Err(BrokerError::Statement(err)),
-    }
 }
 
 /// Owes the notice `run_change` of a run whose published value this wake-up wrote. A function of its
@@ -3765,19 +3698,16 @@ async fn upsert_published_value_in(
     }
 }
 
-/// Fails the step `step_seq` before any work of it exists: its outcome with
+/// Fails the step `step_seq` before any work of it exists, in memory: its error with
 /// `error_code` and `message`, and its end in `steps`, `outcomes` and the counters of
-/// `run`. Writes in `tx`; it does not commit. [`LeafAnswer::LeafGone`]: the leaf of the
-/// outcomes is gone, and nothing changed in memory.
+/// `run`. The flush of the slice writes the row. Registers the code in `tx` when it is
+/// new.
 ///
 /// Errors: a statement failed, or `error_code` is no error code text.
 #[allow(clippy::too_many_arguments)]
 async fn record_immediate_step_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    outcomes_leaf: &str,
-    workflow_run_id: Uuid,
-    retention_class_id: i16,
     run: &mut WorkflowRunLeafRow,
     reg: &RegistryLookup,
     steps: &mut BTreeMap<i32, StepRow>,
@@ -3787,39 +3717,26 @@ async fn record_immediate_step_failure_in(
     message: &str,
     db_now: DateTime<Utc>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let err_id = error_code_id_in(tx, log, reg, error_code, deadline).await?;
-    let env = encode_step_error_envelope(error_code, Some(message), None);
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        2,
-        Some(err_id),
-        None,
-        Some(&env),
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+) -> Result<(), BrokerError> {
+    let error_code_id = error_code_id_in(tx, log, reg, error_code, deadline).await?;
+    let packed = SharedBytes::new(encode_step_error_envelope(error_code, Some(message), None));
     let error = HeldStepError::as_stored(error_code, Some(message), None);
-    outcomes.insert_refusal(step_seq, error, env);
+    outcomes.insert_refusal(step_seq, error, packed.clone());
     if let Some(step) = steps.get_mut(&step_seq) {
         step.state = 5;
         step.started_at = None;
         step.input_rank_bound = None;
         step.ended_at = Some(db_now);
         step.ended_rank = Some(run.next_ended_rank);
+        step.value = StepRowValue::Error {
+            error_code_id,
+            packed,
+        };
         step.dirty = true;
     }
     run.next_ended_rank += 1;
     run.failed_steps += 1;
-    Ok(LeafAnswer::Answered(()))
+    Ok(())
 }
 
 async fn load_registry_lookup_in(
@@ -4148,8 +4065,8 @@ async fn error_code_id_in(
 
 /// Gives the signal `signal_seq` to the first open signal wait that takes it, and
 /// gives that step; `None` when no open wait takes the signal. Writes in `tx`; it does
-/// not commit. A leaf of the signals, of the outcomes or of the published values that is
-/// gone is [`LeafAnswer::LeafGone`].
+/// not commit. A leaf of the signals or of the published values that is gone is
+/// [`LeafAnswer::LeafGone`].
 ///
 /// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
@@ -4157,7 +4074,6 @@ async fn try_match_graph_signal_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     signals_leaf: &str,
-    outcomes_leaf: &str,
     pub_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
@@ -4308,24 +4224,10 @@ async fn try_match_graph_signal_in(
     .await?;
     open_waits.remove(&step_seq);
 
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        1,
-        None,
-        Some(signal_seq),
-        None,
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
     outcomes.insert(step_seq, HeldStepValue::TookSignal { signal_seq });
+    if let Some(step) = steps.get_mut(&step_seq) {
+        step.value = StepRowValue::TookSignal { signal_seq };
+    }
 
     if let Some(node) = shape.node(step_seq) {
         if let Some(pub_name) = node.kind.publish_as() {
@@ -4420,9 +4322,10 @@ fn signal_row_column_error(column: &'static str, cause: tokio_postgres::Error) -
 }
 
 /// Gives the oldest buffered signal of the name and key of `sig_spec` to the starting
-/// step `step_seq`, and says whether there was one. Writes in `tx`; it does not commit.
-/// A leaf of the signals, of the outcomes or of the published values that is gone is
-/// [`LeafAnswer::LeafGone`], never "no signal".
+/// step `step_seq`, and gives its seq; `None` when there was none. The caller gives the
+/// row of the step the signal as its value. Writes in `tx`; it does not commit. A leaf of
+/// the signals or of the published values that is gone is [`LeafAnswer::LeafGone`], never
+/// "no signal".
 ///
 /// Errors: a statement failed, or a row does not decode.
 #[allow(clippy::too_many_arguments)]
@@ -4430,7 +4333,6 @@ async fn try_consume_buffered_signal_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     signals_leaf: &str,
-    outcomes_leaf: &str,
     pub_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
@@ -4442,9 +4344,9 @@ async fn try_consume_buffered_signal_in(
     outcomes: &mut StepOutcomes,
     published_value_ids: &mut Vec<i32>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<bool>, BrokerError> {
+) -> Result<LeafAnswer<Option<i64>>, BrokerError> {
     let Some(&sig_name_id) = reg.signal_ids_by_name.get(&sig_spec.signal_name) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
 
     let match_key_digest = waited_key_digest(step_seq, sig_spec.match_key)?;
@@ -4531,7 +4433,7 @@ async fn try_consume_buffered_signal_in(
         Err(err) => return Err(BrokerError::Statement(err)),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
     let signal_seq: i64 = row
         .try_get("signal_seq")
@@ -4571,7 +4473,7 @@ async fn try_consume_buffered_signal_in(
     )
     .await?;
     let Some(consumed_row) = first_row(updated_rows) else {
-        return Ok(LeafAnswer::Answered(false));
+        return Ok(LeafAnswer::Answered(None));
     };
     record_signal_consumed_event_in(
         tx,
@@ -4588,23 +4490,6 @@ async fn try_consume_buffered_signal_in(
     )
     .await?;
 
-    let inserted = insert_step_outcome_in(
-        tx,
-        log,
-        outcomes_leaf,
-        workflow_run_id,
-        retention_class_id,
-        step_seq,
-        db_now,
-        1,
-        None,
-        Some(signal_seq),
-        None,
-        deadline,
-    );
-    let LeafAnswer::Answered(()) = inserted.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
     outcomes.insert(step_seq, HeldStepValue::TookSignal { signal_seq });
 
     if let Some(pub_name) = sig_spec.publish_as.as_deref() {
@@ -4626,7 +4511,7 @@ async fn try_consume_buffered_signal_in(
         published_value_ids.push(val_id);
     }
 
-    Ok(LeafAnswer::Answered(true))
+    Ok(LeafAnswer::Answered(Some(signal_seq)))
 }
 
 /// Loads the stored payloads of the signals `signal_seqs` of `run`, by their seqs,
@@ -4816,6 +4701,7 @@ mod upstream_outcome_tests {
             static_input: StaticInput::Held(None),
             limit_key_digest: None,
             signal_wait: None,
+            value: StepRowValue::Unchanged,
             dirty: false,
         };
         BTreeMap::from([(1, step)])

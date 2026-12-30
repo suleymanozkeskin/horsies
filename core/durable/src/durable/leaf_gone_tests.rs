@@ -69,7 +69,6 @@ use perennial_core_store::workflow_engine::port_tests::dropped_leaf::{
 use perennial_core_store::workflow_engine::signals::SignalMatchKey;
 
 const STEPS: &str = "perennial_workflow_run_steps";
-const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
 const SIGNALS: &str = "perennial_workflow_run_signals";
 const EVENTS: &str = "perennial_workflow_run_events";
 const WAKE_UPS: &str = "perennial_workflow_run_wake_ups";
@@ -295,19 +294,6 @@ async fn a_look_before_phase_one_whose_steps_leaf_is_gone_answers_that_the_run_i
     assert_no_read_of_the_leaves(&fx.pool);
 }
 
-/// The time of the open wait of the run has passed, and phase 1 answers the wait. The
-/// outcome of the wait (`durable_waits_insert_outcome`) has no leaf: the wait gets no
-/// answer.
-#[tokio::test]
-async fn a_wait_whose_time_passed_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let fx = DurableFixture::new().await;
-    let run = run_with_a_wait_whose_time_passed(&fx).await;
-
-    let outcome = turn_without_the_leaf(&fx, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-}
-
 /// The open wait of the run takes a signal too, and its step ended. Phase 1 looks for
 /// the oldest signal of the wait (`signals_read_oldest_of_members`), whose leaf is gone:
 /// the step does not answer the wait.
@@ -337,42 +323,6 @@ async fn a_wait_for_a_signal_with_no_signals_leaf_answers_that_the_run_is_absent
     let _task_run = fx.complete_one_queued_task(b"1").await;
 
     let outcome = turn_without_the_leaf(&fx, run, SIGNALS).await;
-
-    assert_run_absent(&outcome);
-}
-
-/// The child run of the run completed. Phase 1 copies its output to the step
-/// (`durable_phase1_mirror_completed_children`), whose outcomes have no leaf.
-#[tokio::test]
-async fn a_completed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let fx = DurableFixture::new().await;
-    let run = run_with_an_ended_child(&fx, |_ctx| {
-        Box::pin(async move { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
-    })
-    .await;
-
-    let outcome = turn_without_the_leaf(&fx, run, OUTCOMES).await;
-
-    assert_run_absent(&outcome);
-}
-
-/// The child run of the run failed. Phase 1 stores its failure as the outcome of the
-/// step (`durable_phase1_insert_child_failed_outcome`), whose leaf is gone.
-#[tokio::test]
-async fn a_failed_child_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let fx = DurableFixture::new().await;
-    let run = run_with_an_ended_child(&fx, |_ctx| {
-        Box::pin(async move {
-            Ok(DurableBodyResult::Failed {
-                error_code: "APP_DECLARED_ERR".to_owned(),
-                error_message: None,
-                error_data: None,
-            })
-        })
-    })
-    .await;
-
-    let outcome = turn_without_the_leaf(&fx, run, OUTCOMES).await;
 
     assert_run_absent(&outcome);
 }
@@ -505,19 +455,6 @@ async fn a_turn_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent(
     let run = run_with_a_lost_attempt(&fx).await;
 
     let outcome = turn_without_the_leaf(&fx, run, TASK_RUN_ENDS).await;
-
-    assert_run_absent(&outcome);
-}
-
-/// The wake-up before left an inline attempt in flight, whose end fails its step. The
-/// outcome of the step (`durable_inline_recover_insert_outcome`) has no leaf: the lost
-/// attempt gets no end.
-#[tokio::test]
-async fn a_lost_attempt_whose_step_has_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let fx = DurableFixture::new().await;
-    let run = run_with_a_lost_attempt(&fx).await;
-
-    let outcome = turn_without_the_leaf(&fx, run, OUTCOMES).await;
 
     assert_run_absent(&outcome);
 }
@@ -861,12 +798,12 @@ async fn a_wait_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent() {
     assert_run_absent(&outcome);
 }
 
-/// The body starts a step, and then the leaf of the outcomes is dropped. The time of the
+/// The body starts a step, and then the leaf of the steps is dropped. The time of the
 /// wait passed already, so the transaction that opens the wait answers it too. It meets
-/// the missing leaf at `durable_waits_insert_outcome`, and the call answers that the run
+/// the missing leaf at `durable_waits_insert_open_step`, and the call answers that the run
 /// is absent.
 #[tokio::test]
-async fn a_wait_that_its_call_answers_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
+async fn a_wait_that_its_call_answers_with_no_steps_leaf_answers_that_the_run_is_absent() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let dropper = fx.db.connect().await;
@@ -875,7 +812,7 @@ async fn a_wait_that_its_call_answers_with_no_outcomes_leaf_answers_that_the_run
     let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
         Box::pin(async move {
             let step = ctx.start_task(echo()).await?;
-            drop_leaf(&dropper, run, OUTCOMES).await;
+            drop_leaf(&dropper, run, STEPS).await;
             let members = [WaitMember::Step(step)];
             let until = WaitUntil::Bound(GraphTimerTarget::until(passed));
             match ctx.wait_all(&members, &[], until).await {
@@ -1044,10 +981,10 @@ async fn the_end_of_a_run_with_no_wake_ups_leaf_answers_that_the_run_is_absent()
 }
 
 /// The attempt of an inline step ended, and its end (`durable_inline_end_success`) names
-/// the leaf of the outcomes, which is gone.
+/// the leaf of the steps, which is gone.
 #[tokio::test]
-async fn an_inline_step_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let outcome = turn_of_calls_without(&[OUTCOMES], |ctx| {
+async fn an_inline_step_with_no_steps_leaf_answers_that_the_run_is_absent() {
+    let outcome = turn_of_calls_without(&[STEPS], |ctx| {
         Box::pin(async move {
             let config = InlineStepConfig::default();
             let _ended = ctx
@@ -1067,11 +1004,11 @@ async fn an_inline_step_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
     assert_run_absent(&outcome);
 }
 
-/// The record of a value (`durable_insert_recorded_value_outcome`) has no leaf of the
-/// outcomes.
+/// The record of a value (`durable_insert_recorded_value_step`) has no leaf of the
+/// steps.
 #[tokio::test]
-async fn a_recorded_value_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let outcome = turn_of_calls_without(&[OUTCOMES], |ctx| {
+async fn a_recorded_value_with_no_steps_leaf_answers_that_the_run_is_absent() {
+    let outcome = turn_of_calls_without(&[STEPS], |ctx| {
         Box::pin(async move {
             let _value = ctx.record(|| b"1".to_vec()).await?;
             Ok(completed())
@@ -1090,11 +1027,10 @@ fn passed_deadline() -> Option<TaskSendDeadline> {
     })
 }
 
-/// The step fails at its start. Its outcome (`durable_insert_failed_step_outcome`) has no
-/// leaf.
+/// The step fails at its start. Its row (`durable_insert_failed_step`) has no leaf.
 #[tokio::test]
-async fn a_step_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let outcome = turn_of_calls_without(&[OUTCOMES], |ctx| {
+async fn a_step_that_fails_at_its_start_with_no_steps_leaf_answers_that_the_run_is_absent() {
+    let outcome = turn_of_calls_without(&[STEPS], |ctx| {
         Box::pin(async move {
             let mut late = echo();
             late.deadline = passed_deadline();
@@ -1107,11 +1043,11 @@ async fn a_step_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_r
     assert_run_absent(&outcome);
 }
 
-/// The steps of one call fail at their start. Their outcomes
-/// (`durable_batch_insert_refused_outcomes`) have no leaf.
+/// The steps of one call fail at their start. Their rows (`durable_batch_insert_steps`)
+/// have no leaf.
 #[tokio::test]
-async fn a_batch_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let outcome = turn_of_calls_without(&[OUTCOMES], |ctx| {
+async fn a_batch_that_fails_at_its_start_with_no_steps_leaf_answers_that_the_run_is_absent() {
+    let outcome = turn_of_calls_without(&[STEPS], |ctx| {
         Box::pin(async move {
             let mut late = item(b"1");
             late.deadline = passed_deadline();
@@ -1124,10 +1060,10 @@ async fn a_batch_that_fails_at_its_start_with_no_outcomes_leaf_answers_that_the_
     assert_run_absent(&outcome);
 }
 
-/// The outcome of a publish step (`durable_insert_publish_outcome`) has no leaf.
+/// The row of a publish step (`durable_insert_publish_step`) has no leaf.
 #[tokio::test]
-async fn a_publish_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
-    let outcome = turn_of_calls_without(&[OUTCOMES], publishes_a_status).await;
+async fn a_publish_with_no_steps_leaf_answers_that_the_run_is_absent() {
+    let outcome = turn_of_calls_without(&[STEPS], publishes_a_status).await;
 
     assert_run_absent(&outcome);
 }
@@ -1196,9 +1132,9 @@ async fn a_quarantine_with_no_wake_ups_leaf_answers_that_the_run_is_absent() {
     assert_run_absent(&outcome);
 }
 
-/// The outcome of a recorded call (`durable_recorded_call_insert_outcome`) has no leaf.
+/// The row of a recorded call (`durable_recorded_call_insert_step`) has no leaf.
 #[tokio::test]
-async fn a_recorded_send_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
+async fn a_recorded_send_with_no_steps_leaf_answers_that_the_run_is_absent() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let dropper = fx.db.connect().await;
@@ -1206,7 +1142,7 @@ async fn a_recorded_send_with_no_outcomes_leaf_answers_that_the_run_is_absent() 
 
     let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
         Box::pin(async move {
-            drop_leaf(&dropper, run, OUTCOMES).await;
+            drop_leaf(&dropper, run, STEPS).await;
             let sent = TaskSendItem::new("work.echo", task_class, b"1".to_vec());
             let _sent = ctx.send(sent).await?;
             Ok(completed())
@@ -1217,9 +1153,9 @@ async fn a_recorded_send_with_no_outcomes_leaf_answers_that_the_run_is_absent() 
     assert_run_absent(&outcome);
 }
 
-/// The outcome of a database step (`durable_db_step_insert_outcome`) has no leaf.
+/// The row of a database step has no leaf.
 #[tokio::test]
-async fn a_database_step_with_no_outcomes_leaf_answers_that_the_run_is_absent() {
+async fn a_database_step_with_no_steps_leaf_answers_that_the_run_is_absent() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let dropper = fx.db.connect().await;
@@ -1231,7 +1167,7 @@ async fn a_database_step_with_no_outcomes_leaf_answers_that_the_run_is_absent() 
 
     let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
         Box::pin(async move {
-            drop_leaf(&dropper, run, OUTCOMES).await;
+            drop_leaf(&dropper, run, STEPS).await;
             let config = DatabaseStepConfig::default();
             let _ended = ctx
                 .database_step(&target, "work.db", b"{}".to_vec(), config, &[], |_db_tx| {

@@ -154,7 +154,6 @@ fn leaves_of(
         task_ends_leaf: leaf("perennial_task_run_ends")?,
         run_leaf: leaf("perennial_workflow_runs")?,
         steps_leaf: leaf("perennial_workflow_run_steps")?,
-        outcomes_leaf: leaf("perennial_workflow_run_step_outcomes")?,
         published_leaf: leaf("perennial_workflow_run_published_values")?,
         events_leaf: leaf("perennial_workflow_run_events")?,
         wake_ups_leaf: leaf("perennial_workflow_run_wake_ups")?,

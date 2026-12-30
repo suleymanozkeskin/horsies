@@ -333,7 +333,6 @@ def truncate_all(db_url: str) -> None:
                     perennial.perennial_workflow_runs,
                     perennial.perennial_workflow_run_events,
                     perennial.perennial_workflow_run_steps,
-                    perennial.perennial_workflow_run_step_outcomes,
                     perennial.perennial_workflow_run_ready_steps,
                     perennial.perennial_workflow_run_wake_ups,
                     perennial.perennial_workflow_run_signals,

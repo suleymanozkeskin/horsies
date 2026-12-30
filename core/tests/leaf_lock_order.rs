@@ -20,7 +20,7 @@ use crate::core_crates::{core_crates, place_in_the_core};
 
 /// The fact tables in the order of the drop: the task tables, then the workflow tables. The
 /// test `the_order_is_the_one_of_the_fact_tables` compares it with the source.
-const DROP_ORDER: [&str; 14] = [
+const DROP_ORDER: [&str; 13] = [
     "perennial_task_runs",
     "perennial_task_run_ends",
     "perennial_task_run_superseded_attempts",
@@ -29,7 +29,6 @@ const DROP_ORDER: [&str; 14] = [
     "perennial_attempt_drain_releases",
     "perennial_workflow_runs",
     "perennial_workflow_run_steps",
-    "perennial_workflow_run_step_outcomes",
     "perennial_workflow_run_signals",
     "perennial_workflow_run_signal_replies",
     "perennial_workflow_run_published_values",
@@ -89,7 +88,6 @@ fn place_of(name: &str, of_workflow: bool) -> Option<usize> {
         "output" => "perennial_task_run_output",
         "workflow_runs" => "perennial_workflow_runs",
         "steps" => "perennial_workflow_run_steps",
-        "outcomes" => "perennial_workflow_run_step_outcomes",
         "signals" => "perennial_workflow_run_signals",
         "replies" => "perennial_workflow_run_signal_replies",
         "wake_ups" => "perennial_workflow_run_wake_ups",

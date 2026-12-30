@@ -26,18 +26,16 @@ use perennial_core_store::broker::workflow_reads::{
 const LONG_RUN_STEPS: usize = 300;
 /// The steps of one page.
 const PAGE_STEPS: usize = 10;
-/// The most rows that the nodes of the plan give for one step of a page: the step and
-/// its outcome pass each node on their way up.
+/// The most rows that the nodes of the plan give for one step of a page: the step
+/// passes each node on their way up.
 const PLAN_ROWS_FOR_ONE_STEP: f64 = 10.0;
 
-/// Turns autovacuum off for the leaves of the steps and of their outcomes. Its
+/// Turns autovacuum off for the leaves of the steps. Its
 /// `ANALYZE` in the middle of a test would change the plan: a scan of a whole leaf is
 /// cheaper once the planner knows how few pages the leaf has.
 const KEEP_THE_LEAVES_UNANALYZED: &str = "DO $$ DECLARE leaf regclass; BEGIN \
      FOR leaf IN SELECT t.relid \
-         FROM unnest(ARRAY['perennial.perennial_workflow_run_steps', \
-                           'perennial.perennial_workflow_run_step_outcomes']) AS root(name), \
-              pg_partition_tree(root.name::regclass) t \
+         FROM pg_partition_tree('perennial.perennial_workflow_run_steps'::regclass) t \
          WHERE t.isleaf \
      LOOP EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', leaf); \
      END LOOP; END $$";

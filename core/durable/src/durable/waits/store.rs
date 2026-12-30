@@ -1,5 +1,5 @@
 //! The rows of a wait step: the open step with its open wait row, the answer
-//! (the step compare-and-swap, the outcome row, the open wait delete, the
+//! (the step compare-and-swap with its value, the open wait delete, the
 //! waiter rows delete, a consumed signal with its event), the member reads.
 
 #![deny(
@@ -133,7 +133,6 @@ pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
         task_ends: leaves.task_ends_leaf.clone(),
         run: leaves.run_leaf.clone(),
         steps: leaves.steps_leaf.clone(),
-        outcomes: leaves.outcomes_leaf.clone(),
         signals: leaves.signals_leaf.clone(),
         replies: leaves.replies_leaf.clone(),
         events: leaves.events_leaf.clone(),
@@ -502,7 +501,7 @@ pub(super) async fn give_each_member_its_item_in_tx(
     Ok(())
 }
 
-/// The answer of a wait step as its outcome row holds it. It is made before the
+/// The answer of a wait step as its step row holds it. It is made before the
 /// first write of the answer, so an answer that does not fit its record writes
 /// nothing.
 #[derive(Debug, PartialEq, Eq)]
@@ -554,13 +553,12 @@ pub(super) struct WaitAnswerWrite<'a> {
     pub all_members_answered: bool,
 }
 
-/// Records the answer of an open wait: the step 3 -> 4, its outcome row, the
+/// Records the answer of an open wait: the step 3 -> 4 with its value, the
 /// open wait row, the stored member answers and the waiter rows deleted, and a
 /// taken signal consumed with its event "signal consumed" (kind 11).
 ///
 /// Answers the stored values of the signal that the wait took; `None` when the answer is
-/// no signal. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone. `tx` holds
-/// writes then, so its owner rolls it back.
+/// no signal.
 ///
 /// Errors: a statement failed, or the wait was not open.
 pub(super) async fn write_wait_answer_in_tx(
@@ -569,11 +567,16 @@ pub(super) async fn write_wait_answer_in_tx(
     leaves: &LeafNames,
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<Option<StoredSignal>>, BrokerError> {
+) -> Result<Option<StoredSignal>, BrokerError> {
+    let (signal_seq, envelope): (Option<i64>, Option<&[u8]>) = match write.answer {
+        WaitOutcomeValue::TakenSignal { signal_seq } => (Some(*signal_seq), None),
+        WaitOutcomeValue::Framed(envelope) => (None, Some(envelope.as_slice())),
+    };
     tx.watch_spans(write.run.workflow_run_id, write.run.retention_class_id);
     let step_sql = format!(
         "UPDATE perennial.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
-             remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END \
+             remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END, \
+             outcome_signal_seq = $7, envelope = $8 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 AND state = 3 \
          RETURNING step_seq",
         leaves.steps_leaf
@@ -590,6 +593,8 @@ pub(super) async fn write_wait_answer_in_tx(
             ParameterType::Timestamptz,
             ParameterType::Int4,
             ParameterType::Bool,
+            ParameterType::Int8,
+            ParameterType::Bytea,
         ],
         &[
             &write.run.workflow_run_id,
@@ -598,6 +603,8 @@ pub(super) async fn write_wait_answer_in_tx(
             &write.ended_at,
             &write.ended_rank,
             &write.all_members_answered,
+            &signal_seq,
+            &envelope,
         ],
         deadline,
     )
@@ -613,18 +620,13 @@ pub(super) async fn write_wait_answer_in_tx(
         .into());
     }
     record_wait_ended_in(tx, log, leaves, write, deadline).await?;
-    let insert = insert_wait_outcome(tx, log, leaves, write, deadline);
-    let LeafAnswer::Answered(()) = insert.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
     delete_rows_of_open_wait_in(tx, log, write, deadline).await?;
-    let taken = match write.answer {
+    Ok(match write.answer {
         WaitOutcomeValue::TakenSignal { signal_seq } => {
             Some(consume_signal(tx, log, leaves, write, *signal_seq, deadline).await?)
         }
         WaitOutcomeValue::Framed(_) => None,
-    };
-    Ok(LeafAnswer::Answered(taken))
+    })
 }
 
 /// Deletes what the wait of `write` had while it was open: its open wait row, the stored
@@ -667,60 +669,6 @@ async fn record_wait_ended_in(
         deadline,
     )
     .await
-}
-
-/// Inserts the outcome of the wait step of `write`. [`LeafAnswer::LeafGone`]: the leaf
-/// of the outcomes is gone.
-///
-/// Errors: the statement failed.
-async fn insert_wait_outcome(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    leaves: &LeafNames,
-    write: &WaitAnswerWrite<'_>,
-    deadline: WorkDeadline,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let (signal_seq, envelope): (Option<i64>, Option<&[u8]>) = match write.answer {
-        WaitOutcomeValue::TakenSignal { signal_seq } => (Some(*signal_seq), None),
-        WaitOutcomeValue::Framed(envelope) => (None, Some(envelope.as_slice())),
-    };
-    let sql = format!(
-        "INSERT INTO perennial.{} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
-             retention_class_id, envelope \
-         ) VALUES ($1, $2, $3, $4, NULL, 1::smallint, $5, $6)",
-        leaves.outcomes_leaf
-    );
-    let inserted = query_unnamed_in(
-        tx,
-        log,
-        "durable_waits_insert_outcome",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int8,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &write.run.workflow_run_id,
-            &write.ended_at,
-            &signal_seq,
-            &write.step_seq,
-            &write.run.retention_class_id,
-            &envelope,
-        ],
-        deadline,
-    )
-    .await;
-    match inserted {
-        Ok(_no_rows) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: the wait gets no answer.
-        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
-        Err(err) => Err(BrokerError::Statement(err)),
-    }
 }
 
 const CONSUME_SIGNAL: &str = "durable_waits_consume_signal";
@@ -1045,7 +993,6 @@ pub(super) mod tests {
             task_ends_leaf: name("perennial_task_run_ends"),
             run_leaf: name("perennial_workflow_runs"),
             steps_leaf: name("perennial_workflow_run_steps"),
-            outcomes_leaf: name("perennial_workflow_run_step_outcomes"),
             published_leaf: name("perennial_workflow_run_published_values"),
             events_leaf: name("perennial_workflow_run_events"),
             wake_ups_leaf: name("perennial_workflow_run_wake_ups"),

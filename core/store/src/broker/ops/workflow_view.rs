@@ -24,11 +24,13 @@ use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::published_values::{list_workflow_published_values_in, NamedPublishedValue};
 use crate::broker::run_counters::counters_now_join;
+use crate::broker::step_value_home::step_value_is_on_the_end_row;
 use crate::broker::workflow_history::{wake_up_row, WakeUpRow};
 use crate::broker::workflow_reads::{
     absence_without_leaf_on, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
     WorkflowStepKind, WorkflowStepState,
 };
+use crate::history::partitions::drop_order::leaves_in_drop_order;
 use crate::workflow_engine::hooks::outcomes::{read_run_hook_outcomes_in, RunHook};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, SignalDelivery, WorkflowRunLeaves};
 use crate::workflow_engine::stored_run::{DurableStepKind, DurableStepMetadata};
@@ -297,7 +299,8 @@ impl ViewedRun<'_> {
         after: i32,
     ) -> Result<Vec<StepFacts>, WorkflowReadError> {
         let sql = format!(
-            "SELECT s.step_seq, s.kind, s.state, s.task_run_id, s.child_workflow_run_id, \
+            "{in_drop_order}\
+             SELECT s.step_seq, s.kind, s.state, s.task_run_id, s.child_workflow_run_id, \
                     s.due_at, s.started_at, s.ended_at, s.recorded_at, \
                     s.remaining_dependencies, ec.code AS error_code, \
                     s.segment, s.wake_up_span_id, \
@@ -309,10 +312,13 @@ impl ViewedRun<'_> {
                     child.next_ended_rank - 1 AS child_ended_steps, \
                     child.failed_steps AS child_failed_steps \
              FROM perennial.{steps} s \
-             LEFT JOIN perennial.{outcomes} o \
-               ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-              AND o.retention_class_id = s.retention_class_id \
-             LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
+             LEFT JOIN LATERAL ( \
+                 SELECT w.error_code_id FROM perennial.{ends} w \
+                  WHERE s.state = 5 AND {on_the_end_row} AND w.task_run_id = s.task_run_id \
+                    AND w.retention_class_id = s.retention_class_id \
+                 OFFSET 0) e ON true \
+             LEFT JOIN perennial.perennial_error_codes ec \
+               ON ec.error_code_id = coalesce(s.outcome_error_code_id, e.error_code_id) \
              LEFT JOIN LATERAL ( \
                  SELECT tn.name FROM perennial.perennial_task_runs t \
                    JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
@@ -332,7 +338,12 @@ impl ViewedRun<'_> {
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
              ORDER BY s.step_seq",
             steps = self.leaves.steps,
-            outcomes = self.leaves.outcomes,
+            in_drop_order = leaves_in_drop_order(&[
+                ("perennial_task_run_ends", &self.leaves.task_ends),
+                ("perennial_workflow_run_steps", &self.leaves.steps),
+            ]),
+            ends = self.leaves.task_ends,
+            on_the_end_row = step_value_is_on_the_end_row!("s"),
             publish = DurableStepKind::PublishedValue.to_db_code(),
             child_counters = counters_now_join("r", "perennial_workflow_run_steps"),
         );

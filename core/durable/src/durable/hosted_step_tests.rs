@@ -1517,9 +1517,9 @@ async fn a_database_step_that_goes_on_after_a_refused_call_or_a_failed_statement
                 AfterAbort::Returns => "STEP_TRANSACTION_ABORTED",
             };
             let ends = format!(
-                "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes o \
+                "SELECT count(*) FROM perennial.perennial_task_run_ends o \
                  JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
-                 WHERE c.code = '{code}'"
+                 WHERE o.origin = 4 AND c.code = '{code}'"
             );
             assert_eq!(count_rows(&fx, &ends).await, 1, "{case}");
         }
@@ -1641,8 +1641,8 @@ async fn a_database_step_that_hides_a_refused_statement_ends_with_its_sqlstate_i
         &db_step_run_body(b"{}".to_vec()),
     )
     .await;
-    let named = "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
-         WHERE position('SQLSTATE 22012'::bytea IN envelope) > 0";
+    let named = "SELECT count(*) FROM perennial.perennial_task_run_ends \
+         WHERE origin = 4 AND position('SQLSTATE 22012' IN error_message) > 0";
     assert_eq!(count_rows(&fx, named).await, 1, "{ended:?}");
 }
 

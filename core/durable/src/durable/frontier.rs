@@ -72,7 +72,7 @@ use crate::durable::step_deadline::{
 use crate::durable::step_definitions::{
     require_candidate, require_step_listed_in, ListedTask, StepDefinition,
 };
-use crate::durable::step_ends::{write_step_ends_in, StepEnd};
+use crate::durable::step_ends::{write_step_ends_in, StepEnd, StepEndLeaves, StepEndValue};
 use crate::durable::step_hooks::{open_steps_with_work, read_step_hook_plan_in, steps_ended_since};
 use crate::durable::step_hooks::{
     read_declared_step_hook_plan_in, resolve_step_end_hooks, StepCall,
@@ -1338,7 +1338,6 @@ pub struct LeafNames {
     pub(super) task_ends_leaf: String,
     pub run_leaf: String,
     pub(super) steps_leaf: String,
-    pub(super) outcomes_leaf: String,
     pub(super) published_leaf: String,
     pub(super) events_leaf: String,
     pub(super) wake_ups_leaf: String,
@@ -1347,6 +1346,14 @@ pub struct LeafNames {
 }
 
 impl LeafNames {
+    /// The leaves that the end of a step of the run names. Pure.
+    pub(super) fn step_end_leaves(&self) -> StepEndLeaves<'_> {
+        StepEndLeaves {
+            steps: &self.steps_leaf,
+            runs: &self.run_leaf,
+        }
+    }
+
     /// The run of the wake-up `begun` as the parent of its child runs. Pure.
     fn parent_run(&self, begun: &BegunWakeUp) -> ParentRun<'_> {
         ParentRun {
@@ -3503,6 +3510,7 @@ impl DurableContext {
                     task_run_id: None,
                     state: DurableStepState::Cancelled,
                     ended_rank: run.count_step_end(),
+                    value: StepEndValue::NotOnTheStepRow,
                 });
             }
             for step in &stopped.cancelled {
@@ -3513,11 +3521,10 @@ impl DurableContext {
                 self.wake_up
                     .claimed_generation("record a step change event"),
             );
-            let steps_leaf = &self.leaves.steps_leaf;
             write_step_ends_in(
                 &mut tx,
                 self.log,
-                steps_leaf,
+                self.leaves.step_end_leaves(),
                 scope,
                 &member_ends,
                 db_now,
@@ -4157,7 +4164,6 @@ impl DurableContext {
                 input_digest,
                 stored_value_limit: self.stored_value_limit,
                 steps_leaf: &self.leaves.steps_leaf,
-                outcomes_leaf: &self.leaves.outcomes_leaf,
                 published_leaf: &self.leaves.published_leaf,
                 events_leaf: &self.leaves.events_leaf,
                 wake_up_generation: self.wake_up.claimed_generation("publish a value"),
@@ -5486,12 +5492,12 @@ impl DurableContext {
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                  span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
-                 hook_target_ids \
+                 hook_target_ids, outcome_error_code_id, envelope \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
                  perennial.perennial_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
-                 $13, $12 \
+                 $13, $12, $14, $15 \
              )",
             self.leaves.steps_leaf
         );
@@ -5514,6 +5520,8 @@ impl DurableContext {
                 ParameterType::Bytea,
                 ParameterType::Int4Array,
                 ParameterType::Int8,
+                ParameterType::Int4,
+                ParameterType::Bytea,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -5531,37 +5539,7 @@ impl DurableContext {
                 &self
                     .wake_up
                     .claimed_span_id("record a step that failed at its start"),
-            ],
-            deadline,
-        )
-        .await?;
-
-        let ins_out_sql = format!(
-            "INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
-            self.leaves.outcomes_leaf
-        );
-        execute_unnamed_in(
-            tx,
-            self.log,
-            "durable_insert_failed_step_outcome",
-            &ins_out_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &self.wake_up.workflow_run_id(),
-                &now,
-                &step_seq,
                 &error_code_id,
-                &self.wake_up.retention_class_id(),
                 &envelope,
             ],
             deadline,
@@ -5862,10 +5840,12 @@ impl DurableContext {
                     let ins_step_sql = format!(
                         "INSERT INTO perennial.{} ( \
                              workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
-                             span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
+                             span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
+                             envelope \
                          ) VALUES ( \
                              $1, $2, $2, $2, $3, $4, $5, \
-                             perennial.perennial_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8 \
+                             perennial.perennial_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8, \
+                             $9 \
                          )",
                         self.leaves.steps_leaf
                     );
@@ -5883,6 +5863,7 @@ impl DurableContext {
                             ParameterType::Int2,
                             ParameterType::Bytea,
                             ParameterType::Int8,
+                            ParameterType::Bytea,
                         ],
                         &[
                             &self.wake_up.workflow_run_id(),
@@ -5893,35 +5874,6 @@ impl DurableContext {
                             &self.wake_up.retention_class_id(),
                             &meta_bytes,
                             &self.wake_up.claimed_span_id("record a value"),
-                        ],
-                        deadline,
-                    )
-                    .await?;
-
-                    let ins_out_sql = format!(
-                        "INSERT INTO perennial.{} ( \
-                             workflow_run_id, recorded_at, signal_seq, step_seq, \
-                             error_code_id, outcome_kind, retention_class_id, envelope \
-                         ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
-                        self.leaves.outcomes_leaf
-                    );
-                    execute_unnamed_in(
-                        &mut tx,
-                        self.log,
-                        "durable_insert_recorded_value_outcome",
-                        &ins_out_sql,
-                        &[
-                            ParameterType::Uuid,
-                            ParameterType::Timestamptz,
-                            ParameterType::Int4,
-                            ParameterType::Int2,
-                            ParameterType::Bytea,
-                        ],
-                        &[
-                            &self.wake_up.workflow_run_id(),
-                            &db_now,
-                            &step_seq,
-                            &self.wake_up.retention_class_id(),
                             &stored_bytes,
                         ],
                         deadline,
@@ -6509,12 +6461,6 @@ async fn run_and_write_end(
         )?,
         steps_leaf: retention_leaf_name(
             "perennial_workflow_run_steps",
-            begun.workflow_run_id,
-            begun.retention_class_id,
-            class_meta,
-        )?,
-        outcomes_leaf: retention_leaf_name(
-            "perennial_workflow_run_step_outcomes",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,

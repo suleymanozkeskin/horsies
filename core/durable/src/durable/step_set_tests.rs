@@ -19,7 +19,9 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::step_ends::{end_step_rows_sql, write_step_ends_in, StepEnd, END_STEP_ROWS};
+use super::step_ends::{
+    end_step_rows_sql, write_step_ends_in, StepEnd, StepEndLeaves, StepEndValue, END_STEP_ROWS,
+};
 use super::*;
 use crate::durable::waits::{WaitAllAnswer, WaitMember, WaitUntil};
 use crate::durable_test_support::graph_harness::{
@@ -372,10 +374,8 @@ async fn assert_outputs_of_the_children(h: &GraphTestHarness, run: Uuid, count: 
         h.db.client()
             .query_one(
                 "SELECT count(*) FROM perennial.perennial_workflow_run_steps s \
-                 JOIN perennial.perennial_workflow_run_step_outcomes o \
-                   ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-                 WHERE s.workflow_run_id = $1 AND s.kind = 4 AND o.outcome_kind = 1 \
-                   AND o.envelope = '\\x00'::bytea \
+                 WHERE s.workflow_run_id = $1 AND s.kind = 4 AND s.state = 4 \
+                   AND s.envelope = '\\x00'::bytea \
                        || convert_to('\"' || s.child_workflow_run_id::text || '\"', 'UTF8')",
                 &[&run],
             )
@@ -485,11 +485,15 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
         task_run_id: None,
         state: DurableStepState::Failed,
         ended_rank: 1,
+        value: StepEndValue::NotOnTheStepRow,
     };
     let written = write_step_ends_in(
         &mut tx,
         StatementLog::Off,
-        "perennial_workflow_run_steps",
+        StepEndLeaves {
+            steps: "perennial_workflow_run_steps",
+            runs: "perennial_workflow_runs",
+        },
         scope,
         &[end],
         chrono::Utc::now(),

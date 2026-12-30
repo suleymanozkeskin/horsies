@@ -18,6 +18,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::test_support::step_values::step_values;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -853,19 +854,21 @@ const EVENTS: &str = "\
     WHERE e.workflow_run_id = $1 \
     ORDER BY e.kind <> 1, CASE WHEN e.kind = 1 THEN e.seq END, e.kind, e.code, e.step_seq";
 
-const STEPS: &str = "\
-    SELECT s.step_seq AS step, s.kind, s.state, s.ended_rank, \
+const STEPS: &str = concat!(
+    "SELECT s.step_seq AS step, s.kind, s.state, s.ended_rank, \
            s.task_run_id IS NOT NULL AS has_task_run, \
            s.child_workflow_run_id IS NOT NULL AS has_child_run, \
            s.started_at IS NOT NULL AS started, s.due_at IS NOT NULL AS has_due_time, \
            o.outcome_kind, c.code AS error_code, o.signal_seq IS NOT NULL AS took_a_signal \
     FROM perennial.perennial_workflow_run_steps s \
-    LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
-      ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
+    LEFT JOIN ",
+    step_values!(),
+    " o ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
      AND o.retention_class_id = s.retention_class_id \
     LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
     WHERE s.workflow_run_id = $1 \
-    ORDER BY s.step_seq";
+    ORDER BY s.step_seq"
+);
 
 const SIGNALS: &str = "\
     SELECT g.accept_answer, g.consumed_by_step_seq AS taken_by \

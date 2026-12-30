@@ -43,6 +43,7 @@
     clippy::unused_result_ok
 )]
 
+use perennial_core_store::test_support::step_values::step_values;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -139,7 +140,6 @@ use perennial_core_store::workflow_engine::unbegun_wake_up::BegunWakeUp;
 pub struct InlineRunLeaves {
     run: String,
     pub steps: String,
-    outcomes: String,
     task_runs: String,
     ends: String,
     superseded: String,
@@ -181,7 +181,6 @@ impl InlineRunLeaves {
         Self {
             run: wf_leaf("perennial_workflow_runs"),
             steps: wf_leaf("perennial_workflow_run_steps"),
-            outcomes: wf_leaf("perennial_workflow_run_step_outcomes"),
             task_runs: task_leaf("perennial_task_runs"),
             ends: task_leaf("perennial_task_run_ends"),
             superseded: task_leaf("perennial_task_run_superseded_attempts"),
@@ -246,7 +245,7 @@ const FOLDED_END_TEMPLATE: &str = "\
             $4::bigint, $3::integer, NULL, NULL, \
             $9::integer, $10::smallint, 1::smallint, 19::smallint, NULL, \
             1::smallint, 1::smallint, $2::smallint, 4::smallint, \
-            NULL, NULL, NULL \
+            NULL, $12, NULL \
         FROM clocked \
         WHERE NOT EXISTS ( \
             SELECT 1 FROM perennial.perennial_task_run_superseded_attempts s \
@@ -265,15 +264,6 @@ const FOLDED_END_TEMPLATE: &str = "\
                    ended.ended_at, NULL::bytea, NULL::text \
                ) \
         FROM ended \
-    ), step_outcome AS ( \
-        INSERT INTO perennial.perennial_workflow_run_step_outcomes ( \
-            workflow_run_id, recorded_at, signal_seq, step_seq, \
-            error_code_id, outcome_kind, retention_class_id, envelope \
-        ) \
-        SELECT $1, ended.ended_at, NULL::bigint, $11, \
-               NULL::integer, 1::smallint, $2, $12 \
-        FROM ended \
-        ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
     ), succeeded_step AS ( \
         UPDATE perennial.perennial_workflow_run_steps s \
         SET state = 4::smallint, \
@@ -303,10 +293,6 @@ const FOLDED_END_TEMPLATE: &str = "\
 fn prototype_folded_end_sql(leaves: &InlineRunLeaves) -> String {
     let _covered: CoveredWorkflowRange = leaves.covered;
     FOLDED_END_TEMPLATE
-        .replace(
-            "perennial.perennial_workflow_run_step_outcomes",
-            &format!("perennial.{}", leaves.outcomes),
-        )
         .replace(
             "perennial.perennial_workflow_run_steps",
             &format!("perennial.{}", leaves.steps),
@@ -502,7 +488,7 @@ async fn next_rank_of(client: &Client, run: Uuid) -> i32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndRowCounts {
     pub task_run_ends: i64,
-    pub step_outcomes: i64,
+    pub step_values: i64,
     pub end_feed_events: i64,
     pub task_done_outbox: i64,
     pub step_state: i16,
@@ -524,8 +510,8 @@ pub async fn read_end_row_counts(
                 "SELECT \
                  (SELECT count(*) FROM perennial.perennial_task_run_ends \
                   WHERE task_run_id = $2), \
-                 (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
-                  WHERE workflow_run_id = $1 AND step_seq = $3), \
+                 (SELECT count(*) FROM {step_values} v \
+                  WHERE v.workflow_run_id = $1 AND v.step_seq = $3), \
                  (SELECT count(*) FROM perennial.perennial_feed_pending \
                   WHERE substring(events FROM 1 FOR 2) = int2send(2::smallint) \
                     AND substring(events FROM 3 FOR 16) = uuid_send($2)), \
@@ -535,7 +521,8 @@ pub async fn read_end_row_counts(
              FROM perennial.perennial_workflow_runs r {counters_now} \
              JOIN perennial.perennial_workflow_run_steps s \
                ON s.workflow_run_id = r.id AND s.step_seq = $3 \
-             WHERE r.id = $1"
+             WHERE r.id = $1",
+                step_values = step_values!(),
             ),
             &[&workflow_run_id, &task_run_id, &step_seq],
         )
@@ -543,7 +530,7 @@ pub async fn read_end_row_counts(
         .expect("read end row counts");
     EndRowCounts {
         task_run_ends: row.get(0),
-        step_outcomes: row.get(1),
+        step_values: row.get(1),
         end_feed_events: row.get(2),
         task_done_outbox: row.get(3),
         step_state: row.get(4),
@@ -1739,7 +1726,7 @@ mod proof_2_lock_order {
             read_end_row_counts(fx.db.client(), run, call.task_run_id, 2).await,
             EndRowCounts {
                 task_run_ends: 1,
-                step_outcomes: 1,
+                step_values: 1,
                 end_feed_events: 1,
                 task_done_outbox: 1,
                 step_state: 4,
@@ -1807,7 +1794,7 @@ mod proof_2_lock_order {
             read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
             EndRowCounts {
                 task_run_ends: 1,
-                step_outcomes: 1,
+                step_values: 1,
                 end_feed_events: 1,
                 task_done_outbox: 1,
                 step_state: 4,
@@ -1940,7 +1927,7 @@ mod proof_2_lock_order {
             read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
             EndRowCounts {
                 task_run_ends: 0,
-                step_outcomes: 0,
+                step_values: 0,
                 end_feed_events: 0,
                 task_done_outbox: 0,
                 step_state: 3,
@@ -2014,7 +2001,7 @@ mod proof_2_lock_order {
             read_end_row_counts(fx.db.client(), run, call.task_run_id, 1).await,
             EndRowCounts {
                 task_run_ends: 0,
-                step_outcomes: 0,
+                step_values: 0,
                 end_feed_events: 0,
                 task_done_outbox: 0,
                 step_state: 3,
@@ -2109,7 +2096,6 @@ pub mod commit_bell_and_gating_tests {
             step: StepAtCall::New,
             run_leaf: &leaves.run,
             steps_leaf: &leaves.steps,
-            outcomes_leaf: &leaves.outcomes,
             ends_leaf: &leaves.ends,
             sup_leaf: &leaves.superseded,
             task_run_id: call.task_run_id,

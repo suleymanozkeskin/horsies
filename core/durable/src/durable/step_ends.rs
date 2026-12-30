@@ -21,6 +21,7 @@ use perennial_core_db::db::{ParameterType, Row, Transaction, WorkDeadline};
 use perennial_core_store::broker::contract_breach::ContractBreach;
 use perennial_core_store::broker::core_rows::{first_row, query_leaf_in, StatementLog};
 use perennial_core_store::broker::error::BrokerError;
+use perennial_core_store::workflow_engine::args_merge::encode_plain_null_bytes;
 use perennial_core_store::workflow_engine::step_events::{
     record_step_changes_in, step_change_has_own_event, StepEventScope, StepStateChange,
 };
@@ -29,8 +30,35 @@ use perennial_core_store::workflow_engine::stored_run::{DurableStepKind, Durable
 /// The statement that writes the rows of a set of step ends.
 pub(super) const END_STEP_ROWS: &str = "durable_end_step_rows";
 
+/// The statement that ends a set of child steps with the outputs of their child runs.
+pub(super) const END_CHILD_STEP_ROWS: &str = "durable_end_child_step_rows";
+
+/// The leaves that the end of a step names: the leaf of the steps of the run, and the
+/// leaf of the runs of its tree, which has the outputs of its child runs.
+#[derive(Debug, Clone, Copy)]
+pub struct StepEndLeaves<'a> {
+    pub steps: &'a str,
+    pub runs: &'a str,
+}
+
+/// What the end of a step writes as the value of the step row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEndValue {
+    /// Nothing: the end row of the task run of the step has the value, or the end has
+    /// none (a cancelled step, a child that goes on).
+    NotOnTheStepRow,
+    /// The stored error of the step with the id of its code.
+    Error {
+        error_code_id: i32,
+        envelope: Vec<u8>,
+    },
+    /// The output of this completed child run, which the statement copies inside the
+    /// database. A run with no output gives the stored null.
+    OutputOfChild(Uuid),
+}
+
 /// The end of one started step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepEnd {
     pub step_seq: i32,
     pub kind: DurableStepKind,
@@ -39,6 +67,7 @@ pub struct StepEnd {
     pub state: DurableStepState,
     /// The place of the step among the ended steps of its run.
     pub ended_rank: i32,
+    pub value: StepEndValue,
 }
 
 /// The update of the step rows of a set of ends in `steps_leaf`: an index probe of
@@ -49,11 +78,12 @@ pub(super) fn end_step_rows_sql(steps_leaf: &str) -> String {
     format!(
         "WITH ended AS ( \
              UPDATE perennial.{steps_leaf} AS s \
-             SET state = e.state, ended_at = $3, ended_rank = e.ended_rank \
+             SET state = e.state, ended_at = $3, ended_rank = e.ended_rank, \
+                 outcome_error_code_id = e.error_code_id, envelope = e.envelope \
              FROM ( \
-                 SELECT probe.row_id, u.state, u.ended_rank \
-                 FROM unnest($4::int4[], $5::int2[], $6::int4[]) \
-                      AS u(step_seq, state, ended_rank) \
+                 SELECT probe.row_id, u.state, u.ended_rank, u.error_code_id, u.envelope \
+                 FROM unnest($4::int4[], $5::int2[], $6::int4[], $7::int4[], $8::bytea[]) \
+                      AS u(step_seq, state, ended_rank, error_code_id, envelope) \
                  CROSS JOIN LATERAL ( \
                      SELECT r.ctid AS row_id \
                      FROM perennial.{steps_leaf} AS r \
@@ -71,23 +101,69 @@ pub(super) fn end_step_rows_sql(steps_leaf: &str) -> String {
     )
 }
 
-/// Writes `ends` to the step rows in `steps_leaf` at the time `ended_at`, and then
+/// The update of the child steps of a set of completed child runs: the state, and the
+/// output of the child from its row in the leaf of the runs, so that no output leaves the
+/// database. It has the shape of [`end_step_rows_sql`]. It answers the count of the
+/// updated rows and the first child run with no row. Pure.
+pub(super) fn end_child_step_rows_sql(leaves: StepEndLeaves<'_>) -> String {
+    let StepEndLeaves { steps, runs } = leaves;
+    format!(
+        "WITH child AS ( \
+             SELECT u.step_seq, u.child_run_id, u.ended_rank, r.id, r.result_or_error \
+             FROM unnest($4::int4[], $5::uuid[], $6::int4[]) \
+                  AS u(step_seq, child_run_id, ended_rank) \
+             LEFT JOIN LATERAL ( \
+                 SELECT c.id, c.result_or_error FROM perennial.{runs} AS c \
+                 WHERE c.id = u.child_run_id AND c.retention_class_id = $2 \
+                 OFFSET 0 \
+             ) AS r ON true \
+         ), ended AS ( \
+             UPDATE perennial.{steps} AS s \
+             SET state = 4::smallint, ended_at = $3, ended_rank = e.ended_rank, \
+                 envelope = e.envelope \
+             FROM ( \
+                 SELECT probe.row_id, child.ended_rank, \
+                        coalesce(child.result_or_error, $7::bytea) AS envelope \
+                 FROM child \
+                 CROSS JOIN LATERAL ( \
+                     SELECT r.ctid AS row_id \
+                     FROM perennial.{steps} AS r \
+                     WHERE r.workflow_run_id = $1 \
+                       AND r.step_seq = child.step_seq \
+                       AND r.retention_class_id = $2 \
+                       AND r.state = 3 \
+                     OFFSET 0 \
+                 ) AS probe \
+                 WHERE child.id IS NOT NULL \
+             ) AS e \
+             WHERE s.ctid = e.row_id \
+             RETURNING 1 \
+         ) \
+         SELECT (SELECT count(*) FROM ended) AS ended, \
+                (SELECT child_run_id FROM child WHERE id IS NULL \
+                 ORDER BY step_seq LIMIT 1) AS child_without_row"
+    )
+}
+
+/// Writes `ends` to the step rows in the leaf of the steps at the time `ended_at`, and then
 /// the events of those steps that have one of their own, in the order of `ends`.
 /// `scope` names the run and the wake-up that writes. The caller holds the row of
 /// the run locked and lock X of the run.
 ///
-/// Effects: updates step rows and inserts events with their feed groups; nothing
+/// Effects: updates step rows, with one statement for the ends that name the output of a
+/// child run and one for the others, and inserts events with their feed groups; nothing
 /// when `ends` is empty. It writes no counter of the run, starts no end hook and
 /// does not commit.
 ///
-/// Errors: a statement failed; [`BrokerError::ReadContract`] when a step of
-/// `ends` has no started row. That is a defect of the caller, which read the step
+/// Errors: a statement failed; [`BrokerError::ReadContract`] when a completed child run
+/// has no row ([`ended_child_without_row`]) or when a step of `ends` has no started row.
+/// The second is a defect of the caller, which read the step
 /// as started under its claim: only the wake-up that holds the claim writes the
 /// step rows of a run. The caller rolls the transaction back after an error.
 pub(super) async fn write_step_ends_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    steps_leaf: &str,
+    leaves: StepEndLeaves<'_>,
     scope: StepEventScope<'_>,
     ends: &[StepEnd],
     ended_at: DateTime<Utc>,
@@ -96,47 +172,13 @@ pub(super) async fn write_step_ends_in(
     if ends.is_empty() {
         return Ok(());
     }
-    let step_seqs: Vec<i32> = ends.iter().map(|end| end.step_seq).collect();
-    let states: Vec<i16> = ends.iter().map(|end| end.state.to_db_code()).collect();
-    let ranks: Vec<i32> = ends.iter().map(|end| end.ended_rank).collect();
-    let rows = query_leaf_in(
-        tx,
-        log,
-        END_STEP_ROWS,
-        &end_step_rows_sql(steps_leaf),
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Timestamptz,
-            ParameterType::Int4Array,
-            ParameterType::Int2Array,
-            ParameterType::Int4Array,
-        ],
-        &[
-            &scope.workflow_run_id,
-            &scope.retention_class_id,
-            &ended_at,
-            &step_seqs,
-            &states,
-            &ranks,
-        ],
-        deadline,
-    )
-    .await?;
-    let ended = ended_count(first_row(rows))?;
-    if usize::try_from(ended).ok() != Some(ends.len()) {
-        return Err(ContractBreach::impossible(
-            format!(
-                "the end of the steps {step_seqs:?} of durable run {}",
-                scope.workflow_run_id
-            ),
-            format!(
-                "it found {ended} started step rows for {} steps",
-                ends.len()
-            ),
-        )
-        .into());
-    }
+    let at = EndsOfRun {
+        leaves,
+        scope,
+        ended_at,
+    };
+    write_child_step_rows_in(tx, log, &at, ends, deadline).await?;
+    write_step_rows_in(tx, log, &at, ends, deadline).await?;
     let changes: Vec<StepStateChange> = ends
         .iter()
         .filter(|end| step_change_has_own_event(end.kind, end.task_run_id, end.state))
@@ -149,20 +191,172 @@ pub(super) async fn write_step_ends_in(
     record_step_changes_in(tx, log, scope, &changes, ended_at, deadline).await
 }
 
-/// The count column of the one row of the update.
+/// The run whose steps end, its leaves and the time of the ends.
+struct EndsOfRun<'a> {
+    leaves: StepEndLeaves<'a>,
+    scope: StepEventScope<'a>,
+    ended_at: DateTime<Utc>,
+}
+
+/// Writes the rows of the `ends` that name the output of a child run. Runs no statement
+/// when there is none.
 ///
-/// Errors: no row, or a count that does not decode.
-fn ended_count(row: Option<Row>) -> Result<i64, BrokerError> {
-    let row = row.ok_or(RowDecodeError::NoRow {
-        statement: END_STEP_ROWS,
-    })?;
-    row.try_get("ended").map_err(|cause| {
-        BrokerError::from(RowDecodeError::Column {
-            statement: END_STEP_ROWS,
-            column: "ended",
-            cause,
-        })
-    })
+/// Errors: as [`write_step_ends_in`].
+async fn write_child_step_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    at: &EndsOfRun<'_>,
+    ends: &[StepEnd],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut step_seqs: Vec<i32> = Vec::new();
+    let mut children: Vec<Uuid> = Vec::new();
+    let mut ranks: Vec<i32> = Vec::new();
+    for end in ends {
+        if let StepEndValue::OutputOfChild(child_run_id) = &end.value {
+            step_seqs.push(end.step_seq);
+            children.push(*child_run_id);
+            ranks.push(end.ended_rank);
+        }
+    }
+    if step_seqs.is_empty() {
+        return Ok(());
+    }
+    let rows = query_leaf_in(
+        tx,
+        log,
+        END_CHILD_STEP_ROWS,
+        &end_child_step_rows_sql(at.leaves),
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4Array,
+            ParameterType::UuidArray,
+            ParameterType::Int4Array,
+            ParameterType::Bytea,
+        ],
+        &[
+            &at.scope.workflow_run_id,
+            &at.scope.retention_class_id,
+            &at.ended_at,
+            &step_seqs,
+            &children,
+            &ranks,
+            &encode_plain_null_bytes(),
+        ],
+        deadline,
+    )
+    .await?;
+    let row = the_row(first_row(rows), END_CHILD_STEP_ROWS)?;
+    let without_row: Option<Uuid> = get_col(&row, END_CHILD_STEP_ROWS, "child_without_row")?;
+    if let Some(child_run_id) = without_row {
+        return Err(ended_child_without_row(at.scope.workflow_run_id, child_run_id).into());
+    }
+    let ended = get_col(&row, END_CHILD_STEP_ROWS, "ended")?;
+    all_steps_ended(at, &step_seqs, ended)
+}
+
+/// Writes the rows of the `ends` that name no output of a child run. Runs no statement
+/// when there is none.
+///
+/// Errors: as [`write_step_ends_in`].
+async fn write_step_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    at: &EndsOfRun<'_>,
+    ends: &[StepEnd],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut step_seqs: Vec<i32> = Vec::with_capacity(ends.len());
+    let mut states: Vec<i16> = Vec::with_capacity(ends.len());
+    let mut ranks: Vec<i32> = Vec::with_capacity(ends.len());
+    let mut code_ids: Vec<Option<i32>> = Vec::with_capacity(ends.len());
+    let mut envelopes: Vec<Option<&[u8]>> = Vec::with_capacity(ends.len());
+    for end in ends {
+        let (code_id, envelope) = match &end.value {
+            StepEndValue::OutputOfChild(_) => continue,
+            StepEndValue::NotOnTheStepRow => (None, None),
+            StepEndValue::Error {
+                error_code_id,
+                envelope,
+            } => (Some(*error_code_id), Some(envelope.as_slice())),
+        };
+        step_seqs.push(end.step_seq);
+        states.push(end.state.to_db_code());
+        ranks.push(end.ended_rank);
+        code_ids.push(code_id);
+        envelopes.push(envelope);
+    }
+    if step_seqs.is_empty() {
+        return Ok(());
+    }
+    let rows = query_leaf_in(
+        tx,
+        log,
+        END_STEP_ROWS,
+        &end_step_rows_sql(at.leaves.steps),
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Timestamptz,
+            ParameterType::Int4Array,
+            ParameterType::Int2Array,
+            ParameterType::Int4Array,
+            ParameterType::Int4Array,
+            ParameterType::ByteaArray,
+        ],
+        &[
+            &at.scope.workflow_run_id,
+            &at.scope.retention_class_id,
+            &at.ended_at,
+            &step_seqs,
+            &states,
+            &ranks,
+            &code_ids,
+            &envelopes,
+        ],
+        deadline,
+    )
+    .await?;
+    let row = the_row(first_row(rows), END_STEP_ROWS)?;
+    all_steps_ended(at, &step_seqs, get_col(&row, END_STEP_ROWS, "ended")?)
+}
+
+/// Checks that the statement ended each step of `step_seqs`: `ended` is its count.
+///
+/// Errors: [`BrokerError::ReadContract`] for another count.
+fn all_steps_ended(at: &EndsOfRun<'_>, step_seqs: &[i32], ended: i64) -> Result<(), BrokerError> {
+    if usize::try_from(ended).ok() == Some(step_seqs.len()) {
+        return Ok(());
+    }
+    Err(ContractBreach::impossible(
+        format!(
+            "the end of the steps {step_seqs:?} of durable run {}",
+            at.scope.workflow_run_id
+        ),
+        format!(
+            "it found {ended} started step rows for {} steps",
+            step_seqs.len()
+        ),
+    )
+    .into())
+}
+
+/// The defect of a child step whose ended child has no row: the end of a child
+/// writes the parent's inbox item in its own transaction, and the child's row is in
+/// the tree's range, which cannot close while the parent runs. Pure.
+pub(super) fn ended_child_without_row(parent_run_id: Uuid, child_run_id: Uuid) -> ContractBreach {
+    let child =
+        format!("the child run {child_run_id} of durable run {parent_run_id}, which has ended,");
+    ContractBreach::row_missing(child, "perennial_workflow_runs")
+}
+
+/// The one row of the statement `statement`.
+///
+/// Errors: no row.
+fn the_row(row: Option<Row>, statement: &'static str) -> Result<Row, BrokerError> {
+    row.ok_or_else(|| BrokerError::from(RowDecodeError::NoRow { statement }))
 }
 
 #[cfg(test)]
@@ -177,7 +371,14 @@ mod linear_batch_tests {
         assert_linear_in_the_batch(
         "CREATE TABLE perennial.linear_steps PARTITION OF perennial.perennial_workflow_run_steps DEFAULT",
         &["linear_steps"],
-        &[BatchStatement { name: END_STEP_ROWS, sql: &end_step_rows_sql("linear_steps"), members: &["u", "e"] }],
+        &[
+            BatchStatement { name: END_STEP_ROWS, sql: &end_step_rows_sql("linear_steps"), members: &["u", "e"] },
+            BatchStatement {
+                name: END_CHILD_STEP_ROWS,
+                sql: &end_child_step_rows_sql(StepEndLeaves { steps: "linear_steps", runs: "perennial_workflow_runs" }),
+                members: &["u", "child", "e"],
+            },
+        ],
     )
     .await;
     }

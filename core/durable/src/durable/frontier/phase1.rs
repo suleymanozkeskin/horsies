@@ -36,7 +36,6 @@ use crate::durable::child_cascade::{
 use crate::durable::waits::{LockedTargets, OpenWait, OpenWaitSettled, Phase1Locked};
 use perennial_core_db::db::Row;
 use perennial_core_model::catalog::{CancelCause, DeadlineCause, PauseReason};
-use perennial_core_store::workflow_engine::args_merge::encode_plain_null_bytes;
 use perennial_core_store::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
 };
@@ -45,9 +44,6 @@ use perennial_core_store::workflow_engine::started_entries::owe_start_notices_on
 use perennial_core_store::workflow_engine::step_events::{
     record_duplicate_inbox_item_in, record_durable_step_change_in, DroppedInboxKind,
 };
-
-/// The statement that copies the outputs of completed child runs to their steps.
-const MIRROR_COMPLETED_CHILDREN: &str = "durable_phase1_mirror_completed_children";
 
 /// What phase 1 found.
 pub(super) enum Phase1Result {
@@ -109,7 +105,7 @@ pub(super) enum EndCanWait {
 
 /// The end of the awaited step that phase 1 read and did not write, with what its write
 /// needs. It is all that phase 1 found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct UnwrittenEnd {
     pub end: StepEnd,
     /// The time of the end that the body sees.
@@ -164,18 +160,9 @@ struct Phase1State {
     emitted_notices: bool,
     run_counters_dirty: bool,
     unwritten_end: Option<UnwrittenEnd>,
-    /// The ends of `steps` that the step rows do not have yet.
-    unwritten: UnwrittenEnds,
-}
-
-/// The step ends that phase 1 took from the inbox and holds in memory:
-/// [`write_ends_in`] writes them with set statements.
-#[derive(Debug, Default)]
-struct UnwrittenEnds {
-    ends: Vec<StepEnd>,
-    /// The child step and the child run of each end whose child completed: the
-    /// output of the child becomes the outcome of the step.
-    completed_children: Vec<(i32, Uuid)>,
+    /// The ends of `steps` that the step rows do not have yet: [`write_ends_in`] writes
+    /// them as a set.
+    unwritten: Vec<StepEnd>,
 }
 
 /// What phase 1 read before it changes anything.
@@ -492,7 +479,7 @@ async fn load_phase1(
             emitted_notices: false,
             run_counters_dirty: false,
             unwritten_end: None,
-            unwritten: UnwrittenEnds::default(),
+            unwritten: Vec::new(),
         },
         run_input,
         locked_targets,
@@ -651,7 +638,6 @@ async fn recover_lost_inline_steps(
         leaves: LostInlineLeaves {
             run: &leaves.run_leaf,
             steps: &leaves.steps_leaf,
-            outcomes: &leaves.outcomes_leaf,
             wake_ups: &leaves.wake_ups_leaf,
             task_runs: task_runs_leaf,
             superseded: sup_leaf,
@@ -836,9 +822,7 @@ async fn consume_inbox(
         consumed_inbox_seqs.push(item.seq);
         if wait_item == WaitInboxItem::Command {
             // A command comes after the ends before it, in the rows and in the events.
-            let LeafAnswer::Answered(()) = write_ends_in(tx, cx, state).await? else {
-                return Ok(LeafAnswer::LeafGone);
-            };
+            write_ends_in(tx, cx, state).await?;
         }
         let LeafAnswer::Answered(()) = apply_inbox_item(tx, cx, state, item).await? else {
             return Ok(LeafAnswer::LeafGone);
@@ -847,9 +831,7 @@ async fn consume_inbox(
     match end_that_can_wait {
         Some(seq) if consumed_inbox_seqs.contains(&seq) => leave_the_end_unwritten(cx, state, seq),
         Some(_) | None => {
-            let LeafAnswer::Answered(()) = write_ends_in(tx, cx, state).await? else {
-                return Ok(LeafAnswer::LeafGone);
-            };
+            write_ends_in(tx, cx, state).await?;
             delete_consumed_items_in(tx, cx, state, consumed_inbox_seqs).await?;
         }
     }
@@ -898,17 +880,17 @@ fn task_end_that_can_wait(
 ///
 /// When phase 1 took another number of ends: [`task_end_that_can_wait`] lets one wait.
 fn leave_the_end_unwritten(cx: &Phase1Context<'_>, state: &mut Phase1State, inbox_seq: i64) {
-    let ends = std::mem::take(&mut state.unwritten).ends;
-    let [end] = ends.as_slice() else {
+    let ends = std::mem::take(&mut state.unwritten);
+    let count = ends.len();
+    let Ok([end]) = <[StepEnd; 1]>::try_from(ends) else {
         panic!(
-            "workflow run {}: phase 1 took {} ends from one inbox item",
+            "workflow run {}: phase 1 took {count} ends from one inbox item",
             cx.begun.workflow_run_id,
-            ends.len()
         );
     };
     state.run_counters_dirty = false;
     state.unwritten_end = Some(UnwrittenEnd {
-        end: *end,
+        end,
         ended_at: cx.db_now,
         inbox_seq,
         open_steps: state.run.open_steps,
@@ -1014,9 +996,9 @@ fn inbox_shape_defect(cx: &Phase1Context<'_>, item: &InboxItemRow, what: &str) -
 }
 
 /// Ends the open step that a step task (kind 1) or a child (kind 3) ended, in
-/// memory: [`write_ends_in`] writes the end. The failure of a child is written
+/// memory: [`write_ends_in`] writes the end. The failure of a child is read
 /// here, because its cause needs reads of its own. [`LeafAnswer::LeafGone`]: as
-/// [`mirror_failed_child`].
+/// [`failure_of_child_in`].
 async fn apply_step_or_child_end(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
@@ -1080,70 +1062,52 @@ async fn apply_step_or_child_end(
             ))
         }
     };
-    let new_state = match item.kind {
+    let (new_state, value) = match item.kind {
         3 => match take_outcome_of_child(tx, cx, state, idx, reported).await? {
-            LeafAnswer::Answered(new_state) => new_state,
+            LeafAnswer::Answered(end) => end,
             LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
         },
-        _ => reported,
+        _ => (reported, StepEndValue::NotOnTheStepRow),
     };
-    end_step_in_memory(state, idx, new_state, cx.db_now);
+    end_step_in_memory(state, idx, (new_state, value), cx.db_now);
     Ok(LeafAnswer::Answered(()))
 }
 
 /// Takes the outcome of the ended child of the open step at `idx` as the outcome of
 /// the step, so the replay reads one leaf. `reported` is the end that the inbox item
-/// names. Gives the state in which the step ends: a child that ended with this run
+/// names. Gives the state in which the step ends with the value of its row: a child that ended with this run
 /// ([`child_ended_with_its_parent`]) cancels its step. [`LeafAnswer::LeafGone`]: as
-/// [`mirror_failed_child`].
+/// [`failure_of_child_in`].
 ///
-/// Errors: the step names no child, or as [`mirror_failed_child`].
+/// Errors: the step names no child, or as [`failure_of_child_in`].
 async fn take_outcome_of_child(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
-    state: &mut Phase1State,
+    state: &Phase1State,
     idx: usize,
     reported: DurableStepState,
-) -> Result<LeafAnswer<DurableStepState>, BrokerError> {
-    let step_seq = state.steps[idx].step_seq;
+) -> Result<LeafAnswer<(DurableStepState, StepEndValue)>, BrokerError> {
     let child = child_run_of_step(cx.begun.workflow_run_id, &state.steps[idx])?;
     Ok(LeafAnswer::Answered(match reported {
-        DurableStepState::Succeeded => {
-            state.unwritten.completed_children.push((step_seq, child));
-            reported
-        }
+        DurableStepState::Succeeded => (reported, StepEndValue::OutputOfChild(child)),
         DurableStepState::Failed => {
-            let mirror = mirror_failed_child(tx, cx, step_seq, child);
-            let LeafAnswer::Answered(child_state) = mirror.await? else {
+            let failure = failure_of_child_in(tx, cx, child);
+            let LeafAnswer::Answered((child_state, error)) = failure.await? else {
                 return Ok(LeafAnswer::LeafGone);
             };
-            match child_ended_with_its_parent(child_state, state.run.state) {
+            let ends_as = match child_ended_with_its_parent(child_state, state.run.state) {
                 true => DurableStepState::Cancelled,
                 false => DurableStepState::Failed,
-            }
+            };
+            (ends_as, error)
         }
         DurableStepState::Cancelled
         | DurableStepState::Pending
         | DurableStepState::Ready
         | DurableStepState::Started
         | DurableStepState::Skipped
-        | DurableStepState::KeptRunning => reported,
+        | DurableStepState::KeptRunning => (reported, StepEndValue::NotOnTheStepRow),
     }))
-}
-
-/// The defect of a child step whose ended child has no row: the end of a child
-/// writes the parent's inbox item in its own transaction, and the child's row is in
-/// the tree's range, which cannot close while the parent runs. Pure.
-fn ended_child_without_row(
-    cx: &Phase1Context<'_>,
-    step_seq: i32,
-    child_run_id: Uuid,
-) -> ContractBreach {
-    let child = format!(
-        "the child run {child_run_id} of step {step_seq} of durable run {}, which has ended,",
-        cx.begun.workflow_run_id
-    );
-    ContractBreach::row_missing(child, "perennial_workflow_runs")
 }
 
 /// The breach of the step `step_seq` that `named_by` (an inbox item or an open
@@ -1156,185 +1120,47 @@ fn named_step_without_row(cx: &Phase1Context<'_>, step_seq: i32, named_by: &str)
     ContractBreach::row_missing(step, "the active segment")
 }
 
-/// Writes the outputs of the completed child runs of `children` (step, child run)
-/// as the outcomes of their steps, in one statement: the outputs do not leave the
-/// database. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone. The statement
-/// names the leaf of the run too, which the row lock of the run holds.
-///
-/// Errors: a statement failed, or a child has no row ([`ended_child_without_row`]).
-async fn mirror_completed_children_in(
-    tx: &mut Transaction<'_>,
-    cx: &Phase1Context<'_>,
-    children: &[(i32, Uuid)],
-) -> Result<LeafAnswer<()>, BrokerError> {
-    if children.is_empty() {
-        return Ok(LeafAnswer::Answered(()));
-    }
-    let step_seqs: Vec<i32> = children
-        .iter()
-        .map(|(step_seq, _child)| *step_seq)
-        .collect();
-    let child_ids: Vec<Uuid> = children.iter().map(|(_step_seq, child)| *child).collect();
-    let sql = format!(
-        "WITH child AS ( \
-             SELECT u.step_seq, u.child_run_id, r.id, r.result_or_error \
-             FROM unnest($4::int4[], $5::uuid[]) AS u(step_seq, child_run_id) \
-             LEFT JOIN LATERAL ( \
-                 SELECT c.id, c.result_or_error FROM perennial.{} AS c \
-                 WHERE c.id = u.child_run_id AND c.retention_class_id = $2 \
-                 OFFSET 0 \
-             ) AS r ON true \
-         ), mirrored AS ( \
-             INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) \
-             SELECT $1, $3, NULL, step_seq, NULL, 1::smallint, $2, coalesce(result_or_error, $6) \
-             FROM child WHERE id IS NOT NULL \
-             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
-         ) \
-         SELECT step_seq, child_run_id FROM child WHERE id IS NULL ORDER BY step_seq LIMIT 1",
-        cx.leaves.run_leaf, cx.leaves.outcomes_leaf
-    );
-    let without_row = match query_unnamed_in(
-        tx,
-        cx.log,
-        MIRROR_COMPLETED_CHILDREN,
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Timestamptz,
-            ParameterType::Int4Array,
-            ParameterType::UuidArray,
-            ParameterType::Bytea,
-        ],
-        &[
-            &cx.begun.workflow_run_id,
-            &cx.begun.retention_class_id,
-            &cx.db_now,
-            &step_seqs,
-            &child_ids,
-            &encode_plain_null_bytes(),
-        ],
-        cx.deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        // The leaf of the outcomes is gone: no output of a child is stored.
-        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
-        Err(err) => return Err(BrokerError::Statement(err)),
-    };
-    match without_row.first() {
-        None => Ok(LeafAnswer::Answered(())),
-        Some(row) => Err(ended_child_without_row(
-            cx,
-            get_col(row, MIRROR_COMPLETED_CHILDREN, "step_seq")?,
-            get_col(row, MIRROR_COMPLETED_CHILDREN, "child_run_id")?,
-        )
-        .into()),
-    }
-}
-
-/// Writes the failure of the ended child run `child_run_id` as the outcome of the
-/// step `step_seq`. Gives the state in which the child ended. [`LeafAnswer::LeafGone`]:
-/// as [`insert_child_failed_outcome`].
+/// Reads the failure of the ended child run `child_run_id`: the state in which the child
+/// ended, and its error as the value of the step of the child. [`LeafAnswer::LeafGone`]:
+/// as [`child_run_failure_in`]. Registers the code of the error when it is new.
 ///
 /// Errors: a statement failed, the child has no row ([`ended_child_without_row`]),
 /// or as [`child_run_failure_in`].
-async fn mirror_failed_child(
+async fn failure_of_child_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
-    step_seq: i32,
     child_run_id: Uuid,
-) -> Result<LeafAnswer<i16>, BrokerError> {
+) -> Result<LeafAnswer<(i16, StepEndValue)>, BrokerError> {
     let run_leaf = &cx.leaves.run_leaf;
     let class = cx.begun.retention_class_id;
     let child =
         load_child_run_row_in(tx, cx.log, run_leaf, child_run_id, class, cx.deadline).await?;
     let Some(child) = child else {
-        return Err(ended_child_without_row(cx, step_seq, child_run_id).into());
+        return Err(ended_child_without_row(cx.begun.workflow_run_id, child_run_id).into());
     };
-    let ended_in = child.state;
-    let insert = insert_child_failed_outcome(tx, cx, step_seq, child);
-    Ok(match insert.await? {
-        LeafAnswer::Answered(()) => LeafAnswer::Answered(ended_in),
-        LeafAnswer::LeafGone => LeafAnswer::LeafGone,
-    })
-}
-
-/// Inserts the failed outcome of a step that ended with its child's failure.
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, or as
-/// [`child_run_failure_in`].
-///
-/// Errors: a statement failed, or as [`child_run_failure_in`].
-async fn insert_child_failed_outcome(
-    tx: &mut Transaction<'_>,
-    cx: &Phase1Context<'_>,
-    step_seq: i32,
-    child_run: ChildRunRow,
-) -> Result<LeafAnswer<()>, BrokerError> {
     let failure = child_run_failure_in(
         tx,
         cx.log,
         EndedChild {
             run: WorkflowRunLocation {
-                workflow_run_id: child_run.id,
-                retention_class_id: cx.begun.retention_class_id,
+                workflow_run_id: child.id,
+                retention_class_id: class,
             },
-            state: child_run.state,
-            stored: child_run.result_or_error.as_deref(),
+            state: child.state,
+            stored: child.result_or_error.as_deref(),
         },
         cx.deadline,
     );
-    let LeafAnswer::Answered(ChildRunFailure {
-        code: code_str,
-        envelope: env,
-    }) = failure.await?
-    else {
+    let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = failure.await? else {
         return Ok(LeafAnswer::LeafGone);
     };
-    let code = stored_error_code_of(&code_str, &format!("child run {}", child_run.id))?;
-    let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
-    let ins_out_sql = format!(
-        "INSERT INTO perennial.{} ( \
-             workflow_run_id, recorded_at, signal_seq, step_seq, \
-             error_code_id, outcome_kind, retention_class_id, envelope \
-         ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
-         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING",
-        cx.leaves.outcomes_leaf
-    );
-    let inserted = execute_unnamed_in(
-        tx,
-        cx.log,
-        "durable_phase1_insert_child_failed_outcome",
-        &ins_out_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-        ],
-        &[
-            &cx.begun.workflow_run_id,
-            &cx.db_now,
-            &step_seq,
-            &err_id,
-            &cx.begun.retention_class_id,
-            &env,
-        ],
-        cx.deadline,
-    )
-    .await;
-    match inserted {
-        Ok(()) => Ok(LeafAnswer::Answered(())),
-        // The leaf of the outcomes is gone: the failure of the child is not stored.
-        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
-        Err(err) => Err(BrokerError::Statement(err)),
-    }
+    let code = stored_error_code_of(&code, &format!("child run {}", child.id))?;
+    let error_code_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
+    let error = StepEndValue::Error {
+        error_code_id,
+        envelope,
+    };
+    Ok(LeafAnswer::Answered((child.state, error)))
 }
 
 /// Ends the open step at `idx` in the state `new_state` at `ended_at`, in memory:
@@ -1342,7 +1168,7 @@ async fn insert_child_failed_outcome(
 fn end_step_in_memory(
     state: &mut Phase1State,
     idx: usize,
-    new_state: DurableStepState,
+    (new_state, value): (DurableStepState, StepEndValue),
     ended_at: DateTime<Utc>,
 ) {
     let ended_rank = state.run.count_step_end();
@@ -1355,42 +1181,37 @@ fn end_step_in_memory(
     step.state = new_state;
     step.ended_at = Some(ended_at);
     step.ended_rank = Some(ended_rank);
-    state.unwritten.ends.push(StepEnd {
+    state.unwritten.push(StepEnd {
         step_seq: step.step_seq,
         kind: step.kind,
         task_run_id: step.task_run_id,
         state: new_state,
         ended_rank,
+        value,
     });
 }
 
-/// Writes the step ends that phase 1 holds in memory, with the outputs of the
-/// completed children; nothing when it holds none. [`LeafAnswer::LeafGone`]: as
-/// [`mirror_completed_children_in`]. The transaction holds the leaf of the steps since
-/// its read of the open wait.
+/// Writes the step ends that phase 1 holds in memory; nothing when it holds none. The
+/// transaction holds the leaf of the steps since its read of the open wait, and the leaf
+/// of the run since its lock of the run.
 ///
-/// Errors: as [`mirror_completed_children_in`] and [`write_step_ends_in`].
+/// Errors: as [`write_step_ends_in`].
 async fn write_ends_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
-) -> Result<LeafAnswer<()>, BrokerError> {
-    let unwritten = std::mem::take(&mut state.unwritten);
-    let mirror = mirror_completed_children_in(tx, cx, &unwritten.completed_children);
-    let LeafAnswer::Answered(()) = mirror.await? else {
-        return Ok(LeafAnswer::LeafGone);
-    };
+) -> Result<(), BrokerError> {
+    let ends = std::mem::take(&mut state.unwritten);
     write_step_ends_in(
         tx,
         cx.log,
-        &cx.leaves.steps_leaf,
+        cx.leaves.step_end_leaves(),
         cx.leaves.step_event_scope(cx.begun),
-        &unwritten.ends,
+        &ends,
         cx.db_now,
         cx.deadline,
     )
     .await
-    .map(LeafAnswer::Answered)
 }
 
 // ---------------------------------------------------------------------------

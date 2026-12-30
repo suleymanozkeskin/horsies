@@ -66,6 +66,13 @@ and there is no migration contract between pre-1.0 versions.
   less.** Its begin and its end no longer update the row of its run. A reader computes the
   open steps of the run and the rank of the next end from the last two steps.
   The answers do not change.
+- **The value of a workflow step is stored once, in one of two places.** A step
+  with a task run of its own (a task, an inline step or a database step) has its
+  result or its error on the end row of that task run,
+  `perennial_task_run_ends`. Every other step has it on its own row,
+  `perennial_workflow_run_steps`. The table
+  `perennial_workflow_run_step_outcomes` is gone, so the end of a step writes one
+  row less.
 - **`perennial check` finds more cycles of end hooks.** `END_HOOK_CYCLE` now also
   reports a cycle that goes through an end hook of a graph node or through a
   child node of a graph, and its detail names the workflows of the cycle in

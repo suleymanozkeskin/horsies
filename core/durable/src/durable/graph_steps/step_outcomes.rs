@@ -23,7 +23,7 @@ use super::load_step_values_in;
 use super::root_dispatch::RootStartContext;
 use perennial_core_db::db::Transaction;
 use perennial_core_store::broker::error::BrokerError;
-use perennial_core_store::broker::step_value_home::{HeldStepError, HeldStepValue};
+use perennial_core_store::broker::step_value_home::{HeldStepError, HeldStepValue, SharedBytes};
 use perennial_core_store::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepInput};
 use perennial_core_store::workflow_engine::leaf_answer::LeafAnswer;
 
@@ -43,7 +43,7 @@ pub struct StepOutcomes {
     refused_inputs: BTreeMap<i32, RefusedStepInput>,
     /// The packed errors of the steps whose start this slice refused, as an end hook
     /// of the step gets them.
-    refusal_errors: BTreeMap<i32, Vec<u8>>,
+    refusal_errors: BTreeMap<i32, SharedBytes>,
 }
 
 impl StepOutcomes {
@@ -69,7 +69,7 @@ impl StepOutcomes {
         &mut self,
         step_seq: i32,
         error: HeldStepError,
-        packed_error: Vec<u8>,
+        packed_error: SharedBytes,
     ) {
         self.insert(step_seq, HeldStepValue::Failed(error));
         let _none_before = self.refusal_errors.insert(step_seq, packed_error);
@@ -165,7 +165,7 @@ mod tests {
         let mut outcomes = StepOutcomes::default();
         outcomes.hold_refused_input(2, RefusedStepInput::Stored(b"\x001".to_vec()));
         let error = HeldStepError::as_stored("BOOM", None, None);
-        outcomes.insert_refusal(2, error, b"error".to_vec());
+        outcomes.insert_refusal(2, error, b"error".to_vec().into());
         let refused = outcomes.refused_starts();
         let start = RefusedStart {
             input: RefusedStepInput::Stored(b"\x001"),

@@ -207,7 +207,7 @@ pub fn decode_recorded_id(plain_bytes: &[u8]) -> Option<Uuid> {
 }
 
 // ---------------------------------------------------------------------------
-// Loaded active-segment step & outcome rows
+// Loaded active-segment step rows and their values
 // ---------------------------------------------------------------------------
 
 /// Persisted row loaded from `perennial_workflow_run_steps_<leaf>` for the active
@@ -991,8 +991,7 @@ impl ReplayCursor {
 
         let Some(value) = self.recorded_value(step_seq) else {
             // Sleeps and stop_steps succeed with no value.
-            if step.state == DurableStepState::Succeeded && step.kind.succeeds_without_outcome_row()
-            {
+            if step.state == DurableStepState::Succeeded && step.kind.succeeds_without_a_value() {
                 return Ok(DurableStepOutcome::Succeeded(Vec::new()));
             }
             return Err(unreadable_value(

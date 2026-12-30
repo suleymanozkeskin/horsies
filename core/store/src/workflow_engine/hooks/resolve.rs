@@ -3,7 +3,7 @@
 //! The begin of each attempt of a hook task run, and each wake-up of a hook
 //! workflow run, reads the referenced rows by primary key in the tree's range,
 //! in one snapshot: for a run end the run row and its ending event; for a step
-//! end the step row, its outcome row, the input of its task run or child run,
+//! end the step row with its value, the input of its task run or child run,
 //! and for a task step its task run end and the count of its superseded
 //! attempts, for a child step the child run row and its ending event. Each
 //! value stays in its stored form (its codec root is the tree's root). The

@@ -211,16 +211,18 @@ fn insert_steps_sql(steps_leaf: &str) -> String {
              workflow_run_id, task_run_id, input_digest, \
              started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
              span_id, wake_up_span_id, kind, state, retention_class_id, \
-             static_input, hook_target_ids \
+             static_input, hook_target_ids, outcome_error_code_id, envelope \
          ) \
          SELECT \
              $1, u.task_run_id, u.input_digest, \
              $3, CASE WHEN u.ended_rank IS NOT NULL THEN $3 END, $3, u.step_seq, u.ended_rank, $4, \
              perennial.perennial_step_span_id($1, u.step_seq), $13, 1::smallint, \
              CASE WHEN u.ended_rank IS NULL THEN $6 ELSE $7 END, $2, \
-             $5, u.hook_target_ids::int4[] \
-         FROM unnest($8::int4[], $9::uuid[], $10::uuid[], $11::int4[], $12::text[]) \
-              AS u(step_seq, task_run_id, input_digest, ended_rank, hook_target_ids) \
+             $5, u.hook_target_ids::int4[], u.error_code_id, u.envelope \
+         FROM unnest($8::int4[], $9::uuid[], $10::uuid[], $11::int4[], $12::text[], \
+                     $14::int4[], $15::bytea[]) \
+              AS u(step_seq, task_run_id, input_digest, ended_rank, hook_target_ids, \
+                   error_code_id, envelope) \
          ORDER BY u.step_seq"
     )
 }
@@ -256,7 +258,8 @@ impl DurableContext {
         let meta = DurableStepMetadata::for_target(task_name);
         self.insert_task_runs_in(tx, task, now, &starting, deadline)
             .await?;
-        self.insert_step_rows_in(tx, (&meta, now), placed, deadline)
+        let code_ids = self.codes_of_refusals_in(tx, &refused, deadline).await?;
+        self.insert_step_rows_in(tx, (&meta, now), placed, &code_ids, deadline)
             .await?;
         self.write_refusals_in(tx, now, &refused, hook_plan, deadline)
             .await?;
@@ -384,12 +387,33 @@ impl DurableContext {
         Ok(())
     }
 
-    /// Writes the step rows of the group: started ones, and failed ones with their ranks.
+    /// The id of each error code of `refused`. Runs no statement when none is refused.
+    ///
+    /// Errors: a failed statement.
+    async fn codes_of_refusals_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        refused: &[(&NewBatchStep, &RefusedAtStart)],
+        deadline: WorkDeadline,
+    ) -> Result<BTreeMap<&'static str, i32>, BrokerError> {
+        let mut code_ids = BTreeMap::new();
+        for (_, refusal) in refused {
+            if let Entry::Vacant(unread) = code_ids.entry(refusal.code) {
+                let id = lookup_engine_error_code_id_in(tx, self.log, refusal.code, deadline);
+                let _id = unread.insert(id.await?);
+            }
+        }
+        Ok(code_ids)
+    }
+
+    /// Writes the step rows of the group: started ones, and failed ones with their ranks
+    /// and their errors. `code_ids` has the id of the code of each refusal.
     async fn insert_step_rows_in(
         &self,
         tx: &mut Transaction<'_>,
         (meta, now): (&DurableStepMetadata, DateTime<Utc>),
         placed: &[PlacedStep<'_>],
+        code_ids: &BTreeMap<&'static str, i32>,
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let started = DurableStepState::Started.to_db_code();
@@ -415,6 +439,16 @@ impl DurableContext {
                 BatchPlace::Refused(refusal) => Some(refusal.ended_rank),
             })
             .collect();
+        let (error_ids, envelopes): (Vec<Option<i32>>, Vec<Option<&[u8]>>) = placed
+            .iter()
+            .map(|p| match &p.place {
+                BatchPlace::Starts(_) => (None, None),
+                BatchPlace::Refused(refusal) => (
+                    Some(code_ids[refusal.code]),
+                    Some(refusal.envelope.as_slice()),
+                ),
+            })
+            .unzip();
         let sql = insert_steps_sql(&self.leaves.steps_leaf);
         let run = self.wake_up.location();
         execute_leaf_in(
@@ -436,6 +470,8 @@ impl DurableContext {
                 ParameterType::Int4Array,
                 ParameterType::TextArray,
                 ParameterType::Int8,
+                ParameterType::Int4Array,
+                ParameterType::ByteaArray,
             ],
             &[
                 &run.workflow_run_id,
@@ -451,6 +487,8 @@ impl DurableContext {
                 &ranks,
                 &hooks,
                 &self.wake_up.claimed_span_id("start the steps of a group"),
+                &error_ids,
+                &envelopes,
             ],
             deadline,
         )
@@ -458,7 +496,7 @@ impl DurableContext {
         .map_err(BrokerError::from)
     }
 
-    /// Writes the outcomes and the change events of the refused steps, and starts their
+    /// Writes the change events of the refused steps, and starts their
     /// hooks. Runs no statement when none is refused.
     async fn write_refusals_in(
         &self,
@@ -471,26 +509,7 @@ impl DurableContext {
         if refused.is_empty() {
             return Ok(());
         }
-        let mut code_ids = BTreeMap::new();
-        for code in refused
-            .iter()
-            .map(|(_, refusal)| refusal.code)
-            .collect::<BTreeSet<_>>()
-        {
-            let id = lookup_engine_error_code_id_in(tx, self.log, code, deadline).await?;
-            let _new = code_ids.insert(code, id);
-        }
         let step_seqs: Vec<i32> = refused.iter().map(|(step, _)| step.step_seq).collect();
-        let ids: Vec<i32> = refused
-            .iter()
-            .map(|(_, refusal)| code_ids[refusal.code])
-            .collect();
-        let envelopes: Vec<&[u8]> = refused
-            .iter()
-            .map(|(_, refusal)| refusal.envelope.as_slice())
-            .collect();
-        self.insert_refused_outcomes_in(tx, now, (&step_seqs, &ids, &envelopes), deadline)
-            .await?;
         let kind = DurableStepKind::QueuedTask;
         if step_change_has_own_event(kind, None, DurableStepState::Failed) {
             let changes: Vec<StepStateChange> = step_seqs
@@ -532,52 +551,6 @@ impl DurableContext {
                 .await?;
         }
         Ok(())
-    }
-
-    async fn insert_refused_outcomes_in(
-        &self,
-        tx: &mut Transaction<'_>,
-        now: DateTime<Utc>,
-        (step_seqs, code_ids, envelopes): (&Vec<i32>, &Vec<i32>, &Vec<&[u8]>),
-        deadline: WorkDeadline,
-    ) -> Result<(), BrokerError> {
-        let sql = format!(
-            "INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) \
-             SELECT $1, $3, NULL, u.step_seq, u.error_code_id, 2::smallint, $2, u.envelope \
-             FROM unnest($4::int4[], $5::int4[], $6::bytea[]) \
-                  AS u(step_seq, error_code_id, envelope) \
-             ORDER BY u.step_seq",
-            self.leaves.outcomes_leaf
-        );
-        let run = self.wake_up.location();
-        execute_unnamed_in(
-            tx,
-            self.log,
-            "durable_batch_insert_refused_outcomes",
-            &sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int2,
-                ParameterType::Timestamptz,
-                ParameterType::Int4Array,
-                ParameterType::Int4Array,
-                ParameterType::ByteaArray,
-            ],
-            &[
-                &run.workflow_run_id,
-                &run.retention_class_id,
-                &now,
-                step_seqs,
-                code_ids,
-                envelopes,
-            ],
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)
     }
 
     /// Counts the open and the failed steps of the group in the run row.

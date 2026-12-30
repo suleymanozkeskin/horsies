@@ -379,6 +379,15 @@ enum NoticesOfCall {
     NoneOwed,
 }
 
+/// How a recorded step ended: its state, its place among the ended steps of the run, and
+/// its value on the step row (the id of the code when it failed).
+struct RecordedStepEnd<'a> {
+    state: DurableStepState,
+    rank: i32,
+    error_code_id: Option<i32>,
+    envelope: &'a [u8],
+}
+
 /// One recorded step row to write.
 struct RecordedStepWrite {
     step_seq: i32,
@@ -398,8 +407,8 @@ fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
 }
 
 /// The stored detail of a recorded refusal: the plain value codec header and
-/// the refusal record's JSON text. It is the error data of the failed step's
-/// outcome row, so the step read decodes it as a stored value like any other
+/// the refusal record's JSON text. It is the error data in the envelope of
+/// the failed step, so the step read decodes it as a stored value like any other
 /// error data. Pure.
 fn stored_recorded_refusal_detail(detail: &[u8]) -> Vec<u8> {
     let mut stored = Vec::with_capacity(1 + detail.len());
@@ -470,7 +479,7 @@ impl DurableContext {
         }
     }
 
-    /// Inserts one recorded step, ended, with its outcome row.
+    /// Inserts one recorded step, ended, with its value.
     async fn insert_recorded_step_in_tx(
         &self,
         tx: &mut Transaction<'_>,
@@ -478,11 +487,11 @@ impl DurableContext {
         rank: i32,
         deadline: WorkDeadline,
     ) -> Result<(RecordedStepRow, RecordedStepValue), DurableBodyError> {
-        let (state, outcome_kind, error_code_id, envelope, value) = match &write.outcome {
+        let (state, error_code_id, envelope, value) = match &write.outcome {
             RecordedOutcome::Completed(bytes) => {
                 let answer = SharedBytes::new(bytes.clone());
                 let value = RecordedValue::Succeeded(answer.clone());
-                (DurableStepState::Succeeded, 1_i16, None, answer, value)
+                (DurableStepState::Succeeded, None, answer, value)
             }
             RecordedOutcome::Refused { code, detail } => {
                 let id =
@@ -494,7 +503,6 @@ impl DurableContext {
                 let value = RecordedValue::Failed(error);
                 (
                     DurableStepState::Failed,
-                    2_i16,
                     Some(id),
                     SharedBytes::new(envelope),
                     value,
@@ -502,19 +510,16 @@ impl DurableContext {
             }
         };
         let meta = DurableStepMetadata::for_target(write.target_text.clone());
-        self.insert_recorded_step_row(tx, write, state, rank, &meta, deadline)
+        let end = RecordedStepEnd {
+            state,
+            rank,
+            error_code_id,
+            envelope: &envelope,
+        };
+        self.insert_recorded_step_row(tx, write, &end, &meta, deadline)
             .await?;
         self.record_step_change_in(tx, write.kind, write.step_seq, state, write.now, deadline)
             .await?;
-        self.insert_recorded_outcome_in_tx(
-            tx,
-            write,
-            outcome_kind,
-            error_code_id,
-            &envelope,
-            deadline,
-        )
-        .await?;
         let (mut row, outcome) = recorded_rows(write, state, rank, meta, value);
         row.segment = self.cursor.segment();
         Ok((row, outcome))
@@ -524,8 +529,7 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         write: &RecordedStepWrite,
-        state: DurableStepState,
-        rank: i32,
+        end: &RecordedStepEnd<'_>,
         meta: &DurableStepMetadata,
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
@@ -533,8 +537,8 @@ impl DurableContext {
             "INSERT INTO perennial.{} ( \
                  workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
                  target_workflow_run_id, started_at, ended_at, recorded_at, ended_rank, static_input, task_run_id, \
-                 wake_up_span_id \
-             ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13)",
+                 wake_up_span_id, outcome_error_code_id, envelope \
+             ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13, $14, $15)",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -556,67 +560,25 @@ impl DurableContext {
                 ParameterType::Bytea,
                 ParameterType::Uuid,
                 ParameterType::Int8,
+                ParameterType::Int4,
+                ParameterType::Bytea,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
                 &write.step_seq,
                 &self.wake_up.retention_class_id(),
                 &write.kind.to_db_code(),
-                &state.to_db_code(),
+                &end.state.to_db_code(),
                 &self.cursor.segment(),
                 &write.input_digest,
                 &write.target_workflow_run_id,
                 &write.now,
-                &rank,
+                &end.rank,
                 &meta.encode(),
                 &write.task_run_id,
                 &self.wake_up.claimed_span_id("record a call"),
-            ],
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        Ok(())
-    }
-
-    async fn insert_recorded_outcome_in_tx(
-        &self,
-        tx: &mut Transaction<'_>,
-        write: &RecordedStepWrite,
-        outcome_kind: i16,
-        error_code_id: Option<i32>,
-        envelope: &[u8],
-        deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
-        let sql = format!(
-            "INSERT INTO perennial.{} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
-                 retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
-            self.leaves.outcomes_leaf
-        );
-        query_unnamed_in(
-            tx,
-            self.log,
-            "durable_recorded_call_insert_outcome",
-            &sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &self.wake_up.workflow_run_id(),
-                &write.now,
-                &write.step_seq,
-                &error_code_id,
-                &outcome_kind,
-                &self.wake_up.retention_class_id(),
-                &envelope,
+                &end.error_code_id,
+                &end.envelope,
             ],
             deadline,
         )

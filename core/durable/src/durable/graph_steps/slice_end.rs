@@ -159,7 +159,7 @@ pub(super) enum UnmetEndRule {
 /// Fails the active run, whose end rule can hold no more: it ends at once when no
 /// step is open, and else enters its ending. Its running attempts finish: nobody
 /// asked for their stop. A step that has not begun is cancelled.
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, and nothing is written.
+/// [`LeafAnswer::LeafGone`]: a leaf of the step values is gone, and nothing is written.
 ///
 /// Errors: a statement failed.
 pub(super) async fn fail_by_end_rule_in(
@@ -195,7 +195,7 @@ pub(super) async fn fail_by_end_rule_in(
 /// The decision of a slice whose run is active or paused and has started every node
 /// that it can. A paused run starts no node and does not end. Its open waits go on, so
 /// its next wake-up is due with the first of them. [`LeafAnswer::LeafGone`]: the end of
-/// the run needs the leaf of the outcomes or of the signals, which is gone.
+/// the run needs a leaf of the step values or of the signals, which is gone.
 ///
 /// Errors: a statement failed.
 pub(super) async fn decide_open_run_in(
@@ -258,7 +258,7 @@ async fn end_of_ended_graph_in(
 
 /// The output of a completed run: the stored value of its output node, `None` when
 /// the graph names none. The payload of a signal is stored for another codec role
-/// and is encoded as an output. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is
+/// and is encoded as an output. [`LeafAnswer::LeafGone`]: a leaf of the step values is
 /// gone, or the output is the payload of a signal, and the leaf of the signals is gone.
 ///
 /// Errors: a statement failed (outer); a payload that does not read, or does not
@@ -295,7 +295,7 @@ async fn output_of_run_in(
 /// The end of a run in its ending whose steps have all ended: the end that the
 /// ending stored. A run that failed by its end rule gets its reason from the final
 /// states, and a run that a command failed keeps the error that the command stored.
-/// [`LeafAnswer::LeafGone`]: that reason needs the leaf of the outcomes, which is gone.
+/// [`LeafAnswer::LeafGone`]: that reason needs a leaf of the step values, which is gone.
 ///
 /// Errors: a statement failed, or the run row holds no ending.
 pub(super) async fn end_of_drained_run_in(
@@ -334,7 +334,7 @@ pub(super) async fn end_of_drained_run_in(
 /// - the code and the message of the failed step that made the rule fail
 ///   ([`step_that_failed_the_end_rule`]).
 ///
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes, which holds that code, is gone.
+/// [`LeafAnswer::LeafGone`]: a leaf of the step values, which holds that code, is gone.
 ///
 /// Errors: the statement that reads the outcome of that step failed.
 async fn end_rule_failure_in(

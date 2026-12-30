@@ -21,9 +21,9 @@ use super::commands::take_command_in;
 use super::run_steps::{RunSteps, StepEnd, STEP_KEPT_RUNNING, STEP_SUCCEEDED};
 use super::slice::{SliceContext, SliceState};
 use super::{
-    error_code_id_in, inbox_shape_defect, inbox_step_missing, insert_step_outcome_in,
-    load_ended_child_row_in, started_child_step_without_child, try_match_graph_signal_in,
-    upsert_published_value_in, EndedChildRow, InboxRow, DELETE_INBOX_ITEMS,
+    error_code_id_in, inbox_shape_defect, inbox_step_missing, load_ended_child_row_in,
+    started_child_step_without_child, try_match_graph_signal_in, upsert_published_value_in,
+    EndedChildRow, InboxRow, StepRowValue, DELETE_INBOX_ITEMS,
 };
 use crate::durable::child_cascade::keep_carried_items_in;
 use perennial_core_db::db::Transaction;
@@ -126,7 +126,7 @@ fn ended_before(steps: &RunSteps, item: &InboxRow) -> bool {
 }
 
 /// Takes one inbox item. [`LeafAnswer::LeafGone`]: the item needs a leaf of the run that
-/// is gone: of the signals, of the outcomes, of the events or of the published values.
+/// is gone: of the signals, of the events or of the published values.
 async fn take_item_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -277,7 +277,7 @@ async fn drop_duplicate_in(
 
 /// Gives a signal that arrived to the first open wait that takes it. A signal
 /// that no open wait takes stays buffered. [`LeafAnswer::LeafGone`]: the leaf of the
-/// signals, of the outcomes or of the published values is gone.
+/// signals or of the published values is gone.
 async fn take_signal_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -289,7 +289,6 @@ async fn take_signal_in(
         tx,
         ctx.start.log,
         ctx.leaves.signals,
-        ctx.leaves.outcomes,
         ctx.leaves.published_values,
         begun.workflow_run_id,
         begun.retention_class_id,
@@ -390,8 +389,8 @@ async fn read_ended_child_in(
 /// how the step ended. The output of a completed child is copied as stored, and
 /// a failure keeps the code of the child. A child that ended with this run
 /// ([`child_ended_with_its_parent`]) cancels the step; else it fails the step.
-/// [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone, or the one of the events
-/// with the cause of the end of the child.
+/// [`LeafAnswer::LeafGone`]: the leaf of the events with the cause of the end of the
+/// child is gone.
 async fn record_child_outcome_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -401,56 +400,43 @@ async fn record_child_outcome_in(
 ) -> Result<LeafAnswer<StepEnd>, BrokerError> {
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let begun = ctx.start.begun;
-    let (end, error_code_id, envelope, value) =
-        if child.state == WorkflowRunState::Completed.to_db_code() {
-            let output = child.result_or_error;
-            let output = output.unwrap_or_else(encode_plain_null_bytes);
-            let output = SharedBytes::new(output);
-            let value = HeldStepValue::Succeeded(output.clone());
-            (StepEnd::Succeeded, None, output, value)
-        } else {
-            let ended = EndedChild {
-                run: WorkflowRunLocation {
-                    workflow_run_id: child.id,
-                    retention_class_id: begun.retention_class_id,
-                },
-                state: child.state,
-                stored: child.result_or_error.as_deref(),
-            };
-            let read = Box::pin(child_run_failure_in(tx, log, ended, deadline));
-            let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = read.await? else {
-                return Ok(LeafAnswer::LeafGone);
-            };
-            let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
-            let error_code_id = Box::pin(find).await?;
-            let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
-                true => StepEnd::Cancelled,
-                false => StepEnd::Failed,
-            };
-            let error = HeldStepError::of_packed(&envelope).map_err(|cause| {
-                let error = format!("the error of the child workflow run {}", child.id);
-                ContractBreach::does_not_decode(error, cause)
-            })?;
-            let value = HeldStepValue::Failed(error);
-            (end, Some(error_code_id), SharedBytes::new(envelope), value)
+    let (end, on_the_row, value) = if child.state == WorkflowRunState::Completed.to_db_code() {
+        let output = child.result_or_error;
+        let output = output.unwrap_or_else(encode_plain_null_bytes);
+        let output = SharedBytes::new(output);
+        let value = HeldStepValue::Succeeded(output.clone());
+        (StepEnd::Succeeded, StepRowValue::Output(output), value)
+    } else {
+        let ended = EndedChild {
+            run: WorkflowRunLocation {
+                workflow_run_id: child.id,
+                retention_class_id: begun.retention_class_id,
+            },
+            state: child.state,
+            stored: child.result_or_error.as_deref(),
         };
-    let insert = Box::pin(insert_step_outcome_in(
-        tx,
-        log,
-        ctx.leaves.outcomes,
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        step_seq,
-        ctx.start.db_now,
-        if error_code_id.is_some() { 2 } else { 1 },
-        error_code_id,
-        None,
-        Some(envelope.as_slice()),
-        deadline,
-    ));
-    let LeafAnswer::Answered(()) = insert.await? else {
-        return Ok(LeafAnswer::LeafGone);
+        let read = Box::pin(child_run_failure_in(tx, log, ended, deadline));
+        let LeafAnswer::Answered(ChildRunFailure { code, envelope }) = read.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
+        let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
+        let error_code_id = Box::pin(find).await?;
+        let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
+            true => StepEnd::Cancelled,
+            false => StepEnd::Failed,
+        };
+        let error = HeldStepError::of_packed(&envelope).map_err(|cause| {
+            let error = format!("the error of the child workflow run {}", child.id);
+            ContractBreach::does_not_decode(error, cause)
+        })?;
+        let value = HeldStepValue::Failed(error);
+        let on_the_row = StepRowValue::Error {
+            error_code_id,
+            packed: SharedBytes::new(envelope),
+        };
+        (end, on_the_row, value)
     };
+    state.steps.hold_value(step_seq, on_the_row);
     state.outcomes.insert(step_seq, value);
     Ok(LeafAnswer::Answered(end))
 }

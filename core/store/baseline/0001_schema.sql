@@ -1591,11 +1591,10 @@ CREATE TABLE perennial_task_run_ends (
     retention_class_id smallint NOT NULL,
     origin smallint NOT NULL,             -- the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5
                                           -- step hook, 6 run hook, 7 sent by a durable function)
-    error_message text NULL,              -- origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome
-                                          -- row)
-    result bytea NULL,                    -- origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its result on its outcome
-                                          -- row)
-    error_data bytea NULL,                -- origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error
+    error_message text NULL,              -- an end with an error: its message, when it has one
+    result bytea NULL,                    -- a completed end: its result. A step (origin 4) always has one here: a result
+                                          -- of no value is the stored null
+    error_data bytea NULL,                -- a failed end: the encoded facts of the task error
                                           -- other than its message (the declared data value, retry_after, the
                                           -- expected and the actual type of RETURN_TYPE_MISMATCH). Data over the stored
                                           -- value limit ends the attempt with RESULT_TOO_LARGE; written by the end batch only; NULL on every other end path. Not
@@ -2160,10 +2159,13 @@ CREATE TABLE perennial_workflow_run_steps (
     inline_attempt_claimed_at timestamptz NULL,  -- the claim time of the wake-up entry of the wake-up that began it
     inline_attempt_began_at timestamptz NULL,    -- greatest(the run-locked time, the claim time) of the begin
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
+    outcome_signal_seq bigint NULL,       -- the value of the step is a signal: kind 6 resolved by it, or kind 13 or 14
+                                          -- answered by a signal arrival member; the signal row holds the payload
     step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
     span_id bigint NOT NULL, -- the span id of this step or wait span
     wake_up_span_id bigint NOT NULL, -- the wake-up span that opened this step
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
+    outcome_error_code_id integer NULL,   -- set exactly when the envelope holds an error
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
     segment integer NULL,                 -- durable: the segment of the call
@@ -2199,6 +2201,9 @@ CREATE TABLE perennial_workflow_run_steps (
                                           -- facts 1 and 2
     signal_match_key_digests uuid[] NULL, -- kinds 6, 13 and 14: the match key digest of each signal member, by
                                           -- position of signal_name_ids; a NULL element: the member has no match key
+    envelope bytea NULL,                  -- the value of the ended step, byte for byte: a result, an answer or an error.
+                                          -- A step of kind 1, 2 or 3 with a task run of its own has it on the end row of
+                                          -- that task run, and the three value columns are NULL here
     CONSTRAINT perennial_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
     CONSTRAINT perennial_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1),
     CONSTRAINT perennial_workflow_run_steps_span_ids_nonzero CHECK (span_id <> 0 AND wake_up_span_id <> 0),
@@ -2210,6 +2215,22 @@ CREATE TABLE perennial_workflow_run_steps (
     CONSTRAINT perennial_workflow_run_steps_target_by_kind CHECK (
         target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)
     ),
+    -- the value of an ended step: one store, with a code exactly for an error, and never beside the end row of the
+    -- step's own task run. A recorded command (7) and a send (18) name a task run that is not their work, so they keep
+    -- their value here
+    CONSTRAINT perennial_workflow_run_steps_value_home CHECK (
+        (envelope IS NULL AND outcome_signal_seq IS NULL AND outcome_error_code_id IS NULL)
+        OR (state IN (4, 5, 7)
+            AND (kind NOT IN (1, 2, 3) OR task_run_id IS NULL)
+            AND (envelope IS NULL) = (outcome_signal_seq IS NOT NULL)
+            AND (outcome_signal_seq IS NULL OR state = 4)
+            AND (outcome_error_code_id IS NOT NULL) = (state <> 4))
+    ),
+    -- a failed step has its error: here, or on the end row of its own task run
+    CONSTRAINT perennial_workflow_run_steps_failed_has_error CHECK (
+        state <> 5 OR envelope IS NOT NULL OR (kind IN (1, 2, 3) AND task_run_id IS NOT NULL)
+    ),
+    CONSTRAINT perennial_workflow_run_steps_envelope_length CHECK (octet_length(envelope) <= 268435456),
     CONSTRAINT perennial_workflow_run_steps_child_by_kind CHECK (child_workflow_run_id IS NULL OR kind = 4),
     -- a stored limit key belongs to a graph task step or a graph child step (a durable step's run holds its own key)
     CONSTRAINT perennial_workflow_run_steps_limit_key_by_kind CHECK (
@@ -2339,27 +2360,6 @@ CREATE TABLE perennial_workflow_run_steps (
         kind <> 17 OR (segment IS NULL AND state IN (1, 4, 6, 7) AND remaining_dependencies IS NOT NULL
                        AND static_input IS NULL)
     )
-) PARTITION BY LIST (retention_class_id);
-
--- The outcome of a step: the only store of it. Written once. A hook task run is not a step: its task run end holds
--- its result or its error.
-CREATE TABLE perennial_workflow_run_step_outcomes (
-    workflow_run_id uuid NOT NULL,
-    recorded_at timestamptz NOT NULL,
-    signal_seq bigint NULL,               -- kind 6 resolved by a signal, or kind 13 or 14 answered by a signal
-                                          -- arrival member: the signal row holds the payload
-    step_seq integer NOT NULL,
-    error_code_id integer NULL,           -- set exactly for a failed outcome
-    outcome_kind smallint NOT NULL,       -- 1 succeeded, 2 failed
-    retention_class_id smallint NOT NULL,
-    envelope bytea NULL,                  -- the stored envelope, byte for byte; NULL when signal_seq names it
-    CONSTRAINT perennial_workflow_run_step_outcomes_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
-    CONSTRAINT perennial_workflow_run_step_outcomes_kind_known CHECK (outcome_kind IN (1, 2)),
-    CONSTRAINT perennial_workflow_run_step_outcomes_code_by_kind CHECK ((outcome_kind = 2) = (error_code_id IS NOT NULL)),
-    CONSTRAINT perennial_workflow_run_step_outcomes_one_store CHECK (
-        (envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)
-    ),
-    CONSTRAINT perennial_workflow_run_step_outcomes_envelope_length CHECK (octet_length(envelope) <= 268435456)
 ) PARTITION BY LIST (retention_class_id);
 
 -- One accepted signal. The row is the dedup record (until its partition drops), the record of its request and the

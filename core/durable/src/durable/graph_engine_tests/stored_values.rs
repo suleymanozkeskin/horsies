@@ -400,8 +400,8 @@ async fn a_part_with_an_unknown_header_quarantines_the_run() {
     let broken =
         h.db.client()
             .execute(
-                "UPDATE perennial.perennial_workflow_run_step_outcomes \
-                 SET envelope = set_byte(envelope, 0, 9) WHERE step_seq = 1",
+                "UPDATE perennial.perennial_task_run_ends \
+                 SET result = set_byte(result, 0, 9) WHERE origin = 4",
                 &[],
             )
             .await

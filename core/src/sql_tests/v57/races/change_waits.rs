@@ -438,9 +438,8 @@ async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> M
     register(h, end, SeenToken::NotSeenYet, waiter).await
 }
 
-/// The task run of a graph node stores its result on the outcome row of its
-/// step, and its own end row holds none. The end fact answers the result, and the root
-/// of its codec: the graph run.
+/// The end row of the task run of a graph node holds the result of the node. The end fact
+/// answers the result, and the root of its codec: the graph run.
 #[tokio::test]
 async fn a_completed_step_task_run_answers_its_end_with_its_result() {
     let mut h = signals_fixture().await;
