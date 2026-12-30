@@ -60,7 +60,7 @@ use crate::core::child_command::ChildCommand;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::child_sizing::{
-    shared_async_pool_connections, shared_thread_pool_connections,
+    shared_async_database_step_connections, shared_thread_pool_connections,
     DEFAULT_ISOLATED_POOL_CONNECTIONS,
 };
 use crate::core::config::worker_profile::{
@@ -303,25 +303,25 @@ pub struct DatabaseStepModes {
 }
 
 /// The connections for database steps of each child process of a mode: the ones
-/// that `setting` names, or `wake_up_pool`, the size of the pool of the
-/// wake-ups, when the definitions run database steps on the mode. Pure.
+/// that `setting` names, or `derived`, the size that the seats derive, when the
+/// definitions run database steps on the mode. Pure.
 pub const fn step_connections_of(
     setting: DatabaseStepConnectionsSetting,
     steps: DatabaseStepUse,
-    wake_up_pool: u32,
+    derived: u32,
 ) -> u32 {
     match (setting, steps) {
         (DatabaseStepConnectionsSetting::PerProcess(connections), _) => connections,
         (DatabaseStepConnectionsSetting::FromDefinitions, DatabaseStepUse::RunsDatabaseSteps) => {
-            wake_up_pool
+            derived
         }
         (DatabaseStepConnectionsSetting::FromDefinitions, DatabaseStepUse::RunsNone) => 0,
     }
 }
 
-/// The size of the pool of the wake-ups of a child process with `seats` seats,
-/// by the rule `rule` of its mode; 0 for a refused seat count of 0. Pure.
-pub fn wake_up_pool_of(seats: u32, rule: fn(NonZeroU32) -> PoolConnectionCount) -> u32 {
+/// The size of a pool of a child process with `seats` seats by the rule `rule`; 0
+/// for a refused seat count of 0. Pure.
+pub fn derived_pool_of(seats: u32, rule: fn(NonZeroU32) -> PoolConnectionCount) -> u32 {
     NonZeroU32::new(seats).map_or(0, |seats| rule(seats).get())
 }
 
@@ -583,8 +583,11 @@ fn shared_async_of(
     let step_connections = step_connections_of(
         processes.database_step_connections,
         steps.shared_async,
-        wake_up_pool_of(processes.seats_per_process, shared_async_pool_connections)
-            .min(steps.database_pool_size),
+        derived_pool_of(
+            processes.seats_per_process,
+            shared_async_database_step_connections,
+        )
+        .min(steps.database_pool_size),
     );
     let parts = shared_parts(&processes, step_connections, field, refusals);
     let count = take(
@@ -627,7 +630,7 @@ fn shared_thread_of(
     let step_connections = step_connections_of(
         processes.database_step_connections,
         steps.shared_thread,
-        wake_up_pool_of(processes.seats_per_process, shared_thread_pool_connections)
+        derived_pool_of(processes.seats_per_process, shared_thread_pool_connections)
             .min(steps.database_pool_size),
     );
     let parts = shared_parts(&processes, step_connections, field, refusals);

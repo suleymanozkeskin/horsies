@@ -71,7 +71,7 @@ use crate::worker::executor::protocol::{
     ChildFrame, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame, WakeUpCodeMissingFrame,
     WakeUpEndNotWrittenFrame, WakeUpFrame,
 };
-use perennial_core_db::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
+use perennial_core_db::db::{CorePool, FeedTap, Growth, KeptOpen, LoopWork, TapFeedOutcome};
 use perennial_core_durable::durable::database_step_app_database;
 use perennial_core_durable::durable::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
@@ -236,8 +236,8 @@ impl ChildWakeUpCore {
 }
 
 /// Builds the pool of the wake-ups of a child from `config`, keeping
-/// `kept_open` connections open and pinging each at checkout with `check`, and
-/// the pool of its database steps when `step_connections` gives them some. The
+/// `kept_open` connections open, growing as `growth` tells and pinging each at checkout with
+/// `check`, and the pool of its database steps when `step_connections` gives them some. The
 /// calls that the steps of the wake-ups make read `app_facts`. Must run inside
 /// the child's runtime when it keeps connections open.
 ///
@@ -246,6 +246,7 @@ impl ChildWakeUpCore {
 pub(super) fn open_wake_up_database(
     config: &PostgresConfig,
     kept_open: KeptOpen,
+    growth: Growth,
     check: bool,
     forwarding: NoticeForwarding,
     step_connections: StepConnections,
@@ -253,7 +254,11 @@ pub(super) fn open_wake_up_database(
 ) -> Result<WakeUpDatabase, PoolSettingsError> {
     let handle = CoreHandle::open(
         config,
-        PoolProfile::Child { kept_open, check },
+        PoolProfile::Child {
+            kept_open,
+            growth,
+            check,
+        },
         LoopWork::NoLoops,
     )?;
     let step_pool = match step_connections {

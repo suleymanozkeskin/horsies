@@ -38,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 use super::server_look::{Reached, ServerLook, ServerSeen, LOOK_INTERVAL};
 use super::{
     close_out_of_pool, ConnectionHome, ConnectionState, CoreConnection, CoreManager, GatePermit,
-    PoolRole, LOG_TARGET,
+    Place, PoolRole, LOG_TARGET,
 };
 use crate::db::connect::ConnectPlan;
 use crate::process_runtime::spawn_on_process_runtime;
@@ -129,6 +129,9 @@ struct WaitingCommit {
     object: Option<Object<CoreManager>>,
     /// Released after the connection left (fields drop in order).
     _permit: GatePermit,
+    /// The place of a pool that grows by need. It is freed after the connection left too: with a
+    /// place that is free earlier the pool opens a connection more at once, although its line moves.
+    _place: Place,
 }
 
 impl WaitingCommit {
@@ -172,6 +175,7 @@ impl Drop for WaitingCommit {
 pub(super) fn keep_until_answered(
     object: Object<CoreManager>,
     permit: GatePermit,
+    place: Place,
     after: AfterTheAnswer,
     ends: Arc<WaitEnds>,
     home: ConnectionHome,
@@ -180,6 +184,7 @@ pub(super) fn keep_until_answered(
     let waiting = WaitingCommit {
         object: Some(object),
         _permit: permit,
+        _place: place,
     };
     tracing::warn!(
         target: LOG_TARGET,

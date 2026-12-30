@@ -10,7 +10,7 @@ use super::wake_up_seat::{open_wake_up_database, tell_commits, StepConnections, 
 use crate::worker::executor::protocol::{
     ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
 };
-use perennial_core_db::db::KeptOpen;
+use perennial_core_db::db::{Growth, KeptOpen};
 use perennial_core_durable::durable::StepPool;
 use perennial_core_model::events::feed_codes::FeedEventKind;
 use perennial_core_operations::client_calls::attempt::AttemptAppFacts;
@@ -33,6 +33,7 @@ async fn a_forwarding_child_sends_the_feed_events_that_its_pool_committed_as_not
     let WakeUpDatabase::Open(core) = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::Forwarded,
         StepConnections::NoneOfTheirOwn,
@@ -68,6 +69,7 @@ async fn a_forwarding_child_sends_the_feed_events_that_the_pool_of_its_steps_com
     let WakeUpDatabase::Open(core) = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::Forwarded,
         StepConnections::Own(NonZeroU32::MIN),
@@ -100,6 +102,7 @@ async fn a_commit_of_each_pool_of_a_child_rings_its_bell() {
     let WakeUpDatabase::Open(core) = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::Own(NonZeroU32::MIN),
@@ -127,6 +130,7 @@ async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
     let WakeUpDatabase::Open(core) = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::NoneOfTheirOwn,
@@ -150,6 +154,7 @@ async fn a_commit_on_the_pool_of_the_steps_tells_the_worker_that_the_feed_has_ne
     let WakeUpDatabase::Open(core) = open_wake_up_database(
         &config,
         KeptOpen::NoConnections,
+        Growth::AtOnce,
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::Own(NonZeroU32::MIN),

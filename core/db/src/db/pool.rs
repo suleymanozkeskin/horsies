@@ -56,7 +56,9 @@
 //!   when its guard drops.
 
 use std::fmt;
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -113,8 +115,11 @@ use perennial_core_model::core::config::idle_close::IdleClose;
 use perennial_core_model::core::width::usize_of_u32;
 use perennial_core_model::own_frame::EntryFuture;
 
+mod growth;
 mod upkeep;
 
+pub use growth::{Growth, IntervalShare, NeedRule};
+use growth::{NextJudgement, Place, Places, PlacesClosed};
 use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
@@ -300,13 +305,14 @@ pub enum KeptOpen {
     Connections(NonZeroU32),
 }
 
-/// A pool size, its reserve, and the connections it keeps open. Only
-/// [`PoolSizing::new`] and [`PoolSizing::keeping_open`] build it.
+/// A pool size, its reserve, the connections it keeps open and how it grows. Only
+/// [`PoolSizing::new`], [`PoolSizing::keeping_open`] and `growing` build it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolSizing {
     size: NonZeroU32,
     reserve: Reserve,
     kept_open: KeptOpen,
+    growth: Growth,
 }
 
 /// A pool size that cannot work.
@@ -327,7 +333,7 @@ pub enum PoolSizingError {
 impl PoolSizing {
     /// Checks that the size is 1 to [`POSTGRES_MAX_BACKENDS`] and that the
     /// reserve leaves at least one connection for batches. The pool keeps no
-    /// connection open ([`KeptOpen::NoConnections`]).
+    /// connection open ([`KeptOpen::NoConnections`]) and grows at once.
     pub fn new(size: u32, reserve: Reserve) -> Result<PoolSizing, PoolSizingError> {
         let Some(size) = NonZeroU32::new(size) else {
             return Err(PoolSizingError::SizeZero);
@@ -344,11 +350,13 @@ impl PoolSizing {
                 size,
                 reserve,
                 kept_open,
+                growth: Growth::AtOnce,
             }),
             Reserve::KeepFree(kept) if kept.get() < size.get() => Ok(PoolSizing {
                 size,
                 reserve,
                 kept_open,
+                growth: Growth::AtOnce,
             }),
             Reserve::KeepFree(kept) => Err(PoolSizingError::ReserveNotBelowSize {
                 size: size.get(),
@@ -378,6 +386,16 @@ impl PoolSizing {
     /// The connections the pool keeps open.
     pub fn kept_open(&self) -> KeptOpen {
         self.kept_open
+    }
+
+    /// This sizing with the growth `growth`. Pure.
+    pub fn growing(self, growth: Growth) -> PoolSizing {
+        PoolSizing { growth, ..self }
+    }
+
+    /// How the pool opens connections up to its size.
+    pub fn growth(&self) -> Growth {
+        self.growth
     }
 
     pub fn size(&self) -> u32 {
@@ -693,6 +711,8 @@ pub struct CoreManager {
     protocol: StatementProtocol,
     home: ConnectionHome,
     idle_transaction_bound: Duration,
+    /// The places of the pool, which count the connections that open now.
+    places: Arc<Places>,
     session_limit: Duration,
 }
 
@@ -751,6 +771,7 @@ impl Manager for CoreManager {
     type Error = ConnectError;
 
     async fn create(&self) -> Result<CoreConnection, ConnectError> {
+        let _opening = self.places.opening();
         self.open().await
     }
 
@@ -966,6 +987,8 @@ pub struct PoolStatus {
 /// One core pool.
 pub struct CorePool {
     pool: Pool<CoreManager>,
+    /// What the pool may have open now ([`Growth`]).
+    places: Arc<Places>,
     /// The task that opens the kept connections and closes the idle ones; it ends with this value.
     _upkeep: Upkeep,
     plan: PoolPlan,
@@ -1104,6 +1127,7 @@ impl CorePool {
                 size: NonZeroU32::MIN,
                 reserve: Reserve::NoReserve,
                 kept_open: KeptOpen::NoConnections,
+                growth: Growth::AtOnce,
             },
             idle_close: IdleClose::Never,
             ..self.plan
@@ -1131,6 +1155,7 @@ impl CorePool {
         home: ConnectionHome,
         deadlines: PoolDeadlines,
     ) -> CorePool {
+        let places = Arc::new(Places::of(plan.sizing));
         let manager = CoreManager {
             plan: Arc::clone(&connect),
             idle_ping: plan.idle_ping,
@@ -1138,6 +1163,7 @@ impl CorePool {
             protocol: plan.protocol,
             home,
             idle_transaction_bound: deadlines.idle_transaction_bound(),
+            places: Arc::clone(&places),
             session_limit: deadlines.session_limit(),
         };
         let config = PoolConfig {
@@ -1161,10 +1187,11 @@ impl CorePool {
                 batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
-        let upkeep = Upkeep::start(&pool, &plan, home);
+        let upkeep = Upkeep::start(&pool, &places, &plan, home);
         let kept_commits = kept_commits::KeptCommits::new(Arc::clone(&connect));
         CorePool {
             pool,
+            places,
             _upkeep: upkeep,
             deadlines,
             plan,
@@ -1392,12 +1419,19 @@ impl CorePool {
         wait: Duration,
     ) -> Result<PooledConnection, CheckoutFailure> {
         let permit = self.pass_gate(class).await?;
+        let role = self.plan.role;
+        let place = match self.places.take().await {
+            Ok(place) => place,
+            Err(PlacesClosed) => return Err(CheckoutFailure::PoolClosed { role }),
+        };
         let remaining = wait.saturating_sub(started.elapsed());
-        let object = self
-            .pool
-            .timeout_get(&checkout_timeouts(remaining))
-            .await
-            .map_err(|error| self.checkout_failure(error, started))?;
+        let object = match self.pool.timeout_get(&checkout_timeouts(remaining)).await {
+            Ok(object) => object,
+            Err(error) => {
+                drop(place);
+                return Err(self.checkout_failure(error, started));
+            }
+        };
         let mut connection = PooledConnection {
             object: Some(object),
             disposition: Disposition::Discard,
@@ -1428,8 +1462,8 @@ impl CorePool {
             home: self.home,
             wait_ends: self.kept_commits.ends(),
             permit,
+            place,
         };
-        let role = self.plan.role;
         let connect = &self.connect;
         let checked = &mut connection;
         let _passed = self
@@ -1513,6 +1547,7 @@ impl CorePool {
     /// the answer to its commit closes now.
     pub fn close(&self) {
         self.pool.close();
+        self.places.close();
         self.kept_commits.end();
         match &self.gate {
             ReserveGate::Ungated => {}
@@ -1684,6 +1719,10 @@ pub struct PooledConnection {
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     permit: GatePermit,
+    /// The place in the pool. It is freed after the drop of the guard gave the connection back:
+    /// a field drops after the body of `Drop`. A connection that waits for the answer to its
+    /// commit takes the place with it.
+    place: Place,
 }
 
 /// The answer of a statement that ran with a follower
@@ -3498,6 +3537,7 @@ impl Drop for PooledConnection {
                 kept_commits::keep_until_answered(
                     object,
                     std::mem::replace(&mut self.permit, GatePermit::NotGated),
+                    std::mem::replace(&mut self.place, Place::NotCounted),
                     after,
                     Arc::clone(&self.wait_ends),
                     self.home,
