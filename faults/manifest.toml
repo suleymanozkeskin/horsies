@@ -3660,6 +3660,26 @@ fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
 note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A send on the paused primary ends at its time limit with an unknown outcome and no cancel; its connection keeps its place in the pool and is not used again, so the next send opens no connection. A read ends within its time limit and a margin, and its connection leaves the pool. The move of the endpoint closes the old connections, and then the same client reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
 
 [[entry]]
+cell = "P13/frozen-old-primary"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L53"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); the primary is paused with its TCP connections open, the standby is promoted, and the endpoint leads new connections to it and closes no old one. A client with one connection, whose send has no answer from the old primary, gives the place of that connection back and reaches the new primary within 30 s"
+
+[[entry]]
+cell = "P13/frozen-old-primary"
+guarantee = "P13"
+client = "python"
+runner = "harness-row"
+id = "L53-control"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); the control of L53: the endpoint still leads to the paused primary. For the same time no send gets a place, although the client looks at the server of its URL"
+
+[[entry]]
 cell = "P13/standby-lost"
 guarantee = "P13"
 client = "python"

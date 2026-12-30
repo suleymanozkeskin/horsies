@@ -106,6 +106,7 @@ use crate::host::{
     WorkflowCodeKey,
 };
 use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
+use crate::own_frame::EntryFuture;
 use crate::refusal::{Refusal, RegisteredName};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
@@ -697,7 +698,12 @@ impl TestRuntime {
     /// `ReplayTest` of the app, over the code that the runtime runs now.
     ///
     /// Errors: the refusal of the call.
-    pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, Refusal> {
+    pub fn replay_test(&self, max_runs: u32) -> EntryFuture<'_, Result<ReplayReport, Refusal>> {
+        Box::pin(self.replay_live_runs(max_runs))
+    }
+
+    /// The body of [`Self::replay_test`].
+    async fn replay_live_runs(&self, max_runs: u32) -> Result<ReplayReport, Refusal> {
         let operation = ReplayTest::new(
             self.current_code(),
             Arc::clone(&self.shared.boot.definitions),
@@ -725,7 +731,12 @@ impl TestRuntime {
     ///
     /// Errors: [`TestRuntimeError::Server`] names a failed drop; the schema
     /// stays, marked, and the next runtime on the database drops it.
-    pub async fn close(self) -> Result<(), TestRuntimeError> {
+    pub fn close(self) -> EntryFuture<'static, Result<(), TestRuntimeError>> {
+        Box::pin(self.close_and_drop_the_schema())
+    }
+
+    /// The body of [`Self::close`].
+    async fn close_and_drop_the_schema(self) -> Result<(), TestRuntimeError> {
         let TestRuntime {
             plan,
             control,

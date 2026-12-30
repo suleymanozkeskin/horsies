@@ -52,7 +52,8 @@ use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::read_ahead::{AheadAnswers, AheadRead, NextAhead};
 use super::retention_class_cache::RetentionClassCache;
 use super::statement::{
-    BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SqlScript,
+    BoundStatement, CommitOfRun, CountedFirstRows, CountedRows, ParameterType, SchemaChangeText,
+    SqlScript,
 };
 use crate::core::sql_state::SqlStateOf;
 
@@ -925,7 +926,7 @@ impl Transaction<'_> {
     /// in [`Transaction::query`].
     pub(crate) async fn run_schema_change(
         &mut self,
-        change: &SqlScript,
+        change: &SchemaChangeText,
         lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
         let name = change.name();

@@ -244,7 +244,7 @@ impl CoreClient {
         };
         let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
         call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(Box::pin(client.run_app_call_of(call, CallForm::Async, give_up)).await)
+            PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await)
         })
     }
 
@@ -275,7 +275,8 @@ impl CoreClient {
             BlockingBound::UntilTheOperationEnds,
             async move {
                 PyWireReply(
-                    Box::pin(client.run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up))
+                    client
+                        .run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up)
                         .await,
                 )
             },
@@ -466,7 +467,7 @@ impl CoreClient {
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
         call_service_async(py, core, "CoreClient.serve_async", stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
+            PyServeOutcome(client.serve(token).await)
         })
     }
 
@@ -487,7 +488,7 @@ impl CoreClient {
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
         run_blocking(py, core, "CoreClient.serve_blocking", &stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
+            PyServeOutcome(client.serve(token).await)
         })
     }
 

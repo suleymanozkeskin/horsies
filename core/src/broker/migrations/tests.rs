@@ -32,9 +32,9 @@ fn the_chain_of_this_build_is_the_baseline_at_version_1() {
 /// this list would reach the caller as a refused statement with no meaning.
 #[test]
 fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
-    let raised: BTreeSet<&str> = BASELINE_SQL
-        .split("ERRCODE = '")
-        .skip(1)
+    let raised: BTreeSet<&str> = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .flat_map(|(_name, text)| text.split("ERRCODE = '").skip(1))
         .filter_map(|after| after.split('\'').next())
         .filter(|code| code.len() == 5 && code.contains('H'))
         .collect();
@@ -48,6 +48,26 @@ fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
             crate::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
         ])
     );
+}
+
+/// The database of an earlier build of this version holds the checksum of the joined
+/// text, and the install sends the joined text.
+#[test]
+fn the_baseline_runs_and_is_hashed_as_its_files_with_no_separator() {
+    for (form, files) in [
+        (BaselineForm::RowRules, BASELINE_SQL_FILE_TEXTS),
+        (BaselineForm::Readable, READABLE_BASELINE_SQL_FILE_TEXTS),
+    ] {
+        let joined: String = files.iter().map(|(_name, text)| *text).collect();
+        assert_eq!(
+            baseline_checksum(form),
+            Sha384::digest(joined.as_bytes()).to_vec(),
+            "{form:?}"
+        );
+        let texts = files.iter().map(|(_name, text)| *text);
+        let change = SchemaChangeText::of_parts("the baseline of a test", texts);
+        assert!(change.sql().ends_with(&joined), "{form:?}");
+    }
 }
 
 #[test]
@@ -88,10 +108,13 @@ fn embedded_baseline_files_match_core_baseline_directory() {
         .collect();
     on_disk.sort();
 
-    let embedded: Vec<&str> = BASELINE_SQL_FILES.to_vec();
+    let embedded: Vec<&str> = BASELINE_SQL_FILE_TEXTS
+        .iter()
+        .map(|(name, _text)| *name)
+        .collect();
     assert_eq!(
         on_disk, embedded,
-        "core/baseline/*.sql files must exactly match BASELINE_SQL_FILES"
+        "core/baseline/*.sql files must exactly match BASELINE_SQL_FILE_TEXTS"
     );
 
     let tagged = migration_sql_file_texts();
