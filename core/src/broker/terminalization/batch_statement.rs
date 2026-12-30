@@ -5,7 +5,7 @@
 //! the run limits itself, checks the leaves, and waits for the standbys when
 //! an earlier call had written an end. So a batch is one statement.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -221,25 +221,53 @@ pub(super) fn answer_of_rows(
             return Ok(BatchAnswer::NeedsTransaction);
         }
     }
-    let by_id: HashMap<Uuid, &PreparedEndItem<'_>> =
-        items.iter().map(|item| (item.task_run_id, item)).collect();
-    let mut outcomes: BTreeMap<usize, (Uuid, RowAnswer)> = BTreeMap::new();
+    let by_id: Option<HashMap<Uuid, (usize, &PreparedEndItem<'_>)>> = if items.len() > 8 {
+        Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(pos, item)| (item.task_run_id, (pos, item)))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let mut seen_mask: u64 = 0;
+    let mut seen_overflow: Vec<bool> = if items.len() > 64 {
+        vec![false; items.len()]
+    } else {
+        Vec::new()
+    };
+    let mut outcomes: Vec<(usize, Uuid, RowAnswer)> = Vec::with_capacity(items.len());
     for row in rows {
         let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
-        let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
+        let (pos, item) = match &by_id {
+            Some(map) => map.get(&task_run_id).copied(),
+            None => items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| item.task_run_id == task_run_id),
+        }
+        .ok_or_else(|| {
             broken_answer(format!(
                 "it answered task run {task_run_id}, which no item names"
             ))
         })?;
-        let outcome = outcome_of_row(row, item)?;
-        if outcomes
-            .insert(item.input_index, (task_run_id, outcome))
-            .is_some()
-        {
+        let already_seen = if items.len() <= 64 {
+            let bit = 1_u64 << pos;
+            let was = (seen_mask & bit) != 0;
+            seen_mask |= bit;
+            was
+        } else {
+            std::mem::replace(&mut seen_overflow[pos], true)
+        };
+        if already_seen {
             return Err(broken_answer(format!(
                 "it answered task run {task_run_id} twice"
             )));
         }
+        let outcome = outcome_of_row(row, item)?;
+        outcomes.push((item.input_index, task_run_id, outcome));
     }
     if outcomes.len() != items.len() {
         return Err(broken_answer(format!(
@@ -248,9 +276,10 @@ pub(super) fn answer_of_rows(
             items.len()
         )));
     }
+    outcomes.sort_unstable_by_key(|(input_index, _, _)| *input_index);
     let mut results = Vec::with_capacity(items.len());
     let mut held = Vec::new();
-    for (task_run_id, answer) in outcomes.into_values() {
+    for (_, task_run_id, answer) in outcomes {
         match answer {
             RowAnswer::Ended(outcome) => results.push((task_run_id, outcome)),
             RowAnswer::LockHeld => held.push(task_run_id),
@@ -282,7 +311,7 @@ fn outcome_of_row(
     row: &tokio_postgres::Row,
     item: &PreparedEndItem<'_>,
 ) -> Result<RowAnswer, TerminalizationError> {
-    let status: String = column(row, &CALL_END_TASK_RUN_BATCH, "write_status")?;
+    let status: &str = column(row, &CALL_END_TASK_RUN_BATCH, "write_status")?;
     if status == LOCK_HELD {
         return Ok(RowAnswer::LockHeld);
     }

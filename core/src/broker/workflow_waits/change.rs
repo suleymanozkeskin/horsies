@@ -264,7 +264,9 @@ struct Watch<'a> {
 
 /// The fact of a wait, with the value's registered id once resolved.
 enum WatchedKind<'a> {
-    State,
+    State {
+        sql: String,
+    },
     PublishedValue {
         value_name: &'a str,
         value_name_id: i32,
@@ -302,7 +304,9 @@ pub async fn wait_workflow_run_change(
         }
     };
     let fact = match request.fact {
-        ChangeWaitedFact::State => WatchedKind::State,
+        ChangeWaitedFact::State => WatchedKind::State {
+            sql: build_state_sql_once(pool, log, run).await?,
+        },
         ChangeWaitedFact::PublishedValue { value_name } => WatchedKind::PublishedValue {
             value_name,
             value_name_id: resolve_value_name(pool, log, run, value_name).await?,
@@ -324,7 +328,7 @@ pub async fn wait_workflow_run_change(
         deadline,
         slice: request.effective_repoll_slice(),
     };
-    let mut rereads = Rereads::of_run(listener, id, &[RUN_CHANGE_CHANNEL], pace);
+    let mut rereads: Option<Rereads<'_>> = None;
     loop {
         let read = read_once(&watch).await?;
         request.good_reads.note();
@@ -332,7 +336,11 @@ pub async fn wait_workflow_run_change(
             Read::Answer(outcome) => return Ok(outcome),
             Read::Pending(state) => state,
         };
-        match rereads.next().await {
+        let next = rereads
+            .get_or_insert_with(|| Rereads::of_run(listener, id, &[RUN_CHANGE_CHANNEL], pace))
+            .next()
+            .await;
+        match next {
             NextRead::Due => {}
             NextRead::LimitPassed => {
                 return Ok(ChangeWaitOutcome::TimedOut {
@@ -374,7 +382,7 @@ fn token_refusal(
         });
     }
     match (fact, token.seen()) {
-        (WatchedKind::State, ChangeSeen::StateChangeSeq(_)) => None,
+        (WatchedKind::State { .. }, ChangeSeen::StateChangeSeq(_)) => None,
         (
             WatchedKind::PublishedValue { value_name_id, .. },
             ChangeSeen::Published {
@@ -388,30 +396,25 @@ fn token_refusal(
                 wait_value_name_id: *value_name_id,
             },
         ),
-        (WatchedKind::State, ChangeSeen::Published { .. })
+        (WatchedKind::State { .. }, ChangeSeen::Published { .. })
         | (WatchedKind::PublishedValue { .. }, ChangeSeen::StateChangeSeq(_)) => {
             Some(ChangeWaitOutcome::TokenOfAnotherFact { workflow_run_id })
         }
     }
 }
 
-/// One read of the run, as the fact of the wait.
-async fn read_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
-    match &watch.fact {
-        WatchedKind::State => read_state_once(watch).await,
-        WatchedKind::PublishedValue {
-            value_name,
-            value_name_id,
-        } => read_published_once(watch, value_name, *value_name_id).await,
-    }
-}
-
-async fn read_state_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
-    let id = watch.run.workflow_run_id;
-    let class = watch.run.retention_class_id;
-    let deadline = watch.pool.caller_work_deadline();
-    let mut conn = checkout_batch(watch.pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
-    let classes = load_retention_classes_on(&mut conn, watch.log, &[class], deadline).await?;
+/// Resolves the run's leaf table once before the wait loop so repeated state
+/// polls do not reload retention classes or rebuild the SQL string.
+async fn build_state_sql_once(
+    pool: &CorePool,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+) -> Result<String, ChangeWaitError> {
+    let id = run.workflow_run_id;
+    let class = run.retention_class_id;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
+    let classes = load_retention_classes_on(&mut conn, log, &[class], deadline).await?;
     let Some(&meta) = classes.get(&class) else {
         return Err(ChangeWaitError::ReadContract {
             workflow_run_id: id,
@@ -419,14 +422,32 @@ async fn read_state_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
         });
     };
     let leaf = retention_leaf_name("perennial_workflow_runs", id, class, meta)?;
-    let sql = format!(
+    Ok(format!(
         "SELECT state, state_change_seq FROM perennial.{leaf} WHERE id = $1 AND retention_class_id = $2"
-    );
+    ))
+}
+
+/// One read of the run, as the fact of the wait.
+async fn read_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
+    match &watch.fact {
+        WatchedKind::State { sql } => read_state_once(watch, sql).await,
+        WatchedKind::PublishedValue {
+            value_name,
+            value_name_id,
+        } => read_published_once(watch, value_name, *value_name_id).await,
+    }
+}
+
+async fn read_state_once(watch: &Watch<'_>, sql: &str) -> Result<Read, ChangeWaitError> {
+    let id = watch.run.workflow_run_id;
+    let class = watch.run.retention_class_id;
+    let deadline = watch.pool.caller_work_deadline();
+    let mut conn = checkout_batch(watch.pool, &CHANGE_WAIT_CHECKOUT, deadline).await?;
     let rows = query_unnamed_on(
         &mut conn,
         watch.log,
         READ_STATE,
-        &sql,
+        sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&id, &class],
         deadline,

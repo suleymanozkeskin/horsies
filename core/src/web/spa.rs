@@ -27,7 +27,7 @@ pub struct WebUiConfig {
 #[derive(Debug, Clone)]
 pub(crate) struct Asset {
     pub bytes: Cow<'static, [u8]>,
-    pub content_type: String,
+    pub content_type: Cow<'static, str>,
 }
 
 pub(crate) trait AssetStore: Send + Sync {
@@ -39,12 +39,12 @@ pub(crate) struct EmbeddedAssets;
 impl AssetStore for EmbeddedAssets {
     fn get(&self, path: &str) -> Option<Asset> {
         let file = EMBEDDED_UI.get_file(path)?;
+        let content_type = mime_guess::from_path(path)
+            .first_raw()
+            .unwrap_or("application/octet-stream");
         Some(Asset {
             bytes: Cow::Borrowed(file.contents()),
-            content_type: mime_guess::from_path(path)
-                .first_or_octet_stream()
-                .essence_str()
-                .to_owned(),
+            content_type: Cow::Borrowed(content_type),
         })
     }
 }
@@ -64,14 +64,14 @@ impl MemoryAssets {
                 bytes: Cow::Borrowed(
                     b"<!doctype html><html><head><title>perennial</title></head><body></body></html>",
                 ),
-                content_type: "text/html".to_owned(),
+                content_type: Cow::Borrowed("text/html"),
             },
         );
         files.insert(
             "assets/app.js".to_owned(),
             Asset {
                 bytes: Cow::Borrowed(b"console.log('perennial')"),
-                content_type: "text/javascript".to_owned(),
+                content_type: Cow::Borrowed("text/javascript"),
             },
         );
         Arc::new(Self { files })

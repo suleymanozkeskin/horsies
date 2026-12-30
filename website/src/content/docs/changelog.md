@@ -36,6 +36,16 @@ and there is no migration contract between pre-1.0 versions.
   has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
   this state: the durable function gets the failure, unless the policy names
   the new code.
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 - **`perennial-core`: the live check and the replay test run through
   `ClientCore::run_app_code_request`**, for the new trait
   `client::AppCodeOperation`. `ClientCore::run_request` does not take them any
@@ -55,16 +65,6 @@ and there is no migration contract between pre-1.0 versions.
 - **An install into an empty database applies the whole migration chain.** It
   applied the baseline only, and the next install applied the rest. 0.9.0 has
   no migration after the baseline, so it was not affected.
-
-### Removed
-- **`perennial-core-derive`: the derives `ErrorCatalog` and
-  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
-  and `error_slot`. Their output named a private module of `perennial-core`,
-  so no other crate could use them.
-- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
-  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
-
-### Fixed
 - **A claimed task whose partition is missing in the database says so.** The
   worker gives the claim back at once, logs a warning that names the partition,
   the count of the attempts and one task run, and counts them in
@@ -77,6 +77,14 @@ and there is no migration contract between pre-1.0 versions.
   `.log_statements(true)`), a worker logged its own statements only. The
   statements of a durable function and of its steps are on `perennial.sql`
   now too.
+
+### Removed
+- **`perennial-core-derive`: the derives `ErrorCatalog` and
+  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
+  and `error_slot`. Their output named a private module of `perennial-core`,
+  so no other crate could use them.
+- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
 
 ## [0.9.0] - 2026-12-29
 

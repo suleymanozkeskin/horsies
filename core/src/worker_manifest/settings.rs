@@ -1143,6 +1143,7 @@ fn database_of(database: &DatabaseSettings, connect: &PostgresConfig) -> WorkerD
         worker_pool_pre_ping: connect.worker_pool_pre_ping,
         pool_timeout_micros: connect.pool_timeout,
         pool_recycle: connect.pool_recycle,
+        pool_idle_close: connect.pool_idle_close,
         echo: connect.echo,
         tcp_keepalives: default_inside(connect.tcp_keepalives.checked(), "TCP keepalives"),
         tcp_user_timeout: default_inside(connect.tcp_user_timeout.checked(), "TCP user timeout"),

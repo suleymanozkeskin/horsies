@@ -221,3 +221,114 @@ async fn duplicate_end_batch_refuses_before_touching_the_database() {
         "a batch with duplicate task run ids must not touch the database"
     );
 }
+
+/// When one item of a 64-item batch exceeds `options.stored_value_limit` and
+/// the cluster's registered limit is higher, only that one item is encoded
+/// again (65 encode calls total, not 128).
+#[tokio::test]
+async fn registered_limit_reprepare_re_encodes_only_oversized_items() {
+    let fx = TaskSendFixture::new().await;
+    seed_error_codes(&fx).await;
+
+    let mut items = Vec::with_capacity(END_BATCH_MAXIMUM);
+    for i in 0..END_BATCH_MAXIMUM {
+        let fence = send_and_begin(&fx, &format!("reprep-{i}"), 1, None, None).await;
+        let payload = if i == 0 {
+            vec![b'L'; 4096]
+        } else {
+            vec![b's'; 512]
+        };
+        items.push(EndTaskRunItem::worker_completed(
+            fence,
+            fx.period_14d_class,
+            Some(payload),
+        ));
+    }
+
+    let codec = CountingCodec::default();
+    let options = EndBatchOptions {
+        stored_value_limit: 2048,
+        above_limit: ValueAboveLimit::JudgedByTheRegisteredLimit,
+        ..EndBatchOptions::default()
+    };
+    let outcome = end_task_run_batch(
+        &fx.core,
+        StatementLog::Off,
+        Some(&codec),
+        &items,
+        options,
+        None,
+    )
+    .await
+    .expect("batch succeeds under registered limit");
+
+    assert_eq!(outcome.results.len(), END_BATCH_MAXIMUM);
+    for (_, item_outcome) in &outcome.results {
+        assert!(matches!(
+            item_outcome,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+    }
+    assert_eq!(
+        codec.encode_calls(),
+        END_BATCH_MAXIMUM + 1,
+        "only the 1 oversized item should be re-encoded under the registered limit"
+    );
+    assert_eq!(
+        codec.encoded_bytes(),
+        (END_BATCH_MAXIMUM - 1) * 512 + 2 * 4096
+    );
+}
+
+/// Ending more than `END_BATCH_MAXIMUM` items in one transaction encodes each
+/// item once and returns every outcome in caller order.
+#[tokio::test]
+async fn end_task_runs_in_tx_over_batch_maximum_encodes_each_item_once() {
+    let fx = TaskSendFixture::new().await;
+    seed_error_codes(&fx).await;
+
+    let count = END_BATCH_MAXIMUM + 1;
+    let mut items = Vec::with_capacity(count);
+    for i in 0..count {
+        let fence = send_and_begin(&fx, &format!("multi-{i}"), 1, None, None).await;
+        items.push(EndTaskRunItem::worker_completed(
+            fence,
+            fx.period_14d_class,
+            Some(vec![b'm'; 1024]),
+        ));
+    }
+
+    let codec = CountingCodec::default();
+    let deadline = fx.core.worker_parent_work_deadline();
+    let mut conn = fx
+        .core
+        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin_owing_permit_returns(crate::db::IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let outcome = end_task_runs_in_tx(
+        &mut tx,
+        StatementLog::Off,
+        Some(&codec),
+        &items,
+        EndBatchOptions::default(),
+        deadline,
+    )
+    .await
+    .expect("multi-batch end in tx");
+    tx.commit(deadline).await.expect("commit");
+
+    assert_eq!(outcome.results.len(), count);
+    for (item, (ended_id, item_outcome)) in items.iter().zip(&outcome.results) {
+        assert_eq!(*ended_id, item.task_run_id);
+        assert!(matches!(
+            item_outcome,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+    }
+    assert_eq!(codec.encode_calls(), count);
+    assert_eq!(codec.encoded_bytes(), count * 1024);
+}

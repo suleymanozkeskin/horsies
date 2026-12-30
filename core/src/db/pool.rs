@@ -13,6 +13,8 @@
 //!   connection when it is dropped, and the manager's recycle reads it.
 //! - A pool can keep connections open ([`KeptOpen`]): a task opens them when
 //!   the pool is built and opens new ones when the count falls below it.
+//! - A pool closes a connection that waited longer than its bound ([`IdleClose`]), down to the
+//!   connections that it keeps open (`upkeep`).
 //! - Every pool refuses PgBouncer statement pooling at its first checkout
 //!   (`pooling_check`), the session pool included.
 //! - A connection that a failure discarded runs nothing more, and leaves its
@@ -54,7 +56,7 @@ use std::time::Duration;
 
 use deadpool::managed::{
     BuildError, Manager, Metrics, Object, Pool, PoolConfig, PoolError, QueueMode, RecycleError,
-    RecycleResult, TimeoutType, Timeouts, WeakPool,
+    RecycleResult, TimeoutType, Timeouts,
 };
 use deadpool::Runtime;
 use deadpool_postgres::ClientWrapper;
@@ -97,8 +99,13 @@ use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
+pub use crate::core::config::idle_close::IdleClose;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
+
+mod upkeep;
+
+use upkeep::Upkeep;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
 pub const POSTGRES_MAX_BACKENDS: u32 = 262_143;
@@ -423,6 +430,7 @@ pub struct PoolPlan {
     pub checkout_wait: Duration,
     pub idle_ping: IdlePing,
     pub max_age: ConnectionAge,
+    pub idle_close: IdleClose,
     pub protocol: StatementProtocol,
 }
 
@@ -547,8 +555,8 @@ pub enum CheckoutClass {
 /// so the pool holds only these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectionState {
-    /// Created and not yet returned.
-    New,
+    /// Opened at this time and not yet returned by a checkout.
+    OpenedAt(Instant),
     /// Returned to the pool in a known state at this time.
     ReturnedAt(Instant),
 }
@@ -601,17 +609,18 @@ enum HandOut {
 /// Pure.
 fn hand_out(idle_ping: IdlePing, state: ConnectionState, now: Instant) -> HandOut {
     match (idle_ping, state) {
-        (IdlePing::Off, ConnectionState::New | ConnectionState::ReturnedAt(_))
-        | (IdlePing::AfterIdle(_), ConnectionState::New) => HandOut::AsIs,
+        (IdlePing::Off, ConnectionState::OpenedAt(_) | ConnectionState::ReturnedAt(_))
+        | (IdlePing::AfterIdle(_), ConnectionState::OpenedAt(_)) => HandOut::AsIs,
         (IdlePing::AfterIdle(limit), ConnectionState::ReturnedAt(returned_at))
             if now.saturating_duration_since(returned_at) <= limit =>
         {
             HandOut::AsIs
         }
         (IdlePing::AfterIdle(_), ConnectionState::ReturnedAt(_))
-        | (IdlePing::EveryCheckout, ConnectionState::New | ConnectionState::ReturnedAt(_)) => {
-            HandOut::AfterPing
-        }
+        | (
+            IdlePing::EveryCheckout,
+            ConnectionState::OpenedAt(_) | ConnectionState::ReturnedAt(_),
+        ) => HandOut::AfterPing,
     }
 }
 
@@ -671,7 +680,7 @@ impl Manager for CoreManager {
             client,
             driver: abort,
             notices,
-            state: ConnectionState::New,
+            state: ConnectionState::OpenedAt(Instant::now()),
             leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
             followers: HeldFollowers::default(),
             idle_bound_at_begin,
@@ -776,100 +785,6 @@ async fn read_server_idle_limit(
     Ok(ServerIdleLimit::of_millis(row.try_get("millis")?))
 }
 
-/// Keeps `kept` connections open in `pool` (psycopg's pool maintenance of
-/// `min_size`): opens the missing ones at once, then checks the open count
-/// each [`KEPT_OPEN_CHECK_INTERVAL`]. Ends when the pool is closed or
-/// dropped. A connection that fails to open is logged and tried again at the
-/// next check.
-async fn keep_open(
-    pool: WeakPool<CoreManager>,
-    kept: NonZeroU32,
-    timeouts: Timeouts,
-    role: PoolRole,
-) {
-    loop {
-        let Some(strong) = pool.upgrade() else {
-            return;
-        };
-        if strong.is_closed() {
-            return;
-        }
-        match open_missing(&strong, kept, &timeouts).await {
-            Ok(()) => {}
-            Err(PoolError::Closed) => return,
-            Err(error) => {
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    role = %role,
-                    error = %error,
-                    "a connection the pool keeps open did not open: {error}; it is tried again",
-                );
-            }
-        }
-        drop(strong);
-        tokio::time::sleep(KEPT_OPEN_CHECK_INTERVAL).await;
-    }
-}
-
-/// Opens connections until `pool` holds `kept` of them. A new connection
-/// opens only when no pooled one is free, so the held free ones are taken
-/// first; every connection taken here goes back to the pool at the end. At
-/// most `kept` checkouts.
-///
-/// Errors: the first [`PoolError`] of a checkout; the connections taken so
-/// far go back to the pool.
-async fn open_missing(
-    pool: &Pool<CoreManager>,
-    kept: NonZeroU32,
-    timeouts: &Timeouts,
-) -> Result<(), PoolError<ConnectError>> {
-    let kept = usize_of_u32(kept.get());
-    let mut held: Vec<Object<CoreManager>> = Vec::with_capacity(kept);
-    while pool.status().size < kept && held.len() < kept {
-        held.push(pool.timeout_get(timeouts).await?);
-    }
-    drop(held);
-    Ok(())
-}
-
-/// Start the task that keeps the connections of `plan` open in `pool`
-/// (`keep_open`), when the plan keeps any. It runs on the process runtime,
-/// as the connections it keeps. When that runtime cannot be used, no
-/// connection can open either: each checkout names the refusal, and this
-/// logs it.
-///
-/// # Panics
-///
-/// For a pool on the runtime of its checkouts that keeps connections open:
-/// a defect of its builder ([`CorePool::on_checkout_runtime`]).
-fn start_keeper(pool: &Pool<CoreManager>, plan: &PoolPlan, home: ConnectionHome) {
-    let kept = match (plan.sizing.kept_open(), home) {
-        (KeptOpen::NoConnections, _) => return,
-        (KeptOpen::Connections(kept), ConnectionHome::ProcessRuntime) => kept,
-        (KeptOpen::Connections(kept), ConnectionHome::CheckoutRuntime) => panic!(
-            "the {} pool would keep {kept} connections open on the runtime of its checkouts, \
-             which does not run when the pool is built",
-            plan.role,
-        ),
-    };
-    match spawn_on_process_runtime(keep_open(
-        pool.weak(),
-        kept,
-        checkout_timeouts(plan.checkout_wait),
-        plan.role,
-    )) {
-        Ok(_keeper) => {}
-        Err(refusal) => {
-            tracing::warn!(
-                target: LOG_TARGET,
-                role = ?plan.role,
-                %refusal,
-                "the pool keeps no connection open: the process runtime cannot be used",
-            );
-        }
-    }
-}
-
 /// Open a connection of `plan` and start its driver, both on the runtime of
 /// the process ([`ConnectionHome::ProcessRuntime`]): the socket belongs to the
 /// runtime that opened it, and the connection lives while its driver runs,
@@ -970,6 +885,8 @@ pub struct PoolStatus {
 /// One core pool.
 pub struct CorePool {
     pool: Pool<CoreManager>,
+    /// The task that opens the kept connections and closes the idle ones; it ends with this value.
+    _upkeep: Upkeep,
     plan: PoolPlan,
     deadlines: PoolDeadlines,
     connect: Arc<ConnectPlan>,
@@ -1072,7 +989,7 @@ impl CorePool {
     /// ([`crate::process_runtime`]). Does no I/O: connections open at
     /// checkout. A plan that keeps connections open
     /// ([`KeptOpen::Connections`]) also starts the task that opens them
-    /// (`keep_open`), on the process runtime.
+    /// (`upkeep`), on the process runtime.
     pub fn new(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
         let deadlines = PoolDeadlines::of_plan(&plan);
         CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
@@ -1103,6 +1020,7 @@ impl CorePool {
                 reserve: Reserve::NoReserve,
                 kept_open: KeptOpen::NoConnections,
             },
+            idle_close: IdleClose::Never,
             ..self.plan
         };
         let home = ConnectionHome::CheckoutRuntime;
@@ -1157,9 +1075,10 @@ impl CorePool {
                 batch_permits: Arc::new(Semaphore::new(usize_of_u32(plan.sizing.batch_limit()))),
             },
         };
-        start_keeper(&pool, &plan, home);
+        let upkeep = Upkeep::start(&pool, &plan, home);
         CorePool {
             pool,
+            _upkeep: upkeep,
             deadlines,
             plan,
             connect,
@@ -1819,6 +1738,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -1927,7 +1847,7 @@ impl PooledConnection {
             prepared_follower,
             &first_answer,
         ));
-        let outcome = run_bounded(pair, bounding).await;
+        let outcome = run_bounded(pair, bounding, || self.cancel_target()).await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
         self.carried(
@@ -2054,7 +1974,12 @@ impl PooledConnection {
             return;
         };
         self.discard();
-        let read = run_bounded(prepared_form(&self.pooled().client, follower), bounding).await;
+        let read = run_bounded(
+            prepared_form(&self.pooled().client, follower),
+            bounding,
+            || self.cancel_target(),
+        )
+        .await;
         match read {
             BoundedOutcome::Completed(Ok(prepared)) => {
                 self.disposition = Disposition::Reusable;
@@ -2085,6 +2010,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count(&self.pooled().client, self.protocol, statement, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2369,7 +2295,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let text = command.text(self.pooled().idle_bound_at_begin, deadline);
-        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2402,7 +2331,10 @@ impl PooledConnection {
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2450,8 +2382,12 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome =
-            run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            run_command(&self.pooled().client, sql),
+            Bounding::Unbounded,
+            || self.cancel_target(),
+        )
+        .await;
         cancel.disarm();
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
@@ -2499,6 +2435,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2576,6 +2513,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2661,6 +2599,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2814,6 +2753,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             query_first_rows_unnamed(&self.pooled().client, sql, parameters, most, &sent, &read),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2841,6 +2781,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count_unnamed(&self.pooled().client, sql, parameter_types, values, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2873,7 +2814,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
-        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2905,7 +2849,10 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         cancel.disarm();
         self.settle(name, outcome)
     }
@@ -2931,7 +2878,6 @@ impl PooledConnection {
         Ok(Bounding::CancelAfter {
             left,
             bound: deadline.statement_bound(),
-            target: Box::new(self.cancel_target()),
         })
     }
 
@@ -3274,7 +3220,10 @@ fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
     }
 }
 
-/// The bound of one run, with what a cancel needs.
+/// The bound of one run. The [`CancelTarget`] is built lazily only if the
+/// run actually hits its deadline, avoiding a heap allocation and TLS/token
+/// clones on every normal statement.
+#[derive(Clone, Copy)]
 enum Bounding {
     /// No deadline: [`PooledConnection::run_schema_change_in_transaction`] only. Its caller
     /// holds a [`CancelOnDrop`] for the time of the run.
@@ -3282,11 +3231,7 @@ enum Bounding {
     /// After `left` the core sends a cancel request, then waits
     /// [`CANCEL_GRACE`]. `bound` is the declared bound of the deadline, for
     /// the error.
-    CancelAfter {
-        left: Duration,
-        bound: Duration,
-        target: Box<CancelTarget>,
-    },
+    CancelAfter { left: Duration, bound: Duration },
 }
 
 /// How a bounded run ended.
@@ -3305,22 +3250,19 @@ enum BoundedOutcome<T> {
     },
 }
 
-async fn run_bounded<T, F>(future: F, bounding: Bounding) -> BoundedOutcome<T>
+async fn run_bounded<T, F, C>(future: F, bounding: Bounding, make_cancel: C) -> BoundedOutcome<T>
 where
     F: std::future::Future<Output = Result<T, AttemptError>>,
+    C: FnOnce() -> CancelTarget,
 {
     match bounding {
         Bounding::Unbounded => BoundedOutcome::Completed(future.await),
-        Bounding::CancelAfter {
-            left,
-            bound,
-            target,
-        } => {
+        Bounding::CancelAfter { left, bound } => {
             tokio::pin!(future);
             match tokio::time::timeout(left, &mut future).await {
                 Ok(result) => BoundedOutcome::Completed(result),
                 Err(_elapsed) => {
-                    let cancel = target.send().await;
+                    let cancel = make_cancel().send().await;
                     match tokio::time::timeout(CANCEL_GRACE, &mut future).await {
                         Ok(result) => BoundedOutcome::CompletedAfterCancel { result, bound },
                         Err(_elapsed) => BoundedOutcome::Abandoned { bound, cancel },
@@ -3564,7 +3506,11 @@ mod tests {
         let returned_at = Instant::now();
         let at_once = returned_at;
         assert_eq!(
-            hand_out(IdlePing::EveryCheckout, ConnectionState::New, at_once),
+            hand_out(
+                IdlePing::EveryCheckout,
+                ConnectionState::OpenedAt(at_once),
+                at_once
+            ),
             HandOut::AfterPing
         );
         assert_eq!(
@@ -3599,7 +3545,7 @@ mod tests {
             HandOut::AfterPing
         );
         assert_eq!(
-            hand_out(ping, ConnectionState::New, returned_at),
+            hand_out(ping, ConnectionState::OpenedAt(returned_at), returned_at),
             HandOut::AsIs
         );
     }
@@ -3617,7 +3563,7 @@ mod tests {
             HandOut::AsIs
         );
         assert_eq!(
-            hand_out(IdlePing::Off, ConnectionState::New, later),
+            hand_out(IdlePing::Off, ConnectionState::OpenedAt(later), later),
             HandOut::AsIs
         );
     }
@@ -3676,8 +3622,29 @@ mod tests {
 
     #[tokio::test]
     async fn an_unbounded_run_is_completed() {
-        let outcome = run_bounded(async { Ok::<u64, AttemptError>(7) }, Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            async { Ok::<u64, AttemptError>(7) },
+            Bounding::Unbounded,
+            || unreachable!("unbounded run builds no cancel target"),
+        )
+        .await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(7))));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn completed_bounded_run_builds_no_cancel_target() {
+        let cancel_builds = std::sync::atomic::AtomicUsize::new(0);
+        let bounding = Bounding::CancelAfter {
+            left: Duration::from_secs(10),
+            bound: Duration::from_secs(10),
+        };
+        let outcome = run_bounded(async { Ok::<u64, AttemptError>(42) }, bounding, || {
+            cancel_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            unreachable!("completing run must never construct CancelTarget")
+        })
+        .await;
+        assert!(matches!(outcome, BoundedOutcome::Completed(Ok(42))));
+        assert_eq!(cancel_builds.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// A run with no deadline (a schema change) that its caller drops before

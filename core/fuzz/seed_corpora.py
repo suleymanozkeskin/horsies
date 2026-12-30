@@ -217,7 +217,7 @@ def seed_frames() -> None:
             b"",
         ),
         "init_host": (
-            b'{"kind":"init","protocol":26,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"},"statement_log":"off"}},"process_name":"perennial-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
+            b'{"kind":"init","protocol":26,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"pool_idle_close":{"kind":"after","microseconds":600000000},"server_sessions":{"kind":"kept"},"statement_log":"off"}},"process_name":"perennial-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
             b"",
         ),
         "run_isolated": (
@@ -464,6 +464,7 @@ def seed_manifests() -> None:
             "max_overflow": 30,
             "pool_timeout_micros": 30000000,
             "pool_recycle": {"kind": "AFTER_MICROSECONDS", "microseconds": 1800000000},
+            "pool_idle_close": {"kind": "AFTER_MICROSECONDS", "microseconds": 600000000},
             "echo": False,
             "tcp_keepalives": {"kind": "ON", "idle_seconds": 30, "interval_seconds": 10, "probes": 3},
             "tcp_user_timeout": {"kind": "AFTER", "microseconds": 30000000},
@@ -545,6 +546,7 @@ def seed_manifests() -> None:
             "worker_pool_pre_ping": False,
             "pool_timeout_micros": 30000000,
             "pool_recycle": {"kind": "AFTER_MICROSECONDS", "microseconds": 1800000000},
+            "pool_idle_close": {"kind": "AFTER_MICROSECONDS", "microseconds": 600000000},
             "echo": False,
             "tcp_keepalives": {"kind": "ON", "idle_seconds": 30, "interval_seconds": 10, "probes": 3},
             "tcp_user_timeout": {"kind": "AFTER", "microseconds": 30000000},

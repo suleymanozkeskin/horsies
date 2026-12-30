@@ -145,6 +145,7 @@ fn database_manifest(
                 max_overflow,
                 pool_timeout_micros: config.pool_timeout,
                 pool_recycle: config.pool_recycle,
+                pool_idle_close: config.pool_idle_close,
                 echo: config.echo,
                 tcp_keepalives,
                 tcp_user_timeout,
@@ -163,7 +164,7 @@ fn database_manifest(
 #[cfg(test)]
 mod tests {
     use crate::core::config::socket::input::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-    use crate::manifest::{parse_producer_manifest, PoolRecycle};
+    use crate::manifest::{parse_producer_manifest, PoolIdleClose, PoolRecycle};
 
     use super::*;
 
@@ -192,6 +193,7 @@ mod tests {
             max_overflow: 0,
             pool_timeout: crate::manifest::WholeMicroseconds::from_micros(0),
             pool_recycle: PoolRecycle::Never,
+            pool_idle_close: PoolIdleClose::Never,
             retain_rerun_input_default: true,
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
@@ -214,6 +216,7 @@ mod tests {
         assert_eq!(database.max_overflow.get(), 0);
         assert_eq!(database.pool_timeout_micros.get(), 0);
         assert_eq!(database.pool_recycle, PoolRecycle::Never);
+        assert_eq!(database.pool_idle_close, PoolIdleClose::Never);
         assert!(manifest.send.retain_rerun_input_default);
     }
 
