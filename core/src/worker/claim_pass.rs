@@ -74,11 +74,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::terminalization::RunKey;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
-use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
     decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
+pub use crate::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::telemetry::logged_step::LoggedStep;
@@ -105,6 +105,8 @@ mod kept_claim_tests;
 #[cfg(test)]
 mod locked_run_tests;
 #[cfg(test)]
+mod missing_partition_tests;
+#[cfg(test)]
 mod owed_permit_tests;
 #[cfg(test)]
 mod permit_return_tests;
@@ -118,13 +120,6 @@ mod refused_begin_tests;
 
 #[cfg(test)]
 mod refused_wake_up_tests;
-
-/// Delay applied when releasing an attempt whose task body is absent, whose
-/// value codec temporarily refused decoding before `begin`, or whose claim pass
-/// a failure ended: the cause may still hold at the next claim, so the attempt
-/// is not due at once.
-pub const UNHOSTED_OR_CODEC_RELEASE_DELAY: Duration =
-    Duration::from_secs(NO_BODY_RELEASE_DELAY_SECS);
 
 /// When an attempt is due after its release whose read or begin failed after
 /// `waited`: after the release delay, or after `waited` when that is longer. So
@@ -614,8 +609,10 @@ pub struct ClaimPassOutcome {
     /// the cause is not of their row, or no begin of the pass showed that it is. Each
     /// waits again after the release delay, and comes back until the cause is gone.
     pub refused_begins: BTreeMap<String, usize>,
-    /// `(task_run_id, leaf_name)` entries whose partitioned leaf table was missing.
-    pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
+    /// The partitions that attempts of the pass need and the database does not have, by
+    /// name. The claim of each such attempt is in `unbegun`: it waits again after the
+    /// release delay, with nothing counted, and comes back until the partition is there.
+    pub missing_partitions: BTreeMap<String, MissingPartition>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
     pub reconciled_without_dispatch: usize,
     /// The claims whose begin left nothing to run and nothing that is due again
@@ -633,6 +630,15 @@ pub struct ClaimPassOutcome {
     pub left: LeftInRoutes,
     pub claimed_count: usize,
     pub end: ClaimPassEnd,
+}
+
+/// The attempts of one pass that need the same missing partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingPartition {
+    pub attempts: usize,
+    /// The first of these attempts, which the log line names.
+    pub first_task_run_id: Uuid,
+    pub first_log: AttemptLog,
 }
 
 /// One claimed attempt that the pass works on, held by the worker.
@@ -716,6 +722,7 @@ pub(crate) async fn run_claim_and_begin_pass(
         stop,
     };
     pass.begin_claims(claims, &mut outcome).await;
+    log_missing_partitions(request.worker_id, &outcome.missing_partitions);
     Ok(outcome)
 }
 
@@ -1221,7 +1228,7 @@ struct ReadClaims {
 }
 
 /// The claims of `claims` by what `read` gave them. A claim whose leaf is
-/// missing is noted in `outcome`.
+/// missing goes back ([`ClaimPassOutcome::partition_missing`]).
 fn with_rows(
     claims: Vec<ClaimInPass>,
     read: TaskRunInputReadOutcome,
@@ -1238,10 +1245,7 @@ fn with_rows(
         let id = claim.claimed.task_run_id;
         match (missing_leaves.get(&id), found.remove(&id)) {
             (Some(leaf_name), _) => {
-                outcome
-                    .missing_leaf_task_run_ids
-                    .push((id, leaf_name.clone()));
-                outcome.reconciled_without_dispatch += 1;
+                outcome.partition_missing(claim, leaf_name);
             }
             (None, Some(row)) => with_row.push((claim, row)),
             (None, None) => without_row.push(claim),
@@ -1375,6 +1379,26 @@ impl ClaimPassOutcome {
                 due,
                 reason,
             }));
+    }
+
+    /// Notes that the database does not have the partition `leaf_name`, which the attempt
+    /// of `claim` needs, and gives the claim back, due again after the release delay. The
+    /// cause is not of the run, so nothing is counted for it and the run does not end.
+    fn partition_missing(&mut self, claim: ClaimInPass, leaf_name: &str) {
+        match self.missing_partitions.get_mut(leaf_name) {
+            Some(missing) => missing.attempts += 1,
+            None => {
+                let first = MissingPartition {
+                    attempts: 1,
+                    first_task_run_id: claim.claimed.task_run_id,
+                    first_log: AttemptLog::of_claim(&claim.claimed),
+                };
+                let _absent = self.missing_partitions.insert(leaf_name.to_owned(), first);
+            }
+        }
+        let due = due_after_a_failure(Duration::ZERO);
+        self.give_back([claim], due, ClaimReleaseReason::PartitionMissing);
+        self.reconciled_without_dispatch += 1;
     }
 
     /// Notes that the begin of `item` alone was refused with `state`, with nothing counted:
@@ -1802,6 +1826,27 @@ fn log_refused_begins(worker_id: i32, refused: &BTreeMap<String, usize>) {
     );
 }
 
+/// Logs the partitions that attempts of one pass of the worker `worker_id` need and the
+/// database does not have, one line for each partition with its first attempt.
+fn log_missing_partitions(worker_id: i32, missing: &BTreeMap<String, MissingPartition>) {
+    for (partition, found) in missing {
+        tracing::warn!(
+            worker_id,
+            partition = partition.as_str(),
+            attempts = found.attempts,
+            task_run_id = %found.first_task_run_id,
+            attempt = found.first_log.attempt.get(),
+            workflow_run_id = found.first_log.step.run_field(),
+            step_seq = found.first_log.step.seq_field(),
+            "the partition perennial.{partition} is missing, and {} claimed attempt(s) need it, \
+             the first of task run {}; each waits again after the release delay until the \
+             partition is there",
+            found.attempts,
+            found.first_task_run_id
+        );
+    }
+}
+
 /// What a failed begin says of its attempts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BeginFailure {
@@ -1887,8 +1932,8 @@ impl BeginLocks {
 
 /// Routes the outcome `begin` that a begin gave `item` into `outcome`: a begun
 /// attempt with a decoded input to dispatch, one with an erased input or a stop
-/// request before its launch to its immediate end, a missing leaf and a dropped
-/// claim to their lists, an attempt that is not due to its release, every other
+/// request before its launch to its immediate end, a dropped claim to its list, an
+/// attempt that is not due or whose partition is missing to its release, every other
 /// case to the reconciled count. It does no I/O.
 fn route_begin_outcome(
     worker_id: i32,
@@ -1927,10 +1972,7 @@ fn route_begin_outcome(
             );
         }
         BeginAttemptOutcome::MissingLeaf { leaf_name } => {
-            outcome
-                .missing_leaf_task_run_ids
-                .push((item.read.claimed.task_run_id, leaf_name.clone()));
-            outcome.reconciled_without_dispatch += 1;
+            outcome.partition_missing(item.into_claim(), leaf_name);
         }
         BeginAttemptOutcome::SourceStateConflict => {
             outcome.dropped(&item, DroppedClaimCause::SourceStateConflict);
@@ -1997,6 +2039,7 @@ pub(crate) async fn begin_claimed_ahead(
     };
     begins.begin(ready, &mut outcome).await;
     log_refused_begins(worker_id, &outcome.refused_begins);
+    log_missing_partitions(worker_id, &outcome.missing_partitions);
     outcome
 }
 

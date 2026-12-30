@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::broker::claims::{poll_attempt_stop_states, AttemptStopState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+pub use crate::broker::process_listener::CANCEL_CHANNEL;
 use crate::core::task::AttemptStopCause;
 use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
@@ -37,9 +38,6 @@ use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, Se
 mod router_tests;
 #[cfg(test)]
 mod tests;
-
-/// PostgreSQL `NOTIFY` channel for stop requests on running attempts.
-pub const CANCEL_CHANNEL: &str = "perennial_task_cancel";
 
 /// Maximum characters quoted from a malformed cancel notice payload.
 pub const MAX_QUOTED_NOTICE_CHARS: usize = 120;

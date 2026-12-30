@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod boot_failure;
+pub mod child_command;
 pub(crate) mod client_family;
 pub mod codec;
 pub mod config;
@@ -23,6 +24,8 @@ pub mod types;
 pub mod value_codec;
 pub(crate) mod wake_up_fence;
 pub(crate) mod width;
+pub mod worker_bounds;
+pub mod worker_liveness;
 pub mod workflow;
 
 // Re-exports for convenience.

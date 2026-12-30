@@ -324,6 +324,12 @@ status = "released"
 promise = "A task body has no wait; the outer app inside a worker child is a defect."
 
 [[promises]]
+id = "C24"
+area = "Claim and run"
+status = "released"
+promise = "A read of the fencing token or of the attempt facts outside a run, or in work that has no run, is refused."
+
+[[promises]]
 id = "C23p"
 area = "Check and replay test"
 status = "planned"
@@ -1364,6 +1370,12 @@ status = "released"
 promise = "`Retention.forever()` keeps the terminal record forever (never dropped, never purged). An unset retention uses the default class (in Python, `retention=None` means not set)."
 
 [[promises]]
+id = "H15"
+area = "History and retention"
+status = "released"
+promise = "A workflow start whose id is in a closed retention range is refused with the name of the range and writes nothing."
+
+[[promises]]
 id = "K1"
 area = "Contracts and check"
 status = "released"
@@ -1452,6 +1464,12 @@ id = "K15"
 area = "Contracts and check"
 status = "released"
 promise = "Library errors are sorted into families. Retries and the metrics follow the code."
+
+[[promises]]
+id = "K16"
+area = "Contracts and check"
+status = "released"
+promise = "The core reads every form of declaration that its schema allows and refuses a number outside its bounds."
 
 [[promises]]
 id = "L1"
@@ -1554,6 +1572,18 @@ id = "L17"
 area = "Worker liveness"
 status = "planned"
 promise = "The retry of an attempt that was lost with its worker begins only after that worker had the time to learn it and to end its child processes. Only a machine that stood still longer than that, and whose clocks did not show it, can still run the earlier attempt, up to its next beat."
+
+[[promises]]
+id = "L18"
+area = "Worker liveness"
+status = "released"
+promise = "A worker whose session connection is still lost after an outage claims no task until that connection is back."
+
+[[promises]]
+id = "L19"
+area = "Worker liveness"
+status = "released"
+promise = "The connection need that a worker states is the sum of its parent pool, its listener, its beat and the pools of all its children, serving and draining."
 
 [[promises]]
 id = "O01p"
@@ -1956,6 +1986,24 @@ status = "released"
 promise = "With synchronous replication, a failover to the synchronous standby loses no commit that Perennial acknowledged. A write that the standby does not confirm ends at its time limit and is not acknowledged. Such a write can already be on the primary and not on the standby, so a failover can lose it, and a reader of the primary can see it before the failover. With asynchronous replication, a failover can lose the last commits."
 
 [[promises]]
+id = "P14"
+area = "SQL contracts"
+status = "released"
+promise = "A clock error on a worker, a scheduler or a producer changes no lease, retry, schedule or key window, and it moves an absolute deadline by the clock error of the producer. A send from a producer whose clock error is too large is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE` and writes nothing."
+
+[[promises]]
+id = "P15"
+area = "SQL contracts"
+status = "released"
+promise = "A client on a direct connection finds a silently dead socket within the limits of its `tcp_user_timeout` and keepalive settings, in a write and when it is idle."
+
+[[promises]]
+id = "P16"
+area = "SQL contracts"
+status = "released"
+promise = "The database refuses a row that breaks a rule of its table and names the rule."
+
+[[promises]]
 id = "R01p"
 area = "The shared run"
 status = "planned"
@@ -2200,6 +2248,12 @@ area = "Retry and crash"
 status = "retired"
 promise = "Three manual calls (stale read, RUNNING pass, CLAIMED pass) do by hand what the reaper does."
 reason = "Three manual recovery calls were retired; the automatic monotonic reaper, health and drain replace them."
+
+[[promises]]
+id = "R21"
+area = "Retry and crash"
+status = "released"
+promise = "A cancel whose reply is lost ends the run once, and the same command again answers the stored answer of the first."
 
 [[promises]]
 id = "R20p"

@@ -74,7 +74,7 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
                 pool_timeout_micros: WholeMicroseconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS),
                 pool_recycle: CHILD_POOL_MAX_AGE,
                 pool_idle_close: database.connection.pool_idle_close,
-                echo: false,
+                echo: database.connection.statement_log.echo(),
                 tcp_keepalives: database.connection.tcp_keepalives,
                 tcp_user_timeout: database.connection.tcp_user_timeout,
             },
@@ -95,6 +95,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
+    use crate::broker::core_rows::StatementLog;
     use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
     use crate::db::KeptOpen;
     use crate::worker::executor::protocol::{
@@ -165,6 +166,7 @@ mod tests {
         assert_eq!(database.pool_recycle, CHILD_POOL_MAX_AGE);
         assert_eq!(database.tcp_keepalives, TcpKeepalivesConfig::default());
         assert_eq!(database.tcp_user_timeout, TcpUserTimeoutConfig::default());
+        assert!(!database.echo);
         assert_eq!(
             setup.profile,
             PoolProfile::Child {
@@ -185,6 +187,7 @@ mod tests {
                     "postgresql://user:secret@direct/app".to_owned(),
                 ),
             },
+            statement_log: StatementLog::Info,
         };
         let setup = child_handle_setup(&init(
             ChildKind::SharedThread(SharedThreadChild {
@@ -214,6 +217,7 @@ mod tests {
             database.tcp_user_timeout,
             TcpUserTimeoutConfig::SystemDefault
         );
+        assert!(database.echo, "the statement log of the worker is on");
         assert!(!database.pool_pre_ping);
         assert_eq!(
             setup.profile,
