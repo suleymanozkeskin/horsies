@@ -147,7 +147,7 @@ import { WalkWork, atOnce, inTurns } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
-import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapBodyCallback, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeChildHookAnswer,
   NativeChildHookInvocation,
@@ -1430,7 +1430,7 @@ export function createHostCallbacks(
 
   const taskBody =
     taskMap.size > 0
-      ? wrapNativeCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
+      ? wrapBodyCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
           const impl = taskMap.get(inv.taskName);
 
           if (impl === undefined) {
@@ -1460,7 +1460,7 @@ export function createHostCallbacks(
 
   const dbStepBody =
     dbStepMap.size > 0
-      ? wrapNativeCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
+      ? wrapBodyCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
           const impl = dbStepMap.get(inv.taskName);
 
           if (impl === undefined) {
@@ -1501,7 +1501,7 @@ export function createHostCallbacks(
 
   const durableBody =
     durableMap.size > 0
-      ? wrapNativeCallback<NativeDurableInvocation, NativeDurableAnswer>(async (inv) => {
+      ? wrapBodyCallback<NativeDurableInvocation, NativeDurableAnswer>(async (inv) => {
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = durableMap.get(key);
 
@@ -1540,7 +1540,7 @@ export function createHostCallbacks(
 
   const graphBuilder =
     graphMap.size > 0
-      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>(async (inv) => {
+      ? wrapBodyCallback<NativeGraphInvocation, NativeGraphAnswer>(async (inv) => {
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = graphMap.get(key);
           const graphBody = impl?._graphBody;

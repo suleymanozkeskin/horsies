@@ -1,5 +1,5 @@
 // A shared async child may have up to 1,000 seats. While its event loop is busy, the runs that the core starts wait for
-// the loop: each of them runs its body. Real worker process, real Postgres, on Bun and on Node.
+// the loop: each of them runs its body, and the time of all bodies together does not count as one block of the loop. Real worker process, real Postgres, on Bun and on Node.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -31,9 +31,10 @@ const SCRIPT = [
   `const hold = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const flow = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
   `const spinFor = (milliseconds) => { const until = performance.now() + milliseconds; while (performance.now() < until) { /* hold the loop */ } };`,
-  // A spin holds the event loop for 3 ms and a hold for 3.5 s: both are below the block limit of 5 s.
+  // A spin holds the event loop for 6 ms and a hold for 3.5 s: both are below the block limit of 5 s. All spins together take
+  // more than the limit.
   `const definitions = Definitions({`,
-  `  tasks: [implement(spin, async (_attempt, input) => { spinFor(3); return ok(input); }), implement(hold, async (_attempt, marker) => { writeFileSync(marker, "held"); spinFor(3_500); return ok(null); })],`,
+  `  tasks: [implement(spin, async (_attempt, input) => { spinFor(6); return ok(input); }), implement(hold, async (_attempt, marker) => { writeFileSync(marker, "held"); spinFor(3_500); return ok(null); })],`,
   `  workflows: [implement(flow, async (_ctx, input) => ok(input))],`,
   `});`,
   `const created = Perennial.create(definitions, {`,
