@@ -79,7 +79,7 @@ pub enum TaskSharing {
     /// On the seats of its declared mode.
     SharesProcess,
     /// It stood in a child process incident: `runs_left` of its attempts still
-    /// have to end alone without a crash. The others share a process.
+    /// have to end alone without a crash, one at a time. The others share a process.
     OnTest {
         runs_left: u32,
         since: DateTime<Utc>,
