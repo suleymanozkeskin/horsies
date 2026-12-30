@@ -18,8 +18,8 @@ use super::detail::{
     DetailText, DETAIL_TEXT_CUT_MARKER, QUARANTINE_DETAIL_PROBLEMS_KEPT,
     QUARANTINE_DETAIL_TEXT_MAXIMUM,
 };
-use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
-use crate::workflow_engine::durable::DurableStepKind;
+use crate::workflow_engine::stored_run::DurableStepKind;
+use perennial_core_model::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 
 /// The most steps of a stop that a detail keeps; its count holds them all. It is
 /// the number of the kept problems of a refused graph build: enough to compare two

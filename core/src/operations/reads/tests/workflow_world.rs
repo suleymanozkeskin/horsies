@@ -14,20 +14,20 @@ use std::sync::Arc;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
-use crate::client::Connected;
-use crate::operations::reads::ExpectedDefinition;
-use crate::refusal::{RegisteredName, WorkflowRunId};
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
 };
+use crate::operations::reads::ExpectedDefinition;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::refusal::{RegisteredName, WorkflowRunId};
 
 use super::support::connect_plain;
 
@@ -106,7 +106,7 @@ where
 /// Runs the next wake-up of `dur.w` with `body` and the codec `codec`.
 pub(super) async fn durable_turn_with_codec<F>(
     h: &GraphTestHarness,
-    codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    codec: Arc<dyn perennial_core_model::core::value_codec::ValueCodec>,
     body: F,
 ) where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,

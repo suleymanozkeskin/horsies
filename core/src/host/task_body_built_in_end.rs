@@ -16,9 +16,9 @@
     clippy::allow_attributes_without_reason
 )]
 
-use crate::catalog::BuiltInCode;
-use crate::core::task::fn_trait::RawTaskResult;
-use crate::core::task::{OperationalCode, TaskError};
+use perennial_core_model::catalog::BuiltInCode;
+use perennial_core_model::core::task::fn_trait::RawTaskResult;
+use perennial_core_model::core::task::{OperationalCode, TaskError};
 
 /// The end of a task body whose answer names the built-in code `code`.
 ///

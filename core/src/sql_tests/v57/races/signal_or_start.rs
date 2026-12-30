@@ -21,23 +21,15 @@ use uuid::Uuid;
 use super::harness::{count, run_lock_key, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, durable, pid_in, until_hour};
 use crate::broker::core_rows::{checkout_batch, execute_in, StatementLog};
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
 use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::keys::workflow_key_digest;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::send_types::SendOnce;
-use crate::db::{IsolationLevel, ParameterType, TypedStatement};
-use crate::workflow_engine::durable::recorded_calls::{
-    DurableSignalOrStartRequest, RecordedSignalOrStart,
-};
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember};
-use crate::workflow_engine::durable::{
+use crate::durable::recorded_calls::{DurableSignalOrStartRequest, RecordedSignalOrStart};
+use crate::durable::waits::{SignalArrival, WaitMember};
+use crate::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
 };
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::keys::workflow_key_digest;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
@@ -47,6 +39,12 @@ use crate::workflow_engine::signals::{
     SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalSendAnswer, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use perennial_core_db::db::{IsolationLevel, ParameterType, TypedStatement};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
+use perennial_core_model::core::task::send_types::SendOnce;
 
 /// The durable function that makes recorded calls.
 const CALLER: &str = "dur.caller";

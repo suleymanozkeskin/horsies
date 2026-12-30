@@ -11,28 +11,30 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::core::task::ExecutionMode;
-use crate::events::{decode_event, AnyEvent, EventTypeName};
-use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-use crate::telemetry::registry::{
-    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
-};
-use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
 use crate::test_support::notices::{numbered_notice, numbers_of};
-use crate::test_support::telemetry::{counted_series_of, series_of};
-use crate::worker::executor::protocol::BoundedText;
+use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::{
     encode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
     ChildLogLevel, ChildProgram, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
-    ParentFrame, ProcessId, ReadyFrame, ReportedBootCause, RssMb, HEADER_BYTES,
+    ParentFrame, ProcessId, ReadyFrame, ReportedBootCause, HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    SPAWNER_STOP_WAIT, STATE_WAIT,
 };
-use crate::worker::executor::supervisor::{
-    BootFailureCause, ChildCommand, LossCause, Spawner, CHILD_KILL_WAIT,
+use crate::worker::executor::supervisor::{BootFailureCause, LossCause, Spawner, CHILD_KILL_WAIT};
+use crate::worker::telemetry::{Emitted, Offer, SentEventTypes, TelemetryOn};
+use perennial_core_model::core::bounded_values::BoundedText;
+use perennial_core_model::core::child_command::ChildCommand;
+use perennial_core_model::core::reported_work::RssMb;
+use perennial_core_model::core::task::ExecutionMode;
+use perennial_core_model::events::{decode_event, AnyEvent, EventTypeName};
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+use perennial_core_telemetry::telemetry::registry::{
+    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
+use perennial_core_telemetry::telemetry::series_in_tests::series_of;
 
 /// The handler names that the registry of a test declares.
 const ON_END: &str = "app.hooks.on_end";
@@ -61,10 +63,11 @@ fn handler_init() -> crate::worker::executor::protocol::InitFrame {
             1_048_576,
         )
         .unwrap(),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -110,7 +113,7 @@ impl Harness {
         let (points, queue) = TelemetryOn::with_event_queue(
             Arc::clone(&registry),
             NonZeroUsize::new(capacity).unwrap(),
-            crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
+            crate::worker::telemetry::EVENT_QUEUE_BYTE_BOUND,
             sent,
         )
         .unwrap();
@@ -267,14 +270,14 @@ fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
         task_id: uuid::Uuid::from_u128(7),
         task_name: BoundedText::new("send_email".to_owned()).unwrap(),
         queue_name: BoundedText::new("default".to_owned()).unwrap(),
-        attempt: crate::events::AttemptNumber::try_from(1).unwrap(),
+        attempt: perennial_core_model::events::AttemptNumber::try_from(1).unwrap(),
         worker_id: BoundedText::new("worker-1".to_owned()).unwrap(),
         child_execution: ExecutionMode::Isolated,
-        seat_end: crate::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
-        error_code: crate::catalog::BuiltInCode::TaskTimeout,
+        seat_end: perennial_core_model::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
+        error_code: perennial_core_model::catalog::BuiltInCode::TaskTimeout,
         started_at: Utc::now(),
         ended_at: Utc::now(),
-        trace: crate::events::RunTrace::NoCarrier,
+        trace: perennial_core_model::events::RunTrace::NoCarrier,
         workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
     }
 }
@@ -433,7 +436,7 @@ async fn a_full_queue_drops_and_counts_queue_full() {
     let go = dir.file("go");
     let ready = send(&[ChildFrame::Ready(ReadyFrame {
         pid: ProcessId::new(1).unwrap(),
-        rss: crate::worker::executor::protocol::RssReading::Unreadable,
+        rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
     })]);
     let script = format!(
         r#"{}while [ ! -e "{go}" ]; do sleep 0.05; done; {ready}{}"#,
@@ -512,7 +515,7 @@ async fn the_stop_writes_the_waiting_events_then_the_stop_frame() {
 async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
     let ready = send(&[ChildFrame::Ready(ReadyFrame {
         pid: ProcessId::new(1).unwrap(),
-        rss: crate::worker::executor::protocol::RssReading::Unreadable,
+        rss: perennial_core_model::core::reported_work::RssReading::Unreadable,
     })]);
     let script = format!("{}{ready}sleep 60", take_init());
     let short_exit = HandlerChildBounds {
@@ -548,7 +551,9 @@ fn stats(handlers: &[(&str, u64, u64)], rss_mib: f64) -> ChildFrame {
                 .collect(),
         )
         .unwrap(),
-        rss: crate::worker::executor::protocol::RssReading::Mb(RssMb::new(rss_mib).unwrap()),
+        rss: perennial_core_model::core::reported_work::RssReading::Mb(
+            RssMb::new(rss_mib).unwrap(),
+        ),
     })
 }
 

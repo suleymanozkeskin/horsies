@@ -12,8 +12,8 @@ use crate::web::run_parts::{
 };
 use crate::web::time_text::RunIdView;
 use crate::web::view::step_kind_text;
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::workflow_engine::signals::SignalDelivery;
+use perennial_core_model::events::feed_codes::HookNotStartedCause;
 
 fn published(name: &str, publish_count: i32, value: ShownValueView) -> PublishedValueView {
     PublishedValueView {

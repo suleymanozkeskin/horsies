@@ -40,36 +40,37 @@ use super::{
     HeldWorkflowCall, HeldWriteError, OutboxError, CALLER_COMMAND_PAYLOAD_MAXIMUM,
     COMMAND_PAYLOAD_VERSION,
 };
+use crate::broker::caller_transaction::held_call::HeldCallAnswer;
+use crate::broker::caller_transaction::held_signal::{
+    hold_signal_in_outbox, hold_signal_on_perennial,
+};
+use crate::broker::caller_transaction::held_signal_or_start::hold_signal_or_start_on_perennial;
+use crate::broker::caller_transaction::held_signal_or_start::SignalOrStartHeldError;
+use crate::broker::caller_transaction::runner::CallerRun;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::repeat::{
-    read_prepared_workflow_start, write_len_prefixed, write_prepared_workflow_start, BinaryReader,
-    TextFormKind,
+    read_prepared_workflow_start, write_len_prefixed, write_prepared_workflow_start,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
-use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
-use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
-use crate::core::history::rerun::caller::CallerTransactionId;
-use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    STORED_VALUE_MAXIMUM,
-};
-use crate::db::{Transaction, WorkDeadline};
-use crate::operations::caller::runner::CallerRun;
-use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_perennial};
-use crate::operations::caller::signals::signal_or_start::{
-    hold_signal_or_start_on_perennial, SignalOrStartHeldError,
-};
-use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
-use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
+use crate::history::identity::call_clock::{CallClock, IdTimeTooFar};
+use crate::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::history::rerun::caller::CallerTransactionId;
+use crate::history::rerun::caller::OwnTransaction;
+use crate::workflow_engine::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     validate_signal_name, PreparedMatchKey, PreparedSignal, PreparedSignalOrStart, SignalNameKind,
     SignalTargetKnowledge,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_db::db::{Transaction, WorkDeadline};
+use perennial_core_model::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::defaults::MATCH_KEY_STORED_MAXIMUM;
+use perennial_core_model::core::defaults::STORED_VALUE_MAXIMUM;
+use perennial_core_model::core::id_texts::{BinaryReader, TextFormKind};
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+};
 
 /// The held signal kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -770,7 +771,7 @@ pub(crate) async fn outbox_retention_of_class(
     retention_class_id: i16,
 ) -> super::call_names::OutboxRetention {
     use super::call_names::OutboxRetention;
-    use crate::broker::registries::RetentionKind;
+    use perennial_core_model::core::declarations::RetentionKind;
     let row = crate::test_support::connect(url)
         .await
         .query_one(
@@ -794,16 +795,16 @@ pub(crate) async fn outbox_retention_of_class(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::operations::reads::ExpectedForm;
-    use crate::operations::CallName;
-    use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
-    use crate::workflow_engine::durable::expected_run::RefDefinition;
+    use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+    use crate::workflow_engine::expected_run::ExpectedForm;
+    use crate::workflow_engine::expected_run::RefDefinition;
     use crate::workflow_engine::signals::{
         prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
     };
+    use perennial_core_model::core::call_name::CallName;
 
     fn prepared_signal(match_key: SignalMatchKey) -> PreparedSignal {
-        let request_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("id");
+        let request_id = crate::history::identity::uuid7::mint_workflow_id().expect("id");
         prepare_signal(
             SignalSendRequest {
                 target: WorkflowRunLocation {

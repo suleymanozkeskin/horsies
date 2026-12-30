@@ -23,6 +23,10 @@ use tokio::sync::{Mutex, Notify};
 
 use uuid::Uuid;
 
+use crate::durable::{
+    CallInput, DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
+    DurableSuspendSignal, InvalidDurableCall, RecordSlot,
+};
 use crate::host::body_end::{
     settle_by_seal, unreadable_record_detail, BodySeal, EndingFailure, HostBodyEnd, Keeping,
     RecordUnreadablePlace,
@@ -30,14 +34,13 @@ use crate::host::body_end::{
 use crate::host::call_name::ContextCallName;
 use crate::host::hosted_steps::{CodeAccess, HostServices};
 use crate::host::running_body::wake_up_body_scope::WakeUpBodyScope;
-use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
-use crate::workflow_engine::durable::{
-    CallInput, DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
-    DurableSuspendSignal, InvalidDurableCall, RecordSlot, WorkflowRunOrigin,
-};
 use crate::workflow_engine::quarantine::detail::DetailText;
 use crate::workflow_engine::quarantine::live_call::CodeAtStep;
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::run_origin::WorkflowRunOrigin;
+use perennial_core_model::refusal::{
+    BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
+};
 
 /// A context call began while another call of the same body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -264,19 +267,21 @@ pub struct ContextCell {
     /// The crash plan of the test runtime that runs the wake-up, read where
     /// the wake-up made the context. A body calls from its own thread or
     /// task, which has no plan of its own; each call task takes this one.
-    crash_plan: Option<crate::test_runtime::CrashPlan>,
+    crash_plan: Option<perennial_core_model::core::crash_points::CrashPlan>,
     /// The crash that a call of the body raised. A body of a foreign client
     /// calls through a bridge that turns an unwind into an error of the
     /// call, so the unwind never reaches the engine; the engine reads this
     /// record when the body ends and raises the crash itself
     /// ([`DurableContextHandle::raise_recorded_crash`]).
-    recorded_crash: StdMutex<Option<crate::test_runtime::CrashUnwind>>,
+    recorded_crash: StdMutex<Option<perennial_core_model::core::crash_points::CrashUnwind>>,
     /// The step sequence of the last context call that advanced the cursor.
     last_step_seq: AtomicI32,
 }
 
 impl ContextCell {
-    fn recorded_crash_slot(&self) -> StdMutexGuard<'_, Option<crate::test_runtime::CrashUnwind>> {
+    fn recorded_crash_slot(
+        &self,
+    ) -> StdMutexGuard<'_, Option<perennial_core_model::core::crash_points::CrashUnwind>> {
         self.recorded_crash
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -437,7 +442,7 @@ impl DurableContextHandle {
                 suspend: SuspendFlag::new(),
                 seal: StdMutex::new(SealRecord::default()),
                 held_record: StdMutex::new(HeldRecordSlot::default()),
-                crash_plan: crate::test_runtime::current_crash_plan(),
+                crash_plan: perennial_core_model::core::crash_points::current_crash_plan(),
                 recorded_crash: StdMutex::new(None),
                 last_step_seq: AtomicI32::new(0),
             }),
@@ -822,7 +827,7 @@ impl DurableContextHandle {
         }
         let cell = Arc::clone(&self.inner);
         let crash_plan = self.inner.crash_plan.clone();
-        let task = tokio::spawn(crate::test_runtime::with_crash_plan(
+        let task = tokio::spawn(perennial_core_model::core::crash_points::with_crash_plan(
             crash_plan,
             self.inner.work.run_call(async move {
                 let _in_flight = in_flight;
@@ -838,8 +843,9 @@ impl DurableContextHandle {
             Ok(result) => result.map_err(CallError::Body),
             Err(failed) => match failed.try_into_panic() {
                 Ok(payload) => {
-                    if let Some(crash) = payload.downcast_ref::<crate::test_runtime::CrashUnwind>()
-                    {
+                    if let Some(crash) = payload
+                        .downcast_ref::<perennial_core_model::core::crash_points::CrashUnwind>(
+                    ) {
                         *self.inner.recorded_crash_slot() = Some(*crash);
                     }
                     std::panic::resume_unwind(payload)
@@ -849,7 +855,7 @@ impl DurableContextHandle {
         }
     }
 
-    fn recorded_crash(&self) -> Option<crate::test_runtime::CrashUnwind> {
+    fn recorded_crash(&self) -> Option<perennial_core_model::core::crash_points::CrashUnwind> {
         *self.inner.recorded_crash_slot()
     }
 

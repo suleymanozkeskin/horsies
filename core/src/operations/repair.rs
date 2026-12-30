@@ -65,10 +65,10 @@ use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
 
+use crate::broker::connected::Connected;
 use crate::broker::good_reads::{GoodReads, LastGoodRead};
-use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
-use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
-use crate::client::{Connected, FaultSeam, GiveUpAfter};
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
@@ -77,8 +77,12 @@ use crate::operations::dispatch::{
 };
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, OperationFuture};
-use crate::refusal::WhyUnknown;
-use crate::refusal::{Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject};
+use perennial_core_model::catalog::{CodeEnum, RetryCondition, TransientCode};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::refusal::WhyUnknown;
+use perennial_core_model::refusal::{
+    Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
+};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.

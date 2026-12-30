@@ -12,9 +12,9 @@ use crate::broker::migrations::{
     SchemaRefusal, BASELINE_MIGRATION_VERSION,
 };
 use crate::broker::process_listener::{fixed_channel, CheckInterruption, ListenError};
-use crate::catalog::DeployCode;
-use crate::db::{PayloadFilter, PoolSizingError};
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::{PayloadFilter, PoolSizingError};
+use perennial_core_model::catalog::DeployCode;
 
 /// The loops of a worker parent, as the worker builder passes them.
 const WORKER_LOOPS: LoopWork = LoopWork::WorkerParent {
@@ -38,9 +38,11 @@ fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
 /// The deploy code that an error answers on the path of an app, through the
 /// conversion of the core. `None` for an error that is not a deploy refusal.
 fn deploy_code_of(error: ProcessConnectError) -> Option<DeployCode> {
-    use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-    use crate::refusal::convert::{Failure, RefusalOf};
-    use crate::refusal::RefusalKind;
+    use crate::client_calls::refusal_of::RefusalOf;
+    use perennial_core_model::core::call_name::CallName;
+    use perennial_core_model::core::call_site::{CallSite, LostReplyRepair, StatementAccess};
+    use perennial_core_model::refusal::failure::Failure;
+    use perennial_core_model::refusal::RefusalKind;
     let site = CallSite {
         call: CallName::Send,
         access: StatementAccess::ReadOnly,
@@ -477,7 +479,7 @@ async fn a_second_worker_connect_finds_the_schema_installed_and_installs_nothing
 /// is written.
 #[tokio::test]
 async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let newer = BASELINE_MIGRATION_VERSION + 1;
     database
         .client()
@@ -522,7 +524,7 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
 /// are not retryable and write nothing.
 #[tokio::test]
 async fn a_database_of_another_family_refuses_the_install_and_the_family_read() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -731,7 +733,7 @@ async fn assert_no_family_is_not_own_chain(database: &TestDatabase, state: &str)
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and no connect writes a family row.
 #[tokio::test]
 async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_chain() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute("DELETE FROM perennial.perennial_client_family", &[])
@@ -755,7 +757,7 @@ async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_cha
 /// install both fail loud (a panic), with no catalog error.
 #[tokio::test]
 async fn a_stored_family_that_its_check_refuses_fails_each_connect_loud() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(
@@ -828,7 +830,7 @@ async fn an_app_that_does_not_install_waits_for_a_concurrent_install_and_then_co
 /// wait that expired: retryable, and nothing is written.
 #[tokio::test]
 async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_past_its_wait() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let holder = crate::test_support::connect(database.url()).await;
     let _held = holder
         .query_one("SELECT pg_advisory_lock($1)", &[&install_lock_key()])
@@ -836,7 +838,7 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
         .expect("hold the install lock");
     let before = baseline_rows(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
+    config.pool_timeout = perennial_core_model::manifest::WholeMicroseconds::from_secs(1);
 
     let refused = connect_process(
         &inputs_of(config, PoolProfile::Producer),
@@ -865,7 +867,7 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
 /// installation id and holds a listener.
 #[tokio::test]
 async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_listener() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let before = baseline_rows(&database).await;
 
     let connection = connect_app(database.url()).await.expect("the app connects");
@@ -912,7 +914,7 @@ async fn an_app_with_no_answer_of_its_main_database_starts_no_listener() {
 /// wait of its admission only.
 #[tokio::test]
 async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let capture = crate::test_support::LogCapture::new();
     let _guard = capture.set_default();
     let mut config = small_config(database.url());
@@ -949,7 +951,7 @@ async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
 /// build's newest is refused as newer, not retryable, and writes nothing.
 #[tokio::test]
 async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let newer = BASELINE_MIGRATION_VERSION + 1;
     database
         .client()
@@ -992,7 +994,7 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
 /// refused as edited, not retryable.
 #[tokio::test]
 async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .execute(
@@ -1027,7 +1029,7 @@ async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
 /// this build's chain.
 #[tokio::test]
 async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     database
         .client()
         .batch_execute(
@@ -1066,7 +1068,7 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
 #[tokio::test]
 async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_older() {
     use crate::broker::migrations::chain::{ShippedChain, ShippedMigration};
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let stored: Vec<u8> = database
         .client()
         .query_one("SELECT checksum FROM perennial.perennial_migrations", &[])
@@ -1113,7 +1115,7 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
 /// The admission sees the minimum of the newest row of a chain with many rows.
 #[tokio::test]
 async fn an_app_connects_on_sixty_nine_versions_and_the_seventieth_refuses_it() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     store_versions_up_to(database.client(), 69, 1).await;
     let connection = connect_app(database.url())
         .await
@@ -1193,7 +1195,7 @@ fn a_pool_settings_error_is_unreadable_settings_a_refused_variable_or_a_defect_o
 #[test]
 fn the_connection_handles_of_a_process_are_send_and_sync() {
     fn assert_send_and_sync<T: Send + Sync>() {}
-    assert_send_and_sync::<crate::db::CorePool>();
+    assert_send_and_sync::<perennial_core_db::db::CorePool>();
     assert_send_and_sync::<crate::broker::pools::OpenPools>();
     assert_send_and_sync::<crate::broker::pools::CoreHandle>();
     assert_send_and_sync::<crate::broker::process_listener::ProcessListener>();

@@ -14,7 +14,7 @@
 //! not paused), and the quarantine columns `q_reason`, `q_event_seq`, `q_at`,
 //! `q_detail`.
 
-use crate::db::{ParameterType, TypedStatement};
+use perennial_core_db::db::{ParameterType, TypedStatement};
 
 macro_rules! position {
     () => {

@@ -10,17 +10,17 @@ use std::time::Duration;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::events::{FeedEventNotice, FeedNotice, OriginNotice, TaskRunNotice};
 use crate::feed::support::{feed_fixture, send_plain, PLAIN_TASK};
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
-use crate::telemetry::registry::{
-    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
-};
-use crate::telemetry::worker::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
 use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
+use crate::worker::telemetry::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
+use perennial_core_model::events::{FeedEventNotice, FeedNotice, OriginNotice, TaskRunNotice};
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::declared::{DeclaredNames, ErrorCodeValues};
+use perennial_core_telemetry::telemetry::registry::{
+    ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -42,7 +42,7 @@ fn registry() -> Arc<Registry> {
     )
 }
 
-fn telemetry_with_queue() -> (WorkerTelemetry, crate::telemetry::worker::EventQueue) {
+fn telemetry_with_queue() -> (WorkerTelemetry, crate::worker::telemetry::EventQueue) {
     let (telemetry, queue, _registry) = telemetry_with_queue_and_registry();
     (telemetry, queue)
 }
@@ -50,14 +50,14 @@ fn telemetry_with_queue() -> (WorkerTelemetry, crate::telemetry::worker::EventQu
 /// As [`telemetry_with_queue`], with the registry that holds its metrics.
 fn telemetry_with_queue_and_registry() -> (
     WorkerTelemetry,
-    crate::telemetry::worker::EventQueue,
+    crate::worker::telemetry::EventQueue,
     Arc<Registry>,
 ) {
     let registry = registry();
     let (on, queue) = TelemetryOn::with_event_queue(
         Arc::clone(&registry),
         NonZeroUsize::new(16).unwrap(),
-        crate::telemetry::worker::EVENT_QUEUE_BYTE_BOUND,
+        crate::worker::telemetry::EVENT_QUEUE_BYTE_BOUND,
         SentEventTypes::all(),
     )
     .unwrap();
@@ -100,7 +100,7 @@ async fn until_stats(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registries() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);
@@ -119,7 +119,8 @@ async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registr
         panic!("one event: {batch:?}");
     };
     assert_eq!(events.len(), 1);
-    let crate::events::AnyEvent::FeedNotice(FeedNotice { event }) = events[0].event();
+    let perennial_core_model::events::AnyEvent::FeedNotice(FeedNotice { event }) =
+        events[0].event();
     let FeedEventNotice::TaskRun {
         event:
             TaskRunNotice::Sent {
@@ -162,7 +163,7 @@ async fn a_batch_that_does_not_decode_forwards_nothing_and_is_counted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_with_no_event_queue_builds_no_event() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let _run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);
@@ -233,7 +234,7 @@ async fn a_group_that_does_not_decode_counts_its_events_as_undecodable_group() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_group_whose_names_are_not_read_counts_its_events_as_name_read_failed() {
     let fx = feed_fixture().await;
-    let tap = Arc::new(crate::db::FeedTap::new());
+    let tap = Arc::new(perennial_core_db::db::FeedTap::new());
     let _tapped = fx.core.tap_feed(Arc::clone(&tap));
     let _run = send_plain(&fx, "one").await;
     let group = tap.take().remove(0);

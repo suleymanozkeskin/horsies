@@ -41,9 +41,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, column, query_in, roll_back, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, query_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -52,21 +50,22 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
     TerminalizationError,
 };
-use crate::catalog::{AttemptEndedBy, RunEndKind};
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
-use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
-use crate::core::task::info::TaskRunOrigin;
-use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
-};
+use crate::history::identity::uuid7::is_client_uuid7;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
     CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
 };
 use crate::workflow_engine::signals::wait_for_replication;
 use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::catalog::{AttemptEndedBy, RunEndKind};
+use perennial_core_model::core::defaults::OPERATOR_REASON_MAXIMUM;
+use perennial_core_model::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
+use perennial_core_model::core::task::info::TaskRunOrigin;
 
 static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
@@ -433,7 +432,7 @@ enum EntryLock {
     /// A step task run of a workflow run: nothing is locked.
     StepOfWorkflowRun { workflow_run_id: Uuid },
     /// The locked entry; its limit key lock is held too.
-    Held(crate::db::Row),
+    Held(perennial_core_db::db::Row),
 }
 
 /// Locks the entry of `task_run_id`, after its limit key lock.
@@ -590,7 +589,7 @@ async fn act_on_locked_entry(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     cancel: &TaskRunCancel,
-    locked: &crate::db::Row,
+    locked: &perennial_core_db::db::Row,
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     let state_code: i16 = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "state")?;
@@ -633,7 +632,7 @@ async fn act_on_locked_entry(
 /// cause and time, or with an unknown cause ([`BrokerError::ReadContract`]).
 fn already_cancelling(
     task_run_id: Uuid,
-    locked: &crate::db::Row,
+    locked: &perennial_core_db::db::Row,
 ) -> Result<CancelTaskRunOutcome, BrokerError> {
     let code: Option<i16> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_cause")?;
     let at: Option<DateTime<Utc>> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_requested_at")?;
@@ -856,7 +855,7 @@ async fn probe_ended_outcome(
 #[cfg(test)]
 pub(crate) mod test_cancels {
     use super::*;
-    use crate::core::history::identity::uuid7::mint_task_id;
+    use crate::history::identity::uuid7::mint_task_id;
 
     /// A cancel of `task_run_id` with a fresh client command id: an
     /// operator's, or a task run's for `CancelTaskRunCause::ByRun`.

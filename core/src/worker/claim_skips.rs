@@ -25,10 +25,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::broker::claims::{SkippedTaskNameIds, MAX_SKIPPED_TASK_NAME_IDS};
-use crate::core::defaults::MONITORING_LIST_CAP;
-use crate::core::defaults::REGISTRY_REFRESH_INTERVAL_SECS;
 use crate::worker::claim_pass::TaskWithoutSeat;
 use crate::worker::worker::ClaimedModes;
+use perennial_core_model::core::defaults::MONITORING_LIST_CAP;
+use perennial_core_model::core::defaults::REGISTRY_REFRESH_INTERVAL_SECS;
 
 #[cfg(test)]
 mod tests;

@@ -30,11 +30,11 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::claims::{is_undefined_table, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_unnamed_in, read_on,
-    required_column, roll_back, RowDecodeError, StatementLog,
+    required_column, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_schedule_fire_item_on_tx, ScheduleFireLineage, SendItemOutcome, SendTaskError,
@@ -42,39 +42,43 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::{RetentionFamily, WorkflowForm};
-use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::schedules::over_days::OverDays;
-use crate::core::config::SchedulePattern;
-use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
-    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
-};
-use crate::core::history::enqueue::{
+use crate::history::enqueue::{
     DeclaredRunLimitBinding, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
 };
-use crate::core::history::identity::fingerprint::{
+use crate::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
-use crate::core::history::identity::uuid7::{is_client_uuid7, try_mint_schedule_fire_id};
-use crate::core::history::partitions::call_ranges::RunOfCall;
-use crate::core::history::reads::{validate_page_size, PageRequestError};
-use crate::core::task::DeadlineScope;
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-};
-use crate::db::{
+use crate::history::identity::uuid7::{is_client_uuid7, try_mint_schedule_fire_id};
+use crate::history::partitions::call_ranges::RunOfCall;
+use crate::history::reads::{validate_page_size, PageRequestError};
+use perennial_core_db::db::retention_class_cache::RetentionClassMeta;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
-pub use crate::events::feed_codes::ScheduleRefusalCause;
-use crate::worker::retry::stored_max_retries;
-use crate::worker::scheduler::calculator::{
+use perennial_core_model::core::config::SchedulePattern;
+use perennial_core_model::core::declarations::{RetentionFamily, WorkflowForm};
+use perennial_core_model::core::defaults::{
+    DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
+    OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
+};
+use perennial_core_model::core::id_texts::{
+    BinaryReader, PageCursorText, TextFormError, TextFormKind,
+};
+use perennial_core_model::core::schedule_digest::config_digest;
+use perennial_core_model::core::schedule_times::{
     canonical_pattern_text, compute_due_slots, initial_next_fire_at, is_fire_time_of_pattern,
     next_fire_time_after, parse_schedule_pattern, parse_timezone, InvalidTimezone,
     SchedulePatternTextError, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
-use crate::worker::scheduler::config_digest::config_digest;
+use perennial_core_model::core::task::retry::stored_max_retries;
+use perennial_core_model::core::task::DeadlineScope;
+use perennial_core_model::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+};
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 #[cfg(test)]
 mod broken_row_tests;
@@ -1696,7 +1700,7 @@ pub(crate) fn prepare_schedule_definition(
         std::str::from_utf8(plain_input).map_err(|_| ScheduleError::InvalidInput {
             reason: "schedule input is not valid UTF-8".to_owned(),
         })?;
-    crate::core::codec::check_json_text(plain_input_text).map_err(|refusal| {
+    perennial_core_model::core::codec::check_json_text(plain_input_text).map_err(|refusal| {
         ScheduleError::InvalidInput {
             reason: refusal.to_string(),
         }
@@ -2142,7 +2146,7 @@ async fn resolve_target_and_class_in_tx(
 }
 
 fn decode_schedule_record(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
     stmt: &TypedStatement,
 ) -> Result<ScheduleRecord, ScheduleError> {
     let schedule_name_id: i32 = column(row, stmt, "schedule_name_id").map_err(BrokerError::from)?;
@@ -2414,8 +2418,8 @@ async fn holder_of_name_in_tx(
 fn required_row(
     statement: &'static str,
     schedule: &str,
-    row: Option<crate::db::Row>,
-) -> Result<crate::db::Row, BrokerError> {
+    row: Option<perennial_core_db::db::Row>,
+) -> Result<perennial_core_db::db::Row, BrokerError> {
     row.ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement,
@@ -2427,7 +2431,7 @@ fn required_row(
 /// The next fire time of a locked state row; none while the schedule is
 /// paused. Pure.
 fn next_fire_of_locked_state(
-    state: &crate::db::Row,
+    state: &perennial_core_db::db::Row,
 ) -> Result<Option<DateTime<Utc>>, ScheduleError> {
     let code: i16 = column(state, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
         .map_err(BrokerError::from)?;
@@ -3779,7 +3783,7 @@ async fn load_task_fire_metadata_in_tx(
     task_name_id: i32,
     schedule_name: &str,
     stored_input: &[u8],
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<TaskFireMetadata, ScheduleError> {
     let rows = query_in(
@@ -4159,7 +4163,7 @@ pub(crate) async fn fire_schedule_slot_with_codec(
     notice_pump: Option<&Arc<OpenPools>>,
     schedule_name_id: i32,
     max_batch: usize,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<FireScheduleSlotOutcome, ScheduleError> {
     let batch = FireBatch {
         schedule_name_id,
@@ -4185,7 +4189,7 @@ pub(crate) async fn fire_schedule_slot_with_codec(
 struct FireBatch<'a> {
     schedule_name_id: i32,
     batch_cap: usize,
-    codec: Option<&'a dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&'a dyn perennial_core_model::core::value_codec::ValueCodec>,
 }
 
 /// How a transaction of [`fire_batch`] ended.
@@ -4659,7 +4663,7 @@ pub(crate) async fn fire_schedule_now_with_codec(
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     request: &FireScheduleNowRequest,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
 ) -> Result<FireScheduleNowOutcome, ScheduleError> {
     validate_operator_command_fields(&request.name, request.command_id, &request.operator_reason)?;
     let first = fire_now(pool, log, notice_pump, request, codec, OverDays::Name).await;
@@ -4688,7 +4692,7 @@ async fn fire_now(
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     request: &FireScheduleNowRequest,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     days: OverDays<'_>,
 ) -> Result<FireScheduleNowOutcome, ScheduleError> {
     let deadline = pool.caller_work_deadline();
@@ -4725,7 +4729,7 @@ async fn fire_schedule_now_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     request: &FireScheduleNowRequest,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    codec: Option<&dyn perennial_core_model::core::value_codec::ValueCodec>,
     days: OverDays<'_>,
     deadline: WorkDeadline,
 ) -> Result<(FireScheduleNowOutcome, bool, bool), ScheduleError> {
@@ -4903,8 +4907,8 @@ async fn fire_schedule_now_in_tx(
     ))
 }
 
-fn col_unnamed<'a, T: crate::db::FromSql<'a>>(
-    row: &'a crate::db::Row,
+fn col_unnamed<'a, T: perennial_core_db::db::FromSql<'a>>(
+    row: &'a perennial_core_db::db::Row,
     statement: &'static str,
     column_name: &'static str,
 ) -> Result<T, BrokerError> {

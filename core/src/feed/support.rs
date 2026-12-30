@@ -17,11 +17,12 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::feed::decode::{decode_event, needs_of, read_facts, NameCache};
 use crate::feed::event::FeedEvent;
-use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
+use crate::feed::packed::{decode_group, encode_event, PackedEvent};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_model::events::feed_codes::FeedEventKind;
 
 /// The task of the fixture that has no run limit.
 pub(crate) const PLAIN_TASK: &str = "plain_task";
@@ -44,7 +45,11 @@ pub(crate) async fn send_plain(fx: &TaskSendFixture, tag: &str) -> Uuid {
 }
 
 /// Sends one task run of [`PLAIN_TASK`] on `pool` in retention class `class`.
-pub(crate) async fn send_plain_on(pool: &crate::db::CorePool, class: i16, tag: &str) -> Uuid {
+pub(crate) async fn send_plain_on(
+    pool: &perennial_core_db::db::CorePool,
+    class: i16,
+    tag: &str,
+) -> Uuid {
     let item = TaskSendItem::new(PLAIN_TASK, class, tag.as_bytes().to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a valid send");
     let answer = send_task(

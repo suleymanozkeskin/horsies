@@ -19,7 +19,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::core::history::purge::PurgePlaces;
+use crate::history::purge::PurgePlaces;
 use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::{DeadWorkerClock, OwnerDeathTracker};
 use crate::worker::relay::RelayWalk;

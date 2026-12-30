@@ -22,14 +22,14 @@ use super::event_json::event_json;
 use super::routes::cursor_text;
 use super::time_text::utc;
 use super::view::PageView;
-use crate::broker::repeat::PageCursorText;
-use crate::events::FeedEventNotice;
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::history::ReadHistory;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::target::{ExpectedDefinition, ExpectedForm};
 use crate::operations::wire::families::reads::PageSize;
-use crate::refusal::WorkflowRunId;
+use perennial_core_model::core::id_texts::PageCursorText;
+use perennial_core_model::events::FeedEventNotice;
+use perennial_core_model::refusal::WorkflowRunId;
 
 /// One event of a workflow run.
 #[derive(Debug, Serialize)]

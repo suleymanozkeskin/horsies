@@ -26,12 +26,12 @@ use super::{decode_unnamed_col, is_undefined_table};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{read_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::WorkflowOrigin;
-use crate::core::history::identity::uuid7::uuid7_birth_at;
-use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
-use crate::db::{ParameterType, PooledConnection, Row, StatementFailure, WorkDeadline};
-use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
-use crate::workflow_engine::durable::{HookSubject, OriginFacts, RunLineage, WorkflowRunOrigin};
+use crate::history::identity::uuid7::uuid7_birth_at;
+use crate::workflow_engine::run_origin::{HookSubject, OriginFacts, RunLineage, WorkflowRunOrigin};
+use perennial_core_db::db::{ParameterType, PooledConnection, Row, StatementFailure, WorkDeadline};
+use perennial_core_model::catalog::WorkflowOrigin;
+use perennial_core_model::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
+use perennial_core_model::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// The columns of a task run row (alias `t`) that its origin and its rerun
 /// epoch read.
@@ -479,7 +479,7 @@ fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
     name: &'static str,
 ) -> Result<T, BrokerError> {
     row.try_get(name).map_err(|cause| {
-        BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
+        BrokerError::RowDecode(perennial_core_db::db::row_decode::RowDecodeError::Column {
             statement,
             column: name,
             cause,
@@ -490,7 +490,7 @@ fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::identity::uuid7::mint_task_id_at;
+    use crate::history::identity::uuid7::mint_task_id_at;
 
     const FIRE_MS: i64 = 1_800_000_000_000;
 
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn the_origin_of_a_workflow_run_maps_onto_the_origin_of_an_attempt() {
-        use crate::workflow_engine::durable::{HookSubject, WorkflowRunOrigin};
+        use crate::workflow_engine::run_origin::{HookSubject, WorkflowRunOrigin};
         let run = Uuid::from_u128(9);
         assert_eq!(
             attempt_origin_of(WorkflowRunOrigin::SentByRun {

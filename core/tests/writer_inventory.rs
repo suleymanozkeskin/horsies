@@ -6,7 +6,7 @@
 //!
 //! 1. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
 //!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
-//!    `workflow_engine/durable/inline_step.rs` inserts directly into an
+//!    `durable/inline_step.rs` inserts directly into an
 //!    `ends_leaf` in production Rust (for inline step success), paired with
 //!    `perennial_feed_pending` via `perennial_feed_event(...)` in the same
 //!    statement.
@@ -316,7 +316,8 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
             .expect("module file under src/")
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with("sql_tests/") || rel.starts_with("test_support/") {
+        let folder = rel.split('/').next().unwrap_or_default();
+        if folder == "sql_tests" || folder.ends_with("test_support") {
             continue;
         }
         let source = fs::read_to_string(&file)
@@ -562,8 +563,8 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     );
     assert_eq!(
         rust_ends_leaf_writers,
-        BTreeSet::from(["workflow_engine/durable/inline_step.rs".to_owned()]),
-        "only workflow_engine/durable/inline_step.rs may insert directly into an ends_leaf"
+        BTreeSet::from(["durable/inline_step.rs".to_owned()]),
+        "only durable/inline_step.rs may insert directly into an ends_leaf"
     );
     assert!(
         rust_leaf_feed_violations.is_empty(),
@@ -647,7 +648,7 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
 
 #[tokio::test]
 async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check() {
-    let database = test_database::TestDatabase::create().await;
+    let database = crate::installed_database::installed_database().await;
     let client = database.client();
 
     let rows = client

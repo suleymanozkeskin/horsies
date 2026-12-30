@@ -34,7 +34,7 @@ use tokio::time::MissedTickBehavior;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::due_work::{read_due_work, DueWorkNow};
 use crate::broker::pools::OpenPools;
-use crate::telemetry::fleet::FLEET_READ_INTERVAL;
+use crate::cluster_gauges::fleet::FLEET_READ_INTERVAL;
 
 /// How far back the line goes: what the Workers page shows.
 const DUE_HISTORY_WINDOW: Duration = Duration::from_secs(15 * 60);

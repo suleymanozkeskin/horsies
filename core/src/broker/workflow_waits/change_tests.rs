@@ -27,18 +27,10 @@ use crate::broker::process_listener::ProcessListener;
 use crate::broker::published_values::{
     read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::value_codec::{CodecContext, ValueCodec};
-use crate::db::{
-    CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
-};
-use crate::test_support::listening::until_the_wait_listens;
-use crate::test_support::silent_server::SilentServer;
-use crate::workflow_engine::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
-use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
+use crate::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
+use crate::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -46,6 +38,15 @@ use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use perennial_core_db::db::{
+    CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline,
+};
+use perennial_core_db::db_test_support::listening::until_the_wait_listens;
+use perennial_core_db::db_test_support::silent_server::SilentServer;
+use perennial_core_model::catalog::{RunEndKind, WorkflowRunState, WorkflowRunStateCode};
+use perennial_core_model::core::config::socket::DEFAULT_SOCKET_SETTINGS;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::value_codec::{CodecContext, ValueCodec};
 
 const LONG_WAIT: Duration = Duration::from_secs(60);
 
@@ -218,7 +219,7 @@ fn publishes_three_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<
 }
 
 fn single_conn_pool(url: &str) -> CorePool {
-    use crate::db::{
+    use perennial_core_db::db::{
         parse_connection_url, ConnectPlan, ConnectionAge, ConnectionEnvironment, IdlePing,
         PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
     };
@@ -239,7 +240,7 @@ fn single_conn_pool(url: &str) -> CorePool {
         checkout_wait: Duration::from_secs(2),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
-        idle_close: crate::db::IdleClose::Never,
+        idle_close: perennial_core_model::core::config::idle_close::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))

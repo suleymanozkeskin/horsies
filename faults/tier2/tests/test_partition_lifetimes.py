@@ -109,7 +109,7 @@ CLOCK_SETTLE_S: Final = 5.0
 WORKFLOW_TIMEOUT_S: Final = 60.0
 TASK_TIMEOUT_S: Final = 45.0
 FAST_SCHEDULE_INTERVAL_S: Final = 10
-# core/src/core/defaults.rs:434 LOCK_NS_PARTITION_DDL, the namespace of the
+# core/model/src/core/defaults.rs:434 LOCK_NS_PARTITION_DDL, the namespace of the
 # partition DDL advisory lock that coverage tries before creating one leaf.
 PARTITION_DDL_LOCK_NS: Final = 1_213_354_833
 TASK_FACT_TABLE: Final = 'perennial_task_runs'

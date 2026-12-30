@@ -33,21 +33,17 @@ use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
 use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
-use crate::broker::claims::{
-    claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
-};
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaimRouteInput};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::broker::registries::WaitTarget;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::EndingTaskPolicy;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::db::step_gate::SessionIndex;
-use crate::workflow_engine::durable::{
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
     DurableSleepRequest, DurableTurnOutcome,
 };
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
@@ -55,7 +51,10 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig,
 };
-use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+use perennial_core_db::db::step_gate::SessionIndex;
+use perennial_core_model::catalog::EndingTaskPolicy;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::declarations::WaitTarget;
 
 const SESSIONS: &[&str] = &["parent", "child"];
 const PARENT_SESSION: SessionIndex = SessionIndex(0);

@@ -14,8 +14,8 @@ use serde_json::Value;
 use super::claim_plans::claim_values;
 use super::*;
 use crate::broker::claims::take_sql::CLAIM_ATTEMPTS_SIMPLE;
-use crate::db::KEPT_SESSION_SETUP_SQL;
 use crate::test_support::queue_plans::fill_attempt_queue;
+use perennial_core_db::db::KEPT_SESSION_SETUP_SQL;
 
 /// The entries that wait at each claim, one on each of the ten routes.
 const WAITING: usize = 10;

@@ -23,15 +23,18 @@ pub use crate::broker::schedules::{
     FireCursorEntry, FireIssuer, FiredRun, FiredRunState, FiredRunTarget, ScheduleDeadline,
     ScheduleDeadlineRefused, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFireTime,
     ScheduleFireTimeRefused, ScheduleFiresCursor, ScheduleFiresPage, ScheduleFiresPageRequest,
-    ScheduleFiringState, ScheduleOwner, ScheduleRefusalCause, ScheduleTarget,
+    ScheduleFiringState, ScheduleOwner, ScheduleTarget,
 };
 pub use crate::broker::task_run_cancel::CancelScope;
+pub use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 // The failure of the mint of a command id.
-pub use crate::core::history::identity::uuid7::Uuid7Error;
+pub use crate::history::identity::uuid7::Uuid7Error;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
 mod lost_reply_tests;
+#[cfg(test)]
+mod nul_character_tests;
 pub mod queues;
 #[cfg(test)]
 mod queues_tests;
@@ -45,6 +48,7 @@ pub(crate) mod support;
 pub(crate) mod test_kit;
 pub mod types;
 
+pub use crate::broker::wire_forms::commands_types::{VersionNumber, VersionNumberRefused};
 pub(crate) use limits::ListLimitMembers;
 pub use limits::{ListLimitRuns, MaxOpenChanged, ReadLimitState, RunLimitState, SetMaxOpen};
 pub use queues::{PauseQueue, QueueClaiming, QueueState, ReadQueueState, ResumeQueue};
@@ -61,5 +65,4 @@ pub use schedules::{
 pub use types::{
     AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,
     EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, OperatorReasonRefused,
-    VersionNumber, VersionNumberRefused,
 };

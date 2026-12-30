@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::broker::ops::worker_facts as ops;
-use crate::core::task::ExecutionMode;
-use crate::worker::worker_state as stored;
+use crate::broker::worker_state as stored;
+use perennial_core_model::core::task::ExecutionMode;
 
 use super::time_text::utc;
 use super::worker_configuration::WorkerStartView;
@@ -328,7 +328,7 @@ mod tests {
     use super::*;
     use crate::broker::ops::worker_configuration::WorkerStart;
     use crate::broker::registries::StartedConfiguration;
-    use crate::core::python_text::pydantic_json_utc;
+    use perennial_core_model::core::python_text::pydantic_json_utc;
 
     const ROUND_TRIP: Duration = Duration::from_micros(800);
 

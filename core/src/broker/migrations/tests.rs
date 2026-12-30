@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::operations::CallName;
-use crate::refusal::convert::stored_code::{stored_code_in_test, StoredRefusalCode};
+use crate::client_calls::refusal_of::stored_code::{stored_code_in_test, StoredRefusalCode};
+use perennial_core_model::core::call_name::CallName;
 
 use super::stored_chain::{stored_chain_in_test, StoredMigration};
 use super::*;
@@ -45,8 +45,8 @@ fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
         BTreeSet::from([
             crate::workflow_engine::hooks::run_end::ENDING_CAUSE_MISSING_SQLSTATE,
             crate::broker::terminalization::ERROR_CODE_NOT_REGISTERED_SQLSTATE,
-            crate::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
-            crate::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
+            perennial_core_db::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
+            perennial_core_db::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
         ])
     );
 }
@@ -84,7 +84,7 @@ fn the_server_floor_is_postgresql_16_and_refuses_below_it_with_its_deploy_code()
     );
     assert_eq!(
         refusal.deploy_code(),
-        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+        perennial_core_model::catalog::DeployCode::DatabaseServerVersionUnsupported
     );
     assert_eq!(refusal.schema_versions(), None);
     let text = refusal.to_string();
@@ -411,7 +411,7 @@ fn the_install_creates_and_binds_the_perennial_schema() {
 /// this build's chain.
 #[test]
 fn each_refusal_of_the_target_rule_has_its_deploy_code() {
-    use crate::catalog::DeployCode;
+    use perennial_core_model::catalog::DeployCode;
     let own = BASELINE_MIGRATION_VERSION;
     let cases = [
         (
@@ -874,7 +874,7 @@ async fn a_planted_server_version_below_16_is_refused_with_server_version_unsupp
     );
     assert_eq!(
         refusal.deploy_code(),
-        crate::catalog::DeployCode::DatabaseServerVersionUnsupported
+        perennial_core_model::catalog::DeployCode::DatabaseServerVersionUnsupported
     );
     assert!(!error.is_retryable());
     let contents = perennial_schema_contents(&database).await;
@@ -1027,7 +1027,7 @@ async fn a_schema_perennial_with_no_chain_table_is_refused_as_not_own_chain_and_
     assert_eq!(
         stored_code_in_test(error, CallName::Send),
         Some(StoredRefusalCode::Deploy(
-            crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+            perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
         ))
     );
     assert_eq!(perennial_schema_contents(&database).await, before);
@@ -1177,7 +1177,7 @@ async fn a_schema_perennial_with_one_foreign_object_of_any_kind_is_refused_as_no
         assert_eq!(
             stored_code_in_test(error, CallName::Send),
             Some(StoredRefusalCode::Deploy(
-                crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
+                perennial_core_model::catalog::DeployCode::DatabaseSchemaNotOwnChain
             )),
             "{foreign}"
         );
@@ -1869,13 +1869,17 @@ async fn a_failure_that_is_no_deadlock_does_not_run_the_install_again() {
 /// lost lock and a refusal of the database do not.
 #[tokio::test]
 async fn only_a_deadlock_runs_the_install_again() {
-    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
+    use perennial_core_db::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
 
     let refusal = |code: &'static str| async move {
         StatementFailure::StatementRefused {
             statement: "install_statement",
             cause: RefusalCause::Server(Box::new(
-                crate::test_support::raised_server_error(code, "test refusal").await,
+                perennial_core_db::db_test_support::errors::raised_server_error(
+                    code,
+                    "test refusal",
+                )
+                .await,
             )),
         }
     };
@@ -1999,7 +2003,7 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
     let pool = core_pool_for_test_url(database.url());
     let deadline = pool.caller_work_deadline();
     let connection = pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("check out a connection");
     let session = LockSession {
@@ -2269,7 +2273,7 @@ async fn the_admitted_families_of_the_chain_are_the_family_check() {
         }
         all
     }
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
 
     let definition: String = database
         .client()

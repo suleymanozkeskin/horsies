@@ -42,25 +42,26 @@ use super::{
 };
 use crate::broker::claims::load_classes_in;
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    column, count_column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, count_column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::enqueue_task::{each_met_key_locked, ReplayedRunEnd};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{StoredDeadlineError, WorkflowForm, WorkflowRunDeadline};
 use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
     NewRunArrival, NewRunArrivals, NewRunKind,
 };
-use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
-use crate::core::history::identity::call_clock::CallClock;
-use crate::core::history::partitions::forever::unopened_forever_classes_in;
-use crate::core::history::rerun::caller::RunsToArrive;
-use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::durable::step_deadline::first_wake_up_due;
+use crate::history::identity::call_clock::CallClock;
+use crate::history::partitions::forever::unopened_forever_classes_in;
+use crate::history::rerun::caller::RunsToArrive;
+use crate::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
+use crate::workflow_engine::started_entries::first_wake_up_due;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::core::declarations::{
+    StoredDeadlineError, WorkflowForm, WorkflowRunDeadline,
+};
+use perennial_core_model::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 
 /// The stored facts of a workflow run whose key names its own request id: the
 /// answer first given for that request.
@@ -257,7 +258,7 @@ impl EngineRun {
             .collect();
         let entries = period_entries(items, &class_kinds)?;
         let forever = forever_classes(&class_kinds);
-        let family = crate::broker::registries::RetentionFamily::Workflow;
+        let family = perennial_core_model::core::declarations::RetentionFamily::Workflow;
         let unopened = unopened_forever_classes_in(tx, self.log, family, &forever, self.deadline)
             .await
             .map_err(broker)?;
@@ -1011,7 +1012,7 @@ impl EngineRun {
                 items,
             ));
         }
-        let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, self.deadline);
+        let mut own = crate::history::rerun::caller::OwnTransaction::new(tx, self.deadline);
         let routes: Vec<i32> = plan.routes_with_state1.iter().copied().collect();
         let notices = StartNotices::of(&routes, plan.runs_to_arrive());
         if !notices.is_empty() {
@@ -1038,7 +1039,7 @@ impl EngineRun {
 
 /// A statement that this module built does not fit its own declaration: a
 /// defect of this module.
-fn built_wrongly(refused: &crate::core::history::rerun::CallerStatementRefused) -> ! {
+fn built_wrongly(refused: &crate::history::rerun::CallerStatementRefused) -> ! {
     panic!("a root workflow start built a statement that does not fit its declaration: {refused}")
 }
 

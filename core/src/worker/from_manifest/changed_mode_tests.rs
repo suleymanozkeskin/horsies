@@ -26,14 +26,16 @@ use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::PAUSE_TASK;
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, manifest_of, Children, TestWorker};
-use super::AppDefinitions;
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationRequest,
-    WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
-use crate::catalog::RunEndKind;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::idle_child_recording_pid;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::core::declarations::AppDefinitions;
+use perennial_core_model::core::declarations::QueueDeclaration;
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The pause of the async run beside the run of the old build.
 const NEIGHBOUR_PAUSE_MICROS: u64 = 2_000_000;
@@ -69,7 +71,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         tasks: definitions.tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: definitions.cluster_settings,
     };
     let ids = register_worker(&mut client, &request)
@@ -88,7 +90,7 @@ async fn claimed_modes(
     old_mode: ExecutionMode,
     mode: ExecutionMode,
 ) -> BTreeSet<ExecutionMode> {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     let old_build = app_definitions(&[(BLOCKING_TASK, old_mode)], Vec::new());
     let _old_ids = register_a_build(&database, old_build).await;
     let tasks = [(BLOCKING_TASK, mode)];
@@ -98,7 +100,7 @@ async fn claimed_modes(
     let plan = plan_of(
         &manifest,
         &definitions,
-        &crate::worker::served_app::ServedApp::NoClient,
+        &perennial_core_model::core::served_app::ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let ids = register_a_build(&database, definitions.clone()).await;

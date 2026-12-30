@@ -27,35 +27,38 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{ClaimLimit, ClaimRouteInput};
+use crate::broker::claim_plan::ClaimPlan;
+use crate::broker::claims::ClaimRouteInput;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
-    RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
+    register_worker, RegisteredIds, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::EndBatchOptions;
-use crate::core::config::ByteSize;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::telemetry::catalog::MetricId;
-use crate::telemetry::registry::SampleValue;
-use crate::telemetry::worker::WorkerTelemetry;
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{
-    BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions, UNHOSTED_OR_CODEC_RELEASE_DELAY,
-};
-use crate::worker::executor::slots::route::ClaimPlan;
+use crate::worker::claim_pass::{BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::held_ends::test_held_ends_watched;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::{
     ClaimedModes, WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::ByteSize;
+use perennial_core_model::core::declarations::{
+    ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::UNHOSTED_OR_CODEC_RELEASE_DELAY;
+use perennial_core_telemetry::telemetry::catalog::MetricId;
+use perennial_core_telemetry::telemetry::registry::SampleValue;
 
 /// The task of these tests. The build of the fixture declares it `SHARED_ASYNC`
 /// on the `default` queue; the later build declares it `SHARED_THREAD` there.
@@ -143,7 +146,7 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: crate::CodeSchedules::NoSet,
+        code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -151,7 +154,8 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
             incident_record_days: 30,
             request_record_days: 7,
             batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            lock_entries_for_other_apps:
+                perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
         },
     };
     register_worker(&mut client, &request)

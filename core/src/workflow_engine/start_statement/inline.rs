@@ -37,17 +37,17 @@ use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
     ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, RESOLVE_PERIOD_RANGES,
 };
+use crate::broker::caller_transaction::runner::{CallerRun, CallerTxError};
+use crate::broker::caller_transaction::values::{param, read, read_opt};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowRunDeadline;
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
-use crate::core::history::rerun::{
+use crate::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
+use crate::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
     StatementValue,
 };
-use crate::operations::caller::runner::{CallerRun, CallerTxError};
-use crate::operations::caller::values::{param, read, read_opt};
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::PreparedWorkflowStart;
+use perennial_core_model::core::declarations::WorkflowRunDeadline;
 
 /// Why the inline start did not write its run.
 #[derive(Debug, thiserror::Error)]
@@ -197,8 +197,8 @@ async fn read_classes<T: CallerTransaction>(
         .into_iter()
         .collect();
     let shape = at_most(classes.len());
-    let tables = crate::core::history::partitions::forever::fact_table_names(
-        crate::broker::registries::RetentionFamily::Workflow,
+    let tables = crate::history::partitions::forever::fact_table_names(
+        perennial_core_model::core::declarations::RetentionFamily::Workflow,
     );
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
@@ -274,7 +274,7 @@ async fn read_version<T: CallerTransaction>(
 }
 
 fn version_row(
-    row: &crate::core::history::rerun::CallerRow,
+    row: &crate::history::rerun::CallerRow,
     statement: &CallerStatement,
 ) -> Result<VersionRow, InlineStartError> {
     let workflow_version_id: i32 = read(row, statement, "workflow_version_id")?;
@@ -333,10 +333,10 @@ async fn admit_ranges<T: CallerTransaction>(
 /// The caller statements of the inline workflow start, for the
 /// declared-column check of the test adapter.
 pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
-    let build = |statement: &crate::db::TypedStatement,
+    let build = |statement: &perennial_core_db::db::TypedStatement,
                  columns: &'static [CallerColumn],
                  shape: RowShape| {
-        crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
+        crate::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     let one_row = RowShape::AtMost(RowBound::new(1).expect("the one row bound"));

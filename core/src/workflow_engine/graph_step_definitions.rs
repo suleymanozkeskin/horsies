@@ -30,10 +30,10 @@ use std::collections::BTreeSet;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphNodeKind, GraphValidationProblem,
 };
+use perennial_core_db::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 
 /// `perennial_workflow_version_waits.edge_kind` of a `step_definitions` entry.
 const EDGE_KIND_STEP: i16 = 1;
@@ -187,19 +187,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::broker::registries::WaitTarget;
-    use crate::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
-    use crate::workflow_engine::durable::CallCandidates;
+    use crate::durable::graph_steps::GraphWakeUpOutcome;
+    use crate::workflow_engine::call_candidates::CallCandidates;
     use crate::workflow_engine::graph_runtime::{
         validate_graph_blueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
         GraphTaskNodeSpec,
     };
-    use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::port_tests::support::{
         GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
     };
     use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
-    use crate::workflow_engine::steps::GraphWakeUpOutcome;
+    use perennial_core_model::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
+    use perennial_core_model::core::declarations::WaitTarget;
+    use perennial_core_model::core::id_texts::QuarantineId;
 
     fn graph_of(tasks: &[&str]) -> GraphBlueprint {
         let nodes: Vec<GraphNodeSpec> = tasks

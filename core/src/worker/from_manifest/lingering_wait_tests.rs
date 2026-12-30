@@ -23,15 +23,16 @@ use super::wake_up_seat_tests::{app_definitions, Children, TestWorker, Workflow}
 use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records};
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::{ExecutionMode, SignalDeclaration, WaitTarget, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::history::reads::detail::DecodedValue;
+use crate::history::identity::uuid7::mint_workflow_id;
+use crate::history::reads::detail::DecodedValue;
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
     SignalSender,
 };
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::{SignalDeclaration, WaitTarget, WorkflowForm};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The linger time of the tests: no answer of a test takes this long, so a wake-up
 /// that suspended did so for another cause.
@@ -69,7 +70,7 @@ async fn worker_of(isolated: u32) -> TestWorker {
             workflow.signals = vec![SignalDeclaration {
                 name: WAITED_SIGNAL.to_owned(),
                 buffer_limit: 1,
-                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
             }];
         }
     }
@@ -138,7 +139,7 @@ async fn send_the_signal(worker: &TestWorker, run: Uuid) {
             workflow_run_id: run,
             retention_class_id: worker.class,
         },
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             SIGNAL_WAIT_FLOW.to_owned(),
         ),
         signal_name: WAITED_SIGNAL.to_owned(),

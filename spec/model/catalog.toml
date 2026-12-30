@@ -4,10 +4,10 @@
 # - [retry]: the closed list of retry values. Every reason states one.
 # - [catalog.*]: the closed code lists. The lists of TransientCode, DeployCode, InvalidCallCode, BuiltInCode,
 #   WorkflowFailureCause, CancelCause, DeadlineCause, QuarantineReason and CheckProblemCode come from the core catalog
-#   (core/src/catalog/closed_codes.rs, core/src/check/problem_code.rs) with the v10
+#   (core/model/src/catalog/closed_codes.rs, core/model/src/check_words/problem_code.rs) with the v10
 #   changes listed in [catalog_changes]. tools/gen_code_sets.py reads the core and reports every difference.
 # - [remedy.CheckProblemCode]: the suggested fix of each check problem code, mirrored from the core enum
-#   (core/src/check/problem_code.rs, #[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every
+#   (core/model/src/check_words/problem_code.rs, #[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every
 #   difference.
 # - [family.*]: named parts of one catalog, each with the core files that produce its codes.
 # - [profile.*]: the code set of a group of calls, per coded reason class, as a list of families.
@@ -444,7 +444,7 @@ OBSERVED_RUN_NOT_IN_DEFINITIONS = []
 
 [family.t_database]
 catalog = "TransientCode"
-source = "core/src/db/failure.rs, core/src/refusal/convert/database.rs: every statement on the Perennial database"
+source = "core/db/src/db/failure.rs, core/src/client_calls/refusal_of/database.rs: every statement on the Perennial database"
 codes = [
   "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
   "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
@@ -468,7 +468,7 @@ codes = [
 
 [family.t_read_completion]
 catalog = "TransientCode"
-source = "core/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
+source = "core/db/src/db/failure.rs (SQLSTATE 40003): only a call that writes nothing; a write with a lost reply is a Maybe outcome"
 codes = ["DATABASE_STATEMENT_COMPLETION_UNKNOWN"]
 
 [family.t_id_range]
@@ -488,7 +488,7 @@ codes = ["APP_DATABASE_UNREACHABLE"]
 
 [family.d_database]
 catalog = "DeployCode"
-source = "core/src/db/failure.rs: the SQLSTATE classes of a statement"
+source = "core/db/src/db/failure.rs: the SQLSTATE classes of a statement"
 codes = [
   "DATABASE_SERVER_DISK_FULL", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING",
   "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "DATABASE_DATA_CORRUPTED",
@@ -498,12 +498,12 @@ codes = [
 
 [family.d_database_write]
 catalog = "DeployCode"
-source = "core/src/db/failure.rs (SQLSTATE 25006): only a call that writes"
+source = "core/db/src/db/failure.rs (SQLSTATE 25006): only a call that writes"
 codes = ["DATABASE_READ_ONLY"]
 
 [family.d_connect]
 catalog = "DeployCode"
-source = "core/src/refusal/convert/connect.rs: the first connect and the schema gate; core/src/refusal/convert/worker_boot.rs: the check of the session URL"
+source = "core/src/client_calls/refusal_of/connect.rs: the first connect and the schema gate; core/src/client_calls/refusal_of/worker_boot.rs: the check of the session URL"
 codes = [
   "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
@@ -539,12 +539,12 @@ codes = [
 # (REPEAT_REFUSED_FIRST_MAY_ARRIVE, REPEAT_REFUSED_FIRST_STILL_RUNS), never the refusal of a call by itself.
 [family.d_options_left_out]
 catalog = "DeployCode"
-source = "core/src/refusal/kind.rs (WhyUnknown): a repeat of a task send, or of the start of one workflow run"
+source = "core/model/src/refusal/kind.rs (WhyUnknown): a repeat of a task send, or of the start of one workflow run"
 codes = ["OPTIONS_OF_DEFINITION_DIFFER"]
 
 [family.d_store_value]
 catalog = "DeployCode"
-source = "core/src/operations/sends/*/convert.rs, core/src/core/value_codec.rs: a write that stores a value"
+source = "core/src/operations/sends/*/convert.rs, core/model/src/core/value_codec.rs: a write that stores a value"
 codes = [
   "CLUSTER_SETTINGS_NOT_REGISTERED", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT",
   "VALUE_CODEC_REFUSED",
@@ -552,17 +552,17 @@ codes = [
 
 [family.d_store_value_for_outbox]
 catalog = "DeployCode"
-source = "core/src/operations/wire/families/caller/outbox.rs, core/src/core/value_codec.rs: the value check of an outbox call"
+source = "core/src/operations/wire/families/caller/outbox.rs, core/model/src/core/value_codec.rs: the value check of an outbox call"
 codes = ["VALUE_OVER_REGISTERED_LIMIT", "VALUE_CODEC_REFUSED"]
 
 [family.d_new_runs]
 catalog = "DeployCode"
-source = "core/src/core/history/enqueue.rs, core/src/client/client_core.rs: refuse_sends_and_starts"
+source = "core/src/history/enqueue.rs, core/src/client/client_core.rs: refuse_sends_and_starts"
 codes = ["SENDS_AND_STARTS_TURNED_OFF"]
 
 [family.d_batch]
 catalog = "DeployCode"
-source = "core/src/core/history/enqueue.rs"
+source = "core/src/history/enqueue.rs"
 codes = ["BATCH_TOO_LARGE"]
 
 [family.d_cluster_settings]
@@ -625,7 +625,7 @@ codes = [
 
 [family.d_queue]
 catalog = "DeployCode"
-source = "core/src/operations/commands/queues.rs, core/src/refusal/convert/worker_start.rs"
+source = "core/src/operations/commands/queues.rs, core/src/worker/start_refusals.rs"
 codes = ["QUEUE_NOT_REGISTERED"]
 
 [family.d_run_limit]
@@ -645,7 +645,7 @@ codes = ["WORKFLOW_VERSION_NOT_REGISTERED"]
 
 [family.d_registration]
 catalog = "DeployCode"
-source = "core/src/refusal/convert/worker_start.rs: the registration of the definitions"
+source = "core/src/worker/start_refusals.rs: the registration of the definitions"
 codes = [
   "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
@@ -653,7 +653,7 @@ codes = [
 
 [family.d_worker_start]
 catalog = "DeployCode"
-source = "core/src/refusal/convert/worker_start.rs, core/src/refusal/convert/worker_boot.rs: only serve"
+source = "core/src/worker/start_refusals.rs, core/src/client_calls/refusal_of/worker_boot.rs: only serve"
 codes = [
   "WORKER_HOST_NAME_INVALID", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE",
   "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED",
@@ -670,7 +670,7 @@ codes = ["OPTION_KEY_UNKNOWN"]
 
 [family.i_input]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/src/operations/wire/scalars.rs: a run input"
+source = "core/src/operations/sends/task_send/convert.rs, core/model/src/wire/scalars.rs: a run input"
 codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
 
 [family.i_payload]
@@ -685,37 +685,37 @@ codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
 
 [family.i_value]
 catalog = "InvalidCallCode"
-source = "core/src/workflow_engine/durable: a recorded value"
+source = "core/src/durable: a recorded value"
 codes = ["VALUE_TOO_LARGE"]
 
 [family.i_text]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs: a text argument (a reason, a key, a match key, a dedup key)"
+source = "core/model/src/wire/scalars.rs: a text argument (a reason, a key, a match key, a dedup key)"
 codes = ["TEXT_SIZE_OUT_OF_RANGE"]
 
 [family.i_text_nul]
 catalog = "InvalidCallCode"
-source = "core/src/refusal/text_has_nul.rs: a key, a name, a reason or a queue name with a NUL character"
+source = "core/model/src/refusal/text_has_nul.rs: a key, a name, a reason or a queue name with a NUL character"
 codes = ["TEXT_HAS_NUL"]
 
 [family.i_time_maximum]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs, clients/typescript/perennial/src/engine/call_arguments.ts: a point in time that is no due time, above the last one that the wire holds; TypeScript also for an invalid Date"
+source = "core/model/src/wire/scalars.rs, clients/typescript/perennial/src/engine/call_arguments.ts: a point in time that is no due time, above the last one that the wire holds; TypeScript also for an invalid Date"
 codes = ["DUE_TIME_OVER_MAXIMUM"]
 
 [family.i_time]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs: a point in time"
+source = "core/model/src/wire/scalars.rs: a point in time"
 codes = ["TIME_ZONE_MISSING", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS"]
 
 [family.i_duration]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs, core/src/testing/refusal.rs: a length of time"
+source = "core/model/src/wire/scalars.rs, core/src/testing/refusal.rs: a length of time"
 codes = ["DURATION_OUT_OF_RANGE", "DURATION_OVER_MAXIMUM", "DURATION_NOT_WHOLE_MICROSECONDS"]
 
 [family.i_count]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs: a bounded number (a priority, a page size, a count)"
+source = "core/model/src/wire/scalars.rs: a bounded number (a priority, a page size, a count)"
 codes = ["COUNT_OUT_OF_RANGE"]
 
 [family.i_due]
@@ -725,17 +725,17 @@ codes = ["DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM"]
 
 [family.i_name]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs, core/src/operations/reads/refusals.rs: a registered name"
+source = "core/model/src/wire/scalars.rs, core/src/operations/reads/refusals.rs: a registered name"
 codes = ["NAME_INVALID"]
 
 [family.i_batch]
 catalog = "InvalidCallCode"
-source = "core/src/core/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
+source = "core/src/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
 codes = ["KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "BATCH_EMPTY"]
 
 [family.i_parse]
 catalog = "InvalidCallCode"
-source = "core/src/text_forms/convert.rs, core/src/broker/repeat.rs: a text form"
+source = "core/src/client_calls/refusal_of/text_form.rs, core/src/broker/repeat.rs: a text form"
 codes = ["TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_parse_definition]
@@ -760,7 +760,7 @@ codes = ["TEXT_OF_ANOTHER_KIND", "TEXT_OF_ANOTHER_DEFINITION"]
 
 [family.i_cursor]
 catalog = "InvalidCallCode"
-source = "core/src/core/history/reads/pages.rs, core/src/operations/reads/paging.rs"
+source = "core/src/history/reads/pages.rs, core/src/operations/reads/paging.rs"
 codes = ["CURSOR_OF_ANOTHER_LIST", "TEXT_FORM_MALFORMED", "TEXT_FROM_NEWER_FORMAT"]
 
 [family.i_published]
@@ -800,12 +800,12 @@ codes = ["TEXT_NOT_UTF8"]
 
 [family.i_window]
 catalog = "InvalidCallCode"
-source = "core/src/worker/scheduler/calculator.rs: the window of fire_times"
+source = "core/model/src/core/schedule_times.rs: the window of fire_times"
 codes = ["WINDOW_ENDS_BEFORE_START"]
 
 [family.i_queue_name]
 catalog = "InvalidCallCode"
-source = "core/src/operations/sends/task_send/convert.rs, core/src/core/history/rerun/steps.rs: the queue override of a rerun"
+source = "core/src/operations/sends/task_send/convert.rs, core/src/history/rerun/steps.rs: the queue override of a rerun"
 codes = ["QUEUE_NAME_INVALID"]
 
 [family.i_id_generation]
@@ -815,7 +815,7 @@ codes = ["ID_GENERATION_FAILED"]
 
 [family.i_time_zone]
 catalog = "InvalidCallCode"
-source = "core/src/operations/commands/schedules.rs, core/src/worker/scheduler/calculator.rs"
+source = "core/src/operations/commands/schedules.rs, core/model/src/core/schedule_times.rs"
 codes = ["TIME_ZONE_MISSING"]
 
 [family.i_worker_config]
@@ -850,12 +850,12 @@ codes = ["RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN"]
 
 [family.i_byte_size]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/read.rs:361 (Reader::slot: a bytes slot over its bound), core/src/operations/attempts/facts.rs:226 (OutputChunkRefused), core/src/operations/wire/families/attempts/values.rs:125: the byte bound of a wire slot and of an output chunk. Public form: none; the client bounds each byte slot before the call (a chunk over its bound is a defect, a progress write gives no outcome). It has a producer."
+source = "core/model/src/wire/read.rs:361 (Reader::slot: a bytes slot over its bound), core/src/operations/attempts/facts.rs:226 (OutputChunkRefused), core/src/operations/wire/families/attempts/values.rs:125: the byte bound of a wire slot and of an output chunk. Public form: none; the client bounds each byte slot before the call (a chunk over its bound is a defect, a progress write gives no outcome). It has a producer."
 codes = ["BYTE_SIZE_OUT_OF_RANGE"]
 
 [family.i_durable_body]
 catalog = "InvalidCallCode"
-source = "core/src/workflow_engine/durable/invalid_call.rs:217-238 (the codes), produced by durable/frontier.rs:1767, :2679, :6795 (await_step, stop_steps, the run limit key), durable/waits.rs:384, :400 and waits/frontier_record.rs:149 (wait members), durable/step_hooks.rs:90, :95 (step end hooks), durable/database_step.rs:1445, inline_step.rs:570, durable/mod.rs:758 (declared error codes). Public form: a wrong call of a durable body quarantines the run (WORKFLOW_CODE_RAISED, the code in the quarantine detail); no public call gives them. Kept: each has a producer."
+source = "core/src/durable/invalid_call.rs:217-238 (the codes), produced by durable/frontier.rs:1767, :2679, :6795 (await_step, stop_steps, the run limit key), durable/waits.rs:384, :400 and waits/frontier_record.rs:149 (wait members), durable/step_hooks.rs:90, :95 (step end hooks), durable/database_step.rs:1445, inline_step.rs:570, durable/mod.rs:758 (declared error codes). Public form: a wrong call of a durable body quarantines the run (WORKFLOW_CODE_RAISED, the code in the quarantine detail); no public call gives them. Kept: each has a producer."
 codes = [
   "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK",
   "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY",
@@ -863,7 +863,7 @@ codes = [
 
 [family.b_task_end]
 catalog = "BuiltInCode"
-source = "core/src/catalog/closed_codes.rs: the codes that end a task run (a passed deadline ends a run as DeadlinePassed with a DeadlineCause, not here); FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
+source = "core/model/src/catalog/closed_codes.rs: the codes that end a task run (a passed deadline ends a run as DeadlinePassed with a DeadlineCause, not here); FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
 codes = [
   "UNHANDLED_EXCEPTION", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME", "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT", "RESULT_DOES_NOT_READ_BACK", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON", "STORED_INPUT_UNREADABLE", "TASK_RUN_RECORD_UNREADABLE", "TASK_RUN_BEGIN_REFUSED",
@@ -880,22 +880,22 @@ codes = [
 
 [family.b_step_start]
 catalog = "BuiltInCode"
-source = "core/src/workflow_engine/steps.rs: a step or a child that made no run"
+source = "core/src/durable/graph_steps.rs: a step or a child that made no run"
 codes = ["STEP_INPUT_REFUSED", "RUN_LIMIT_FULL"]
 
 [family.b_child_start]
 catalog = "BuiltInCode"
-source = "core/src/workflow_engine/steps.rs: a child workflow that made no run"
+source = "core/src/durable/graph_steps.rs: a child workflow that made no run"
 codes = ["CHILD_DEPTH_LIMIT_REACHED"]
 
 [family.b_signal_wait_node]
 catalog = "BuiltInCode"
-source = "core/src/workflow_engine/steps.rs:2328, :2921: a graph signal-wait node whose wait timed out; public as the failure code of that node's step outcome (step reads, history). Kept with its producer."
+source = "core/src/durable/graph_steps/due_waits.rs, record_ended_waits_in: a graph signal-wait node whose wait timed out; public as the failure code of that node's step outcome (step reads, history). Kept with its producer."
 codes = ["SIGNAL_WAIT_TIMED_OUT"]
 
 [family.b_workflow_end]
 catalog = "BuiltInCode"
-source = "core/src/workflow_engine: the built-in codes that end a workflow run; FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
+source = "core/src/durable and core/src/host: the built-in codes that end a workflow run; FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
 codes = ["RESULT_TOO_LARGE", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME"]
 
 [family.b_returned_outcome]
@@ -905,42 +905,42 @@ codes = ["FAILED_OUTCOME_RETURNED"]
 
 [family.b_task_family_operational]
 catalog = "BuiltInCode"
-source = "core/src/core/task/error.rs OperationalCode: a task end carries any code of this family"
+source = "core/model/src/core/task/error.rs OperationalCode: a task end carries any code of this family"
 codes = ["UNHANDLED_EXCEPTION", "WORKER_RESOLUTION_ERROR", "RESULT_REFUSED_BY_VALUE_CODEC", "RESULT_REFUSED_BY_DATABASE", "NEIGHBOUR_BLOCKED_LOOP"]
 
 [family.b_task_family_contract]
 catalog = "BuiltInCode"
-source = "core/src/core/task/error.rs ContractCode: a task end carries any code of this family"
+source = "core/model/src/core/task/error.rs ContractCode: a task end carries any code of this family"
 codes = ["RETURN_TYPE_MISMATCH", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON"]
 
 [family.b_task_family_outcome]
 catalog = "BuiltInCode"
-source = "core/src/core/task/error.rs OutcomeCode: a task end carries any code of this family"
+source = "core/model/src/core/task/error.rs OutcomeCode: a task end carries any code of this family"
 codes = ["TASK_CANCELLED", "TASK_TIMEOUT"]
 
 [family.b_durable_step_limit]
 catalog = "BuiltInCode"
-source = "core/src/workflow_engine/durable/mod.rs: a durable step that ends itself because a value is over the stored size limit"
+source = "core/src/durable/mod.rs: a durable step that ends itself because a value is over the stored size limit"
 codes = ["VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"]
 
 [family.b_attempt_cancelled]
 catalog = "BuiltInCode"
-source = "core/src/catalog/closed_codes.rs TASK_CANCELLED_CODE: the end code of an attempt that a stop request reached"
+source = "core/model/src/catalog/closed_codes.rs TASK_CANCELLED_CODE: the end code of an attempt that a stop request reached"
 codes = ["TASK_CANCELLED"]
 
 [family.w_failure]
 catalog = "WorkflowFailureCause"
-source = "core/src/catalog/closed_codes.rs (END_JOIN_NOT_MET is its own reason, EndJoinNotMet)"
+source = "core/model/src/catalog/closed_codes.rs (END_JOIN_NOT_MET is its own reason, EndJoinNotMet)"
 codes = ["FAILED_BY_OPERATOR", "FAILED_BY_RUN"]
 
 [family.w_end_join]
 catalog = "WorkflowFailureCause"
-source = "core/src/workflow_engine/steps.rs:3448 (build_graph_failure_envelope), core/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
+source = "core/src/durable/graph_steps.rs:3448 (build_graph_failure_envelope), core/src/workflow_engine/args_merge.rs:279: the run-end cause of a graph run whose end join was not met; public as the reason EndJoinNotMet of the run end, a step outcome, and a parent's child failure. Kept with its producer."
 codes = ["END_JOIN_NOT_MET"]
 
 [family.c_task]
 catalog = "CancelCause"
-source = "core/src/catalog/closed_codes.rs and core/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
+source = "core/model/src/catalog/closed_codes.rs and core/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
 codes = ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_RUN", "REFUSED_BY_RUN_LIMIT"]
 
 [family.c_workflow_ending]
@@ -950,7 +950,7 @@ codes = ["CANCELLED_BY_WORKFLOW_ENDING"]
 
 [family.c_workflow]
 catalog = "CancelCause"
-source = "core/src/catalog/closed_codes.rs: the cancel causes of a workflow run"
+source = "core/model/src/catalog/closed_codes.rs: the cancel causes of a workflow run"
 codes = [
   "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE",
   "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
@@ -959,12 +959,12 @@ codes = [
 
 [family.l_task]
 catalog = "DeadlineCause"
-source = "core/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/workflow_engine/steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
+source = "core/model/src/catalog/closed_codes.rs: where a task run waited when its deadline passed; core/src/broker/expiry_and_orphans.rs (run_deadline_pass), core/src/broker/claims.rs (a deadline passed at the attempt begin), core/src/durable/graph_steps/root_dispatch.rs (a graph step) write them as the end code of the run, the attempt and the step (app.attempts, the history and feed TaskRunEndedEvent show them)"
 codes = ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"]
 
 [family.l_workflow]
 catalog = "DeadlineCause"
-source = "core/src/catalog/closed_codes.rs: where a workflow run waited when its deadline passed"
+source = "core/model/src/catalog/closed_codes.rs: where a workflow run waited when its deadline passed"
 codes = [
   "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
   "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
@@ -1491,7 +1491,7 @@ BuiltInFailure = ["b_signal_wait_node"]
 Cancelled = ["c_workflow_ending"]
 
 [remedy.CheckProblemCode]
-# The suggested fix of each CheckProblemCode member, mirrored from core/src/check/problem_code.rs
+# The suggested fix of each CheckProblemCode member, mirrored from core/model/src/check_words/problem_code.rs
 # (#[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every difference.
 NODE_ID_REPEATED = "Give each node of the graph a node id that no other node of the graph uses."
 NODE_ID_INVALID = "Give the node an id of 1 to 255 UTF-8 bytes."

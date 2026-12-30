@@ -28,7 +28,7 @@ use crate::broker::ops::limit_load::{
     read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
     SpanRun, SpanStanding,
 };
-use crate::broker::registries::{PlaceReuse, PlaceReuseStart};
+use perennial_core_model::core::declarations::{PlaceReuse, PlaceReuseStart};
 
 /// The chart draws the time of the runs that the Tasks page counts, and reads as
 /// many older ones. Engine tuning: with more, the start of the chart holds runs

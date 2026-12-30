@@ -17,27 +17,31 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use crate::broker::client_family::ClientFamily;
+use crate::broker::connect_inputs::ConnectInputs;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::ClusterSettingsDeclaration;
-use crate::broker::repeat::{FeedPositionText, WorkerIdText};
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::SchedulerSettings;
-use crate::client::{
-    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat,
-    MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
-};
-use crate::core::config::app_databases::AppDatabases;
-use crate::events::{decode_event, AnyEvent};
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::client_calls::config::{ClientConfig, ClientConfigData, WorkerChoice};
 use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
-use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use perennial_core_model::client_settings::app_settings::{
+    LogFormat, OtlpEndpoint, SendsAndStarts, TelemetrySettings,
+};
+use perennial_core_model::client_settings::worker_settings::SchedulerSettings;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::declarations::AppCodec;
+use perennial_core_model::core::declarations::ClusterSettingsDeclaration;
+use perennial_core_model::core::id_texts::{FeedPositionText, WorkerIdText};
+use perennial_core_model::events::{decode_event, AnyEvent};
+use perennial_core_model::worker_manifest::MetricsEndpoint;
 
 /// The live check codes that the settings of the test server decide, not
 /// the state of the test database.
@@ -463,7 +467,8 @@ fn fixture_cluster_settings() -> ClusterSettingsDeclaration {
         incident_record_days: 30,
         request_record_days: 7,
         batches_at_once: 4,
-        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+        lock_entries_for_other_apps:
+            perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -472,9 +477,10 @@ fn fixture_cluster_settings() -> ClusterSettingsDeclaration {
 fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: crate::client::DatabaseSettings::with_defaults(
-            crate::manifest::core_database_url(&config.database_url),
-        ),
+        database:
+            perennial_core_model::client_settings::app_settings::DatabaseSettings::with_defaults(
+                perennial_core_model::manifest::core_database_url(&config.database_url),
+            ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
@@ -485,9 +491,9 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
-        process_exit: crate::process_exit::ProcessExit::default(),
-        give_up_after: crate::client::GiveUpAfter::default(),
-        sites: crate::client::ConfigSites::not_captured(),
+        process_exit: perennial_core_model::process_exit::ProcessExit::default(),
+        give_up_after: crate::client_calls::give_up::GiveUpAfter::default(),
+        sites: perennial_core_model::client_settings::app_settings::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

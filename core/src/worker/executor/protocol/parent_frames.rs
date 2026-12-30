@@ -12,11 +12,6 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::attempt_frames::{decode_attempt_reply, AttemptReplyFrame, ReplyKind};
-use super::bounds::{
-    AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
-    PoolMaxSize, PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes,
-    TaskTimeoutMicros, ThreadSeats,
-};
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
 use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
@@ -27,30 +22,37 @@ use super::metadata::{
 };
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
 use super::run_workflow::RunWorkflow;
-use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::SegmentStepLimit;
-use crate::broker::registries::WorkflowForm;
-use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
-use crate::client::config::{OtlpEndpointText, SendsAndStarts};
-use crate::core::codec::check_json_text;
-use crate::core::config::broker::POOL_IDLE_CLOSE_DEFAULT_SECONDS;
-use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
-use crate::core::mask_database_url;
-use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
-use crate::core::task::{AttemptLineage, TaskRunOrigin};
-use crate::core::value_codec::CodecRoot;
-use crate::events::{
-    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+use crate::client_calls::config::{OtlpEndpointText, SendsAndStarts};
+use crate::host::running_body::wake_up_report::WakeUpCancelCause;
+use perennial_core_model::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::child_start::MemoryLimit;
+use perennial_core_model::core::child_start::{AsyncSeats, ThreadSeats};
+use perennial_core_model::core::codec::check_json_text;
+use perennial_core_model::core::config::broker::POOL_IDLE_CLOSE_DEFAULT_SECONDS;
+use perennial_core_model::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
+use perennial_core_model::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
+use perennial_core_model::core::declarations::SegmentStepLimit;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::frame_bounds::{
+    CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros, PoolMaxSize,
+    PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes, TaskTimeoutMicros,
 };
-pub use crate::host::running_body::wake_up_report::WakeUpCancelCause;
-use crate::manifest::PoolIdleClose;
-use crate::worker::served_app::{
+use perennial_core_model::core::frame_values::{RefusalReason, TaskInputText};
+use perennial_core_model::core::mask_database_url;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::served_app::{
     DefinitionField, DefinitionFields, DefinitionName, FieldDigest, ServedApp, ServedDefinitions,
 };
-use crate::worker_manifest::WorkerEndedSpans;
+use perennial_core_model::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
+use perennial_core_model::core::task::{AttemptLineage, TaskRunOrigin};
+use perennial_core_model::core::value_codec::CodecRoot;
+use perennial_core_model::events::{
+    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
+use perennial_core_model::manifest::PoolIdleClose;
+use perennial_core_model::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -392,12 +394,12 @@ pub struct RunFrame {
     /// Partition retention class id of the task run.
     pub retention_class_id: i16,
     /// The codec root of the run's tree
-    /// ([`crate::core::value_codec::value_tree_root`]): the root of every
+    /// ([`perennial_core_model::core::value_codec::value_tree_root`]): the root of every
     /// value that an attempt call of the run writes. The child gives it to
     /// no call: the parent holds it for the run.
     pub tree_root: Uuid,
     /// The first task run of the operation chain of the run
-    /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
+    /// ([`perennial_core_model::core::task::fencing::operation_chain_root`]): the id that the
     /// body gives as its operation key.
     pub operation_chain_root: Uuid,
     /// Task run origin (`1..=8`).
@@ -2189,8 +2191,9 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
         "at_bytes" => {
             limit.only(&["kind", "bytes"])?;
             let bytes = limit.whole("bytes")?;
-            let bytes = crate::core::config::worker_profile::MemoryBytes::try_from(bytes)
-                .map_err(|_| limit.out_of_bounds("bytes"))?;
+            let bytes =
+                perennial_core_model::core::config::worker_profile::MemoryBytes::try_from(bytes)
+                    .map_err(|_| limit.out_of_bounds("bytes"))?;
             Ok(MemoryLimit::AtBytes(NonZeroU64::from(bytes)))
         }
         other => Err(limit.unknown_kind(other)),
@@ -2308,7 +2311,7 @@ fn decode_shared_work(work: &Fields<'_>) -> Result<SharedWork, MalformedFrame> {
 }
 
 /// The trace carrier of a run: the stored text, at most
-/// [`crate::events::MAX_EVENT_TRACE_CARRIER_CHARS`] characters, which is one
+/// [`perennial_core_model::events::MAX_EVENT_TRACE_CARRIER_CHARS`] characters, which is one
 /// JSON object of texts, the form that the send stores.
 fn decode_trace(trace: &Fields<'_>) -> Result<RunTrace, MalformedFrame> {
     match trace.kind()? {

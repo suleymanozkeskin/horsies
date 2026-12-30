@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::harness::{describe, Session};
-use crate::db::PERENNIAL_SCHEMA;
 use crate::test_support::TestDatabase;
+use perennial_core_db::db::PERENNIAL_SCHEMA;
 
 mod feed;
 mod purge;

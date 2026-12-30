@@ -26,12 +26,12 @@ use super::tests::{
     runtime_with, send_echo, start_flow, workflow_state, FLOW_OUTPUT, GRAPH_FLOW, TASK_FLOW,
 };
 use super::*;
-use crate::broker::registries::ExecutionMode;
-use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
+use crate::durable::DurableBodyResult;
 use crate::host::DurableBody;
+use crate::test_support::fault_proxy::{TaskFaultProxy, WireFaultRule};
 use crate::test_support::TestDatabase;
-use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
-use crate::workflow_engine::durable::DurableBodyResult;
+use perennial_core_model::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The input of each task run.
 const INPUT: &[u8] = b"1";

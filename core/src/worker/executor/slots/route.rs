@@ -20,15 +20,15 @@
 
 use std::time::Duration;
 
-pub use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
-use crate::core::length::whole_micros;
+use crate::broker::claim_plan::{ClaimPlan, ClaimRoute};
+use perennial_core_model::core::length::whole_micros;
 
-use super::dispatch::ExecutionMode;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, RefusalReason, SharedWork, StoredOptionsRefusal,
     TaskTimeoutMicros,
 };
-use crate::worker::retry::{
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::task::retry::{
     grace_refusal_message, timeout_refusal_message, StoredCancelGrace, StoredOptions, StoredRetry,
     StoredTimeout,
 };
@@ -93,10 +93,12 @@ pub enum IsolatedCancelStop {
 
 impl IsolatedCancelStop {
     /// The public stop-request policy of this isolated cancel stop.
-    pub const fn on_stop_request(self) -> crate::core::task::OnStopRequest {
+    pub const fn on_stop_request(self) -> perennial_core_model::core::task::OnStopRequest {
         match self {
-            Self::KillAfterGrace(_) => crate::core::task::OnStopRequest::KillAfterGrace,
-            Self::CooperativeOnly => crate::core::task::OnStopRequest::LeaveToBody,
+            Self::KillAfterGrace(_) => {
+                perennial_core_model::core::task::OnStopRequest::KillAfterGrace
+            }
+            Self::CooperativeOnly => perennial_core_model::core::task::OnStopRequest::LeaveToBody,
         }
     }
 }
@@ -316,10 +318,10 @@ fn isolated_route(class: ExecutionMode, options: &StoredOptions) -> DispatchRout
         Ok((deadline, cancel_stop)) => {
             let cancel_grace_micros = match cancel_stop {
                 IsolatedCancelStop::KillAfterGrace(grace) => grace,
-                IsolatedCancelStop::CooperativeOnly => {
-                    CancelGraceMicros::new(crate::core::task::DEFAULT_CANCEL_GRACE_MICROS)
-                        .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds")
-                }
+                IsolatedCancelStop::CooperativeOnly => CancelGraceMicros::new(
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                )
+                .expect("DEFAULT_CANCEL_GRACE_MICROS is inside the cancel grace bounds"),
             };
             DispatchRoute::Isolated {
                 work: IsolatedWork::Run {

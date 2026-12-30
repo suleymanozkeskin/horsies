@@ -35,16 +35,16 @@ use super::seats::{
     seat_threads_for_test, serve_isolated, serve_shared_async, serve_shared_thread, PollWatch,
     TaskServeEnd,
 };
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use crate::events::{AttemptNumber, AttemptStart, MaxRetries, QueueName, RunTrace};
-use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
     ChildProgram, FrameReader, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, PoolMaxSize,
     PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMicros, RunRef, TaskInputText,
     RUN_LEASE_ENDED_EXIT_CODE,
 };
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
+use perennial_core_model::events::{AttemptNumber, AttemptStart, MaxRetries, QueueName, RunTrace};
+use perennial_core_model::process_exit::{ExitDrain, ProcessExit};
 
 /// The lease of the probes that must end: short, and many watch ticks long.
 const SHORT_LEASE_MICROS: u64 = 300_000;
@@ -225,12 +225,12 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
-            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            lineage: perennial_core_model::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run {
                 cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
+                    perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS,
                 )
                 .expect("default grace"),
             },
@@ -605,7 +605,7 @@ fn child_host_probe(fast_return: bool) {
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
             host_core: HostCoreWatch::NoHostCore,
-            served_app: crate::worker::served_app::ServedApp::NoClient,
+            served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
         },
     };
     let args = ChildArgs {
@@ -641,7 +641,8 @@ fn probe_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
-        sends_and_starts: crate::client::SendsAndStarts::Allowed,
+        sends_and_starts:
+            perennial_core_model::client_settings::app_settings::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).expect("a min_size"),
@@ -650,8 +651,8 @@ fn probe_init() -> InitFrame {
             },
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoClient,
+        ended_spans: perennial_core_model::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: perennial_core_model::core::served_app::ServedApp::NoClient,
     }
 }
 
@@ -1021,7 +1022,7 @@ fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
 /// the tests accept: the minimum liveness margin separating self-stop from
 /// the reaper.
 fn exit_slack() -> Duration {
-    Duration::from_micros(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS)
+    Duration::from_micros(perennial_core_model::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS)
 }
 
 /// The probe ended with the run-lease code, no earlier than `lease_end`
@@ -1367,8 +1368,9 @@ async fn a_run_of_the_shared_thread_serve_loop_counts_until_its_end() {
 /// ticks of the end, well inside the margin to the reaper.
 #[test]
 fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
-    let shortest_window =
-        Duration::from_micros(crate::core::config::recovery::SELF_STOP_AFTER_MIN_MICROS);
+    let shortest_window = Duration::from_micros(
+        perennial_core_model::core::config::recovery::SELF_STOP_AFTER_MIN_MICROS,
+    );
     assert!(
         LEASE_WATCH_TICK * 10 <= shortest_window,
         "{shortest_window:?}"
@@ -1381,7 +1383,9 @@ fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
 fn the_watch_tick_and_the_log_leave_half_of_the_kill_margin_for_delivery_and_exit() {
     assert!(
         (LEASE_WATCH_TICK + LEASE_END_LOG_BOUND) * 2
-            <= Duration::from_micros(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS),
+            <= Duration::from_micros(
+                perennial_core_model::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS
+            ),
         "{LEASE_WATCH_TICK:?} + {LEASE_END_LOG_BOUND:?}",
     );
 }

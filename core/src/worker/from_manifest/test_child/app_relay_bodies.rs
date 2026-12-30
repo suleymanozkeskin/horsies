@@ -21,19 +21,19 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::{code_raised, register_test_durable, succeeded, LEAF_FLOW};
-use crate::broker::client_family::ClientFamily;
-use crate::client::AttemptHandle;
-use crate::core::registry::task::TaskRegistry;
-use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
-use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::client_calls::attempt::AttemptHandle;
+use crate::durable::{DurableBodyResult, InlineStepConfig};
+use crate::host::running_body::run_work::run_task_attempt;
 use crate::host::{
     current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall,
     WorkflowCode,
 };
 use crate::operations::wire::{WireCall, WireReply};
-use crate::process_runtime::process_runtime;
-use crate::worker::executor::child_host::run_task_attempt;
-use crate::workflow_engine::durable::{DurableBodyResult, InlineStepConfig};
+use perennial_core_db::process_runtime::process_runtime;
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::registry::task::TaskRegistry;
+use perennial_core_model::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
+use perennial_core_model::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 
 /// The async task that calls `attempt.app`.
 pub(in crate::worker::from_manifest) const APP_RELAY_TASK: &str = "app.tasks.app_relay";
@@ -227,7 +227,7 @@ async fn script(input: &[u8]) -> RawTaskResult {
         "state": state.as_ref().map(|_| "answered").map_err(class_of),
         "own_cancel": on_own_run.as_ref().map(|_| "answered").map_err(class_of),
         "sent_cancel": on_sent_run.as_ref().map(|_| "answered").map_err(class_of),
-        "connections_opened": crate::db::connections_opened_in_this_process(),
+        "connections_opened": perennial_core_db::db::connections_opened_in_this_process(),
         "pid": std::process::id(),
     });
     RawTaskResult::Ok(ResultBlocks::from_vec(

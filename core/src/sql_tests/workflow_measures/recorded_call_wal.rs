@@ -22,22 +22,22 @@ use tokio_postgres::Client;
 
 use super::support::{install_window_reads, wal_parts, wal_position};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::enqueue::TaskSendItem;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::send_types::SendOnce;
-use crate::workflow_engine::durable::recorded_calls::{
+use crate::durable::recorded_calls::{
     RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedStart,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::history::enqueue::TaskSendItem;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::WorkflowStartItem;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::send_types::SendOnce;
 
 /// The durable function that records the calls.
 const CALLER: &str = "dur.wal.caller";
@@ -83,7 +83,7 @@ fn keyed_start(h: &GraphTestHarness, input: &[u8]) -> WorkflowStartItem {
 fn signal_to(target: WorkflowRunLocation) -> SignalSendRequest {
     SignalSendRequest {
         target,
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(
             STARTED.to_owned(),
         ),
         signal_name: SIGNAL.to_owned(),

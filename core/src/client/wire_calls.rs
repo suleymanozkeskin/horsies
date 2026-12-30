@@ -18,16 +18,16 @@ use crate::operations::call_list::{caller_operation_of, AppOperation};
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::operation::{WireCallerOperation, WireOperation};
-use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
 use crate::operations::wire::run::{
     build_caller_operation, parse_meta, raise_shape, read_back, reply_of,
     reply_of_refused_by_client, AppCall, CallerCallMeta, CallerWireRequest, RequestOfCall,
     WireHost, WireRequest,
 };
-use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
-use crate::own_frame::EntryFuture;
-use crate::refusal::{PerennialDefect, Refusal};
+use perennial_core_model::own_frame::EntryFuture;
+use perennial_core_model::refusal::{PerennialDefect, Refusal};
+use perennial_core_model::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+use perennial_core_model::wire::write::{WireOut, WriteWire};
 
 impl ClientCore {
     /// Runs the operation `O` of a typed request as a call of the app: the

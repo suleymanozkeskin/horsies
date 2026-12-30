@@ -1,8 +1,8 @@
 //! Schema refusal reasons returned when a database is incompatible with this build.
 
 use super::shipped_chain;
-use crate::catalog::DeployCode;
-use crate::refusal::SchemaVersions;
+use perennial_core_model::catalog::DeployCode;
+use perennial_core_model::refusal::SchemaVersions;
 
 /// The versions of a stored chain, as one build reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]

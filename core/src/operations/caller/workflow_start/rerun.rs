@@ -18,19 +18,17 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::connected::Connected;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::HeldCallOrigin;
-use crate::client::Connected;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::caller::{OwedAtCommit, OwnTransaction};
-use crate::core::history::rerun::workflow::prepare_workflow_rerun_in_tx;
-use crate::core::history::rerun::{
+use crate::client_calls::refusal_of::RefusalOf;
+use crate::history::rerun::caller::{OwedAtCommit, OwnTransaction};
+use crate::history::rerun::workflow::prepare_workflow_rerun_in_tx;
+use crate::history::rerun::{
     prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
     CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
 };
-use crate::core::value_codec::ValueCodec;
-use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::send::prelude_site;
@@ -38,9 +36,13 @@ use crate::operations::caller::workflow_start::answer::{
     held_failure, inline_failure, transaction_site,
 };
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::operations::{sealed, CallName, CallSite, CallerOperation, OperationFuture};
-use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::operations::{CallName, CallSite, CallerOperation, OperationFuture};
 use crate::refusal_set;
+use perennial_core_db::db::{Transaction, WorkDeadline};
+use perennial_core_model::core::config::app_databases::AppDatabaseName;
+use perennial_core_model::core::operation_form::sealed;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::refusal::{Failure, RefusalCode, RunId, SubjectTarget, WorkflowRunId};
 
 /// A rerun of an ended workflow run that did not complete, in the caller's
 /// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
@@ -109,11 +111,12 @@ impl RerunWorkflowRunInCaller {
     /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
-        pool: &crate::db::CorePool,
+        pool: &perennial_core_db::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
-        codec: &dyn crate::core::value_codec::ValueCodec,
+        codec: &dyn perennial_core_model::core::value_codec::ValueCodec,
         mut run: CallerRun<'_, T>,
-    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, perennial_core_model::refusal::Failure>
+    {
         let site = transaction_site(Self::CALL);
         let (request, database, main_database) = match self.source {
             RerunWorkflowSource::Prepared {
@@ -208,7 +211,7 @@ fn write_failure(error: CallerRerunWriteError, site: &CallSite) -> Failure {
     }
 }
 
-impl sealed::Sealed for RerunWorkflowRunInCaller {}
+impl perennial_core_model::core::operation_form::sealed::Sealed for RerunWorkflowRunInCaller {}
 
 impl CallerOperation for RerunWorkflowRunInCaller {
     const CALL: CallName = CallName::Rerun;

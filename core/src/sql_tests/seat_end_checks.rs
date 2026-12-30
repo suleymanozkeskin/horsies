@@ -14,9 +14,9 @@
 
 use tokio_postgres::Client;
 
-use crate::catalog::SeatEndCode;
 use crate::test_support::schema_rules::rule_expression;
 use crate::test_support::TestDatabase;
+use perennial_core_model::catalog::SeatEndCode;
 
 /// A table of the schema `perennial` whose rows name a seat end.
 struct SeatEndRows {
@@ -108,7 +108,7 @@ async fn codes_allowed_by(client: &Client, table: &str, constraint: &str, exit: 
 /// gives to other rows only, or does not know, is refused.
 #[tokio::test]
 async fn each_seat_end_check_allows_the_codes_of_the_enum_and_no_other() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     for rows in &TABLES {
         assert_eq!(
             codes_allowed_by(database.client(), rows.table, rows.codes, Exit::None).await,
@@ -123,7 +123,7 @@ async fn each_seat_end_check_allows_the_codes_of_the_enum_and_no_other() {
 /// exit has one that does not require them.
 #[tokio::test]
 async fn each_exit_check_follows_the_exit_facts_of_the_enum() {
-    let database = TestDatabase::create().await;
+    let database = crate::test_support::installed_database().await;
     for rows in &TABLES {
         let known = rows.held(|_code| true);
         for (exit, held) in [

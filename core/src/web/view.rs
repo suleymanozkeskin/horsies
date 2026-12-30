@@ -21,7 +21,6 @@ use uuid::Uuid;
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
 use crate::broker::output_chunks::cut_outputs::CutOutputList;
-use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
 };
@@ -30,23 +29,26 @@ use crate::broker::workflow_reads::{
     LiveWakeUpFacts, WorkflowListEntry, WorkflowListPage, WorkflowRunDetail,
     WorkflowRunFailureRead, WorkflowRunRecord, WorkflowStepKind, WorkflowStepState,
 };
-use crate::catalog::{
-    AttemptEndedBy, ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason,
-    QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
-    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
-};
-use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, PAGE_MAXIMUM};
-use crate::core::history::reads::detail::RunKeyText;
-use crate::core::history::reads::{
+use crate::history::reads::detail::RunKeyText;
+use crate::history::reads::{
     DecodedValue, LiveAttemptFacts, TaskAttemptEntryStatus, TaskListEntry, TaskListPage,
     TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
 };
-use crate::core::task::TaskRunOrigin;
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 use crate::workflow_engine::quarantine::live_call::{CodeAtStep, LiveCall, LiveCallNames};
+use perennial_core_model::catalog::{
+    AttemptEndedBy, ChildProcessExitKind, GraphBuildStage, LimitPlace, PauseReason,
+    QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
+    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+};
+use perennial_core_model::core::declarations::{
+    PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm,
+};
+use perennial_core_model::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, PAGE_MAXIMUM};
+use perennial_core_model::core::task::TaskRunOrigin;
 
 use super::commands::RunningSteps;
 use super::common::ApiError;
@@ -619,7 +621,7 @@ pub(crate) fn segment_fill_warning(
 /// `child`, with the child in the API text form of a run id.
 pub(crate) fn quarantined_child_wait(
     child: Uuid,
-) -> Result<String, crate::text_forms::TextFormError> {
+) -> Result<String, perennial_core_model::core::id_texts::TextFormError> {
     let child = workflow_run_text(child)?;
     Ok(format!("waiting on a quarantined child run {child}"))
 }
@@ -1089,7 +1091,8 @@ mod view_allocation_tests {
 
     #[test]
     fn step_kind_and_state_text_allocate_zero_heap_blocks() {
-        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let before =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         for code in 1..=19 {
             let kind = WorkflowStepKind::from_db_code(code).expect("valid kind");
             let text = step_kind_text(kind);
@@ -1100,7 +1103,8 @@ mod view_allocation_tests {
             let text = step_state_text(state);
             assert!(!text.is_empty());
         }
-        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        let after =
+            perennial_core_model::model_test_support::allocator::alloc_count_of_this_thread();
         assert_eq!(after - before, 0);
     }
 }

@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::terminalization::stored_error_message;
-use crate::catalog::{CancelCause, DeadlineCause};
-use crate::core::codec::{check_json_bytes, check_json_text, object_members};
-use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
-use crate::core::value_codec::{
+use perennial_core_model::catalog::{CancelCause, DeadlineCause};
+use perennial_core_model::core::codec::{check_json_bytes, check_json_text, object_members};
+use perennial_core_model::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
+use perennial_core_model::core::value_codec::{
     decode_stored_bytes, decode_stored_bytes_borrowed, encode_stored_bytes, CodecContext,
     CodecRole, CodecRoot, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
     STORED_WRAPPER_MAXIMUM,
@@ -1220,7 +1220,7 @@ impl<'a> ByteCursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
+    use perennial_core_model::core::defaults::ERROR_MESSAGE_MAXIMUM;
 
     fn no_codec_encoding() -> StepInputEncoding<'static> {
         StepInputEncoding {

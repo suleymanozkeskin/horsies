@@ -32,7 +32,7 @@ use super::support::{install_window_reads, wal_parts, wal_position};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
-use crate::db::StatementFailure;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
@@ -40,7 +40,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
+use perennial_core_db::db::StatementFailure;
 
 const GRAPH: &str = "wf.build_rows";
 /// The child workflow of the child root (a graph of the default harness).
@@ -112,7 +112,7 @@ fn task(step: i32, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
 fn blueprint(past: DateTime<Utc>) -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: SIGNAL.to_owned(),
-        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+        match_key_rule: perennial_core_model::core::keys::MatchKeyRule::Required,
         match_key: crate::workflow_engine::signals::WaitMatchKey::Given { digest: MATCH_KEY },
         until: GraphTimerTarget::after_duration(WAIT),
         publish_as: None,

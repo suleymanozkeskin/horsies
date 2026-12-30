@@ -15,10 +15,10 @@ use crate::broker::registries::{
     ChildrenConfiguration, ModeConfiguration, TurnConfiguration, TurnsConfiguration,
     WorkerConfiguration,
 };
-use crate::core::config::worker_profile::{
+use crate::durable::wake_up::WakeUpPolicy;
+use perennial_core_model::core::config::worker_profile::{
     IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
 };
-use crate::workflow_engine::wake_up::WakeUpPolicy;
 
 /// The resolved settings that a worker of `plan` starts with.
 pub(super) fn started_configuration_of(plan: &BootPlan) -> WorkerConfiguration {

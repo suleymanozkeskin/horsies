@@ -15,9 +15,10 @@
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::server_settings::{read_server_settings, IdleTimeoutFinding};
-use crate::check::idle_timeout::idle_timeout_problem;
-use crate::check::{format_warning_line, WakeUpTimeLimit};
-use crate::db::CorePool;
+use crate::client_calls::idle_timeout::idle_timeout_problem;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::check_words::inputs::WakeUpTimeLimit;
+use perennial_core_model::check_words::report::format_warning_line;
 
 /// What the start of a worker logged about the timeout.
 #[derive(Debug, Clone, PartialEq, Eq)]

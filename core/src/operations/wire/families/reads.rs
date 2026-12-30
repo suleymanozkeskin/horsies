@@ -47,8 +47,10 @@ use crate::operations::reads::{
 };
 use crate::operations::wire::operation::{ReachedFrom, WireCallKind, WireOperation};
 use crate::operations::NoWaitOperation;
-use crate::refusal::{CallField, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId};
-use crate::wire_request;
+use perennial_core_model::refusal::{
+    CallField, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId,
+};
+use perennial_core_model::wire_request;
 
 impl From<ExpectedDefinition> for Option<RegisteredName> {
     fn from(expected: ExpectedDefinition) -> Self {
@@ -82,8 +84,8 @@ macro_rules! wire_read {
                 crate::operations::CoreOperation::target(request)
             }
 
-            fn connect_wait(request: &Self) -> crate::client::ConnectWait {
-                crate::client::ConnectWait::of_wait(request.max_wait.get())
+            fn connect_wait(request: &Self) -> crate::client_calls::connect_stage::ConnectWait {
+                crate::client_calls::connect_stage::ConnectWait::of_wait(request.max_wait.get())
             }
 
             fn build<'a>(

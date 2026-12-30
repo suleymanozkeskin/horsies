@@ -10,5 +10,5 @@ future-size-threshold = 16384
 # of the 2 MiB stack of a test thread. The lint counts all locals of a function,
 # an upper bound of its frame in a debug build. Measured on Linux x86_64, rustc
 # 1.95.0, test build of the core: the largest function outside the tests counts
-# 331,853 bytes (the slice of a graph wake-up in workflow_engine/steps.rs).
+# 331,853 bytes (the slice of a graph wake-up in durable/graph_steps.rs).
 stack-size-threshold = 512000

@@ -4,7 +4,7 @@
 # (on `localhost`, at the metrics port of the Telemetry setting of its
 # Worker) and the `/metrics` route of the web handler, which serves the
 # fleet gauges. Each metric name and label is in
-# core/src/telemetry/catalog_snapshot.txt.
+# core/telemetry/src/telemetry/catalog_snapshot.txt.
 #
 # A worker writes each counter series whose labels all take values fixed in
 # the core at 0 from its start, so `increase()` counts the first event of

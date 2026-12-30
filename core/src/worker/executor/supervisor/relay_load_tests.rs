@@ -21,24 +21,28 @@ use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
 use super::{AttemptCalls, WorkerAttemptCalls};
+use crate::broker::connected::Connected;
+use crate::broker::connected::ConnectedScope;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
 use crate::broker::PoolProfile;
-use crate::client::{Connected, ConnectedScope, FaultSeam};
-use crate::core::config::worker_profile::WorkerProfile;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::NoValueCodec;
-use crate::db::{CheckoutClass, ConnectionEnvironment};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    DispatchNumber, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
+use perennial_core_db::db::{CheckoutClass, ConnectionEnvironment};
+use perennial_core_model::core::config::child_sizing::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
+use perennial_core_model::core::config::worker_profile::WorkerProfile;
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::reported_work::DispatchNumber;
+use perennial_core_model::core::value_codec::NoValueCodec;
 
 /// The seats of the load test.
 const SEATS: u64 = 200;
@@ -174,9 +178,10 @@ fn worker_pools(url: &str, connections: u32) -> Arc<OpenPools> {
 /// The pools of a worker of `connections` connections whose checkout waits
 /// at most `checkout_wait_seconds`.
 fn worker_pools_waiting(url: &str, connections: u32, checkout_wait_seconds: u32) -> Arc<OpenPools> {
-    let mut config = crate::core::PostgresConfig::from_database_url(url);
+    let mut config = perennial_core_model::core::PostgresConfig::from_database_url(url);
     config.pool_size = connections;
-    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
+    config.pool_timeout =
+        perennial_core_model::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
     config.max_overflow = 0;
     CoreHandle::open_with_environment(
         &config,
@@ -256,9 +261,9 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
     let runner = Arc::new(WorkerAttemptCalls::new(
         connected,
         connections,
-        crate::broker::client_family::ClientFamily::Rust,
+        perennial_core_model::core::client_family::ClientFamily::Rust,
         FaultSeam::Production,
-        crate::client::AttemptApp::NoClient,
+        crate::client_calls::attempt::AttemptApp::NoClient,
     ));
     let admissions = Admissions::default();
     let line = CountingLine::default();
@@ -581,7 +586,7 @@ async fn measured(
         Arc::new(NoValueCodec),
     ));
     let permits = Arc::new(tokio::sync::Semaphore::new(places));
-    let handle = crate::client::AttemptHandle::direct(
+    let handle = crate::client_calls::attempt::AttemptHandle::direct(
         crate::operations::CallOrigin::Attempt(load.attempt),
         connected,
         FaultSeam::Production,
@@ -609,7 +614,10 @@ async fn measured(
                     let _worker_place = permits.acquire().await.expect("a place of the worker");
                     let began = Instant::now();
                     let reply = handle
-                        .run_wire(call, crate::broker::client_family::ClientFamily::Rust)
+                        .run_wire(
+                            call,
+                            perennial_core_model::core::client_family::ClientFamily::Rust,
+                        )
                         .await;
                     drop(place);
                     (began.elapsed(), reply)

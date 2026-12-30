@@ -15,13 +15,13 @@ use super::run_world::{
     RunSubject, RunWorld, AWAITED_SIGNAL, A_WHILE, GONE_GENERATION, SIGNAL_LIMIT, WORKFLOW_VERSION,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::durable::graph_steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
 
 /// The number of the one node.
 const NODE: i32 = 1;
@@ -41,7 +41,7 @@ impl GraphOfTheWalk {
             Self::SignalWait => {
                 let wait = GraphSignalWaitNodeSpec {
                     signal_name: AWAITED_SIGNAL.to_owned(),
-                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                    match_key_rule: perennial_core_model::core::keys::MatchKeyRule::NotTaken,
                     match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(SIGNAL_LIMIT),
                     publish_as: None,

@@ -20,10 +20,11 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Column, Row, Statement};
 use uuid::Uuid;
 
-use crate::core::history::rerun::{
+use crate::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
-    CallerType, RowShape, SqlStateOf, StatementValue,
+    CallerType, RowShape, StatementValue,
 };
+use perennial_core_model::core::sql_state::SqlStateOf;
 
 /// The error of the test driver.
 #[derive(Debug, thiserror::Error)]
@@ -288,7 +289,7 @@ const CALLER_STATEMENT_SOURCES: &[&str] = &[
     include_str!("../../broker/outbox/held_workflow_calls.rs"),
     include_str!("../../broker/caller_transaction/clock.rs"),
     include_str!("../../broker/caller_transaction/held_signal.rs"),
-    include_str!("rollback_only.rs"),
+    include_str!("../../broker/caller_transaction/rollback_only.rs"),
     include_str!("../../workflow_engine/start_statement/inline.rs"),
     include_str!("../../workflow_engine/start_statement/insert.rs"),
 ];
@@ -298,9 +299,11 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     let fixture = crate::test_support::task_send_fixture::TaskSendFixture::new().await;
     let caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let outbox = crate::broker::outbox::AppOutbox::new(
-        crate::core::config::app_databases::AppDatabaseName::parse("caller_column_check")
-            .expect("a valid app database name"),
-        crate::core::config::app_databases::OutboxSchema::public(),
+        perennial_core_model::core::config::app_databases::AppDatabaseName::parse(
+            "caller_column_check",
+        )
+        .expect("a valid app database name"),
+        perennial_core_model::core::config::app_databases::OutboxSchema::public(),
         crate::broker::outbox::OutboxNotice::NoNotice,
     );
     caller
@@ -316,8 +319,9 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
     statements.extend(
         crate::broker::caller_transaction::held_signal::caller_statements_for_column_check(),
     );
-    statements
-        .extend(crate::operations::caller::rollback_only::caller_statements_for_column_check());
+    statements.extend(
+        crate::broker::caller_transaction::rollback_only::caller_statements_for_column_check(),
+    );
     statements.extend(
         crate::workflow_engine::start_statement::inline::caller_statements_for_column_check(),
     );

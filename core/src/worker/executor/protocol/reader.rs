@@ -7,7 +7,8 @@
 //! into [`FrameReader::read_space`] and reports the count with
 //! [`FrameReader::arrived`].
 
-use super::header::{parse_header, FrameOverBound, HEADER_BYTES, MAX_META_BYTES};
+use super::header::{parse_header, FrameOverBound, HEADER_BYTES};
+use crate::operations::wire::frame_bounds::MAX_META_BYTES;
 
 /// The first size of the read buffer.
 pub const FRAME_READ_BUFFER_BYTES: usize = 1 << 16;

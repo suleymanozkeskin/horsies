@@ -24,14 +24,13 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::broker::connected::Connected;
 use crate::broker::enqueue_task::SendItemOutcome;
-use crate::broker::send_defaults_cache::TaskSendDefaults;
-use crate::caught_future::{caught, Panicked};
-use crate::client::give_up::RepairCounts;
-use crate::client::{ClientCore, Connected, FaultSeam, GiveUpAfter};
-use crate::core::history::enqueue::{OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id_at;
-use crate::core::task::SendOnce;
+use crate::client::ClientCore;
+use crate::client_calls::give_up::GiveUpAfter;
+use crate::client_calls::give_up::RepairCounts;
+use crate::history::enqueue::{OptionSource, PrepareSendConfig, TaskSendBatch, TaskSendItem};
+use crate::history::identity::uuid7::mint_task_id_at;
 use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::dispatch::Dispatched;
 use crate::operations::repair::tests::{FaultScript, Step};
@@ -48,10 +47,14 @@ use crate::operations::wire::families::sends::test_support::{
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::WireReply;
 use crate::operations::{dispatch, CallMode, CallName, CoreOperation, LostReplyRepair};
-use crate::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::LogCapture;
+use perennial_core_db::db::send_defaults_cache::TaskSendDefaults;
+use perennial_core_model::caught_future::{caught, Panicked};
+use perennial_core_model::core::fault_seam::FaultSeam;
+use perennial_core_model::core::task::SendOnce;
+use perennial_core_model::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 
 /// The task of the fixture that every test sends.
 const PLAIN_TASK: &str = "plain_task";

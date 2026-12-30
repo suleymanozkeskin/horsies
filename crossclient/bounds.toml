@@ -31,7 +31,7 @@ status = "reasoned"
 reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
 reason_source = "spec/model/definitions.toml (decision: retention default 7 days on Definitions)"
 uses = [
-  { language = "core", file = "core/src/check/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
+  { language = "core", file = "core/model/src/check_words/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
   { language = "python", file = "clients/python/perennial/_generated_defaults.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/generated_defaults.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
   { language = "rust", file = "clients/rust/perennial/src/generated_defaults.rs", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
@@ -46,7 +46,7 @@ status = "reasoned"
 reason = "The priority of the `default` queue of a definition that names none: the middle of the range 1 to 100."
 reason_source = "spec/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
 uses = [
-  { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
+  { language = "core", file = "core/model/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
   { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "CLIENT_DEFAULTS", expr = "CLIENT_DEFAULTS.queue.priority" },
@@ -63,7 +63,7 @@ reason_source = "spec/model/definitions.toml (decision: cancel_grace default 5 s
 uses = [
   { language = "python", file = "clients/python/perennial/_definitions.py", name = "DEFAULT_CANCEL_GRACE", expr = "timedelta(seconds=5)" },
   { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "DEFAULT_CANCEL_GRACE", expr = "Duration::from_secs(5)" },
-  { language = "core", file = "core/src/core/task/options.rs", name = "DEFAULT_CANCEL_GRACE_MICROS", expr = "5_000_000", unit = "microseconds" },
+  { language = "core", file = "core/model/src/core/task/options.rs", name = "DEFAULT_CANCEL_GRACE_MICROS", expr = "5_000_000", unit = "microseconds" },
 ]
 
 [[bound]]
@@ -74,7 +74,7 @@ kind = "DEFAULT"
 status = "open"
 question = "Limits the steps that one wake-up of a durable function runs before it stops and continues in a new segment. At the limit the segment ends and the run continues in the next one. No reason for 1,000 is written in the design files; the wake-up time limit already bounds time. Give a reason (measurement) or mark it `chosen; no constraint`."
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
   { language = "rust", file = "clients/rust/perennial/src/definitions.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
@@ -87,9 +87,9 @@ unit = "microseconds"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The shortest retry delay: it guards the database against a busy retry loop."
-reason_source = "roadmap bounds-classification.md D4 (retry delay floor, 1 s); core/src/core/task/options.rs doc (`RECLAIM_FLOOR`)"
+reason_source = "roadmap bounds-classification.md D4 (retry delay floor, 1 s); core/model/src/core/task/options.rs doc (`RECLAIM_FLOOR`)"
 uses = [
-  { language = "core", file = "core/src/core/task/options.rs", name = "MIN_RETRY_INTERVAL_MICROS", expr = "1_000_000" },
+  { language = "core", file = "core/model/src/core/task/options.rs", name = "MIN_RETRY_INTERVAL_MICROS", expr = "1_000_000" },
 ]
 
 [[bound]]
@@ -99,9 +99,9 @@ unit = "microseconds"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The shortest poll interval of the relay of a separate app database: a poll of every worker does not keep the app database busy. A poll relay names its interval (`RelayWake.poll(every)`); no client writes a default."
-reason_source = "spec/python/perennial/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
+reason_source = "spec/python/perennial/_app.pyi `RelayWake` (`poll(every)`: at least 100 ms); core/model/src/core/config/app_databases/separate.rs `RELAY_POLL_EVERY_MICROS_MIN`"
 uses = [
-  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
+  { language = "core", file = "core/model/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "RELAY_POLL_EVERY_MINIMUM_MICROS", expr = "100_000" },
 ]
@@ -119,7 +119,7 @@ status = "open"
 no_limit = "none: a value nested deeper is refused (`CodecError` in Python, a refusal of the walk in the bridge)."
 question = "Limits the nesting of arrays and objects in a value that user code builds (the outermost level is 1). Above it the value is refused. The core states it as a copy of the 0.8 Python client `MAX_TYPED_JSON_DEPTH`; the stored text allows more (`STORED_JSON_NESTING_MAXIMUM`, 300, which holds 200 user levels and 16 engine levels). The recursion of the walk is the real limit: state its stack depth, or lift the cap and bound the walk."
 uses = [
-  { language = "core", file = "core/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "core", file = "core/model/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
 ]
@@ -131,9 +131,9 @@ unit = "count"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The most digits of an integer of a stored JSON text, the sign not counted: the default of Python's `sys.get_int_max_str_digits()`, which the core takes."
-reason_source = "core/src/core/codec/strict_read.rs (MAX_INT_DIGITS)"
+reason_source = "core/model/src/core/codec/strict_read.rs (MAX_INT_DIGITS)"
 uses = [
-  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_INT_DIGITS", expr = "4300" },
+  { language = "core", file = "core/model/src/core/codec/strict_read.rs", name = "MAX_INT_DIGITS", expr = "4300" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/json_text.ts", name = "MAX_STORED_INTEGER_DIGITS", expr = "4300" },
 ]
 
@@ -144,9 +144,9 @@ unit = "levels"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The nesting that the boundary accepts in a stored JSON text: the user value (200 levels) plus the levels that the engine puts around it (at most 16: result envelope, error object, sub-workflow summary, `args_from` wrap, workflow context, kwargs object)."
-reason_source = "core/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the assert that 200 + 16 <= 300)"
+reason_source = "core/model/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the assert that 200 + 16 <= 300)"
 uses = [
-  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
+  { language = "core", file = "core/model/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
   { language = "python", file = "clients/python/perennial/core/codec.py", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/json_text.ts", name = "MAX_STORED_JSON_DEPTH", expr = "300" },
 ]
@@ -244,9 +244,9 @@ unit = "bytes"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The most bytes of source that the scan of one body reads: the memory and the time of one scan."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/model/src/check_words/inputs.rs doc comment"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+  { language = "core", file = "core/model/src/check_words/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1048576" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
 ]
@@ -258,10 +258,10 @@ unit = "depth"
 kind = "RESOURCE"
 status = "reasoned"
 reason = "The deepest nesting of the syntax tree that the scan of one body follows: it bounds the recursion of the walk."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/model/src/check_words/inputs.rs doc comment"
 conflict = "The Rust macro bound clients/rust/macros/src/workflow.rs:11 `NESTING_BOUND` is 128 (a nesting of workflow macro blocks, another unit); the core contract is 256."
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "core", file = "core/model/src/check_words/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
   { language = "rust", file = "clients/rust/macros/src/workflow.rs", name = "NESTING_BOUND", expr = "128" },
@@ -274,9 +274,9 @@ unit = "depth"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The deepest nesting that a client follows when it walks graphs that start child graphs: it equals the nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`)."
-reason_source = "core/src/check/inputs.rs doc comment"
+reason_source = "core/model/src/check_words/inputs.rs doc comment"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "core", file = "core/model/src/check_words/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
 ]
@@ -288,12 +288,12 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
-reason_source = "core/src/client/give_up.rs (`GiveUpAfter::from_micros`)"
+reason_source = "core/src/client_calls/give_up.rs (`GiveUpAfter::from_micros`)"
 uses = [
   { language = "python-generated", file = "clients/python/perennial/_catalog/defaults.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18446744073709551615" },
   { language = "typescript-generated", file = "clients/typescript/perennial/src/_catalog/defaults.ts", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615n" },
-  { language = "core", file = "core/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
-  { language = "core", file = "core/src/client/give_up.rs", name = "microseconds", expr = "u64" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
+  { language = "core", file = "core/src/client_calls/give_up.rs", name = "microseconds", expr = "u64" },
 ]
 
 [[bound]]
@@ -333,7 +333,7 @@ question = "Limits the handlers that `app.ops.on_notice` registers. At the limit
 uses = [
   { language = "python", file = "clients/python/perennial/_app.py", name = "_MAX_NOTICE_HANDLERS", expr = "32" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
-  { language = "core", file = "core/src/worker/executor/protocol/bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
+  { language = "core", file = "core/model/src/core/frame_bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
 ]
 
 [[bound]]
@@ -589,9 +589,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest declared error code: the SQL check of the stored code and the terminalization write accept 64 bytes, one constant of the core."
-reason_source = "core/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/src/broker/terminalization.rs)"
+reason_source = "core/model/src/core/defaults.rs `DECLARED_ERROR_CODE_MAX_BYTES` (the terminalization write reads it: core/src/broker/terminalization.rs)"
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
   { language = "core", file = "core/src/broker/terminalization.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "code.len() > DECLARED_ERROR_CODE_MAX_BYTES" },
 ]
 
@@ -604,8 +604,8 @@ status = "reasoned"
 reason = "The size of the trace-context header that a stored carrier holds."
 reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
-  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
+  { language = "core", file = "core/model/src/core/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "TRACE_CARRIER_MAXIMUM" },
 ]
 
 [[bound]]
@@ -616,8 +616,8 @@ kind = "TIMING"
 status = "open"
 question = "How long the worker waits for a killed child to be gone: 5 s, one constant of the core that the liveness check and the executor supervisor channel read. Give the reason for 5 s."
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
-  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "crate::worker::liveness::CHILD_KILL_WAIT" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
+  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "perennial_core_model::core::worker_liveness::CHILD_KILL_WAIT" },
 ]
 
 [[bound]]
@@ -627,11 +627,11 @@ unit = "count"
 kind = "RESOURCE"
 status = "open"
 question = "The most connections of one pool: 1,000 in the worker profile, 10,000 in the manifest, 262,143 (`POSTGRES_MAX_BACKENDS`, the PostgreSQL limit) in the pool. Only the last is a limit of the server. Decide the guard of each layer."
-conflict = "core/src/core/config/worker_profile.rs:87 is 1,000; core/src/manifest.rs:35 is 10,000; core/src/db/pool.rs:85 is 262,143."
+conflict = "core/model/src/core/config/worker_profile.rs:87 is 1,000; core/model/src/manifest.rs:35 is 10,000; core/db/src/db/pool.rs:85 is 262,143."
 uses = [
-  { language = "core", file = "core/src/core/config/worker_profile.rs", name = "MAX_CHILD_POOL_CONNECTIONS", expr = "1000" },
-  { language = "core", file = "core/src/manifest.rs", name = "MAX_POOL_CONNECTIONS", expr = "10_000" },
-  { language = "core", file = "core/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
+  { language = "core", file = "core/model/src/core/config/worker_profile.rs", name = "MAX_CHILD_POOL_CONNECTIONS", expr = "1000" },
+  { language = "core", file = "core/model/src/manifest.rs", name = "MAX_POOL_CONNECTIONS", expr = "10_000" },
+  { language = "core", file = "core/db/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
 ]
 
 [[bound]]
@@ -641,9 +641,9 @@ unit = "seconds"
 kind = "ENGINE_TUNING"
 status = "reasoned"
 reason = "How long a commit with no answer waits before each look at the server that the URL of its pool leads to. It is the time that a cancelled statement has to end (the cancel request and its grace), so after a failover a place is free about as soon as when the core cancelled commits. A shorter one opens more connections while a standby is away, one for each pool and interval; a longer one keeps a client longer from the new server. No answer depends on it."
-reason_source = "core/src/db/pool/server_look.rs `LOOK_INTERVAL`; core/src/db/deadline.rs `WORST_END_AFTER_DEADLINE`"
+reason_source = "core/db/src/db/pool/server_look.rs `LOOK_INTERVAL`; core/db/src/db/deadline.rs `WORST_END_AFTER_DEADLINE`"
 uses = [
-  { language = "core", file = "core/src/db/pool/server_look.rs", name = "LOOK_INTERVAL", expr = "crate::db::deadline::WORST_END_AFTER_DEADLINE" },
+  { language = "core", file = "core/db/src/db/pool/server_look.rs", name = "LOOK_INTERVAL", expr = "crate::db::deadline::WORST_END_AFTER_DEADLINE" },
 ]
 
 [[bound]]
@@ -653,9 +653,9 @@ unit = "milliseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "PostgreSQL counts `statement_timeout` in whole milliseconds and reads 0 as no limit. A commit command whose deadline has less time left than that asks for this value, so the return of its permits always has a limit."
-reason_source = "PostgreSQL documentation, Client Connection Defaults, `statement_timeout`; core/src/db/transaction.rs `SHORTEST_STATEMENT_LIMIT`"
+reason_source = "PostgreSQL documentation, Client Connection Defaults, `statement_timeout`; core/db/src/db/transaction.rs `SHORTEST_STATEMENT_LIMIT`"
 uses = [
-  { language = "core", file = "core/src/db/transaction.rs", name = "SHORTEST_STATEMENT_LIMIT", expr = "Duration::from_millis(1)" },
+  { language = "core", file = "core/db/src/db/transaction.rs", name = "SHORTEST_STATEMENT_LIMIT", expr = "Duration::from_millis(1)" },
 ]
 
 [[bound]]
@@ -666,7 +666,7 @@ kind = "RESOURCE"
 status = "open"
 question = "The most blocking threads of the async runtime in the core and in both bridges: 16 in each place. The TypeScript bridge comment says the bridge does not use the pool. Give the constraint (one connection per worker) or mark it `chosen; no constraint`."
 uses = [
-  { language = "core", file = "core/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+  { language = "core", file = "core/db/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
   { language = "core", file = "clients/python/bridge/src/process_core.rs", name = "MAX_BLOCKING_THREADS", expr = "16" },
   { language = "core", file = "clients/typescript/bridge/src/process_core/runtime.rs", name = "RUNTIME_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
 ]
@@ -830,9 +830,9 @@ unit = "microseconds"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest task timeout: the core stores it as an unsigned 32-bit count of milliseconds (about 49.7 days)."
-reason_source = "spec model (task timeout `1 s..49.7 days`); core/src/worker/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
+reason_source = "spec model (task timeout `1 s..49.7 days`); core/model/src/core/task/retry.rs `MAX_TASK_TIMEOUT_MICROS` (the check's parse owns the bound)"
 uses = [
-  { language = "core", file = "core/src/worker/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
+  { language = "core", file = "core/model/src/core/task/retry.rs", name = "MAX_TASK_TIMEOUT_MICROS", expr = "4_294_967_295_000" },
 ]
 
 [[bound]]
@@ -843,9 +843,9 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The fewest attempts of a retry policy: the first attempt and one more; `Retry.none()` is no policy."
 no_limit = "none: a policy of one attempt is `Retry.none()`, so a smaller count is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "core/src/core/task/options.rs `RETRY_POLICY_ATTEMPTS_MINIMUM` (the first attempt and `MIN_RETRIES` retries; `Retry.none()` is the policy of one attempt)"
+reason_source = "core/model/src/core/task/options.rs `RETRY_POLICY_ATTEMPTS_MINIMUM` (the first attempt and `MIN_RETRIES` retries; `Retry.none()` is the policy of one attempt)"
 uses = [
-  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MINIMUM", expr = "MIN_RETRIES as i64 + 1" },
+  { language = "core", file = "core/model/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MINIMUM", expr = "MIN_RETRIES as i64 + 1" },
 ]
 
 [[bound]]
@@ -855,10 +855,10 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The most attempts of a retry policy: the core stores the attempt count as a signed 16-bit integer."
-reason_source = "core/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
+reason_source = "core/model/src/core/defaults.rs `MAX_ATTEMPTS_MAX`; the `max_attempts: i16` columns of the broker"
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
-  { language = "core", file = "core/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MAXIMUM", expr = "MAX_RETRIES as i64 + 1" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "MAX_ATTEMPTS_MAX", expr = "32_767" },
+  { language = "core", file = "core/model/src/core/task/options.rs", name = "RETRY_POLICY_ATTEMPTS_MAXIMUM", expr = "MAX_RETRIES as i64 + 1" },
 ]
 
 [[bound]]
@@ -869,9 +869,9 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
 no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "spec model (`Queue.priority` 1 to 100); core/src/core/declarations/queue.rs `MAX_PRIORITY`"
+reason_source = "spec model (`Queue.priority` 1 to 100); core/model/src/core/declarations/queue.rs `MAX_PRIORITY`"
 uses = [
-  { language = "core", file = "core/src/core/declarations/queue.rs", name = "MAX_PRIORITY", expr = "100" },
+  { language = "core", file = "core/model/src/core/declarations/queue.rs", name = "MAX_PRIORITY", expr = "100" },
 ]
 
 [[bound]]
@@ -881,9 +881,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest registered name (task, workflow, schedule, queue, run limit, signal, value): the stored names are 1 to 255 bytes."
-reason_source = "core/baseline/0001_schema.sql (`perennial_task_names_name_length`, `perennial_workflows_name_length`, `perennial_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
+reason_source = "core/baseline/0001_schema.sql (`perennial_task_names_name_length`, `perennial_workflows_name_length`, `perennial_schedule_names_name_length`: `octet_length(name) BETWEEN 1 AND 255`); core/model/src/core/defaults.rs `DEFINITION_NAME_MAX_BYTES`"
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "DEFINITION_NAME_MAX_BYTES", expr = "255" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "DEFINITION_NAME_MAX_BYTES", expr = "255" },
 ]
 
 [[bound]]
@@ -895,7 +895,7 @@ status = "reasoned"
 reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
 reason_source = "core/baseline/0001_schema.sql (`perennial_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
 uses = [
-  { language = "core", file = "core/src/worker/scheduler/calculator.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
+  { language = "core", file = "core/model/src/core/schedule_times.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
 ]
 
 [[bound]]
@@ -907,7 +907,7 @@ status = "reasoned"
 reason = "The most check inputs of one graph version: the check runs the builder one time for each, so the bound limits the time of one check."
 reason_source = "spec/model/definitions.toml (`check_inputs`, 1..100)"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
+  { language = "core", file = "core/model/src/check_words/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
 ]
 
 [[bound]]
@@ -919,7 +919,7 @@ status = "reasoned"
 reason = "The most entries of each list of `Definitions` (tasks, workflow versions, schedules)."
 reason_source = "spec/model/definitions.toml (`tasks`, `workflows`, `schedules`, 0..10,000)"
 uses = [
-  { language = "core", file = "core/src/check/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
+  { language = "core", file = "core/model/src/check_words/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
 ]
 
 [[bound]]
@@ -929,9 +929,9 @@ unit = "version"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The highest workflow version: the stored version is a signed 16-bit number."
-reason_source = "core/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
+reason_source = "core/model/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
 uses = [
-  { language = "core", file = "core/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
+  { language = "core", file = "core/model/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_VERSION", expr = "32_767" },
 ]
 
@@ -957,7 +957,7 @@ status = "open"
 no_limit = "none: a `max_steps_per_segment` above it is refused as `VALUE_OUT_OF_BOUND`."
 question = "Limits the `max_steps_per_segment` that a durable function declares. Above it the definition is refused. The core states it as the upper bound of `SegmentStepLimit` and gives no reason for 10,000. Give the constraint, or lift the cap and let the wake-up time limit bound a segment."
 uses = [
-  { language = "core", file = "core/src/core/defaults.rs", name = "MAX_STEPS_PER_SEGMENT_MAXIMUM", expr = "10_000" },
+  { language = "core", file = "core/model/src/core/defaults.rs", name = "MAX_STEPS_PER_SEGMENT_MAXIMUM", expr = "10_000" },
 ]
 
 [[bound]]
@@ -967,7 +967,7 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The largest queue cap: the core stores it as a signed 32-bit count."
-reason_source = "core/src/core/declarations/queue.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
+reason_source = "core/model/src/core/declarations/queue.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
 uses = [
   { language = "core", file = "core/src/check/rules/parse.rs", name = "CAP_BOUND", expr = "(1, i32::MAX as i64)" },
 ]
@@ -992,9 +992,9 @@ unit = "bytes"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The longest DNS name without its final dot. The host of the metrics endpoint is a name or an IP address, and an address is shorter."
-reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/telemetry/listen.rs `MAX_LISTEN_HOST_BYTES`"
+reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/model/src/core/listen_address.rs `MAX_LISTEN_HOST_BYTES`"
 uses = [
-  { language = "core", file = "core/src/telemetry/listen.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
+  { language = "core", file = "core/model/src/core/listen_address.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
 ]
@@ -1006,9 +1006,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest OTLP trace endpoint text of the telemetry settings."
-reason_source = "core/src/client/settings.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
+reason_source = "core/model/src/client_settings/app_settings.rs `OTLP_ENDPOINT_MAXIMUM_BYTES`"
 uses = [
-  { language = "core", file = "core/src/client/settings.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
+  { language = "core", file = "core/model/src/client_settings/app_settings.rs", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OTLP_ENDPOINT_MAXIMUM_BYTES", expr = "2_048" },
 ]
@@ -1020,9 +1020,9 @@ unit = "bytes"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The longest PostgreSQL identifier of an outbox schema name (`NAMEDATALEN - 1`)."
-reason_source = "core/src/core/config/app_databases/separate.rs `OUTBOX_SCHEMA_MAX_BYTES`"
+reason_source = "core/model/src/core/config/app_databases/separate.rs `OUTBOX_SCHEMA_MAX_BYTES`"
 uses = [
-  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "OUTBOX_SCHEMA_MAX_BYTES", expr = "63" },
+  { language = "core", file = "core/model/src/core/config/app_databases/separate.rs", name = "OUTBOX_SCHEMA_MAX_BYTES", expr = "63" },
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
   { language = "typescript", file = "clients/typescript/perennial/src/engine/app.ts", name = "OUTBOX_SCHEMA_MAXIMUM_BYTES", expr = "63" },
 ]
@@ -1035,7 +1035,7 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The longest check interval of the scheduler: whole seconds from 1 to 60."
 no_limit = "none: a longer interval is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "core/src/scheduler_manifest.rs (`check_interval_seconds`, `ge=1, le=60`)"
+reason_source = "core/model/src/scheduler_manifest.rs (`check_interval_seconds`, `ge=1, le=60`)"
 uses = [
   { language = "python", file = "clients/python/perennial/core/client_checks/bounds.py", name = "SCHEDULER_INTERVAL_MAXIMUM", expr = "timedelta(seconds=60)" },
 ]
@@ -1096,7 +1096,7 @@ unit = "microseconds"
 kind = "PROTOCOL"
 status = "reasoned"
 reason = "The longest length of time in a call of a durable body (285 years): the wire carries it as a JSON integer. A wait and a sleep have no maximum, so a longer one crosses as this one; a longer window of a key is refused."
-reason_source = "`JSON_INTEGER_MAXIMUM` in core/src/operations/wire/shape.rs"
+reason_source = "`JSON_INTEGER_MAXIMUM` in core/model/src/wire/shape.rs"
 uses = [
   { language = "python", file = "clients/python/perennial/core/durable.py", name = "LENGTH_MICROSECONDS_MAXIMUM", expr = "2**53 - 1" },
 ]

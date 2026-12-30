@@ -1,6 +1,6 @@
 //! The 0.9.0 schema install: the embedded migration chain, its bookkeeping
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
-//! record, on the statement layer ([`crate::db`]).
+//! record, on the statement layer ([`perennial_core_db::db`]).
 //!
 //! The chain of this build is one migration: the baseline, version
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
@@ -62,20 +62,18 @@ use sha2::{Digest, Sha256, Sha384};
 use tokio::time::{sleep, Instant};
 use tokio_postgres::error::SqlState;
 
-use crate::broker::client_family::{
-    recorded_family_from, ClientFamily, RecordedFamily, RECORD_CLIENT_FAMILY,
-};
-use crate::broker::core_rows::{
-    column, execute_in, one_row, query_in, read_on, RowDecodeError, StatementLog,
-};
+use crate::broker::client_family::{recorded_family_from, RecordedFamily, RECORD_CLIENT_FAMILY};
+use crate::broker::core_rows::{column, execute_in, one_row, query_in, read_on, StatementLog};
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::core::length::postgres_millis_setting;
-use crate::db::{
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
     IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,
     Row, SchemaChangeText, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
     PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
+use perennial_core_model::core::client_family::ClientFamily;
+use perennial_core_model::core::length::postgres_millis_setting;
 
 pub(crate) mod chain;
 mod schema_refusal;
@@ -1352,7 +1350,7 @@ async fn apply_later_transaction(
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
-    let lock_ns = crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    let lock_ns = perennial_core_model::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
     let locked = query_in(
         &mut transaction,
         log,

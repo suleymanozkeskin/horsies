@@ -14,7 +14,7 @@ import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retenti
 import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
-/** The text of the core's defect `AppCallInsideWorkerChildProcess` (`core/src/refusal/defect.rs`). */
+/** The text of the core's defect `AppCallInsideWorkerChildProcess` (`core/model/src/refusal/defect.rs`). */
 const DEFECT_TEXT = "the app was called inside a worker child process; a body uses its attempt or its context";
 
 const TASK_OPTIONS = { execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) } as const;

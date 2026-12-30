@@ -8,8 +8,8 @@ use std::fs;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::config::bounded::BoundedU32;
-use crate::core::config::worker_profile::{
+use perennial_core_model::core::config::bounded::BoundedU32;
+use perennial_core_model::core::config::worker_profile::{
     IsolatedChildren, IsolatedRecycle, SharedAsyncChildren, SharedRecycle, SharedThreadChildren,
 };
 
@@ -25,8 +25,10 @@ fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
 
 fn memory_limit(mb: u32) -> MemoryLimitSetting {
     MemoryLimitSetting::MemoryLimit {
-        bytes: crate::core::config::worker_profile::MemoryBytes::try_from(u64::from(mb) * MIB)
-            .expect("a test value inside its bounds"),
+        bytes: perennial_core_model::core::config::worker_profile::MemoryBytes::try_from(
+            u64::from(mb) * MIB,
+        )
+        .expect("a test value inside its bounds"),
     }
 }
 
@@ -119,10 +121,11 @@ fn exact_byte_limit_is_not_rounded_to_mib() {
         isolated: IsolatedSetting::IsolatedChildren(IsolatedChildren {
             recycle: IsolatedRecycle {
                 above: MemoryLimitSetting::MemoryLimit {
-                    bytes: crate::core::config::worker_profile::MemoryBytes::try_from(
-                        512 * MIB + 1,
-                    )
-                    .unwrap(),
+                    bytes:
+                        perennial_core_model::core::config::worker_profile::MemoryBytes::try_from(
+                            512 * MIB + 1,
+                        )
+                        .unwrap(),
                 },
                 ..IsolatedRecycle::default()
             },

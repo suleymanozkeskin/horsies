@@ -16,16 +16,17 @@ use uuid::Uuid;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, read_ahead_in, RowDecodeError, StatementLog,
+    column, first_row, query_in, query_unnamed_in, read_ahead_in, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::db::read_ahead::AheadRead;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::refusal::RegisteredName;
+use perennial_core_db::db::read_ahead::AheadRead;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use perennial_core_model::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     "signals_lock_run_exclusive",
@@ -356,7 +357,7 @@ pub(crate) async fn read_target_run_facts_in(
 /// Decodes the facts of a target run from a row that names the columns of
 /// [`read_target_run_facts_in`].
 pub(crate) fn decode_target_run_facts(
-    row: &crate::db::Row,
+    row: &perennial_core_db::db::Row,
 ) -> Result<TargetRunFacts, RowDecodeError> {
     let state_code: i16 = row_value(row, "state")?;
     let form_code: i16 = row_value(row, "form")?;
@@ -419,7 +420,7 @@ impl TargetRunFacts {
 }
 
 fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
-    row: &'row crate::db::Row,
+    row: &'row perennial_core_db::db::Row,
     name: &'static str,
 ) -> Result<T, RowDecodeError> {
     row.try_get(name).map_err(|cause| RowDecodeError::Column {
@@ -599,7 +600,7 @@ enum ArmAnswer {
 
 impl ArmAnswer {
     /// Errors: a status that the function never answers.
-    fn of_row(row: &crate::db::Row) -> Result<Self, RowDecodeError> {
+    fn of_row(row: &perennial_core_db::db::Row) -> Result<Self, RowDecodeError> {
         let status: String = column(row, &ARM_RUN_WAKE, "status")?;
         match status.as_str() {
             "ARMED" => Ok(Self::Inserted),
@@ -680,8 +681,8 @@ pub(crate) async fn locate_run_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{CheckoutClass, IsolationLevel};
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use perennial_core_db::db::{CheckoutClass, IsolationLevel};
 
     /// Locking 12 workflow runs (mixed shared/exclusive and duplicate ids)
     /// executes one SQL statement instead of 1 + K statements.

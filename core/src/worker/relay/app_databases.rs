@@ -48,17 +48,19 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
-use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
-use crate::core::defaults::RELAY_BATCH;
-use crate::core::history::periods::uuid_utc_datetime;
-use crate::core::value_codec::ValueCodec;
-use crate::core::PostgresConfig;
-use crate::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
+use crate::history::periods::uuid_utc_datetime;
 use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::connection_fit::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on,
     AppDatabaseRelayConnections, ServerAddress, ServerConnectionCount, WorkerConnectionNeed,
 };
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
+use perennial_core_model::core::config::app_databases::{
+    AppDatabaseName, AppDatabases, SeparateAppDatabase,
+};
+use perennial_core_model::core::defaults::RELAY_BATCH;
+use perennial_core_model::core::value_codec::ValueCodec;
+use perennial_core_model::core::PostgresConfig;
 
 /// The relays of a worker: one for each separate app database that the app
 /// declares, in name order. At most `MAX_APP_DATABASES` (the declared set's
@@ -131,7 +133,7 @@ pub(crate) struct RelayLoopInputs {
     /// ([`super::wake::RELAY_LISTEN_SAFETY_PASS_EVERY`] in a worker).
     pub(crate) safety_pass_every: Duration,
     /// The telemetry of the worker: each pass counts its commands.
-    pub(crate) telemetry: crate::telemetry::worker::WorkerTelemetry,
+    pub(crate) telemetry: crate::worker::telemetry::WorkerTelemetry,
 }
 
 impl AppOutboxRelays {
@@ -470,9 +472,10 @@ async fn relay_until_stopped(
         let perennial_pool = &inputs.perennial_pool;
         let report = relay_pass(&relay, perennial_pool, pass_inputs, limits, &mut walk).await;
         if let AppDatabaseRelayOutcome::Relayed(relayed) = &report.outcome {
-            inputs
-                .telemetry
-                .relay_pass(crate::telemetry::labels::RelaySource::AppDatabase, relayed);
+            inputs.telemetry.relay_pass(
+                perennial_core_telemetry::telemetry::labels::RelaySource::AppDatabase,
+                relayed,
+            );
         }
         if asks_for_another_pass(&report.outcome) {
             continue;
@@ -777,12 +780,12 @@ fn log_batch_read_failure(source: RelaySource<'_>, error: &RelayError) {
 mod tests {
     use super::*;
     use crate::broker::pools::PoolSettingsError;
-    use crate::core::config::app_databases::{
-        AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake,
-    };
-    use crate::core::value_codec::ValueCodecError;
     use crate::test_support::LogCapture;
     use crate::worker::relay::RelayFailedStep;
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake,
+    };
+    use perennial_core_model::core::value_codec::ValueCodecError;
 
     /// A separate entry at `url` that polls every 100 ms: its relay starts
     /// with no connection.
@@ -927,7 +930,7 @@ mod tests {
                 Err(AppOutboxRelayRefused {
                     database,
                     cause: AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::Url {
-                        role: crate::db::PoolRole::AppOutboxRelay,
+                        role: perennial_core_db::db::PoolRole::AppOutboxRelay,
                         ..
                     }),
                 }) if database.as_str() == "orders"

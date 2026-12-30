@@ -14,15 +14,15 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::config::CheckedWorker;
-use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts};
-use crate::db::IsolationLevel;
+use crate::client::ClientCore;
+use crate::client_calls::call_form::CallForm;
+use crate::client_calls::config::CheckedWorker;
+use crate::durable::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -30,13 +30,16 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{
-    quarantine_run_in, CodePlace, QuarantineDetail, QuarantineId, QuarantineRequest,
-    QuarantineWrite, WakeUpFence,
+    quarantine_run_in, CodePlace, QuarantineDetail, QuarantineRequest, QuarantineWrite,
 };
-use crate::workflow_engine::wake_up::{
-    begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
-    ClaimWakeUpsRequest,
-};
+use crate::workflow_engine::unbegun_wake_up::BegunWakeUp;
+use perennial_core_db::db::IsolationLevel;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::fault_seam::{FaultSeam, IdClock};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::wake_up_fence::WakeUpFence;
+use perennial_core_model::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject};
 
 /// The reason that the commands of the tests give.
 pub(crate) const REASON: &str = "a wire test";
@@ -134,7 +137,7 @@ async fn begin_wake_up_of(harness: &GraphTestHarness, run: Uuid) -> BegunWakeUp 
     let request = ClaimWakeUpsRequest {
         worker_id: harness.ids.worker_id,
         routes: harness.all_wake_up_routes(),
-        limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        limit: perennial_core_model::core::config::bounded::ClaimLimit::from_constant(1),
         runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&harness.pool, StatementLog::Off, &request)
@@ -186,12 +189,12 @@ pub(crate) async fn quarantine(harness: &GraphTestHarness, run: Uuid) -> Quarant
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+        steps_recorded: crate::workflow_engine::unbegun_wake_up::StepsRecorded::Known(0),
     };
     let deadline = harness.pool.caller_work_deadline();
     let mut connection = harness
         .pool
-        .checkout_before(crate::db::CheckoutClass::Batch, deadline)
+        .checkout_before(perennial_core_db::db::CheckoutClass::Batch, deadline)
         .await
         .expect("checkout");
     let mut transaction = connection

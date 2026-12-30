@@ -37,12 +37,6 @@ use crate::broker::outbox::{
     AppDatabaseInstallationOutcome, AppOutbox, InstallationComparison, OutboxError,
 };
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools};
-use crate::caught_future::Panicked;
-use crate::core::config::app_databases::AppDatabases;
-use crate::core::config::worker_profile::WorkerProfile;
-use crate::core::PostgresConfig;
-use crate::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
@@ -53,7 +47,13 @@ use crate::worker::relay::{
 use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
+use crate::worker::telemetry::WorkerTelemetry;
 use crate::worker::worker::WorkerCoordinator;
+use perennial_core_db::db::{ConnectionEnvironment, CorePool, LoopWork, PayloadSubscription};
+use perennial_core_model::caught_future::Panicked;
+use perennial_core_model::core::config::app_databases::AppDatabases;
+use perennial_core_model::core::config::worker_profile::WorkerProfile;
+use perennial_core_model::core::PostgresConfig;
 
 /// Whether the worker runs the scheduler, with its settings. Read from the
 /// manifest once.
@@ -80,7 +80,7 @@ impl SchedulerRun {
         pools: &Arc<OpenPools>,
         log: StatementLog,
         telemetry: &WorkerTelemetry,
-        codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
+        codec: Option<Arc<dyn perennial_core_model::core::value_codec::ValueCodec>>,
     ) -> Result<Self, SchedulerConfigError> {
         match plan {
             SchedulerPlan::NoScheduler => Ok(Self::NoScheduler),
@@ -258,7 +258,7 @@ pub(super) async fn start_app_outbox_relays(
 pub enum StartRelaysRefused {
     /// The connection environment of the relay pools could not be read.
     #[error("the connection environment of the relay pools could not be read: {0}")]
-    Environment(crate::db::EnvironmentError),
+    Environment(perennial_core_db::db::EnvironmentError),
     /// The relay of one separate app database could not start.
     #[error("{0}")]
     Relay(AppOutboxRelayRefused),
@@ -395,11 +395,11 @@ mod tests {
 
     use super::*;
     use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::config::app_databases::{
+    use crate::test_support::TestDatabase;
+    use perennial_core_db::db_test_support::silent_server::SilentServer;
+    use perennial_core_model::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
     };
-    use crate::test_support::silent_server::SilentServer;
-    use crate::test_support::TestDatabase;
 
     /// Two app databases accept a connection and never answer. The check of all
     /// of them takes one bound, not one per database, and keeps the name order.

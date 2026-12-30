@@ -23,32 +23,35 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
+use crate::broker::wire_forms::commands_types::VersionNumber;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{
-    DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
-    WorkflowRunStateCode,
-};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
-use crate::core::lifecycle::{AttemptFence, AttemptQueueState};
-use crate::core::value_codec::ValueCodecError;
-use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use crate::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::operations::commands::test_kit::{
     app_on, refusal_of, repeat_failure, run_first, run_from, run_repeat, run_under, seam_of,
     sweep_operator_commands, LostReplyHooks,
 };
-use crate::operations::commands::types::{EndWindow, VersionNumber};
+use crate::operations::commands::types::EndWindow;
 use crate::operations::{CallName, CallOrigin};
-use crate::refusal::{CurrentQuarantine, PerennialDefect, RefusalCode, RefusalKind, RunStateCode};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
 };
-use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::{
     EndRequestAnswer, EndRequestError, EndRequestRefusal, SignalRefusal, SignalSendError,
+};
+use perennial_core_db::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use perennial_core_model::catalog::{
+    DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
+    WorkflowRunStateCode,
+};
+use perennial_core_model::core::id_texts::QuarantineId;
+use perennial_core_model::core::lifecycle::{AttemptFence, AttemptQueueState};
+use perennial_core_model::core::value_codec::ValueCodecError;
+use perennial_core_model::refusal::{
+    CurrentQuarantine, PerennialDefect, RefusalCode, RefusalKind, RunStateCode,
 };
 
 const REASON: &str = "a test command";
@@ -224,8 +227,8 @@ async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16)
     .await
     .expect("the range of the task run exists");
     let lower_date =
-        crate::core::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
-    let ends_leaf = crate::core::history::ddl::runtime_names::period_leaf_name(
+        crate::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
+    let ends_leaf = crate::history::ddl::runtime_names::period_leaf_name(
         "perennial_task_run_ends",
         class_id,
         lower_date,
@@ -349,10 +352,10 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
     let other = send_plain(&fx, "other-run").await;
     let generation = claim_entry(&fx, own, 3).await;
     let fence = AttemptFence::new(own, generation, fx.ids.worker_id, 1).expect("a valid fence");
-    let attempt = crate::client::AttemptHandle::direct(
+    let attempt = crate::client_calls::attempt::AttemptHandle::direct(
         CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::clone(&on),
-        crate::client::FaultSeam::Production,
+        perennial_core_model::core::fault_seam::FaultSeam::Production,
     );
     let cancelled = attempt
         .run_here(NoWait(cancel_task(other, CancelScope::StopIfRunning)))
@@ -578,15 +581,15 @@ async fn a_command_on_a_run_that_does_not_exist_is_refused_by_the_state_of_its_i
 /// The refusal of a command for durable functions on a run of the graph `name`.
 fn run_of_graph(name: &str) -> RefusalKind {
     RefusalKind::RunOfAnotherDefinition {
-        found: crate::refusal::NamedTarget {
-            kind: crate::refusal::NameKind::Workflow,
+        found: perennial_core_model::refusal::NamedTarget {
+            kind: perennial_core_model::refusal::NameKind::Workflow,
             name: registered_name(name),
         },
     }
 }
 
-fn registered_name(name: &str) -> crate::refusal::RegisteredName {
-    crate::refusal::RegisteredName::new(name.to_owned()).expect("a name")
+fn registered_name(name: &str) -> perennial_core_model::refusal::RegisteredName {
+    perennial_core_model::refusal::RegisteredName::new(name.to_owned()).expect("a name")
 }
 
 #[tokio::test]
@@ -722,7 +725,8 @@ fn every_refusal_of_the_state_of_a_workflow_run_has_its_class() {
                 signal: "approve".to_owned(),
             },
             RefusalKind::VersionMoveDropsBufferedSignal {
-                signal: crate::refusal::RegisteredName::new("approve".to_owned()).expect("a name"),
+                signal: perennial_core_model::refusal::RegisteredName::new("approve".to_owned())
+                    .expect("a name"),
             },
         ),
     ];
@@ -879,8 +883,8 @@ fn a_refusal_that_the_signal_of_an_end_request_cannot_get_is_a_defect() {
     match error.failure(&site()) {
         Failure::Defect(PerennialDefect { cause, .. }) => assert_eq!(
             cause,
-            crate::refusal::DefectCause::ContractBroken {
-                what: crate::refusal::ContractDefect::EndRequestSignalRefused
+            perennial_core_model::refusal::DefectCause::ContractBroken {
+                what: perennial_core_model::refusal::ContractDefect::EndRequestSignalRefused
             }
         ),
         Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
@@ -963,8 +967,8 @@ fn a_cancel_error_of_a_typed_value_is_a_defect_and_a_broker_error_keeps_its_clas
     match invalid.failure(&site()) {
         Failure::Defect(PerennialDefect { cause, .. }) => assert_eq!(
             cause,
-            crate::refusal::DefectCause::ContractBroken {
-                what: crate::refusal::ContractDefect::TypedValueRefusedByBroker
+            perennial_core_model::refusal::DefectCause::ContractBroken {
+                what: perennial_core_model::refusal::ContractDefect::TypedValueRefusedByBroker
             }
         ),
         Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),

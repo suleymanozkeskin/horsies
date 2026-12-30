@@ -5,8 +5,8 @@ use std::io::{self, IoSlice, Write};
 use std::sync::Arc;
 
 use super::*;
-use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
-use crate::core::value_codec::PlainStoredValue;
+use perennial_core_model::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use perennial_core_model::core::value_codec::PlainStoredValue;
 
 /// A holder of blocks, as the Python encoder keeps them.
 struct Blocks(Vec<Vec<u8>>);

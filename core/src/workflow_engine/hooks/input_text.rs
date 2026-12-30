@@ -60,17 +60,17 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::catalog::{DeadlineCause, RunEndKind};
-use crate::core::value_codec::{
-    decode_stored_bytes_borrowed, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-    ValueErased,
-};
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::hooks::end_cause::{ResolvedEndCause, ResolvedStepEndCause};
 use crate::workflow_engine::hooks::refused_step::{RefusedStepEnd, RefusedStepInput};
 use crate::workflow_engine::hooks::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
     ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork, HOOK_SUBJECT_CHAIN_MAXIMUM,
+};
+use perennial_core_model::catalog::{DeadlineCause, RunEndKind};
+use perennial_core_model::core::value_codec::{
+    decode_stored_bytes_borrowed, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased,
 };
 
 /// The format version that the text names in `end_hook_input`.

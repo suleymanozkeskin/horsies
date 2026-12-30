@@ -42,7 +42,7 @@ const ADMIN_DATABASE: &str = "postgres";
 /// The `idle_in_transaction_session_timeout` of every scratch database: 30 s.
 ///
 /// The source is the default worker `wake_up_time_limit` of 60 s (`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of
-/// `core/src/core/defaults.rs`; these tests use workers with no override). `check_live` requires this timeout
+/// `core/model/src/core/defaults.rs`; these tests use workers with no override). `check_live` requires this timeout
 /// strictly below that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The test server setting stays
 /// untouched: each created database gets the value with `ALTER DATABASE ... SET`.
 pub const IDLE_IN_TRANSACTION_SESSION_TIMEOUT: &str = "30s";

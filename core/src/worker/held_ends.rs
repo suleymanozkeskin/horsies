@@ -64,11 +64,11 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::core::config::bounded::ClaimLimit;
-use crate::core::config::ByteSize;
-use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
 use crate::worker::reconnect_flush::LockRegains;
+use crate::worker::telemetry::WorkerTelemetry;
+use perennial_core_model::core::config::bounded::ClaimLimit;
+use perennial_core_model::core::config::ByteSize;
 
 #[cfg(test)]
 mod tests;

@@ -240,7 +240,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     ) in flush_rs
     assert 'pub(crate) const RECONNECT_RAMP: Duration = RECONNECT_JITTER;' in flush_rs
 
-    sizing_rs = (REPO_ROOT / 'core/src/core/config/child_sizing.rs').read_text(encoding='utf-8')
+    sizing_rs = (REPO_ROOT / 'core/model/src/core/config/child_sizing.rs').read_text(encoding='utf-8')
     assert f'pub const FINALIZE_BATCH_FLUSHERS: u32 = {cfg.FINALIZE_BATCH_FLUSHERS};' in sizing_rs
     assert f'pub const PARENT_POOL_CLAIM_CONNECTIONS: u32 = {cfg.PARENT_POOL_CLAIM_CONNECTIONS};' in sizing_rs
     assert (
@@ -251,7 +251,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
         f'pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = {cfg.SHARED_ASYNC_POOL_CONNECTIONS_CAP};'
     ) in sizing_rs
 
-    pool_rs = (REPO_ROOT / 'core/src/db/pool.rs').read_text(encoding='utf-8')
+    pool_rs = (REPO_ROOT / 'core/db/src/db/pool.rs').read_text(encoding='utf-8')
     assert (
         f'pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = '
         f'match NonZeroU32::new({cfg.WORKER_RESERVED_CONNECTIONS}) {{'
@@ -263,7 +263,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
         f'sizing: PoolSizing::new({cfg.RUNNER_HEARTBEAT_POOL_CONNECTIONS}, Reserve::NoReserve)'
     ) in beats_rs
 
-    span_rs = (REPO_ROOT / 'core/src/workflow_engine/durable/inline_step.rs').read_text(encoding='utf-8')
+    span_rs = (REPO_ROOT / 'core/src/durable/inline_step.rs').read_text(encoding='utf-8')
     assert 'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);' in span_rs
     assert 'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);' in span_rs
 
@@ -1243,7 +1243,7 @@ def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
         f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
     ) in beats_rs
     assert 'let max_delay = BEAT_RETRY_MAX_DELAY.min(beat_interval.max(Duration::from_millis(1)));' in beats_rs
-    span_rs = (REPO_ROOT / 'core/src/workflow_engine/durable/inline_step.rs').read_text(encoding='utf-8')
+    span_rs = (REPO_ROOT / 'core/src/durable/inline_step.rs').read_text(encoding='utf-8')
     assert (
         f'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
     ) in span_rs

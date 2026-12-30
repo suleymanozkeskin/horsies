@@ -17,8 +17,6 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
-use crate::catalog::WorkflowRunState;
-use crate::core::defaults::LOCK_NS_SHAPE;
 use crate::worker::recovery::{
     run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperRelayInputs,
     TaskEndDeadWorkerReleaser,
@@ -31,6 +29,8 @@ use crate::workflow_engine::graph_shape_sweep::{
 };
 use crate::workflow_engine::port_tests::gated_wake_ups::overtaken_before;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use perennial_core_model::catalog::WorkflowRunState;
+use perennial_core_model::core::defaults::LOCK_NS_SHAPE;
 
 const GRAPH: &str = "wf.main";
 const OTHER_GRAPH: &str = "wf.child";

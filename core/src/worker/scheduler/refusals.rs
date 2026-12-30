@@ -14,8 +14,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::schedules::ScheduleRefusalCause;
-use crate::telemetry::worker::{RefusedSchedule, WorkerTelemetry};
+use crate::worker::telemetry::{RefusedSchedule, WorkerTelemetry};
+use perennial_core_model::events::feed_codes::ScheduleRefusalCause;
 
 /// One fire that a tick refused, carrying the schedule label already read by
 /// `SCAN_DUE_SCHEDULES`.

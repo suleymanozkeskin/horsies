@@ -28,19 +28,21 @@ use super::scripted::{
     answer_of, boot, isolated_config, isolated_init, process_ended, read_frame, reported,
     result_frame, run_cancelled, send, serving, serving_pid, shell, start_isolated_with_live,
     started_at, submit_isolated, submit_isolated_with_cancel_stop, task, timeout_micros, until,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
-use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
-use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
+use crate::host::running_body::end_path::EndWork;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, EndWork, IsolatedEndPathFrame,
-    LeftoverName, LoopHoldsTasks, NoLeftWork,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, IsolatedEndPathFrame, NoLeftWork,
 };
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::core::reported_work::{LeftoverName, LoopHoldsTasks};
+use perennial_core_model::core::task::retry::MIN_TASK_TIMEOUT_MICROS;
+use perennial_core_model::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+use perennial_core_model::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The timeout of the runs that must reach it: the shortest one of a task.
 const TIMEOUT_MICROS: u64 = MIN_TASK_TIMEOUT_MICROS;

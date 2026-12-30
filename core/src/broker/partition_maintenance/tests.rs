@@ -11,25 +11,25 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
-use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::ddl::runtime_names::period_leaf_name;
-use crate::core::history::maintenance::coverage::LEAF_CREATE_LOCK_STEPS;
-use crate::core::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
-use crate::core::history::outcomes::{
+use crate::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
+use crate::history::ddl::classes::class_partition_name;
+use crate::history::ddl::runtime_names::period_leaf_name;
+use crate::history::maintenance::coverage::LEAF_CREATE_LOCK_STEPS;
+use crate::history::names::{ALL_FACT_TABLES, TASK_FACT_TABLES, WORKFLOW_FACT_TABLES};
+use crate::history::outcomes::{
     FeedLeafDropOutcome, PartitionSubStep, PartitionUnit, RangeAbsenceReason, RangeCloseOutcome,
     RangeDropOutcome, RangeState,
 };
-use crate::core::history::periods::{
+use crate::history::periods::{
     aligned_range_for_date, aligned_ranges_ahead, boundary_uuid, boundary_uuid_from_millis,
     uuid_timestamp_millis,
 };
-use crate::db::{CheckoutClass, IsolationLevel, PartitionDdl};
 use crate::test_support::partitions::{
     covered_feed_leaf, covered_task_range, covered_workflow_range, CoveredFeedLeaf,
     CoveredTaskRange, CoveredWorkflowRange,
 };
 use crate::test_support::sql::{self, TestPool};
+use perennial_core_db::db::{CheckoutClass, IsolationLevel, PartitionDdl};
 
 async fn register_period_class(
     pool: &TestPool,
@@ -1253,7 +1253,7 @@ async fn a_leaf_detached_from_outside_is_attached_again_by_three_ddl_statements(
     let core = session_core_pool_for_test_url(pool.url(), 4);
     register_period_class(&pool, 1, 1, 14, 1).await;
     let covered = covered_task_range(&core, 1, Utc::now()).await;
-    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+    let plan = crate::history::ddl::runtime_names::build_leaf_attach_plan(
         TASK_FACT_TABLES[0],
         1,
         covered.lower_date,
@@ -1326,7 +1326,7 @@ enum AttachWork {
 async fn attach_work_of(
     client: &tokio_postgres::Client,
     notices: &std::sync::Mutex<Vec<String>>,
-    plan: &crate::core::history::ddl::runtime_names::LeafAttachPlan,
+    plan: &crate::history::ddl::runtime_names::LeafAttachPlan,
 ) -> AttachWork {
     let seen_before = notices.lock().expect("the notices").len();
     client
@@ -1367,7 +1367,7 @@ async fn the_attach_of_a_leaf_that_the_engine_detached_reads_no_row_of_it() {
     let core = session_core_pool_for_test_url(pool.url(), 4);
     register_period_class(&pool, 1, 1, 14, 1).await;
     let covered = covered_task_range(&core, 1, Utc::now()).await;
-    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+    let plan = crate::history::ddl::runtime_names::build_leaf_attach_plan(
         TASK_FACT_TABLES[0],
         1,
         covered.lower_date,
@@ -1597,13 +1597,13 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
 use std::sync::Arc;
 
-use crate::core::defaults::LOCK_NS_PARTITION_DDL;
-use crate::core::history::names::FEED_EVENTS;
-use crate::core::history::periods::uuid_utc_date;
-use crate::core::history::purge::test_fixture::purged_class_of;
-use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
-use crate::db::CorePool;
+use crate::history::names::FEED_EVENTS;
+use crate::history::periods::uuid_utc_date;
+use crate::history::purge::test_fixture::purged_class_of;
+use crate::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use perennial_core_db::db::CorePool;
+use perennial_core_model::core::defaults::LOCK_NS_PARTITION_DDL;
 
 /// The days that the two workers of the two-worker test run through: more
 /// than the period of the 14 day class and its leaf, so a range closes and
@@ -1826,7 +1826,7 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
                     &mut PurgePlaces::default(),
                 )
                 .await?;
-                Ok::<_, crate::core::history::errors::HistoryError>((report, purge))
+                Ok::<_, crate::history::errors::HistoryError>((report, purge))
             }));
         }
         for turn in turns {
@@ -1906,14 +1906,11 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
 async fn forever_class_never_pruned() {
     let fx = TaskSendFixture::new().await;
     let class = fx.forever_class;
-    let item = crate::core::history::enqueue::TaskSendItem::new(
-        "plain_task",
-        class,
-        br#"{"n":1}"#.to_vec(),
-    );
-    let prepared = crate::core::history::enqueue::prepare_task_send(
+    let item =
+        crate::history::enqueue::TaskSendItem::new("plain_task", class, br#"{"n":1}"#.to_vec());
+    let prepared = crate::history::enqueue::prepare_task_send(
         &item,
-        &crate::core::history::enqueue::PrepareSendConfig::default(),
+        &crate::history::enqueue::PrepareSendConfig::default(),
     )
     .expect("prepare");
     let id = match crate::broker::enqueue_task::send_task(
@@ -1956,7 +1953,7 @@ async fn forever_class_never_pruned() {
     let planted_lower = uuid::Uuid::from_u128(1_000_u128 << 80);
     let planted_upper = uuid::Uuid::from_u128(2_000_u128 << 80);
     let (planted_range, inserted) =
-        crate::core::history::partitions::catalog::ensure_partition_range_row(
+        crate::history::partitions::catalog::ensure_partition_range_row(
             &fx.core,
             StatementLog::Off,
             class,
@@ -2149,7 +2146,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
 async fn a_failed_candidate_read_keeps_its_retry_rule() {
     use crate::test_support::TestDatabase;
 
-    let locked = TestDatabase::create().await;
+    let locked = crate::test_support::installed_database().await;
     locked
         .client()
         .batch_execute(&format!(
@@ -2178,7 +2175,7 @@ async fn a_failed_candidate_read_keeps_its_retry_rule() {
     pool.close();
     locked.drop().await;
 
-    let gone = TestDatabase::create().await;
+    let gone = crate::test_support::installed_database().await;
     gone.client()
         .batch_execute("DROP TABLE perennial.perennial_partition_ranges CASCADE")
         .await
@@ -2247,7 +2244,7 @@ async fn a_drop_pass_with_a_zero_detach_lock_timeout_is_refused_before_it_writes
     let ranges = drop_expired_ranges(&core, StatementLog::Off, &zero)
         .await
         .expect_err("a zero timeout is refused by the range drop");
-    let feed = crate::core::history::maintenance::pruning::drop_expired_feed_leaves(
+    let feed = crate::history::maintenance::pruning::drop_expired_feed_leaves(
         &core,
         StatementLog::Off,
         &zero,
@@ -2649,7 +2646,7 @@ async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
     .await
     .expect("a failed sub-step is contained");
 
-    let crate::core::history::outcomes::SubStepOutcome::Failed(drop_error) = &report.drop else {
+    let crate::history::outcomes::SubStepOutcome::Failed(drop_error) = &report.drop else {
         panic!("expected drop sub-step to fail: {:?}", report.drop);
     };
     assert!(
@@ -2759,7 +2756,7 @@ async fn boot_coverage_waits_for_a_held_leaf_and_writes_the_range_row_after_the_
     let (lower_date, upper_date) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
     let spec = TASK_FACT_TABLES[0];
     let leaf = period_leaf_name(spec.table_name, class, lower_date).expect("a leaf name");
-    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+    let plan = crate::history::ddl::runtime_names::build_leaf_attach_plan(
         spec, class, lower_date, upper_date,
     )
     .expect("leaf attach plan");

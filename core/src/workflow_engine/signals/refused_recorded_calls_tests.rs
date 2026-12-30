@@ -21,25 +21,25 @@ use super::tests::{approval, at, count, durable, until_hour, BodyFuture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-};
-use crate::core::history::enqueue::DeclaredRunLimitBinding;
-use crate::core::history::identity::keys::workflow_key_digest;
-use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{CodecContext, CodecRole};
-use crate::workflow_engine::durable::recorded_calls::{
+use crate::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
     RecordedStartWithSignalRefusal,
 };
-use crate::workflow_engine::durable::{
+use crate::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableTurnOutcome, DurableWakeUpReport,
 };
+use crate::history::enqueue::DeclaredRunLimitBinding;
+use crate::history::identity::keys::workflow_key_digest;
+use crate::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
 use crate::workflow_engine::start_statement::{start_workflow, StartMode};
+use perennial_core_model::core::declarations::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use perennial_core_model::core::task::send_types::SendOnce;
+use perennial_core_model::core::value_codec::{CodecContext, CodecRole};
 
 /// The durable function that makes the recorded calls.
 const CALLER: &str = "dur.sig";
@@ -307,9 +307,7 @@ async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_is_made_again
     let peer = h.start_graph(PEER, 1, b"{}").await;
     let signal = SignalSendRequest {
         target: at(&h, peer),
-        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
-            PEER.to_owned(),
-        ),
+        expected: crate::workflow_engine::expected_run::ExpectedWorkflowRun::named(PEER.to_owned()),
         signal_name: "ask".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

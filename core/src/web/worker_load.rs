@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::worker_load::{read_worker_load, LoadPoint, LoadWindow, WorkerLoad};
-use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
+use perennial_core_model::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 
 use super::app::WebState;
 use super::closed_values::value_in;

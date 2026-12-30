@@ -27,18 +27,19 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, execute_in, first_row, one_row, query_in, read_on,
-    required_column, roll_back, RowDecodeError, StatementLog,
+    required_column, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::core::defaults::{
-    MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
-};
-use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::db::{
+use crate::history::identity::uuid7::is_client_uuid7;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
+};
+use perennial_core_model::core::defaults::{
+    MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
 
 /// Operator command kind (`perennial_operator_commands.kind`) for pausing a queue.
@@ -843,15 +844,18 @@ mod tests {
     }
     use crate::broker::pools::session_core_pool_for_test_url;
     use crate::broker::registries::{
-        register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-        RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
-        TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
+        register_worker, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+        TEST_SETTLE_SPAN,
     };
-    use crate::core::history::identity::uuid7::mint_task_id;
-    use crate::core::value_codec::digest_plain_bytes;
+    use crate::history::identity::uuid7::mint_task_id;
     use crate::test_support::sql::TestPool;
     use chrono::Duration as ChronoDuration;
+    use perennial_core_model::core::declarations::{
+        ClusterSettingsDeclaration, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+        RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
+    };
+    use perennial_core_model::core::task::execution::ExecutionMode;
+    use perennial_core_model::core::value_codec::digest_plain_bytes;
 
     struct PauseTestDb {
         _test_pool: TestPool,
@@ -915,7 +919,7 @@ mod tests {
                 }],
                 workflows: Vec::new(),
                 workflow_versions: Vec::new(),
-                code_schedules: crate::CodeSchedules::NoSet,
+                code_schedules: perennial_core_model::core::declarations::CodeSchedules::NoSet,
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8 * 1024 * 1024,
                     cluster_cap: None,
@@ -924,7 +928,7 @@ mod tests {
                     request_record_days: 1,
                     batches_at_once: 4,
                     lock_entries_for_other_apps:
-                        crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+                        perennial_core_model::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
                 },
             },
         )

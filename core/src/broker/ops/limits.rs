@@ -18,18 +18,19 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::list_runs::summary::{decode_summary, RunSummary};
-use crate::broker::core_rows::{checkout_batch, column, read_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{checkout_batch, column, read_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::RunLimitScope;
-use crate::broker::repeat::{
-    BinaryReader, FeedPositionText, PageCursorText, TextFormError, TextFormKind,
-};
-use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
-use crate::core::history::identity::keys::{
+use crate::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
 };
-use crate::core::history::reads::pages::{validate_page_size, PageRequestError};
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::history::reads::pages::{validate_page_size, PageRequestError};
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{CorePool, ParameterType, TypedStatement};
+use perennial_core_model::core::declarations::RunLimitScope;
+use perennial_core_model::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use perennial_core_model::core::id_texts::{
+    BinaryReader, FeedPositionText, PageCursorText, TextFormError, TextFormKind,
+};
 
 /// The format version and list tag of a limit run cursor.
 const LIMIT_RUNS_CURSOR_VERSION: u8 = 1;
@@ -133,8 +134,8 @@ impl LimitKeyValue {
             Self::Text(text) => serde_json::Value::String(text.clone()),
             Self::Int(number) => serde_json::Value::Number((*number).into()),
         };
-        crate::core::history::identity::key_text::canonical_key_text_of_value(&value)
-            .map(crate::core::history::identity::key_text::CanonicalKeyText::into_bytes)
+        perennial_core_model::core::keys::key_text::canonical_key_text_of_value(&value)
+            .map(perennial_core_model::core::keys::key_text::CanonicalKeyText::into_bytes)
             .map_err(|cause| CanonicalKeyError {
                 cause: cause.to_string(),
             })
@@ -380,9 +381,9 @@ enum KeyDigest {
 /// The digest of the key that `key` names for the limit `limit_name`. The
 /// key field of the limit is read only for an input value key.
 async fn key_digest_of(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
     limit_name: &str,
     key: &LimitKeyFilter,
 ) -> Result<KeyDigest, LimitRunsError> {
@@ -478,9 +479,9 @@ fn scope_refusal(
 /// key). `required_scope` is the scope that the key needs: a limit of another
 /// scope answers [`LimitRunsRead::LimitNotKeyedByCreatingRun`].
 async fn read_page(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut perennial_core_db::db::PooledConnection,
     log: StatementLog,
-    deadline: crate::db::WorkDeadline,
+    deadline: perennial_core_db::db::WorkDeadline,
     request: &LimitRunsRequest,
     digest: Option<Uuid>,
     required_scope: RequiredScope,

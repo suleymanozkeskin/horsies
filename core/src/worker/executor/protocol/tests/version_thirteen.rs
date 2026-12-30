@@ -7,10 +7,11 @@
 use serde_json::json;
 
 use super::*;
+use crate::operations::wire::frame_bounds::ATTEMPT_CALL_META_MAXIMUM;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    CallMetaRefused, CallNotFramed, ATTEMPT_CALL_META_MAXIMUM,
+    CallMetaRefused, CallNotFramed,
 };
 
 const CALL_META: &[u8] = br#"{"op":"write_output","args":{"seq":1}}"#;

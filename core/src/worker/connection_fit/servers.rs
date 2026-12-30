@@ -32,7 +32,7 @@ use super::{
     WorkerConnectionNeed,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::db::{parse_connection_url, ConnectionEnvironment, CorePool, UrlError};
+use perennial_core_db::db::{parse_connection_url, ConnectionEnvironment, CorePool, UrlError};
 
 /// The server that a connection URL reaches: each of its hosts (a host name,
 /// an address, or a Unix socket directory) with its port, each once, in
@@ -245,8 +245,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::core::config::app_databases::{AppDatabaseName, RelayPollEvery, RelayWake};
     use crate::worker::connection_fit::{server_connection_limit, SessionPoolTerm};
+    use perennial_core_model::core::config::app_databases::{
+        AppDatabaseName, RelayPollEvery, RelayWake,
+    };
 
     fn server(url: &str) -> ServerAddress {
         ServerAddress::of_url(url, &ConnectionEnvironment::isolated()).expect("url")

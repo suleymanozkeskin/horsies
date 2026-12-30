@@ -14,40 +14,17 @@
     clippy::unused_result_ok
 )]
 
+pub use crate::broker::wire_forms::reads_answers::PlainValue;
 use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
-use crate::broker::repeat::PageCursorText;
-use crate::broker::workflow_waits::ChangeToken;
-use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
-use crate::events::FeedNotice;
-use crate::operations::reads::public_state::{
-    PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
-};
+use crate::broker::public_state::{PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
-
-/// A stored value after the value codec decoded it: plain canonical bytes of
-/// a value whose key is not erased.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlainValue(Vec<u8>);
-
-impl PlainValue {
-    /// The plain value with these bytes.
-    pub(crate) fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
-
-    /// The bytes of the value.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// The bytes of the value, by value.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
-    }
-}
+use perennial_core_model::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+use perennial_core_model::core::id_texts::ChangeToken;
+use perennial_core_model::core::id_texts::PageCursorText;
+use perennial_core_model::events::FeedNotice;
 
 /// A value that a wait saw, with the token of the version it saw.
 #[derive(Debug, Clone, PartialEq, Eq)]

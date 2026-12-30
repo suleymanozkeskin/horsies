@@ -17,13 +17,13 @@ use std::time::Duration;
 use super::{first_answer, FirstAnswer};
 use crate::worker::executor::protocol::ChildFrame;
 use crate::worker::executor::slots::board::PoolBoard;
-use crate::worker::executor::slots::dispatch::ExecutionMode;
 use crate::worker::executor::slots::scripted::{
     layout, result_frame, send, shell, task, SPAWNER_STOP_WAIT,
 };
 use crate::worker::executor::supervisor::{
     ChildChannel, FrameWait, MailboxBound, Spawner, SpawnerStopReport, CHILD_KILL_WAIT,
 };
+use perennial_core_model::core::task::execution::ExecutionMode;
 
 /// The ends that wait in the inbox: a slot that picks the frame or the deadline
 /// at random does not take the frame each time.

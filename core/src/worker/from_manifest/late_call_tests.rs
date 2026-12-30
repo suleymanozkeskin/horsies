@@ -30,16 +30,17 @@ use super::tests::{
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::owed_notices::{drain_run, RunDeadline};
-use crate::broker::registries::{ExecutionMode, TaskOptionsSpec};
 use crate::broker::task_run_cancel::test_cancels::cancel_of;
 use crate::broker::task_run_cancel::{
     cancel_task_run, CancelScope, CancelTaskRunCause, CancelTaskRunOutcome,
 };
-use crate::catalog::RunEndKind;
-use crate::client::SendsAndStarts;
-use crate::core::history::enqueue::{TaskSendDue, TaskSendItem};
+use crate::history::enqueue::{TaskSendDue, TaskSendItem};
 use crate::test_support::connect;
-use crate::worker::executor::slots::scripted::TestDir;
+use perennial_core_model::catalog::RunEndKind;
+use perennial_core_model::client_settings::app_settings::SendsAndStarts;
+use perennial_core_model::core::declarations::TaskOptionsSpec;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The stored options of the late call task: a timeout that leaves the call the
 /// time to reach the worker, and a grace that its body does not use up.

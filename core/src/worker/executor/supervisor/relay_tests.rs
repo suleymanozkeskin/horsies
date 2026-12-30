@@ -27,15 +27,16 @@ use super::relay::{
     Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay, RelayEnd,
     RelayViolation, ReplyLine, ReplyNotSent,
 };
-use crate::core::lifecycle::AttemptFence;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
-use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
-    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    DispatchNumber, ParentFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ParentFrame,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
 };
+use perennial_core_model::core::lifecycle::AttemptFence;
+use perennial_core_model::core::logged_step::LoggedStep;
+use perennial_core_model::core::reported_work::DispatchNumber;
 
 /// The reply that the fake runner gives.
 fn answer() -> AttemptReply {
@@ -132,8 +133,10 @@ impl ReplyLine for RecordedLine {
 fn admitted_run(task: u128) -> QueuedAttempt {
     QueuedAttempt {
         fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
-        output_limit: crate::core::task::OutputLimit::Unlimited,
+        tree_root: perennial_core_model::core::value_codec::CodecRoot::task_run(Uuid::from_u128(
+            task + 1000,
+        )),
+        output_limit: perennial_core_model::core::task::OutputLimit::Unlimited,
         step: LoggedStep::Step {
             workflow_run_id: Uuid::from_u128(task + 2000),
             step_seq: 4,

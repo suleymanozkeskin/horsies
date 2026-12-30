@@ -21,8 +21,9 @@
 )]
 
 use super::schema_refusal::{NewestAboveBuild, StoredVersions};
-use crate::broker::core_rows::{column, RowDecodeError};
-use crate::db::{ParameterType, Row, TypedStatement};
+use crate::broker::core_rows::column;
+use perennial_core_db::db::row_decode::RowDecodeError;
+use perennial_core_db::db::{ParameterType, Row, TypedStatement};
 
 /// One bookkeeping row of a database: a version whose text committed, and
 /// the checksum of that text.

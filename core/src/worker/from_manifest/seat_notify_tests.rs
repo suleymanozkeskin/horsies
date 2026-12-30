@@ -35,8 +35,8 @@ use super::test_child::{
     SEAT_NOTIFY_FLOW,
 };
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_item_when_open, until,
-    worker_document_on, worker_manifest_on, END_WAIT,
+    definitions, ended_run, registered_class, send_item_when_open, until, worker_document_on,
+    worker_manifest_on, END_WAIT,
 };
 use super::wake_up_seat_tests::{manifest_of, Children};
 use super::wake_up_tests::{
@@ -45,15 +45,19 @@ use super::wake_up_tests::{
 };
 use super::*;
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{TaskOptionsSpec, WorkflowDeclaration, WorkflowForm};
-use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
-use crate::core::history::enqueue::TaskSendItem;
+use crate::history::enqueue::TaskSendItem;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
-    child_answering_every_run, isolated_child_dying_at_its_run, TestDir,
+    child_answering_every_run, isolated_child_dying_at_its_run,
 };
-use crate::worker::executor::slots::ExecutionMode;
+use perennial_core_model::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::{
+    TaskOptionsSpec, WorkflowDeclaration, WorkflowForm,
+};
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::model_test_support::test_dir::TestDir;
+use perennial_core_model::model_test_support::worker_manifests::parsed;
 
 /// The definitions of [`durable_definitions`] with [`SEAT_NOTIFY_FLOW`].
 fn definitions_with_the_seat_notify_flow() -> AppDefinitions {
@@ -364,7 +368,7 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
 /// on its `ISOLATED` route with seat end 16.
 async fn leave_a_run_lost_in_a_reused_child(
     database: &TestDatabase,
-) -> (crate::db::CorePool, uuid::Uuid) {
+) -> (perennial_core_db::db::CorePool, uuid::Uuid) {
     let first_pids = TestDir::new();
     let first_command = core_test_child_command(first_pids.path());
     let shared_only = Children {

@@ -25,12 +25,13 @@ use super::wake_up_tests::{
     assert_nothing_left, ended_workflow_run, start_when_open, wake_up_records, workflow_class,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::catalog::{SeatEndCode, WorkflowRunState};
-use crate::core::history::reads::detail::DecodedValue;
+use crate::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
-use crate::worker::config::CLAIM_POLL_INTERVAL;
-use crate::worker::executor::slots::scripted::TestDir;
+use perennial_core_model::catalog::{SeatEndCode, WorkflowRunState};
+use perennial_core_model::core::declarations::WorkflowForm;
+use perennial_core_model::core::task::execution::ExecutionMode;
+use perennial_core_model::core::worker_bounds::CLAIM_POLL_INTERVAL;
+use perennial_core_model::model_test_support::test_dir::TestDir;
 
 /// The time that passes after the sleep's due time while no worker runs.
 const ABSENCE_MARGIN: Duration = Duration::from_secs(1);

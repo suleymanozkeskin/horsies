@@ -34,7 +34,7 @@ import {
 
 export const HELD = Queue("many_open_steps_held", { priority: 50 });
 
-/** One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/src/core/defaults.rs`, 64). */
+/** One more than the engine ends in one batch (`END_BATCH_MAXIMUM` of `core/model/src/core/defaults.rs`, 64). */
 export const STEPS = 65;
 
 /** The until bound of the wait: far above the scenario, so only the signal or the end of the run ends the wait. */

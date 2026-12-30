@@ -15,10 +15,8 @@
 use std::sync::Arc;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::WaitTarget;
-use crate::catalog::{AttemptEndedBy, EndingTaskPolicy};
-use crate::worker::cancel_router::CANCEL_CHANNEL;
-use crate::workflow_engine::durable::{
+use crate::broker::process_listener::CANCEL_CHANNEL;
+use crate::durable::{
     run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
     DurableTurnOutcome,
 };
@@ -30,6 +28,8 @@ use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
 };
+use perennial_core_model::catalog::{AttemptEndedBy, EndingTaskPolicy};
+use perennial_core_model::core::declarations::WaitTarget;
 
 const GRAPH: &str = "wf.main";
 const DURABLE: &str = "dur.main";
