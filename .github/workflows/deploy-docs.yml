@@ -55,10 +55,14 @@ jobs:
       # of the clients read the committed ones.
       - name: Compare the committed llms.txt files with the build
         run: |
-          git diff --exit-code website/public || {
-            echo "::error::a generated file in website/public is old: run 'bun run llms:generate' in website/ and commit it"
+          # A file that is new and not committed counts too. In an assignment, a git that fails ends the step.
+          changed="$(git status --porcelain -- website/public)"
+          if [ -n "$changed" ]; then
+            git --no-pager diff -- website/public
+            echo "$changed"
+            echo "::error::website/public is not what the build writes: run 'bun run llms:generate' in website/ and commit the files"
             exit 1
-          }
+          fi
 
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
