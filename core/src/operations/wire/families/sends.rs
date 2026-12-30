@@ -312,7 +312,7 @@ fn call_answer_of(
 ) -> Result<CallAnswer, Failure> {
     match call.storage {
         DeferredCallStorage::SameDbInline | DeferredCallStorage::SameDbHeld => {
-            let expected_database = expected_perennial_name(context.checked(), &call);
+            let expected_database = expected_perennial_name(context.settings(), &call);
             Ok(CallAnswer {
                 call,
                 source: CallAnswerSource::Perennial { expected_database },
@@ -334,7 +334,7 @@ fn separate_source(
     let refused = |code: InvalidCallCode, field: CallField, detail: String| {
         Failure::refused(RefusalKind::InvalidCall { code, field }, &detail)
     };
-    let app_databases = context.checked().config().app_databases.app_databases();
+    let app_databases = context.settings().config().app_databases.app_databases();
     let declared = app_databases
         .declared(call.app_database.as_str())
         .map_err(|error| {
@@ -357,7 +357,7 @@ fn separate_source(
     Ok(CallAnswerSource::App(Arc::new(SeparateOutbox {
         outbox: AppOutbox::of_declaration(declared.name().clone(), separate),
         declared: separate.clone(),
-        config: context.checked().config().connect().config().clone(),
+        config: context.settings().config().connect().config().clone(),
     })))
 }
 

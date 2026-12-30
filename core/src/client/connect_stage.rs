@@ -22,7 +22,7 @@
 use std::any::Any;
 use std::future::{poll_fn, Future};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ use crate::broker::connect::{
     connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
 };
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::connected::SchemaCheckRefused;
 use crate::client::{Connected, ConnectedScope};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
@@ -42,7 +42,7 @@ use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::spawn_on_process_runtime;
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, PerennialDefect};
-use crate::worker::from_manifest::{AppCodec, AppDefinitions};
+use crate::worker::from_manifest::AppCodec;
 
 /// The stage of one client.
 pub(crate) enum ClientStage {
@@ -174,29 +174,6 @@ impl StageCell {
     }
 }
 
-/// The count of the registered names that `definitions` hold: an upper bound
-/// of the names that a client caches (tasks, queues, retention classes,
-/// published values, run limits).
-pub(crate) fn name_capacity_of(definitions: &AppDefinitions) -> usize {
-    let task_names: usize = definitions
-        .tasks
-        .iter()
-        .map(|task| 1 + usize::from(task.queue_name().is_some()) + task.published_value_names.len())
-        .sum();
-    let workflow_names: usize = definitions
-        .workflows
-        .iter()
-        .map(|workflow| workflow.published_value_names.len())
-        .sum();
-    definitions
-        .retention_classes
-        .len()
-        .saturating_add(definitions.run_limits.len())
-        .saturating_add(task_names)
-        .saturating_add(workflow_names)
-        .saturating_add(definitions.workflow_versions.len())
-}
-
 /// The app codec of `codec` as the value codec of a connected client.
 pub(crate) fn value_codec_of(codec: &AppCodec) -> Arc<dyn ValueCodec> {
     match codec {
@@ -217,10 +194,36 @@ fn connect_site(call: CallName) -> CallSite {
 
 /// The shared parts of a client that a connect attempt and a close both read.
 pub(crate) struct ClientShared {
-    pub(crate) checked: CheckedClient,
+    pub(crate) settings: CheckedSettings,
     /// Shared with the attempts of the worker of the client: their
     /// `attempt.app` calls need the client open.
     pub(crate) stage: Arc<StageCell>,
+    /// The value of [`ClientShared::detached`], after its first call.
+    detached: OnceLock<Arc<Connected>>,
+}
+
+impl ClientShared {
+    /// The shared parts of the client of `settings`, in the stage
+    /// `NotConnected`.
+    pub(crate) fn of(settings: CheckedSettings) -> ClientShared {
+        ClientShared {
+            settings,
+            stage: Arc::new(StageCell::new()),
+            detached: OnceLock::new(),
+        }
+    }
+
+    /// The connected value with the app codec and no Perennial connection: an
+    /// outbox call uses the caller's connection only. The first call builds
+    /// it, and every later call of the client shares it: its codec comes from
+    /// `settings`, which never changes.
+    pub(crate) fn detached(&self) -> Arc<Connected> {
+        Arc::clone(self.detached.get_or_init(|| {
+            Arc::new(Connected::detached(value_codec_of(
+                &self.settings.config().codec,
+            )))
+        }))
+    }
 }
 
 /// Starts the attempt of `call`, when the stage is `NotConnected`, and the
@@ -298,8 +301,8 @@ async fn run_attempt(
         result: sender.subscribe(),
     };
     let connect = connect_until_stopped(
-        shared.checked.config().connect(),
-        shared.checked.family(),
+        shared.settings.config().connect(),
+        shared.settings.family(),
         ConnectingProcess::App,
         &stop,
     );
@@ -318,8 +321,7 @@ async fn run_attempt(
         Ok(ConnectEnd::Connected(connection)) => {
             let connected = Arc::new(Connected::new(
                 ConnectedScope::Client(connection),
-                value_codec_of(&shared.checked.config().codec),
-                name_capacity_of(shared.checked.definitions()),
+                value_codec_of(&shared.settings.config().codec),
             ));
             settle_connected(&shared, connected).await
         }

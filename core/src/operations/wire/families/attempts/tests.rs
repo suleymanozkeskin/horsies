@@ -61,7 +61,7 @@ async fn begun_attempt() -> BegunAttempt {
     .expect("the attempt begins");
     let fence = AttemptFence::new(task_run.uuid(), generation, fixture.fx.ids.worker_id, 1)
         .expect("a valid fence");
-    let connected = Arc::new(Connected::for_test_url(fixture.fx.pool.url(), 4).await);
+    let connected = Arc::new(Connected::for_test_url(fixture.fx.pool.url()).await);
     let handle = AttemptHandle::direct(
         CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         Arc::clone(&connected),
@@ -269,7 +269,11 @@ async fn an_attempt_request_that_the_app_reads_and_builds_runs_through_the_attem
     let args = json!({"run": attempt.run_json(), "name": "progress"});
     let read = ReadPublishedFromAttempt::read(&Reader::root(&args, ValueArea::new(&[])))
         .expect("the request reads");
-    let context = attempt.fixture.client.build_context(&attempt.connected);
+    let context = attempt
+        .fixture
+        .client
+        .calls()
+        .build_context(&attempt.connected);
     let operation = ReadPublishedFromAttempt::build(read, &context)
         .await
         .expect("an attempt request builds with no registry read");

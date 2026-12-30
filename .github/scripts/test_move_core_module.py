@@ -185,6 +185,14 @@ def test_a_command_keeps_the_features_that_its_new_crate_has(repository: Path, f
     assert noted is None or any(noted in note for note in notes)
 
 
+def test_a_path_directly_after_a_keyword_follows_too(repository: Path) -> None:
+    derive = 'fn made() { quote! { <T as ::perennial_core::host::Runs>::run(match crate::host::run() {}) } }\n'
+    _write(repository, {'core/src/worker.rs': derive})
+    _move(repository, 'host=perennial-core-lower:host')
+    written = _text(repository, 'core/src/worker.rs')
+    assert '<T as ::perennial_core_lower::host::Runs>::run(match perennial_core_lower::host::run() {})' in written
+
+
 def test_a_public_module_stays_public_at_its_old_place(repository: Path) -> None:
     _move(repository, 'host=perennial-core-lower:host')
     assert 'pub use perennial_core_lower::host;' in _text(repository, 'core/src/lib.rs')

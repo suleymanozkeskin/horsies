@@ -263,7 +263,7 @@ const KNOWN_SITES: &[Known] = &[
     Known {
         file: "core/src/core/history/enqueue.rs",
         item: "parse_optional_object",
-        kind: SiteKind::TypedLetParse,
+        kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue(
             "the task options; an integer outside the i64 and u64 range is refused before the parse",

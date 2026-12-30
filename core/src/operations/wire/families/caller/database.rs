@@ -14,7 +14,7 @@
 
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};
 use crate::catalog::InvalidCallCode;
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, APP_DATABASE_NAME_MAX_BYTES,
 };
@@ -109,14 +109,14 @@ pub struct ResolvedDatabase {
     pub record_name: AppDatabaseName,
 }
 
-/// The database that `wire` names, in the configuration of `checked`: the
+/// The database that `wire` names, in the configuration of `settings`: the
 /// Perennial database, an entry that shares it, or the outbox of a separate
 /// app database.
 ///
 /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG, database)` for a name
 /// that the configuration does not declare.
 pub fn resolve_database(
-    checked: &CheckedClient,
+    settings: &CheckedSettings,
     wire: &CallerDatabaseWire,
 ) -> Result<ResolvedDatabase, Failure> {
     let name = match wire {
@@ -128,7 +128,7 @@ pub fn resolve_database(
         }
         CallerDatabaseWire::App(name) => name,
     };
-    let declared = checked
+    let declared = settings
         .config()
         .app_databases
         .app_databases()
@@ -161,10 +161,10 @@ pub fn resolve_database(
 /// [`ENGINE_DATABASE_RECORD_NAME`]. A record of another name is then the
 /// refusal `CALL_OF_ANOTHER_DATABASE` of the answer.
 pub fn expected_perennial_name(
-    checked: &CheckedClient,
+    settings: &CheckedSettings,
     call: &DeferredCallRecord,
 ) -> AppDatabaseName {
-    let shared = checked
+    let shared = settings
         .config()
         .app_databases
         .app_databases()

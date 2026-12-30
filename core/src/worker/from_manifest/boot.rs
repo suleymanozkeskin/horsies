@@ -1266,7 +1266,6 @@ fn attempt_route_of(context: &BootContext<'_>) -> AttemptRoute {
             log: context.log,
         },
         value_codec_of(&context.start.codec),
-        0,
     );
     AttemptRoute::Served(Arc::new(WorkerAttemptCalls::new(
         Arc::new(connected),
