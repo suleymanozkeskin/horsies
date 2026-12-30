@@ -28,6 +28,7 @@ use perennial_core_model::check_words::declared::{
 };
 use perennial_core_model::events::held_call_codes::code_text;
 use perennial_core_operations::client_calls::idle_timeout::idle_timeout_problem;
+use perennial_core_operations::client_calls::planner_settings::planner_settings_problem;
 use perennial_core_store::broker::ops::health::whole_seconds;
 use perennial_core_store::broker::ops::refused_calls::RefusedHeldCalls;
 use perennial_core_store::broker::ops::server_settings::IdleTimeoutFinding;
@@ -499,6 +500,9 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
              ends a statement whose caller waits no more, for example one that waits for a lock",
             server_setting(),
         ),
+        LiveFinding::PooledSessionLacksPlannerSettings { lacking } => {
+            planner_settings_problem(lacking)
+        }
         LiveFinding::ValueCompressionWithoutLz4 { cause } => advice(
             CheckProblemCode::ValueCompressionWithoutLz4,
             "server",

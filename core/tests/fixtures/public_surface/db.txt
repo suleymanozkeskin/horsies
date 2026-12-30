@@ -35,6 +35,7 @@ use ConnectionAge
 use ConnectionEnvironment
 use ConnectionSettings
 use CorePool
+use CoreSettings
 use CountedFirstRows
 use CountedRows
 use DEFAULT_CLIENT_CERTIFICATE_FILE
@@ -103,6 +104,7 @@ use MAX_SUBSCRIPTIONS
 use MaskedUrl
 use NeedRule
 use NotSentCause
+use OtherSetting
 use OversizedEvictions
 use PASSWORD_VARIABLE
 use PERENNIAL_SCHEMA
@@ -198,6 +200,7 @@ use WakeSubscription
 use WorkDeadline
 use body_limits_sql
 use classify_transient_or_deploy
+use connect_query_of_a_pooler_entry
 use connections_opened_in_this_process
 use core_statement_settings
 use error_scope

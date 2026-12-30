@@ -21,7 +21,6 @@ pub mod finalize_batch;
 pub mod from_manifest;
 pub mod held_claims;
 pub mod held_ends;
-pub(crate) mod idle_timeout_at_start;
 pub mod linger_wakes;
 pub mod liveness;
 mod locked_runs;
@@ -39,6 +38,7 @@ pub mod relay;
 mod repeat_fault_tests;
 #[cfg(test)]
 mod reply_fault_tests;
+pub(crate) mod server_settings_at_start;
 
 pub mod run_end;
 pub mod runner_beats;

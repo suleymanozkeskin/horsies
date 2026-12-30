@@ -284,6 +284,11 @@ pub enum LiveFinding {
     /// The connections go through a transaction pooler, and the server ends no
     /// statement: one whose caller waits no more can keep its connection.
     StatementTimeoutOff,
+    /// The connections go through a transaction pooler, and its sessions have `lacking` with
+    /// other values than the core needs, a planner setting among them.
+    PooledSessionLacksPlannerSettings {
+        lacking: Vec<perennial_core_db::db::OtherSetting>,
+    },
     /// A live worker registered a task with another execution mode than this
     /// build declares.
     WorkersDisagreeOnTaskMode {
