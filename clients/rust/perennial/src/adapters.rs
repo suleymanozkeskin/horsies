@@ -1,12 +1,12 @@
 //! Feature-gated driver adapters implementing [`crate::CallerConnection`].
 
 use chrono::{DateTime, Utc};
-use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::types::private::BytesMut;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 use uuid::Uuid;
 
 use crate::caller_adapter::{
-    format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
-    parse_pg_timestamptz, server_error_text,
+    format_pg_array_text_elem, pg_bytea_array_text, pg_bytea_text, server_error_text,
 };
 use crate::client::{CallerConnection, CallerStatementError};
 
@@ -25,73 +25,42 @@ fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
     CallerStatementError { sqlstate, message }
 }
 
-fn bind_param(ty: &Type, text: &str) -> Result<Box<dyn ToSql + Sync + Send>, CallerStatementError> {
-    let parse_err = |msg: String| CallerStatementError {
-        sqlstate: String::new(),
-        message: format!("tokio-postgres adapter failed to bind {ty} parameter: {msg}"),
-    };
-    let boxed: Box<dyn ToSql + Sync + Send> = match *ty {
-        Type::BOOL => Box::new(parse_pg_bool(text).map_err(parse_err)?),
-        Type::INT2 => Box::new(text.parse::<i16>().map_err(|e| parse_err(e.to_string()))?),
-        Type::INT4 => Box::new(text.parse::<i32>().map_err(|e| parse_err(e.to_string()))?),
-        Type::INT8 => Box::new(text.parse::<i64>().map_err(|e| parse_err(e.to_string()))?),
-        Type::BYTEA => Box::new(parse_pg_bytea(text).map_err(parse_err)?),
-        Type::UUID => Box::new(Uuid::parse_str(text).map_err(|e| parse_err(e.to_string()))?),
-        Type::TIMESTAMPTZ => Box::new(parse_pg_timestamptz(text).map_err(parse_err)?),
-        Type::INT2_ARRAY => {
-            let items: Vec<i16> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| s.parse::<i16>().map_err(|e| parse_err(e.to_string())))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        Type::INT4_ARRAY => {
-            let items: Vec<i32> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| s.parse::<i32>().map_err(|e| parse_err(e.to_string())))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        Type::INT8_ARRAY => {
-            let items: Vec<i64> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| s.parse::<i64>().map_err(|e| parse_err(e.to_string())))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        Type::TEXT_ARRAY | Type::VARCHAR_ARRAY => {
-            Box::new(parse_pg_array(text).map_err(parse_err)?)
-        }
-        Type::BYTEA_ARRAY => {
-            let items: Vec<Vec<u8>> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| parse_pg_bytea(&s).map_err(parse_err))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        Type::UUID_ARRAY => {
-            let items: Vec<Uuid> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| Uuid::parse_str(&s).map_err(|e| parse_err(e.to_string())))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        Type::TIMESTAMPTZ_ARRAY => {
-            let items: Vec<DateTime<Utc>> = parse_pg_array(text)
-                .map_err(parse_err)?
-                .into_iter()
-                .map(|s| parse_pg_timestamptz(&s).map_err(parse_err))
-                .collect::<Result<_, _>>()?;
-            Box::new(items)
-        }
-        _ => Box::new(text.to_owned()),
-    };
-    Ok(boxed)
+/// A parameter as its PostgreSQL text. The server reads the text by the type that the statement gives the parameter.
+#[derive(Debug)]
+struct TextParameter<'a>(&'a str);
+
+impl ToSql for TextParameter<'_> {
+    fn to_sql(
+        &self,
+        _ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        out.extend_from_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, _ty: &Type) -> Format {
+        Format::Text
+    }
+
+    to_sql_checked!();
+}
+
+/// `params`, each with the type `unknown`: the server takes the type from the statement. So a statement needs no prepare,
+/// and it runs in one round trip.
+fn typed_by_the_server<'a>(params: &'a [TextParameter<'a>]) -> Vec<(&'a (dyn ToSql + Sync), Type)> {
+    params
+        .iter()
+        .map(|param| (param as &(dyn ToSql + Sync), Type::UNKNOWN))
+        .collect()
+}
+
+fn text_parameters<'a>(params: &[&'a str]) -> Vec<TextParameter<'a>> {
+    params.iter().map(|text| TextParameter(text)).collect()
 }
 
 fn format_array(items: impl Iterator<Item = String>) -> String {
@@ -129,9 +98,9 @@ fn read_cell(
             .map_err(pg_err)?
             .map(|v| v.to_string()),
         Type::BYTEA => row
-            .try_get::<_, Option<Vec<u8>>>(idx)
+            .try_get::<_, Option<&[u8]>>(idx)
             .map_err(pg_err)?
-            .map(|b| format!("\\x{}", hex_encode(&b))),
+            .map(pg_bytea_text),
         Type::UUID => row
             .try_get::<_, Option<Uuid>>(idx)
             .map_err(pg_err)?
@@ -157,14 +126,9 @@ fn read_cell(
             .map_err(pg_err)?
             .map(|vs| format_array(vs.iter().map(|s| format_pg_array_text_elem(s)))),
         Type::BYTEA_ARRAY => row
-            .try_get::<_, Option<Vec<Vec<u8>>>>(idx)
+            .try_get::<_, Option<Vec<&[u8]>>>(idx)
             .map_err(pg_err)?
-            .map(|vs| {
-                format_array(
-                    vs.iter()
-                        .map(|b| format_pg_array_text_elem(&format!("\\x{}", hex_encode(b)))),
-                )
-            }),
+            .map(|vs| pg_bytea_array_text(&vs)),
         Type::UUID_ARRAY => row
             .try_get::<_, Option<Vec<Uuid>>>(idx)
             .map_err(pg_err)?
@@ -189,16 +153,8 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
         statement: &str,
         params: &[&str],
     ) -> Result<u64, CallerStatementError> {
-        let stmt = self.prepare(statement).await.map_err(pg_err)?;
-        let bound: Vec<Box<dyn ToSql + Sync + Send>> = stmt
-            .params()
-            .iter()
-            .zip(params.iter())
-            .map(|(ty, text)| bind_param(ty, text))
-            .collect::<Result<_, _>>()?;
-        let refs: Vec<&(dyn ToSql + Sync)> =
-            bound.iter().map(|b| &**b as &(dyn ToSql + Sync)).collect();
-        tokio_postgres::Transaction::execute(self, &stmt, &refs)
+        let texts = text_parameters(params);
+        self.execute_typed(statement, &typed_by_the_server(&texts))
             .await
             .map_err(pg_err)
     }
@@ -208,21 +164,14 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
         statement: &str,
         params: &[&str],
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        let stmt = self.prepare(statement).await.map_err(pg_err)?;
-        let bound: Vec<Box<dyn ToSql + Sync + Send>> = stmt
-            .params()
-            .iter()
-            .zip(params.iter())
-            .map(|(ty, text)| bind_param(ty, text))
-            .collect::<Result<_, _>>()?;
-        let refs: Vec<&(dyn ToSql + Sync)> =
-            bound.iter().map(|b| &**b as &(dyn ToSql + Sync)).collect();
-        let rows = tokio_postgres::Transaction::query(self, &stmt, &refs)
+        let texts = text_parameters(params);
+        let rows = self
+            .query_typed(statement, &typed_by_the_server(&texts))
             .await
             .map_err(pg_err)?;
-        let cols = stmt.columns();
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
+            let cols = row.columns();
             let mut cells = Vec::with_capacity(cols.len());
             for (idx, col) in cols.iter().enumerate() {
                 cells.push(read_cell(row, idx, col.type_())?);
